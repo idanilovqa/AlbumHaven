@@ -11,11 +11,15 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from music_app.services.runtime_shutdown import drain_executor
+
 
 # Module-level executors that keep running after the request that queued their
-# work: cover preview renders, the admission step that queues them, and cache
-# writes such as a queued gallery projection refresh.
+# work: cover preview renders, the admission step that queues them, a finished
+# lookup's card-preview preparation, and cache writes such as a queued gallery
+# projection refresh.
 _BACKGROUND_EXECUTORS = (
+    ("music_app.services.cover_lookup_runtime", ("_REMOTE_PREVIEW_PREPARATION_EXECUTOR",)),
     ("music_app.services.covers", (
         "_COVER_VARIANT_ADMISSION_EXECUTOR",
         "_COVER_VARIANT_PREWARM_EXECUTOR",
@@ -24,17 +28,6 @@ _BACKGROUND_EXECUTORS = (
     )),
     ("music_app.services.cache", ("_CACHE_WRITE_EXECUTOR",)),
 )
-
-
-def _quiesce(executor, timeout: float) -> None:
-    """Returns once every task queued on `executor` before the call has finished:
-    one barrier task per worker can only all start after the earlier tasks end."""
-    workers = int(getattr(executor, "_max_workers", 1) or 1)
-    barrier = threading.Barrier(workers + 1)
-    futures = [executor.submit(barrier.wait, timeout) for _ in range(workers)]
-    barrier.wait(timeout)
-    for future in futures:
-        future.result(timeout)
 
 
 def _join_static_gzip_warmup(timeout: float) -> None:
@@ -63,4 +56,4 @@ def quiesce_background_executors(timeout: float = 30.0) -> None:
                 # A test may stand in its own recorder for an executor; only a
                 # real pool has work of its own to drain.
                 if isinstance(executor, ThreadPoolExecutor):
-                    _quiesce(executor, timeout)
+                    drain_executor(executor, timeout)

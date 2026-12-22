@@ -11,14 +11,19 @@ test('approved Home A has account identity, disabled News, keyboard tabs and no 
   await expect(app.libraryButton).toBeVisible();
   await app.expectHeaderNavigationBeforeTitle('gallery');
   await snapshot('40-approved-home-a-dark');
-  for (const name of ['Top tracks', 'Top albums', 'Top Artists']) {
+  // NEW-001 (owner-approved, 11-04): Top albums and Top Artists are disabled; only Top tracks is usable.
+  const topTracks = app.homeTabs.getByRole('tab', { name: 'Top tracks', exact: true });
+  await topTracks.click();
+  await expect(topTracks).toHaveAttribute('aria-selected', 'true');
+  await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
+  for (const name of ['Top albums', 'Top Artists']) {
     const tab = app.homeTabs.getByRole('tab', { name, exact: true });
-    await tab.click();
-    await expect(tab).toHaveAttribute('aria-selected', 'true');
-    await expect(app.homePanel).toHaveText('Nothing to show yet. Work in progress.');
+    await expect(tab).toBeDisabled();
+    await expect(tab).toHaveAttribute('aria-selected', 'false');
   }
-  await app.homeTabs.getByRole('tab', { name: 'Top Artists', exact: true }).press('Home');
-  await expect(app.homeTabs.getByRole('tab', { name: 'Top tracks', exact: true })).toBeFocused();
+  await topTracks.press('End');
+  await expect(topTracks).toBeFocused();
+  await expect(topTracks).toHaveAttribute('aria-selected', 'true');
   await app.openSettings();
   await app.customAppearance.click();
   await new UtilityAppearanceTab(page).paletteButton('parchment-pine').click();

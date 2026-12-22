@@ -10,11 +10,12 @@ from music_app.services import (
     cache,
     library_roots,
     metadata,
+    gallery_projection_postgres,
+    relation_projection_postgres,
     scan_cache_persistence,
     tag_edit_intents_postgres,
 )
 from music_app.services.tag_edit_recovery import (
-    _recovery_structural_field,
     reconcile_tag_edit_intents,
     reconcile_unfinished_tag_edit_intents_on_startup,
 )
@@ -58,6 +59,21 @@ def run_recovery(intent_payload, physical):
     return summary, persisted, restored, failed
 
 
+def _forbid_whole_projection_preparation(monkeypatch):
+    """Case 56: recovery saves through the keyed tag-save path. It never requires whole-projection readiness
+    and never runs a whole-library preparation (initialize_gallery_membership, the stray-duplicate refresh of
+    every album); relations may be not ready at all."""
+    def forbidden(name):
+        return lambda *_args, **_kwargs: pytest.fail(f"tag edit recovery called {name}")
+
+    monkeypatch.setattr(relation_projection_postgres, "ensure_relation_projection_ready",
+                        forbidden("ensure_relation_projection_ready"))
+    monkeypatch.setattr(gallery_projection_postgres, "initialize_gallery_membership",
+                        forbidden("initialize_gallery_membership"))
+    monkeypatch.setattr(gallery_projection_postgres, "_refresh_all_stray_duplicate_ownership",
+                        forbidden("_refresh_all_stray_duplicate_ownership"))
+
+
 def run_startup_recovery(
     monkeypatch,
     tmp_path,
@@ -66,6 +82,7 @@ def run_startup_recovery(
     changes,
     physical_values,
     refreshed_entries,
+    physical_accesses=None,
 ):
     structural_calls = []
     generic_calls = []
@@ -96,7 +113,10 @@ def run_startup_recovery(
 
     class SnapshotAdapter:
         def load_snapshot(self, _root_identity):
-            return file_cache, None, {}, None, None
+            pytest.fail("Recovery must not load the full library snapshot")
+
+        def load_file_entries(self, paths):
+            return {path: dict(file_cache[path]) for path in paths if path in file_cache}
 
     monkeypatch.setattr(
         tag_edit_intents_postgres,
@@ -119,12 +139,15 @@ def run_startup_recovery(
         "select_scan_cache_adapter",
         lambda _config: SnapshotAdapter(),
     )
+    _forbid_whole_projection_preparation(monkeypatch)
+    def read_physical(path, fields):
+        if physical_accesses is not None:
+            physical_accesses.append(str(path))
+        return {field: physical_values[str(path)][field] for field in fields}
     monkeypatch.setattr(
         metadata,
         "read_editable_tag_values",
-        lambda path, fields: {
-            field: physical_values[str(path)][field] for field in fields
-        },
+        read_physical,
     )
     monkeypatch.setattr(
         metadata,
@@ -304,23 +327,189 @@ def test_terminal_intents_are_ignored_when_recovery_is_repeated():
     assert calls == []
 
 
-def test_recovery_routes_album_changes_through_structural_persistence():
-    assert _recovery_structural_field(
-        previous_entries={PATH: {"album": "Old", "year": 2026}},
-        updated_entries={PATH: {"album": "New", "year": 2026}},
-    ) == "album"
+SECOND = "X:/SyntheticMusic/Fictional Artist/second.mp3"
 
 
-def test_recovery_keeps_exception_only_changes_on_generic_persistence():
-    assert _recovery_structural_field(
-        previous_entries={PATH: {"album": "Old", "exception_type": ""}},
-        updated_entries={
-            PATH: {"album": "Old", "exception_type": "Non-album rarity"},
-        },
-    ) == ""
+def _two_file_recovery(old, requested, physical):
+    payload = {"id": "intent-2", "status": "prepared", "changes": [
+        {"path": path, "old_values": dict(old), "requested_values": dict(requested)} for path in (PATH, SECOND)
+    ]}
+    persisted, restored = [], []
+    summary = reconcile_tag_edit_intents(
+        [payload],
+        read_physical_values=lambda path, fields: {field: physical[path][field] for field in fields},
+        restore_physical_values=lambda path, values: restored.append((path, dict(values))),
+        persist_resolution=lambda **kwargs: persisted.append(dict(kwargs)),
+        mark_recovery_failed=lambda *_args: pytest.fail("recovery failed"),
+    )
+    return summary, persisted, restored
 
 
-def test_startup_recovery_uses_generic_persistence_for_album_and_year_change(
+def test_recovery_completes_a_partly_saved_edit_that_keeps_every_track_in_its_album():
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a save that wrote one file and left the other at its old
+    value is a partial save the owner accepts, so recovery completes it file by file and puts nothing back."""
+    summary, persisted, restored = _two_file_recovery(
+        {"title": "Old"}, {"title": "New"}, {PATH: {"title": "New"}, SECOND: {"title": "Old"}},
+    )
+
+    assert summary["completed"] == 1
+    assert restored == []
+    assert persisted[0]["status"] == "completed"
+    assert persisted[0]["resolved_values"] == {PATH: {"title": "New"}, SECOND: {"title": "Old"}}
+
+
+def test_recovery_still_puts_back_an_album_moving_edit_left_half_written():
+    summary, persisted, restored = _two_file_recovery(
+        {"album": "Old"}, {"album": "New"}, {PATH: {"album": "New"}, SECOND: {"album": "Old"}},
+    )
+
+    assert summary["rolled_back"] == 1
+    assert restored == [(PATH, {"album": "Old"}), (SECOND, {"album": "Old"})]
+
+
+def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present):
+    """A partial save whose record still lists its unsaved, missing file (the narrowing write failed, then the
+    server stopped). The roots are real, so a file that is not on disk is seen as missing."""
+    root = tmp_path / "media"
+    paths = [root / "Artist" / "Album" / name for name in ("01 kept.mp3", "02 cut.mp3")]
+    paths[0].parent.mkdir(parents=True)
+    for path in paths[:present]:
+        path.write_bytes(b"media")
+    raw = [str(path) for path in paths]
+    calls = []
+
+    class IntentRepository:
+        def __init__(self, _config):
+            pass
+
+        def load_unfinished_intents(self, **_kwargs):
+            return [{"id": "intent-missing", "status": "prepared", "changes": [
+                {"path": path, "old_values": {field: "Old" for field in requested},
+                 "requested_values": dict(requested)} for path in raw
+            ]}]
+
+        def claim_unfinished_intent(self, _intent_id, **_kwargs):
+            return nullcontext(self.load_unfinished_intents()[0])
+
+        def complete_in_transaction(self, _connection, intent_id, **kwargs):
+            calls.append(("complete", intent_id, kwargs))
+
+        def mark_terminal(self, intent_id, **kwargs):
+            calls.append(("terminal", intent_id, kwargs))
+
+        def mark_recovery_failed(self, intent_id, error, **_kwargs):
+            calls.append(("failed", intent_id, str(error)))
+
+    class Adapter:
+        def load_file_entries(self, wanted):
+            return {path: {"path": path, "title": "Old", "album": "Album"} for path in wanted}
+
+    persisted = []
+    monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", IntentRepository)
+    monkeypatch.setattr(library_roots, "library_root_cache_identity", lambda _config: "active-root")
+    monkeypatch.setattr(library_roots, "iter_library_root_paths", lambda _config: [root.resolve()])
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Adapter())
+    _forbid_whole_projection_preparation(monkeypatch)
+    monkeypatch.setattr(metadata, "read_editable_tag_values", lambda path, fields: dict(requested))
+    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {"path": str(path), **requested})
+
+    def persist(*_args, before_commit, **kwargs):
+        persisted.append(kwargs)
+        before_commit(object())
+
+    monkeypatch.setattr(cache, "persist_structural_tag_edit_for_config", persist)
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(SimpleNamespace(
+        config={"MUSIC_DIR": root}, logger=SimpleNamespace(info=lambda *_a: None, error=lambda *_a, **_k: None),
+    ))
+    return summary, calls, persisted, [str(path.resolve()) for path in paths], raw
+
+
+@pytest.mark.parametrize("requested", [{"title": "New"}, {"album": "New"}], ids=["title", "album"])
+def test_startup_recovery_completes_a_partial_save_whose_record_still_lists_a_missing_file(
+    monkeypatch, tmp_path, requested,
+):
+    """Owner (2026-12-08): the narrowing write failed and the server stopped before finishing. Recovery completes
+    the save of the file that is there, and the record keeps only that file; it is never marked failed."""
+    summary, calls, persisted, resolved, raw = _missing_file_startup_recovery(
+        monkeypatch, tmp_path, requested=requested, present=1,
+    )
+
+    assert summary == {"completed": 1, "rolled_back": 0, "reconciled_external": 0, "failed": 0}
+    assert [call[0] for call in calls] == ["complete"]
+    assert calls[0][2]["unsaved_paths"] == [raw[1]]
+    assert calls[0][2]["status"] == "completed"
+    assert persisted[0]["changed_paths"] == {raw[0]}
+
+
+def test_startup_recovery_settles_a_record_whose_every_file_is_missing(monkeypatch, tmp_path):
+    summary, calls, persisted, _resolved, raw = _missing_file_startup_recovery(
+        monkeypatch, tmp_path, requested={"title": "New"}, present=0,
+    )
+
+    assert summary == {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
+    assert [(call[0], call[2]["status"], call[2]["unsaved_paths"]) for call in calls] == [
+        ("terminal", "rolled_back", raw),
+    ]
+    assert persisted == []
+
+
+def test_startup_recovery_saves_the_edit_while_relations_are_not_ready(monkeypatch, tmp_path):
+    """Case 56 (a) and (c): with relations not ready (startup has not prepared them), recovery still saves
+    the user's edit, raises nothing and fails nothing. It runs no whole-projection preparation (the harness
+    fails on ensure_relation_projection_ready, initialize_gallery_membership and the stray-duplicate refresh of
+    every album) and saves through the keyed tag-save path: no in-transaction relation rebuild, the albums
+    journaled for the relation owner."""
+    path = str(tmp_path / 'selected.mp3')
+    summary, structural, generic = run_startup_recovery(
+        monkeypatch, tmp_path,
+        file_cache={path: {'album': 'Old'}},
+        changes=[{'path': path, 'old_values': {'album': 'Old'}, 'requested_values': {'album': 'New'}}],
+        physical_values={path: {'album': 'New'}}, refreshed_entries={path: {'album': 'New'}},
+    )
+    assert summary == {'completed': 1, 'rolled_back': 0, 'reconciled_external': 0, 'failed': 0}
+    assert generic == []
+    assert len(structural) == 1 and structural[0]['updated_file_entries'] == {path: {'album': 'New'}}
+    assert structural[0]['rebuild_relation_projection'] is False
+
+
+def test_startup_recovery_dispatches_external_identity_changes_but_not_file_statistics(monkeypatch, tmp_path):
+    path = str(tmp_path / 'selected.mp3')
+    before = {'title': 'Old', 'album_artist': 'Old artist', 'year': 2026, 'mtime': 1, 'size': 10}
+    after = {**before, 'title': 'Requested', 'album_artist': 'External artist', 'year': 2025,
+             'mtime': 2, 'size': 20, 'cover_revision': 'external'}
+    summary, calls, generic = run_startup_recovery(
+        monkeypatch, tmp_path, file_cache={path: before},
+        changes=[{'path': path, 'old_values': {'title': 'Old'}, 'requested_values': {'title': 'Requested'}}],
+        physical_values={path: {'title': 'Requested'}}, refreshed_entries={path: after},
+    )
+    assert summary['completed'] == 1
+    assert generic == []
+    assert calls[0]['changed_field_names'] == {'title', 'album_artist', 'year'}
+    assert calls[0]['updated_file_entries'] == {path: after}
+
+
+def test_startup_recovery_album_artist_uses_only_selected_inventory(monkeypatch, tmp_path):
+    path = str(tmp_path / 'selected.mp3')
+    unrelated = str(tmp_path / 'unrelated.mp3')
+    previous = {'album': 'Album', 'album_artist': 'To', 'artist': 'To/Die/For'}
+    summary, structural, generic = run_startup_recovery(
+        monkeypatch, tmp_path,
+        file_cache={path: previous, unrelated: {'album': 'Unrelated'}},
+        changes=[{'path': path, 'old_values': {'album_artist': 'To'},
+                  'requested_values': {'album_artist': 'To/Die/For'}}],
+        physical_values={path: {'album_artist': 'To/Die/For'}},
+        refreshed_entries={path: {**previous, 'album_artist': 'To/Die/For'}},
+    )
+    assert summary == {'completed': 1, 'rolled_back': 0, 'reconciled_external': 0, 'failed': 0}
+    assert generic == []
+    assert len(structural) == 1
+    assert structural[0]['changed_field_names'] == {'album_artist'}
+    assert structural[0]['previous_file_entries'] == {path: previous}
+    assert set(structural[0]['updated_file_entries']) == {path}
+    assert callable(structural[0]['before_commit'])
+
+
+def test_startup_recovery_uses_scoped_persistence_for_album_and_year_change(
     monkeypatch,
     tmp_path,
 ):
@@ -355,46 +544,43 @@ def test_startup_recovery_uses_generic_persistence_for_album_and_year_change(
     )
 
     assert summary["completed"] == 1
-    assert structural_calls == []
-    assert len(generic_calls) == 1
-    args, kwargs = generic_calls[0]
-    assert args[1] == {track_path: resolved_entry}
-    assert kwargs["baseline_file_cache"] == {track_path: previous_entry}
+    assert generic_calls == []
+    assert len(structural_calls) == 1
+    assert structural_calls[0]["updated_file_entries"] == {track_path: resolved_entry}
+    assert structural_calls[0]["previous_file_entries"] == {track_path: previous_entry}
+    assert structural_calls[0]["changed_field_names"] == {"album", "year"}
 
 
 @pytest.mark.parametrize(
-    ("requested_updates", "expected_targeted_field"),
+    "requested_updates",
     [
-        pytest.param({"album": "New album"}, "album", id="album-only-targeted"),
-        pytest.param({"year": "2025"}, "year", id="year-only-targeted"),
+        pytest.param({"album": "New album"}, id="album"),
+        pytest.param({"year": "2025"}, id="year"),
         pytest.param(
             {"album_artist": "New artist"},
-            None,
-            id="album-artist-only-generic",
+            id="album-artist",
         ),
-        pytest.param({"edition": "Deluxe"}, None, id="edition-only-generic"),
+        pytest.param({"edition": "Deluxe"}, id="edition"),
         pytest.param(
             {"album": "New album", "album_artist": "New artist"},
-            None,
-            id="album-and-album-artist-generic",
+            id="album-and-album-artist",
         ),
         pytest.param(
             {"album": "New album", "exception_type": "Non-album rarity"},
-            "album",
             id="album-and-exception-targeted",
         ),
         pytest.param(
             {"year": "2025", "edition": "Deluxe"},
-            None,
-            id="year-and-edition-generic",
+            id="year-and-edition",
         ),
+        pytest.param({"exception_type": "Non-album rarity"}, id="exception-only"),
+        pytest.param({"exception_type": "Custom Collection", "custom_collection_name": "Mix"}, id="collection"),
     ],
 )
 def test_startup_recovery_dispatches_from_exact_changed_field_set(
     monkeypatch,
     tmp_path,
     requested_updates,
-    expected_targeted_field,
 ):
     track_path = str(tmp_path / "track-01.mp3")
     previous_entry = {
@@ -403,6 +589,7 @@ def test_startup_recovery_dispatches_from_exact_changed_field_set(
         "year": "2024",
         "edition": "",
         "exception_type": "",
+        "custom_collection_name": None,
         "title": "Opening",
         "track_number": "1",
     }
@@ -411,6 +598,12 @@ def test_startup_recovery_dispatches_from_exact_changed_field_set(
         field: previous_entry[field]
         for field in requested_updates
     }
+    # Owner rule (2026-11-29): the file's non-empty Album tag makes the track that album's, so an exception
+    # recovered beside it is cleared; the two never coexist after recovery.
+    expected_entry = (
+        {**resolved_entry, "exception_type": None, "custom_collection_name": None}
+        if resolved_entry["album"] and resolved_entry["exception_type"] else resolved_entry
+    )
 
     summary, structural_calls, generic_calls = run_startup_recovery(
         monkeypatch,
@@ -428,22 +621,17 @@ def test_startup_recovery_dispatches_from_exact_changed_field_set(
     )
 
     assert summary["completed"] == 1
-    if expected_targeted_field is not None:
-        assert generic_calls == []
-        assert len(structural_calls) == 1
-        call = structural_calls[0]
-        assert call["changed_field_names"] == {expected_targeted_field}
-        assert call["rebuild_relation_projection"] is True
-    else:
-        assert structural_calls == []
-        assert len(generic_calls) == 1
-        args, call = generic_calls[0]
-        assert args[1] == {track_path: resolved_entry}
-        assert call["baseline_file_cache"] == {track_path: previous_entry}
+    assert generic_calls == []
+    assert len(structural_calls) == 1
+    call = structural_calls[0]
+    assert call["changed_field_names"] == set(requested_updates)
+    assert call["rebuild_relation_projection"] is False, "the keyed tag-save path (case 56)"
+    assert call["updated_file_entries"] == {track_path: expected_entry}
+    assert call["previous_file_entries"] == {track_path: previous_entry}
     assert callable(call["before_commit"])
 
 
-def test_startup_recovery_passes_merged_inventory_for_blank_album_change(
+def test_startup_recovery_leaves_sibling_discovery_to_scoped_persistence_for_blank_album_change(
     monkeypatch,
     tmp_path,
 ):
@@ -490,7 +678,6 @@ def test_startup_recovery_passes_merged_inventory_for_blank_album_change(
     assert structural_calls[0]["changed_paths"] == {changed_path}
     assert structural_calls[0]["updated_file_entries"] == {
         changed_path: resolved_changed_entry,
-        sibling_path: previous_cache[sibling_path],
     }
 
 
@@ -620,7 +807,7 @@ def test_startup_recovery_rejects_journal_paths_outside_configured_media_roots(
 
 
 @pytest.mark.parametrize("busy", [True, False])
-def test_startup_recovery_claims_one_intent_at_a_time_before_loading_inventory(monkeypatch, tmp_path, busy):
+def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeypatch, tmp_path, busy):
     from contextlib import contextmanager
     from music_app.services import tag_edit_recovery as recovery
     events = []
@@ -640,12 +827,13 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_loading_inventory(m
         def load_snapshot(self, *_args):
             events.append(("snapshot", None))
             return {}, None, {}, None, None
-    def reconcile(_runtime, _repository, claimed, _file_cache):
+    def reconcile(_runtime, _repository, claimed):
         events.append(("reconcile", claimed["id"]))
         return {"completed": 1, "rolled_back": 0, "reconciled_external": 0, "failed": 0}
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", Repository)
     monkeypatch.setattr(library_roots, "library_root_cache_identity", lambda _config: "root")
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Adapter())
+    _forbid_whole_projection_preparation(monkeypatch)
     monkeypatch.setattr(recovery, "_reconcile_claimed_tag_edit_intent", reconcile, raising=False)
     runtime = SimpleNamespace(config={}, logger=SimpleNamespace(info=lambda *_args: None))
     summary = recovery.reconcile_unfinished_tag_edit_intents_on_startup(runtime)
@@ -654,4 +842,102 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_loading_inventory(m
         assert events == [("claim", "one"), ("release", "one"), ("claim", "two"), ("release", "two")]
     else:
         assert summary["completed"] == 2
-        assert events == [("claim", "one"), ("snapshot", None), ("reconcile", "one"), ("release", "one"), ("claim", "two"), ("reconcile", "two"), ("release", "two")]
+        assert events == [("claim", "one"), ("reconcile", "one"), ("release", "one"), ("claim", "two"), ("reconcile", "two"), ("release", "two")]
+
+
+@pytest.mark.parametrize(
+    ("payload", "queued"),
+    [
+        # 2026-12-06, sandbox1: a media write that failed left its intent "prepared" until a restart.
+        ({"ok": False, "failure_stage": "media_verification", "edit_outcome": "failed_rolled_back"}, True),
+        ({"ok": False, "failure_stage": "media_write", "edit_outcome": "recovery_pending"}, True),
+        # A save task owns the intent from here: its finalizer settles it.
+        ({"ok": False, "save_task_id": "task-1", "save_task_status": "failed"}, False),
+        ({"ok": True, "save_task_id": "task-1", "save_task_status": "completed"}, False),
+    ],
+)
+def test_a_failed_save_settles_its_prepared_intent_now_not_at_the_next_start(monkeypatch, payload, queued):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import tag_edit_catch_up
+
+    calls = []
+    monkeypatch.setattr(tag_edit_catch_up, "queue_tag_edit_catch_up", lambda config, intent_id: calls.append(intent_id))
+    routes._settle_unfinished_failed_intent({}, "intent-1", payload)
+    assert calls == (["intent-1"] if queued else [])
+
+
+def test_a_save_that_journaled_no_intent_queues_nothing(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import tag_edit_catch_up
+
+    calls = []
+    monkeypatch.setattr(tag_edit_catch_up, "queue_tag_edit_catch_up", lambda *args: calls.append(args))
+    routes._settle_unfinished_failed_intent({}, "", {"ok": False, "failure_stage": "media_write"})
+    assert calls == []
+
+
+def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(monkeypatch):
+    """The catch-up a failed save queues resolves its intent from the real files: files holding the old values
+    roll the intent back, so it never stays "prepared"."""
+    from contextlib import contextmanager
+    from music_app.services import tag_edit_catch_up, tag_edit_recovery as recovery
+
+    prepared = intent({"year": "2000"}, {"year": "200"})
+    resolved = []
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        @contextmanager
+        def claim_unfinished_intent(self, intent_id, **_kwargs):
+            yield dict(prepared, id=intent_id)
+
+    def reconcile(_runtime, _repository, claimed):
+        return reconcile_tag_edit_intents(
+            [claimed],
+            read_physical_values=lambda _path, _fields: {"year": "2000"},
+            restore_physical_values=lambda *_args: pytest.fail("old files are not rewritten"),
+            persist_resolution=lambda **kwargs: resolved.append(kwargs["status"]),
+            mark_recovery_failed=lambda *_args: pytest.fail("recovery must not fail"),
+        )
+
+    monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", Repository)
+    monkeypatch.setattr(library_roots, "library_root_cache_identity", lambda _config: "root")
+    monkeypatch.setattr(recovery, "_reconcile_claimed_tag_edit_intent", reconcile)
+    summary = tag_edit_catch_up.queue_tag_edit_catch_up({}, "intent-1").result(timeout=10)
+    assert summary["rolled_back"] == 1
+    assert resolved == ["rolled_back"]
+
+
+def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_second(monkeypatch):
+    """Sandbox1, 2026-12-07: a save whose file had gone missing failed its catch-up, and every retry started
+    over at the first 0.5 s delay, so it ran about twice a second forever. Each retry must wait longer."""
+    from music_app.services import tag_edit_catch_up
+
+    attempts = []
+    monkeypatch.setattr(tag_edit_catch_up, "_reconcile_intent", lambda intent_id, *, config: attempts.append(intent_id) or {
+        "completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1})
+    timers = []
+
+    class Timer:
+        def __init__(self, delay, _function):
+            timers.append(delay)
+            self.daemon = False
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(tag_edit_catch_up.threading, "Timer", Timer)
+    clock = [1000.0]
+    monkeypatch.setattr(tag_edit_catch_up, "monotonic", lambda: clock[0])
+    tag_edit_catch_up.queue_tag_edit_catch_up({}, "missing-file-intent").result(timeout=10)
+    for _ in range(6):
+        clock[0] += 3600
+        assert tag_edit_catch_up.retry_waiting_catch_ups() == 1
+        tag_edit_catch_up._EXECUTOR.submit(lambda: None).result(timeout=10)
+    assert len(attempts) == 7
+    assert timers == list(tag_edit_catch_up._RETRY_DELAYS)
+    clock[0] += 30
+    assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
+    tag_edit_catch_up._WAITING.pop("missing-file-intent", None)

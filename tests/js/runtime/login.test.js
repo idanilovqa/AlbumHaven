@@ -69,6 +69,7 @@ function loadLoginRuntime({
   const requests = [];
   const navigations = [];
   const nativeSubmits = [];
+  const historyReplacements = [];
   const fetch = async (url, options) => {
     requests.push({
       url, options, body: options.body?.toString(), stagesAtRequest: [...stages],
@@ -88,7 +89,8 @@ function loadLoginRuntime({
       AlbumHavenStartupProgress: { show: (...args) => stages.push(args), reset() {} },
       addEventListener: (name, fn) => events.set(name, fn),
       fetch,
-      location: { assign: (target) => navigations.push(target) },
+      location: { href: 'https://music.test/login', assign: (target) => navigations.push(target) },
+      history: { state: null, replaceState: (...args) => historyReplacements.push(args) },
       isSecureContext: true,
       navigator: workers ? { serviceWorker: workers } : {},
       AlbumHavenBridge: bridge,
@@ -111,9 +113,18 @@ function loadLoginRuntime({
   };
   return {
     form, username, password, toggle, submit, failure, expired, csrfToken, stages, events,
-    documentEvents, doc, requests, navigations, nativeSubmits, submitForm,
+    documentEvents, doc, requests, navigations, nativeSubmits, submitForm, historyReplacements,
   };
 }
+
+// Owner, 2026-12-07: reloading the "This sign-in page expired" page kept showing it, because
+// Reload posted the page's used one-time token again. The page now makes Reload a plain load.
+test('the sign-in page replaces its history entry so Reload loads a fresh page instead of posting again', () => {
+  const ui = loadLoginRuntime();
+
+  assert.deepEqual(ui.historyReplacements, [[null, '', 'https://music.test/login']]);
+  assert.equal(ui.requests.length, 0, 'nothing is sent while the page opens');
+});
 
 test('password visibility control updates the input and accessible pressed state', () => {
   const { password, toggle } = loadLoginRuntime();
@@ -287,12 +298,13 @@ function loadStartupProgress() {
   const fill = { style: {} };
   const percentLabel = { textContent: '' };
   const bar = element();
+  const meter = element();
   const error = element({ hidden: true });
   const retry = element();
   const content = { inert: false };
   const root = element({ hidden: true, dataset: { startupProgress: '50' },
     querySelector(selector) { return ({ '.progress-fill': fill, '[role="progressbar"]': bar,
-      '[data-startup-percent]': percentLabel,
+      '[data-startup-meter]': meter, '[data-startup-percent]': percentLabel,
       '[data-startup-error]': error, '[data-startup-retry]': retry })[selector]; },
   });
   const events = new Map();
@@ -304,19 +316,19 @@ function loadStartupProgress() {
     addEventListener() {} };
   const source = fs.readFileSync(path.join(path.dirname(sourcePath), 'startup-progress.js'), 'utf8');
   vm.runInNewContext(source, { window, document });
-  return { controller: window.AlbumHavenStartupProgress, root, bar, fill, percentLabel, error, content, frameCallbacks };
+  return { controller: window.AlbumHavenStartupProgress, root, bar, meter, fill, percentLabel, error, content, frameCallbacks };
 }
 
 test('startup stages are accessible, monotonic and permanently complete after first usable view', () => {
   const ui = loadStartupProgress();
   while (ui.frameCallbacks.length) ui.frameCallbacks.shift()();
-  assert.equal(ui.bar.attributes['aria-valuenow'], '50');
+  assert.equal(ui.bar.attributes['aria-valuenow'], '95');
   assert.equal(ui.content.inert, true);
   ui.controller.show(75);
   ui.controller.show(50);
   while (ui.frameCallbacks.length) ui.frameCallbacks.shift()();
-  assert.equal(ui.bar.attributes['aria-valuenow'], '75');
-  assert.equal(ui.percentLabel.textContent, '75%');
+  assert.equal(ui.bar.attributes['aria-valuenow'], '95');
+  assert.equal(ui.percentLabel.textContent, '95%');
   ui.controller.finish();
   while (ui.frameCallbacks.length) ui.frameCallbacks.shift()();
   assert.equal(ui.bar.attributes['aria-valuenow'], '100');
@@ -327,15 +339,19 @@ test('startup stages are accessible, monotonic and permanently complete after fi
   assert.equal(ui.root.hidden, true);
 });
 
-test('signed-in pages continue the bar from the 25% sign-in stage', () => {
+test('signed-in pages continue the bar forward from the server-painted 50% app stage', () => {
   const ui = loadStartupProgress();
-  assert.equal(ui.fill.style.width, '25.000%');
-  assert.equal(ui.percentLabel.textContent, '25%');
+  // The server paints 50 before this script runs (f9b7920cf), so showing the 25% sign-in stage would move back.
+  assert.equal(ui.fill.style.width, '50.000%');
+  assert.equal(ui.percentLabel.textContent, '50%');
 
-  ui.frameCallbacks.shift()(100);
-  ui.frameCallbacks.shift()(450);
-  const midway = Number.parseFloat(ui.fill.style.width);
-  assert.ok(midway > 25 && midway < 50, `expected a glide from 25% to 50%, saw ${midway}%`);
+  const widths = [];
+  for (const time of [100, 600, 950]) {
+    ui.frameCallbacks.shift()(time);
+    widths.push(Number.parseFloat(ui.fill.style.width));
+  }
+  assert.deepEqual(widths, [...widths].sort((left, right) => left - right), 'progress never moves back');
+  assert.ok(widths[0] >= 50 && widths[2] > 50 && widths[2] < 95, `expected a glide onward from 50%, saw ${widths}`);
 });
 
 test('startup bar colors resolve without login tokens or account player tokens', () => {
@@ -367,11 +383,14 @@ test('startup overlay background stays stable while account appearance hydrates'
 
 test('startup failure provides recovery and reset restores login interactivity', () => {
   const ui = loadStartupProgress();
-  ui.controller.fail();
+  // Only a confirmed outage shows the failure (owner 2026-12-06); see startup-progress-interactivity.test.js.
+  ui.controller.fail({ serverUnreachable: true });
   assert.equal(ui.error.hidden, false);
   assert.equal(ui.root.hidden, false);
+  assert.equal(ui.meter.hidden, true);
   ui.controller.reset();
   assert.equal(ui.root.hidden, true);
+  assert.equal(ui.meter.hidden, false);
   assert.equal(ui.content.inert, false);
 });
 
@@ -457,7 +476,9 @@ test('the sign-in page takes what the device kept of the account, but not songs 
   // Also what versions that kept paths saved, on a device that signs out before loading the app again.
   assert.deepEqual(removed.local, [STORAGE_KEY,
     'albumhaven.playerState.v1', named('core-state-and-helpers.js', 'PLAYER_STATE_STORAGE_KEY'),
-    'albumhaven.androidNativeQueue.v1', named('android-bridge-client.js', 'ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY')]);
+    'albumhaven.androidNativeQueue.v1', named('android-bridge-client.js', 'ANDROID_NATIVE_ATTACHMENT_STORAGE_KEY'),
+    named('utility-loaders-and-cover-lookup.js', 'LASTFM_TOTAL_STORAGE_KEY'),
+    named('player-listen-session-helpers.js', 'ENDED_LISTEN_STORAGE_KEY')]);
   assert.deepEqual(removed.session, [
     named('player-state-persistence-helpers.js', 'PLAYER_TAB_STATE_STORAGE_KEY'),
     named('bootstrap-gallery-event-handlers.js', 'RECENT_SEARCH_STORAGE_KEY'),

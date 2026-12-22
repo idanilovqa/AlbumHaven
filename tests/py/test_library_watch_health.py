@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from threading import Event, Thread
 
+import sys
+
 import pytest
 
 from tests.py.asgi_testing import decode_json, run_asgi_request
@@ -187,7 +189,10 @@ def test_recovery_publication_guard_allows_warning_from_before_reconciliation():
     assert entered
 
 
-def test_recovery_publication_guard_rejects_warning_newer_than_reconciliation():
+@pytest.mark.parametrize(("kind", "publishes"), [("OVERFLOW", True), ("ROOT_UNAVAILABLE", False)])
+def test_recovery_publication_guard_publishes_over_a_newer_overflow_only(kind, publishes):
+    # sandbox2 2026-11-04: N: overflowed every ~27 min while its catch-up took
+    # longer, so every catch-up was discarded and nothing ever published.
     from datetime import datetime, timedelta, timezone
 
     health = _health_module()
@@ -202,16 +207,39 @@ def test_recovery_publication_guard_rejects_warning_newer_than_reconciliation():
     )
     service.record_event(
         health.LibraryEvent(
-            health.LibraryEventKind.OVERFLOW,
+            getattr(health.LibraryEventKind, kind),
             "main-root",
             Path("C:/Music"),
         )
     )
 
     guard = service.recovery_publication_guard(reconciliation_started_at)
-    with pytest.raises(health.LibraryRootUnhealthyError):
+    if publishes:
         with guard(connection, ["main-root"]):
-            pytest.fail("a newer warning must block recovery publication")
+            pass
+        service.clear_after_reconciliation(
+            observed_root_ids=["main-root"], reconciliation_started_at=reconciliation_started_at,
+        )
+        assert [problem.state for problem in service.load_problems()] == ["overflow"], (
+            "the newer overflow stays and schedules another catch-up"
+        )
+    else:
+        with pytest.raises(health.LibraryRootUnhealthyError):
+            with guard(connection, ["main-root"]):
+                pytest.fail("a root that became unavailable must block recovery publication")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ReadDirectoryChangesW filter")
+def test_windows_watch_ignores_last_access_notifications():
+    from watchdog.observers import winapi
+
+    from music_app.services import library_watch
+
+    library_watch._ignore_last_access_notifications()
+
+    assert not winapi.WATCHDOG_FILE_NOTIFY_FLAGS & winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS
+    assert winapi.WATCHDOG_FILE_NOTIFY_FLAGS & winapi.FILE_NOTIFY_CHANGE_LAST_WRITE
+    assert winapi.WATCHDOG_FILE_NOTIFY_FLAGS & winapi.FILE_NOTIFY_CHANGE_FILE_NAME
 
 
 def test_reconciliation_clear_removes_older_warning_and_preserves_newer_warning():
@@ -445,10 +473,11 @@ class _HealthConnection:
         if "watch_health_upsert" in normalized:
             self.problems[str(received["root_id"])] = {
                 "state": str(received["state"]),
-                "detected_at": str(received["detected_at"]),
+                "detected_at": str(received["detected_at_text"]),
             }
-            if "event_id" in received:
-                self.problems[str(received["root_id"])]["event_id"] = received["event_id"]
+            for key in ("event_id", "observed_at"):
+                if key in received:
+                    self.problems[str(received["root_id"])][key] = received[key]
             return _Rows([])
         if "watch_health_clear" in normalized:
             detected_before = str(received.get("detected_before") or "")
@@ -456,7 +485,7 @@ class _HealthConnection:
                 problem = self.problems.get(str(root_id))
                 if problem is None:
                     continue
-                if detected_before and str(problem["detected_at"]) > detected_before:
+                if detected_before and str(problem.get("observed_at") or problem["detected_at"]) > detected_before:
                     continue
                 self.problems.pop(str(root_id), None)
             return _Rows([])
@@ -500,6 +529,93 @@ def test_recovered_same_clock_warning_has_a_new_durable_dismissal_token():
     repeated_token = token(service)
     assert repeated_token != acknowledged_token, "a distinct same-clock warning must resurface after acknowledgement"
     assert token(new_service()) == repeated_token, "the replacement identity must survive a fresh repository/service"
+
+
+def _clocked_service(connection, clock):
+    health = _health_module()
+    return health.LibraryWatchHealthService(
+        health.PostgresLibraryWatchHealthStore(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"},
+            connect=lambda _url: connection,
+        ),
+        now=lambda: clock[0],
+    )
+
+
+def _dismissal_token(service):
+    from music_app.services.allowed_actions import AllowedActions
+    from music_app.services.library_warning_dismissals import warning_token
+    from music_app.services.view_payloads import project_library_watch_health
+
+    return warning_token(project_library_watch_health(service.load_problems(), AllowedActions(())))
+
+
+def test_the_same_problem_recorded_again_keeps_its_identity_so_a_dismissal_stays():
+    # FTC-SETTINGS-I01 (run 49982287889): a second failed catch-up of the same unavailable root minted a new
+    # identity, so the warning the user had just dismissed came back for a problem that never changed.
+    from datetime import datetime, timedelta, timezone
+
+    health = _health_module()
+    connection = _HealthConnection()
+    clock = [datetime(2026, 12, 17, tzinfo=timezone.utc)]
+    service = _clocked_service(connection, clock)
+    service.record_problem(type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})())
+    first = dict(connection.problems["main-2"])
+    dismissed = _dismissal_token(service)
+    for seconds in (0, 1, 30):
+        clock[0] += timedelta(seconds=seconds)
+        service.record_problem(type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})())
+        assert (connection.problems["main-2"]["detected_at"], connection.problems["main-2"]["event_id"]) == (
+            first["detected_at"], first["event_id"],
+        )
+        assert _dismissal_token(service) == dismissed
+        assert _dismissal_token(_clocked_service(connection, clock)) == dismissed
+    [problem] = service.load_problems()
+    assert problem.observed_at == clock[0].isoformat(), "the repeat is still the latest time the problem was seen"
+    service.record_event(health.LibraryEvent(health.LibraryEventKind.OVERFLOW, "main-2", Path("C:/Music")))
+    assert connection.problems["main-2"]["event_id"] != first["event_id"]
+    assert _dismissal_token(service) != dismissed, "a changed problem is a new warning"
+
+
+def test_a_problem_that_recovers_and_fails_again_is_a_new_warning():
+    from datetime import datetime, timedelta, timezone
+
+    connection = _HealthConnection()
+    clock = [datetime(2026, 12, 17, tzinfo=timezone.utc)]
+    service = _clocked_service(connection, clock)
+    unavailable = type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})()
+    service.record_problem(unavailable)
+    dismissed = _dismissal_token(service)
+    clock[0] += timedelta(seconds=1)
+    assert service.clear_after_reconciliation(observed_root_ids=["main-2"], reconciliation_started_at=clock[0]) == 1
+    clock[0] += timedelta(seconds=1)
+    service.record_problem(unavailable)
+    assert connection.problems["main-2"]["detected_at"] == clock[0].isoformat()
+    assert _dismissal_token(service) != dismissed
+
+
+def test_a_recovery_older_than_the_latest_repeat_neither_clears_nor_publishes_over_it():
+    # The identity stays from the first failure, but recovery cut-offs still read the latest time it was seen.
+    from datetime import datetime, timedelta, timezone
+
+    health = _health_module()
+    connection = _HealthConnection()
+    first_at = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    clock = [first_at]
+    service = _clocked_service(connection, clock)
+    unavailable = type("Problem", (), {"code": "root_unavailable", "root_id": "main-2"})()
+    service.record_problem(unavailable)
+    recovery_started_at = first_at + timedelta(seconds=1)
+    clock[0] = first_at + timedelta(seconds=2)
+    service.record_problem(unavailable)
+    assert connection.problems["main-2"]["detected_at"] == first_at.isoformat()
+    with pytest.raises(health.LibraryRootUnhealthyError):
+        with service.recovery_publication_guard(recovery_started_at)(connection, ["main-2"]):
+            pass
+    assert service.clear_after_reconciliation(
+        observed_root_ids=["main-2"], reconciliation_started_at=recovery_started_at,
+    ) == 0
+    assert [problem.root_id for problem in service.load_problems()] == ["main-2"]
 
 
 def test_legacy_health_without_event_identity_remains_readable_and_stable():
@@ -764,10 +880,10 @@ def test_reconciliation_admission_overflow_blocks_destructive_work_until_manual_
 
 @pytest.mark.parametrize("reconciliation_health", ["stable_write_unavailable", "healthy", "cancelled", None])
 def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher_health(
-    monkeypatch, reconciliation_health,
+    monkeypatch, tmp_path, reconciliation_health,
 ):
-    import music_app
     from types import SimpleNamespace
+    from music_app.services import library_watch_host
     from music_app import create_asgi_app
     from music_app.services import (
         lastfm_retry,
@@ -786,10 +902,28 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
     recorded = []
     reconciled = []
     watcher_cover_refreshes = []
+    recovery_calls = []
 
     class HealthService:
         def __init__(self, _store):
-            self._unhealthy_roots = set()
+            self._unhealthy_roots = {"main-root", "removed-root"}
+
+        def load_problems(self):
+            return [SimpleNamespace(root_id=root_id) for root_id in self._unhealthy_roots]
+
+        def record_event(self, event):
+            recovery_calls.append(("event", event.root_id))
+            self._unhealthy_roots.add(event.root_id)
+            return True
+
+        def recovery_publication_guard(self, started_at):
+            assert started_at
+            return self.publication_guard
+
+        def clear_after_reconciliation(self, *, observed_root_ids, reconciliation_started_at):
+            assert reconciliation_started_at
+            recovery_calls.append(("clear", observed_root_ids))
+            self._unhealthy_roots.difference_update(observed_root_ids)
 
         def record_problem(self, problem):
             recorded.append(problem)
@@ -857,7 +991,20 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
         def __init__(self, *_args, **kwargs):
             self.after_commit = kwargs["after_commit"]
 
-        def reconcile(self, request, *, root_healthy):
+        def reconcile(
+            self, request, *, root_healthy, publication_guard=None, reuse_unchanged_entries=False, interrupted=None,
+        ):
+            if publication_guard is not None:
+                assert root_healthy
+                assert reuse_unchanged_entries, "catch-ups skip unchanged files like a full scan"
+                assert interrupted() is False, "catch-ups yield to a running full scan (fe89d9a7f)"
+                assert request.paths == request.deleted_subtrees == frozenset({tmp_path})
+                recovery_calls.append(("recover", request.root_id))
+                return SimpleNamespace(health="healthy")
+            if request.root_id == "offline-root":
+                # An unreadable root's albums are marked missing as unreachable (015ee71f0).
+                assert request.paths == frozenset()
+                assert request.deleted_subtrees == frozenset({tmp_path / "disconnected"})
             if request.root_id == "failed-root":
                 raise RuntimeError("database temporarily unavailable")
             reconciled.append((request.root_id, root_healthy))
@@ -872,6 +1019,7 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
                         "C:/Destination/01.flac",
                     ),
                     new_track_paths=("C:/Destination/01.flac",),
+                    paths_complete=True,  # a watcher pass names every path it changed (93f3dd072)
                     health="healthy",
                 )
                 self.after_commit(result)
@@ -911,7 +1059,10 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
     monkeypatch.setattr(
         library_roots,
         "get_library_roots",
-        lambda _config: ({"id": "main-root", "path": "C:/Music"},),
+        lambda _config: (
+            {"id": "main-root", "path": str(tmp_path)},
+            {"id": "offline-root", "path": str(tmp_path / "disconnected")},
+        ),
     )
     monkeypatch.setattr(
         scan_cache_persistence,
@@ -958,12 +1109,23 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
         lambda **_kwargs: InlineExecutor(),
     )
     monkeypatch.setattr(
-        music_app,
-        "_BoundedExecutorAdmission",
+        library_watch_host,
+        "BoundedExecutorAdmission",
         lambda executor, **_kwargs: executor,
     )
 
     app = create_asgi_app()
+
+    async def stop_inventory():
+        return None
+
+    # The cover inventory is Postgres-backed and is not the health wiring under test.
+    app.state.local_cover_inventory = SimpleNamespace(
+        start=lambda: None,
+        stop=stop_inventory,
+        invalidate_paths=lambda _paths, **_options: None,
+        note_foreground_activity=lambda: None,
+    )
     problem = library_event_coordinator.CoordinatorProblem(
         "stable_write_unavailable",
         "main-root",
@@ -975,6 +1137,25 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
 
     async def exercise_problem_callback():
         async with app.router.lifespan_context(app):
+            assert recovery_calls == [
+                ("recover", "main-root"), ("clear", frozenset({"main-root"})),
+            ]
+            from music_app.services.library_watch import LibraryEvent, LibraryEventKind
+            callbacks["emit_health_event"](LibraryEvent(
+                kind=LibraryEventKind.OVERFLOW, root_id="main-root", path=tmp_path,
+            ))
+            assert recovery_calls[-3:] == [
+                ("event", "main-root"), ("recover", "main-root"),
+                ("clear", frozenset({"main-root"})),
+            ]
+            before_recovery = list(recovery_calls)
+            callbacks["emit_health_event"](LibraryEvent(
+                kind=LibraryEventKind.ROOT_UNAVAILABLE,
+                root_id="offline-root", path=tmp_path / "disconnected",
+            ))
+            assert recovery_calls == [*before_recovery, ("event", "offline-root")]
+            assert recorded[-1].root_id == "offline-root"
+            assert recorded[-1].code == "root_unavailable"
             with pytest.raises(OSError):
                 app.state.replace_library_watch_roots([{"id": "attach-failed", "path": "C:/Unattached"}])
             assert recorded[-1].root_id == "attach-failed"
@@ -1053,6 +1234,7 @@ def test_app_wires_coordinator_and_reconciliation_problems_to_persistent_watcher
         )
     ]
     assert reconciled == [
+        ("offline-root", True),
         ("main-root", False),
         ("healthy-source", False),
         ("sampling-source", True),
@@ -1132,8 +1314,10 @@ def test_postgres_health_upsert_keeps_the_newest_detected_timestamp():
     module = _health_module()
     sql = " ".join(module._UPSERT_LIBRARY_WATCH_HEALTH_SQL.split()).casefold()
 
+    # Newest wins by when the problem was last seen; a legacy entry without observed_at compares its detected_at.
     assert "#>> array['library_watch_health', %(root_id)s::text, 'detected_at']" in sql
-    assert ")::timestamptz <= %(detected_at)s::timestamptz" in sql
+    assert "#>> array['library_watch_health', %(root_id)s::text, 'observed_at'], '')," in sql
+    assert ")::timestamptz <= %(observed_at)s::timestamptz" in sql
 
 
 def test_problematic_files_endpoint_includes_path_free_operational_health_when_album_list_is_empty(
@@ -1198,7 +1382,7 @@ def test_problematic_files_endpoint_includes_path_free_operational_health_when_a
 
 
 def test_manual_recovery_clears_observed_health_and_reattaches_current_roots():
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
 
     calls = []
 
@@ -1270,3 +1454,17 @@ def test_public_health_projection_preserves_same_clock_event_identity(as_mapping
         assert "Private Music" not in json.dumps(projected)
         tokens.append(warning_token(projected))
     assert tokens[0] != tokens[1]
+
+
+def test_a_forced_full_scan_clears_the_roots_it_observed():
+    health = _health_module()
+    connection = _HealthConnection()
+    store = health.PostgresLibraryWatchHealthStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"},
+        connect=lambda _url: connection,
+    )
+    service = health.LibraryWatchHealthService(store)
+    service.record_event(health.LibraryEvent(health.LibraryEventKind.OVERFLOW, "main", Path("C:/Music")))
+    assert service.clear_after_scan(scan_mode="background", observed_root_ids=["main"]) == 0
+    assert service.clear_after_scan(scan_mode=health.FORCED_FULL_SCAN_MODE, observed_root_ids=["main"]) == 1
+    assert service.root_allows_destructive_reconciliation("main")

@@ -29,7 +29,7 @@ from music_app.services.empty_local_album_retirement import (  # noqa: E402
     GUARDED_ALBUM_CHILD_TABLES,
     RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL,
     RETIREMENT_GUARDS,
-    SCAN_OWNED_ALBUM_CHILD_TABLES,
+    ALBUM_OWNED_CHILD_TABLES,
 )
 
 SHARED_CORE_DATABASE = "album_haven_core"
@@ -74,7 +74,7 @@ def _unclassified_child_guards(connection: Any) -> list[tuple[str, str]]:
           and constraint_row.confrelid = 'library.local_albums'::regclass
         order by 1, 2, 3
     """).fetchall()
-    known = SCAN_OWNED_ALBUM_CHILD_TABLES | GUARDED_ALBUM_CHILD_TABLES
+    known = ALBUM_OWNED_CHILD_TABLES | GUARDED_ALBUM_CHILD_TABLES
     guards = []
     for row in rows:
         table = f"{row['schema_name']}.{row['table_name']}"

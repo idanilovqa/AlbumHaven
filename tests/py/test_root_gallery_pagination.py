@@ -62,6 +62,8 @@ def test_root_page_hydrates_only_selected_album_ids_in_one_snapshot(monkeypatch)
         def execute(self, sql, params=None):
             calls.append((sql, params))
             result = [row for row in rows if row["album_id"] in params["gallery_album_ids"]] if params and "gallery_album_ids" in params else rows
+            if "incremental_membership" in str(sql):
+                result = []  # no gallery projection state: the page is built from the rows, which is under test
             return type("Cursor", (), {"fetchall": lambda self: result})()
         def rollback(self): calls.append(("rollback", None))
         def close(self): calls.append(("close", None))
@@ -256,6 +258,55 @@ def test_anchored_root_page_previous_cursor_reaches_complete_earlier_artists():
     ]
     assert first[3]["has_previous"] is False
     assert first[3]["previous_cursor"] is None
+
+
+# A long artist holds the entry one page above an anchored page, and short artists follow it: after an
+# anchored reload, the page before ended inside them and left the rest in no page (P9-CI-033, COVERS-007).
+LONG_ARTIST_THEN_SHORT_ONES = [
+    ("A Long", 10), ("B Short", 3), ("C Short", 2), ("D Short", 2), ("E Short", 2), ("F Target", 8), ("G After", 5),
+]
+
+
+def long_artist_then_short_rows():
+    return [row(artist, f"{artist}-{index}", artist_id=artist_id)
+            for artist_id, (artist, count) in enumerate(LONG_ARTIST_THEN_SHORT_ONES, 1) for index in range(count)]
+
+
+def walk_from_anchor(select, size, anchor):
+    """Every entry the gallery shows from an anchored reload: its previous pages to the top, then its next pages."""
+    params = {"gallery_page_size": str(size)}
+    anchored = select({**params, "gallery_anchor_artist": anchor})
+    before, metadata = [], anchored[3]
+    while metadata["previous_cursor"]:
+        page, _, _, metadata = select(
+            {**params, "gallery_cursor": metadata["previous_cursor"], "gallery_page_direction": "previous"})
+        before[:0] = page
+    after, metadata = [], anchored[3]
+    while metadata["has_more"]:
+        page, _, _, metadata = select({**params, "gallery_cursor": metadata["next_cursor"]})
+        after.extend(page)
+    return [item["album_key"] for item in [*before, *anchored[0], *after]]
+
+
+@pytest.mark.parametrize("size", range(2, 13))
+@pytest.mark.parametrize("anchor", [artist for artist, _ in LONG_ARTIST_THEN_SHORT_ONES])
+def test_previous_pages_from_an_anchored_page_meet_it_without_a_gap(anchor, size):
+    rows = long_artist_then_short_rows()
+    shown = walk_from_anchor(lambda params: _root_gallery_page_selection(rows, [], {}, {}, params), size, anchor)
+    assert shown == [item["album_key"] for item in rows]
+
+
+def test_a_previous_cursor_whose_end_is_not_its_page_boundary_is_refused():
+    from music_app.services import library_browse_postgres as browse
+    rows = long_artist_then_short_rows()
+    anchored = _root_gallery_page_selection(rows, [], {}, {}, {"gallery_page_size": "5", "gallery_anchor_artist": "F Target"})
+    revision, offset, _, end = browse._root_gallery_cursor_token(anchored[3]["previous_cursor"])[1:]
+    for forged in (end + 1, len(rows), end - 1):
+        with pytest.raises(ValueError, match="Invalid gallery cursor"):
+            _root_gallery_page_selection(rows, [], {}, {}, {
+                "gallery_page_size": "5", "gallery_page_direction": "previous",
+                "gallery_cursor": browse._root_gallery_cursor(revision, offset, end=forged)})
+
 
 def test_root_membership_checks_eligible_files_without_full_library_track_rollups():
     from music_app.services.library_browse_postgres import _root_gallery_membership_sql

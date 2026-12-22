@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import time
 from uuid import uuid4
 
 import pytest
@@ -210,7 +211,7 @@ def track_preferences_postgres_runtime(app, monkeypatch):
         def load_store(self):
             return deepcopy(type(self).payload)
 
-        def load_track_preferences(self, track_refs):
+        def load_track_preferences(self, track_refs, **_scope):
             store = self.load_store()
             actor_payload = (
                 (store.get("actors") or {}).get("local")
@@ -227,6 +228,17 @@ def track_preferences_postgres_runtime(app, monkeypatch):
                 for track_ref in track_refs
                 if track_ref in track_preferences
             }
+
+        def save_track_preference(self, track_ref, overlay, **_scope):
+            store = self.load_store()
+            actors = store.setdefault("actors", {})
+            actor = actors.setdefault("local", {"track_preferences": {}})
+            preferences = actor.setdefault("track_preferences", {})
+            if overlay.get("rating") is None and overlay.get("love_tier") == "off":
+                preferences.pop(track_ref, None)
+            else:
+                preferences[track_ref] = dict(overlay)
+            self.save_store(store)
 
         def save_store(self, raw_payload):
             type(self).payload = normalize_track_preferences_store(raw_payload)
@@ -253,7 +265,8 @@ def _post_track_preference(
     asgi_app,
     app,
     *,
-    track_ref: str,
+    track_ref: str = "",
+    media_ref: str = "",
     track_preference: dict[str, object],
     query: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
@@ -269,7 +282,7 @@ def _post_track_preference(
         query=query,
         headers=headers,
         json_body={
-            "track_ref": track_ref,
+            **({"track_ref": track_ref} if track_ref else {"media_ref": media_ref}),
             "track_preference": track_preference,
         },
     )
@@ -447,6 +460,7 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
         routes, "get_lastfm_total_scrobbles",
         lambda config, *, session: (_ for _ in ()).throw(LastfmError("provider unavailable", retryable=True)),
     )
+    monkeypatch.setattr(routes, "_LASTFM_TOTAL_CACHE", {})
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -459,10 +473,15 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
     assert status == 200
     assert _decode_json(body) == {
         "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2,
-        "lastfm_total": None, "playback_statistics": statistics, "can_submit": True,
+        "lastfm_total": None, "lastfm_total_current": False, "playback_statistics": statistics, "can_submit": True,
         "submission": {"state": "idle", "error": ""},
     }
-    assert counts == [(1, 1), ("statistics", 1, 1)]
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "GET", "/utilities/integrations/lastfm/scrobbles", query={"refresh_total": "1"},
+    )
+    assert status == 200
+    assert _decode_json(body)["lastfm_total"] is None
+    assert counts == [(1, 1), ("statistics", 1, 1), (1, 1), ("statistics", 1, 1)]
 
     # A progress read during a background submission leaves out the Last.fm total.
     monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("no provider total"))
@@ -486,7 +505,7 @@ def test_lastfm_scrobble_submit_queues_the_background_pass_for_the_exact_scope(a
     monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: {
         "listen_history_count": 44, "pending_scrobble_count": 2,
     })
-    monkeypatch.setattr(routes, "request_lastfm_submission", lambda scope: queued.append(scope) or "queued")
+    monkeypatch.setattr(routes, "request_lastfm_submission", lambda scope, *, config: queued.append(scope) or "queued")
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -1126,7 +1145,7 @@ def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, 
     monkeypatch.setattr(
         asgi_routes,
         "request_lastfm_reconnect_retry",
-        lambda account_id: retry_calls.append(account_id) or "queued",
+        lambda account_id, *, config: retry_calls.append(account_id) or "queued",
     )
     def fake_authenticate(config, username, password, connected_at, user_timezone, *, account_id):
         auth_calls.append(
@@ -1959,7 +1978,7 @@ def test_asgi_track_preferences_write_persists_in_selected_postgres_store_withou
     assert status == 200
     assert _decode_json(body) == {
         "ok": True,
-        "actor_id": "local",
+        "actor_id": "1",
         "track_ref": InMemoryTrackReferences.reference(track_ref),
         "track_preference": {
             "rating": 5,
@@ -1985,6 +2004,103 @@ def test_asgi_track_preferences_write_persists_in_selected_postgres_store_withou
         },
     }
     assert not (Path(app.config["DATA_DIR"]) / "track_preferences.json").exists()
+
+
+def test_track_preference_media_ref_resolves_inside_authorized_server_boundary(monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(
+            config={"database": "app"},
+            auth_policy_config={"hmac": {"secret": "x" * 32, "key_version": 1}},
+        )),
+    )
+    calls = []
+
+    class FakePlaybackReferences:
+        def __init__(self, config):
+            calls.append(("config", config))
+
+        def resolve_resume_library_paths(self, resolved_actor, refs):
+            calls.append(("resolve", resolved_actor, refs))
+            return {"opaque-media-ref": r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences, raising=False)
+
+    assert routes._resolve_track_preference_ref(
+        request, {"media_ref": "opaque-media-ref"},
+    ) == r"C:\Music\Artist\Loose\song.flac"
+    assert calls == [
+        ("config", {
+            "database": "app",
+            "hmac": {"secret": "x" * 32, "key_version": 1},
+        }),
+        ("resolve", actor, ["opaque-media-ref"]),
+    ]
+
+
+def test_track_preference_raw_ref_requires_current_library_owner_even_with_path_grant(monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    actor = SimpleNamespace(
+        current_library_id=23,
+        library_relationships=(SimpleNamespace(library_id=23, is_primary_owner=False),),
+    )
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=actor))
+    monkeypatch.setattr(
+        routes,
+        "allowed_actions_for_request",
+        lambda *_args, **_kwargs: SimpleNamespace(as_payload=lambda: {"library.paths.read": True}),
+    )
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._resolve_track_preference_ref(request, {"track_ref": r"C:\Music\private.flac"})
+
+    assert exc_info.value.status_code == 403
+
+
+def test_asgi_track_preference_media_ref_response_does_not_return_resolved_path(app, monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    asgi_app = _make_asgi_app()
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            return {refs[0]: raw_path}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+    monkeypatch.setattr(
+        routes,
+        "save_track_preference",
+        lambda *_args, **_kwargs: {
+            "actor_id": "1",
+            "track_ref": raw_path,
+            "track_preference": {
+                "rating": 5,
+                "love_tier": "off",
+                "allowed_actions": {"can_rate": True, "can_set_love_tier": True},
+            },
+        },
+    )
+
+    status, _headers, body = _post_track_preference(
+        asgi_app,
+        app,
+        media_ref="opaque-media-ref",
+        track_preference={"rating": 5},
+    )
+
+    payload = _decode_json(body)
+    assert status == 200
+    assert payload["media_ref"] == "opaque-media-ref"
+    assert "track_ref" not in payload
+    assert raw_path not in body.decode("utf-8")
 
 
 def test_asgi_track_preferences_write_ignores_stale_json_when_postgres_selected(
@@ -2380,3 +2496,87 @@ def _authorize_loop_fixture(monkeypatch):
         library_relationships=(SimpleNamespace(library_id=9, membership_role="owner", is_primary_owner=True),))
     async def resolve_actor(_request): return actor
     monkeypatch.setattr(current_actor_asgi, "current_actor_from_request", resolve_actor)
+
+
+def test_lastfm_total_answers_from_memory_and_only_a_refresh_contacts_lastfm(monkeypatch):
+    """Settings > Integrations waited ~2.3 s on the live Last.fm total every time."""
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    calls = []
+
+    def total(_config, *, session):
+        calls.append(session)
+        if len(calls) > 1:
+            raise routes.LastfmError("offline")
+        return 1234
+
+    monkeypatch.setattr(routes, "get_lastfm_total_scrobbles", total)
+    routes._LASTFM_TOTAL_CACHE.pop(987, None)
+    read = lambda refresh, scrobbled=5: routes._lastfm_total_scrobbles(
+        {}, account_id=987, session="s", refresh=refresh, scrobbled=scrobbled,
+    )
+    try:
+        # Opening the page never waits on Last.fm: nothing remembered yet, not current.
+        assert read(False) == (None, False)
+        assert calls == []
+        assert read(True) == (1234, True)
+        assert read(True) == (1234, True)
+        assert read(False) == (1234, True)
+        assert len(calls) == 1
+        # A scrobble recorded since the total was read makes it stale at once.
+        assert read(False, scrobbled=6) == (1234, False)
+        assert len(calls) == 1
+        # An expired total is still shown at once; a failed refresh keeps it. Read one window before now: a
+        # just-booted runner's monotonic clock can be younger than the window, so 0.0 is no expired time.
+        routes._LASTFM_TOTAL_CACHE[987] = (time.monotonic() - routes._LASTFM_TOTAL_TTL_SECONDS - 1, 5, 1234)
+        assert read(False) == (1234, False)
+        assert len(calls) == 1
+        assert read(True) == (1234, False)
+        assert len(calls) == 2
+    finally:
+        routes._LASTFM_TOTAL_CACHE.pop(987, None)
+
+
+def test_lastfm_submission_progress_reports_what_the_optimistic_page_confirms_or_rolls_back(app, monkeypatch):
+    """Owner (2026-11-21): the page shows Submit's expected result at once. Each progress
+    read must report the worker's state and the store's saved counts, so the page confirms
+    them when the run ends and rolls back with the readable error when it fails."""
+    from music_app.routes import api_wave_b_asgi_routes as routes
+    from music_app.services import lastfm_retry
+
+    submissions = {}
+    monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", submissions)
+    saved = {"listen_history_count": 17, "pending_scrobble_count": 120, "too_old_scrobble_count": 0}
+    monkeypatch.setattr(routes, "build_listen_history_status_counts", lambda config, *, account_id, library_id: dict(saved))
+    monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda *_args, **_kwargs: pytest.fail("progress reads never ask Last.fm"))
+    # Main's summary carries playback statistics; this route test has no database for them.
+    monkeypatch.setattr(routes, "_playback_statistics", lambda config, *, account_id, library_id: None)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+
+    def progress():
+        status, _headers, body = _run_asgi_request(
+            asgi_app, "GET", "/utilities/integrations/lastfm/scrobbles", query={"progress": "1"},
+        )
+        assert status == 200
+        return _decode_json(body)
+
+    submissions[1] = {"state": "running", "error": ""}
+    assert progress() == {"ok": True, "scrobbled": 17, "pending": 120, "too_old": 0, "playback_statistics": None,
+                          "can_submit": True,
+                          "submission": {"state": "running", "error": ""}}
+
+    # Confirmed: the run ended and the counts are what the worker saved.
+    saved.update(listen_history_count=137, pending_scrobble_count=0)
+    submissions[1] = {"state": "idle", "error": ""}
+    assert progress()["submission"] == {"state": "idle", "error": ""}
+    assert (progress()["scrobbled"], progress()["pending"]) == (137, 0)
+
+    # Failed: the readable error, with the store's unchanged counts to roll back to.
+    saved.update(listen_history_count=17, pending_scrobble_count=120)
+    submissions[1] = {"state": "failed", "error": "Some pending scrobbles could not be submitted to Last.fm."}
+    failed = progress()
+    assert failed["submission"] == {"state": "failed", "error": "Some pending scrobbles could not be submitted to Last.fm."}
+    assert (failed["scrobbled"], failed["pending"]) == (17, 120)

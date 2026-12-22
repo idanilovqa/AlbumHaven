@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 
 export function evaluateMountedAlbumWindowTransition({
   editedAlbumNames,
@@ -263,6 +264,15 @@ export function planGalleryScrollAway(scrollState) {
   };
 }
 
+// What is on screen, not what the server has answered: an optimistic card (a save still held) is shown once
+// it is attached, inside the gallery viewport and unobscured.
+export function classifyShownAlbumCard(viewportState = {}) {
+  if (!viewportState.attached) return { status: 'retryable', reason: 'card not attached' };
+  if (!viewportState.intersects) return { status: 'retryable', reason: 'card outside the gallery viewport' };
+  if (!viewportState.exposed) return { status: 'retryable', reason: 'card obscured' };
+  return { status: 'ready', reason: 'card shown' };
+}
+
 export function classifyGalleryAlbumTargetState(snapshot = {}) {
   const expectedArtist = String(snapshot.expectedArtist || '').trim();
   const expectedAlbum = String(snapshot.expectedAlbum || '').trim();
@@ -323,16 +333,18 @@ export class GalleryActions {
   }
 
   async readArtistContextLayout() {
+    // Owner-approved (2026-11-29): the two-line artist header keeps name, info and country on the title line
+    // and puts "N albums • genre" on the summary line below it.
     const {
-      artistInfoTrigger, galleryContext, galleryContextInlineTotal,
-      galleryContextMetadata, galleryContextName, page,
+      artistInfoTrigger, galleryContext, galleryContextMetadata, galleryContextName,
+      galleryContextSummaryCount, galleryContextSummaryDivider, page,
     } = this.galleryPage;
     const box = async (locator) => (await locator.isVisible() ? locator.boundingBox() : null);
-    const [context, name, info, total, metadata] = await Promise.all([
+    const [context, name, info, metadata, count] = await Promise.all([
       box(galleryContext), box(galleryContextName), box(artistInfoTrigger),
-      box(galleryContextInlineTotal), box(galleryContextMetadata),
+      box(galleryContextMetadata), box(galleryContextSummaryCount),
     ]);
-    const titleBoxes = [name, info, total];
+    const titleBoxes = [name, info, metadata];
     const viewport = page.viewportSize();
     const within = (outer, inner) => Boolean(outer && inner
       && inner.x >= outer.x - 1 && inner.y >= outer.y - 1
@@ -343,15 +355,19 @@ export class GalleryActions {
     return {
       name: String(await galleryContextName.textContent() || '').trim(),
       infoLabel: await artistInfoTrigger.getAttribute('aria-label'),
-      // parity-check: allow-read-only-measurement-evaluate -- read rendered divider content
-      divider: (await galleryContextInlineTotal.evaluate((element) => (
-        getComputedStyle(element, '::before').content
-      ))).replace(/^['"]|['"]$/gu, ''),
-      albumCount: String(await galleryContextInlineTotal.textContent() || '').trim(),
+      // An artist without a genre yet has no divider after its count.
+      divider: await galleryContextSummaryDivider.count()
+        // parity-check: allow-read-only-measurement-evaluate -- read the rendered divider between the count and genre
+        ? (await galleryContextSummaryDivider.evaluate((element) => (
+          getComputedStyle(element, '::before').content
+        ))).replace(/^none$/u, '').replace(/^['"]|['"]$/gu, '')
+        : '',
+      albumCount: String(await galleryContextSummaryCount.textContent() || '').trim(),
       titleLineAligned: titleBoxes.every(overlapsNameLine),
-      metadataBelowTitle: Boolean(metadata
-        && metadata.y >= Math.max(...titleBoxes.filter(Boolean).map((item) => item.y + item.height)) - 1),
-      unclipped: [name, info, total, metadata].every((item) => within(context, item))
+      // The summary line (the album count) sits below the whole title line.
+      metadataBelowTitle: Boolean(count
+        && count.y >= Math.max(...titleBoxes.filter(Boolean).map((item) => item.y + item.height)) - 1),
+      unclipped: [name, info, metadata, count].every((item) => within(context, item))
         && Boolean(context && viewport && context.y >= -1
           && context.y + context.height <= viewport.height + 1),
     };
@@ -648,20 +664,26 @@ export class GalleryActions {
       const activeLink = document.querySelector(selectors.activeSidebarLinkSelector);
       const activeText = (activeLink?.textContent || '').trim();
       const hasMatchingHeading = headings.includes(selectors.expectedArtist);
-      const hasArtistParam = location.search.includes(`artist=${encodeURIComponent(selectors.expectedArtist)}`);
+      // The address may spell a space as + (the server's /albums redirect) or %20; read the parameter, not its spelling.
+      const hasArtistParam = new URLSearchParams(location.search).get('artist') === selectors.expectedArtist;
       const hasMatchingSidebarSelection = activeText.includes(selectors.expectedArtist);
       const hasDerivedSearchSelection = Boolean(location.search.includes(`q=${encodeURIComponent(selectors.queryValue)}`) && hasMatchingHeading);
+      // A deferred artist page shows its heading before its albums; the gallery is shown once cards render.
+      const hasAlbumCards = Boolean(document.querySelector(selectors.albumCardSelector));
       if (selectors.requireExclusiveView) {
-        return headings.length === 1 && headings[0] === selectors.expectedArtist && (hasArtistParam || hasMatchingSidebarSelection);
+        return hasAlbumCards && headings.length === 1 && headings[0] === selectors.expectedArtist
+          && (hasArtistParam || hasMatchingSidebarSelection);
       }
       if (selectors.requireArtistQuery) {
-        return hasMatchingHeading && hasArtistParam;
+        return hasAlbumCards && hasMatchingHeading && hasArtistParam;
       }
-      return hasMatchingHeading && (hasArtistParam || hasMatchingSidebarSelection || hasDerivedSearchSelection);
+      return hasAlbumCards && hasMatchingHeading
+        && (hasArtistParam || hasMatchingSidebarSelection || hasDerivedSearchSelection);
     }, {
       timeout: options.timeout || 30000,
     }, {
       artistHeadingSelector: this.galleryPage.artistHeadingSelector,
+      albumCardSelector: '#artist-groups .album-card',
       expectedArtist: artistName,
       activeSidebarLinkSelector: '#sidebar-list .artist-link.active',
       queryValue: String(options.queryValue || artistName),
@@ -906,6 +928,38 @@ export class GalleryActions {
     return this.galleryPage.readAlbumSubsectionTitle(artistName, albumName);
   }
 
+  readArtistDiscographySections(artistName) {
+    return this.galleryPage.readArtistDiscographySections(artistName);
+  }
+
+  // expectedCounts maps each album title to its card's track count, or null for no card.
+  // finish() reports, on the page clock from the click on startButtonText, when the cards first
+  // showed expectedCounts and whether any later render changed them again.
+  async startAlbumCardTrackCountTimeline({ startButtonText, expectedCounts }) {
+    const observation = await this.galleryPage.startAlbumCardTrackCountObservation({
+      albums: Object.keys(expectedCounts),
+      startButtonText,
+    });
+    const matches = (counts) => Object.entries(expectedCounts)
+      .every(([album, count]) => counts[album] === count);
+    return {
+      async finish() {
+        const { startMs, changes } = await observation.finish();
+        const firstIndex = changes.findIndex((change) => change.atMs >= startMs && matches(change.counts));
+        const relative = changes.map((change) => ({
+          atMs: startMs === null ? null : Math.round(change.atMs - startMs),
+          counts: change.counts,
+        }));
+        return {
+          expectedCardsMs: startMs === null || firstIndex < 0 ? null : relative[firstIndex].atMs,
+          changedAfterExpected: firstIndex >= 0 && changes.slice(firstIndex + 1).some((change) => !matches(change.counts)),
+          clickedAtPageMs: startMs,
+          changes: relative,
+        };
+      },
+    };
+  }
+
   async waitForPositiveRenderedAlbumCardTrackCounts(expected, options = {}) {
     const artist = String(expected.artist || '').trim();
     const album = String(expected.album || '').trim();
@@ -1101,11 +1155,93 @@ export class GalleryActions {
     return scrollState;
   }
 
+  // Owner option 2 (FTC-TAGS-015): a budgeted card time is the page's own time from the next click to the first
+  // frame that shows the card's artist section on screen with the card rendered in it. Start it before the click; finish it after the untimed
+  // readiness check, which still proves the card is the server's.
+  async startAlbumCardShownTiming(artistName, albumName) {
+    const timing = await this.galleryPage.startAlbumCardShownTiming({ artist: artistName, album: albumName });
+    return {
+      finish: async (options = {}) => {
+        const deadline = Date.now() + Number(options.timeout || 5000);
+        let record = null;
+        while (Date.now() <= deadline) {
+          record = await timing.peek();
+          if (record.clickedAt === null || record.shownAt !== null) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        record = await timing.finish();
+        if (record.clickedAt === null) throw new Error(`No click started the timing of "${albumName}".`);
+        if (record.shownAt === null) {
+          throw new Error(`"${albumName}" under "${artistName}" was never rendered in its artist's section on screen after the click.`);
+        }
+        return record.shownAt - record.clickedAt;
+      },
+    };
+  }
+
+  // Records the page's view loads (/view-data, /home-data) that start once `isTrigger` matches a response, so
+  // a step can wait for the loads a server answer starts.
+  trackViewLoadsAfterResponse(isTrigger) {
+    const page = this.galleryPage.page;
+    const tracker = { triggered: false, urls: [], inFlight: new Set() };
+    const isViewLoad = (request) => ['/view-data', '/home-data'].includes(new URL(request.url()).pathname);
+    const onResponse = (response) => { if (isTrigger(response)) tracker.triggered = true; };
+    const onRequest = (request) => {
+      if (!tracker.triggered || !isViewLoad(request)) return;
+      tracker.urls.push(new URL(request.url()).search);
+      tracker.inFlight.add(request);
+    };
+    const onDone = (request) => { tracker.inFlight.delete(request); };
+    page.on('response', onResponse);
+    page.on('request', onRequest);
+    page.on('requestfinished', onDone);
+    page.on('requestfailed', onDone);
+    tracker.stop = () => {
+      page.off('response', onResponse);
+      page.off('request', onRequest);
+      page.off('requestfinished', onDone);
+      page.off('requestfailed', onDone);
+    };
+    return tracker;
+  }
+
+  // Every view load the tracker saw has answered and the page has applied it (no busy runtime, no pending view
+  // transition). An answer that starts no load needs none.
+  async waitForTrackedViewLoadsApplied(tracker, options = {}) {
+    const timeout = Number(options.timeout || 30000);
+    const deadline = Date.now() + timeout;
+    let last = null;
+    while (Date.now() <= deadline) {
+      const observation = this.galleryPage.productionViewObserver.read();
+      const projection = await this.galleryPage.readAppliedGalleryProjection();
+      last = {
+        triggered: tracker.triggered,
+        loads: tracker.urls,
+        inFlight: tracker.inFlight.size,
+        pendingPayloadReads: observation.pendingPayloadReadCount,
+        galleryBusy: observation.galleryBusy,
+        busy: projection.busy,
+        pendingViewTransition: projection.pendingViewTransition,
+      };
+      if (tracker.triggered && tracker.inFlight.size === 0 && !last.galleryBusy
+        && !last.busy && !last.pendingViewTransition) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`Timed out after ${timeout} ms waiting for the view loads after the answer to be applied. `
+      + `Last state: ${JSON.stringify(last)}`);
+  }
+
   async waitForAlbumVisibleUnderHeading(artistName, albumName, options = {}) {
     const timeout = Number(options.timeout || 30000);
     const deadline = options.deadline ?? Date.now() + timeout;
     let lastSnapshot = null;
     while (Date.now() <= deadline) {
+      // A target read during a view request can only report 'active request', and on a busy page it costs
+      // hundreds of milliseconds (FTC-TAGS-015, run 46219967687): wait for the request on the observer instead.
+      if (this.galleryPage.productionViewObserver?.read?.().activeRequestCount > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        continue;
+      }
       lastSnapshot = await this.galleryPage.readAlbumTargetState({
         artist: artistName,
         album: albumName,
@@ -1128,6 +1264,31 @@ export class GalleryActions {
     throw new Error(
       `Timed out after ${timeout} ms waiting for album "${albumName}" under heading "${artistName}". `
       + `Last observed state: ${JSON.stringify(lastSnapshot)}`,
+    );
+  }
+
+  // The exact card (artist heading, title and year) is on screen and unobscured. Proves an optimistic state
+  // before the server answers; waitForAlbumVisibleUnderHeading proves the server's result afterwards.
+  async waitForAlbumCardShownUnderHeading(artistName, albumName, options = {}) {
+    const timeout = Number(options.timeout || 30000);
+    const deadline = Date.now() + timeout;
+    const year = String(options.year || '').trim();
+    let lastState = null;
+    while (Date.now() <= deadline) {
+      lastState = await this.readAlbumGalleryViewportState(artistName, albumName, { year, exposure: true });
+      const classification = classifyShownAlbumCard(lastState);
+      if (classification.status === 'ready') return;
+      if (classification.reason === 'card outside the gallery viewport') {
+        await this.scrollToAlbumUnderHeading(artistName, albumName, {
+          year, timeout: Math.max(1, deadline - Date.now()), deadline,
+        });
+        continue;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(
+      `Timed out after ${timeout} ms waiting for album card "${albumName}" shown under heading "${artistName}". `
+      + `Last viewport state: ${JSON.stringify(lastState)}`,
     );
   }
 
@@ -1208,10 +1369,13 @@ export class GalleryActions {
         scrollActions += 1;
       };
       await wheel();
+      // 'superseded' means a data re-render (for example a post-save gallery refresh) committed after scrollState was
+      // read and moved the gallery itself; the traversal loop then measures again from the committed position.
       await this.galleryPage.waitForGalleryScrollMovement(scrollState.scrollTop, scrollDirection, {
         deadline,
         timeout: Math.max(1, deadline - Date.now()),
         previousMaxScrollTop: scrollState.maxScrollTop,
+        priorRenderGeneration: scrollState.renderGeneration,
         onExtentExpanded: wheel,
       });
     };
@@ -1262,9 +1426,11 @@ export class GalleryActions {
         if (lastViewportState.attached) {
           const targetDirection = Number(lastViewportState.scrollDirection || direction) < 0 ? -1 : 1;
           const scrollState = await this.readGalleryScrollState();
+          // The boundary comes from the target's own snapshot; the wheel starts from the fresh position.
+          const targetGallery = lastViewportState.gallery;
           const reachedBoundary = targetDirection > 0
-            ? scrollState.scrollTop >= scrollState.maxScrollTop - 2
-            : scrollState.scrollTop <= 2;
+            ? targetGallery.scrollTop >= targetGallery.maxScrollTop - 2
+            : targetGallery.scrollTop <= 2;
           if (reachedBoundary) {
             if (await reconcileBoundary(targetDirection, scrollState)) continue;
             break;
@@ -1304,9 +1470,12 @@ export class GalleryActions {
 
     }
     if (lastViewportState?.attached && !lastViewportState.intersects) {
+      // The card's and the gallery's geometry where the traversal stopped, so a hosted failure names its cause.
+      const finalScrollState = await this.readGalleryScrollState();
       throw new Error(
         `Expected album "${albumName}" under heading "${artistName}" to intersect the gallery `
-        + `after ${scrollActions} scroll actions.`,
+        + `after ${scrollActions} scroll actions (target ${JSON.stringify(lastViewportState)}; `
+        + `gallery ${JSON.stringify(finalScrollState)}).`,
       );
     }
     throw new Error(
@@ -1422,9 +1591,12 @@ export class GalleryActions {
     const responsePromise = this.galleryPage.page.waitForResponse((response) => {
       if (response.request().method() !== 'GET' || !response.ok()) return false;
       const url = new URL(response.url());
+      // The search starts its library-wide Loose Tracks request alongside the gallery
+      // request (same q, no payload tier); only the gallery request answers the search.
       return url.pathname === '/view-data'
         && String(url.searchParams.get('q') || '').trim() === expectedQuery
-        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full';
+        && String(url.searchParams.get('payload_tier') || 'full').trim() === 'full'
+        && !url.searchParams.has('include_library_wide_non_album');
     }, { timeout });
     let submittedAtMs = 0;
     await searchToolbarActions.submitPreparedQueryWithEnter(expectedQuery, {
@@ -1553,8 +1725,8 @@ export class GalleryActions {
     page.on('request', record);
     return {
       stop: () => page.off('request', record),
-      // A card whose view already carries its tracks opens without a request; any request made
-      // must still name the card's own album and never ask for the split chooser.
+      // A card whose album the gallery already holds opens without a request; callers assert the
+      // opened title and year. Every request a card does send must name its release exactly.
       expectExactCardOpens: () => {
         for (const url of urls) {
           expect(Number(url.searchParams.get('album_id'))).toBeGreaterThan(0);
@@ -1664,8 +1836,29 @@ export class GalleryActions {
   async openAlbumContextMenu(albumName) {
     const card = this.galleryPage.albumCard.cardByAlbumName(albumName).first();
     await expect(card).toBeVisible();
-    await card.click({ button: 'right' });
-    await expect(this.galleryPage.albumCard.contextMenu).toBeVisible();
+    await this.revealInGalleryByWheel(card);
+    // The menu closes on any scroll, so a gallery still settling its position after a navigation can
+    // close it right away; the right-click is repeated until the menu stays open.
+    await expect(async () => {
+      await card.click({ button: 'right' });
+      await expect(this.galleryPage.albumCard.contextMenu).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 10000 });
+  }
+
+  async chooseAlbumContextMenuItem(albumName, label) {
+    await this.openAlbumContextMenu(albumName);
+    await this.galleryPage.albumCard.contextMenuItem(label).click();
+    await expect(this.galleryPage.albumCard.contextMenu).toBeHidden();
+  }
+
+  // INT-007 (owner): the version picker is the shared modal: its X and a click outside it both close it.
+  async closeVersionPickerWith(control) {
+    const { albumCard } = this.galleryPage;
+    await expect(albumCard.versionPickerDialog).toBeVisible();
+    if (control === 'x') await albumCard.versionPickerClose.click();
+    else if (control === 'backdrop') await this.galleryPage.page.mouse.click(4, 4);
+    else throw new Error(`Unknown version picker control: ${control}`);
+    await expect(albumCard.versionPickerDialog).toBeHidden();
   }
 
   async dismissAlbumContextMenu() {
@@ -2016,6 +2209,10 @@ export class GalleryActions {
       hasMore: Boolean(state.view?.gallery_page?.has_more),
       pageCursor: String(state.view?.gallery_page?.next_cursor || ''),
       pageRevision: String(state.view?.gallery_page?.revision || ''),
+      // The latest completed render's generation, read with scrollTop: a later data re-render is a new generation.
+      renderGeneration: Number.isFinite(globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration)
+        ? globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__.latestRender.renderGeneration
+        : null,
     }));
     const observation = this.galleryPage.productionViewObserver.read();
     if (observation.latestGalleryPageError) {
@@ -2224,10 +2421,46 @@ export class GalleryActions {
     ).count();
   }
 
+  /** Records every painted frame of the gallery's place and header until `finish` checks them. */
+  async startPaintedPlacementRecorder() {
+    return startFrameStateRecorder(this.galleryPage.page, this.galleryPage.galleryPlacementProbes, { afterPaint: true });
+  }
+
+  /**
+   * The first painted frame of an artist's newly selected gallery shows it from the top, under that artist's
+   * own header: never the previous gallery's place under another section's header (FTC-ALBUM-DETAILS-021).
+   */
+  async expectSelectedGalleryFirstPaintedAtTop(recorder, artist) {
+    const frames = await recorder.finish();
+    const header = (frame) => String(frame.state.context?.text || '');
+    const shownBefore = header(frames[0]);
+    const firstNew = frames.find((frame) => frame.state.scroller?.clientHeight > 0
+      && header(frame) && header(frame) !== shownBefore);
+    const timeline = frames.map((frame) => `${frame.at} ms top ${frame.state.scroller?.scrollTop} of a `
+      + `${frame.state.scroller?.clientHeight} px view: "${header(frame)}"`).join('; ');
+    if (!firstNew) {
+      // The gallery already showed this artist: no new gallery was painted.
+      expect(shownBefore, `no painted frame changed the gallery header (${timeline})`).toContain(artist);
+      return;
+    }
+    expect(header(firstNew), `the first painted frame of the new gallery names its artist (${timeline})`)
+      .toContain(artist);
+    expect(firstNew.state.scroller.scrollTop, `the first painted frame of the new gallery is at its top (${timeline})`)
+      .toBe(0);
+  }
+
   async expectAlbumAbsentFromSettledGallery(expected) {
     const deadline = Date.now() + 30000;
+    // Read-only diagnostics: the settle conditions of the last read, named in the error if the poll times out.
+    let lastSettleEvidence = null;
+    try {
     await expect.poll(async () => {
-      const snapshot = await this.galleryPage.readAlbumTargetState(expected);
+      const snapshot = await this.galleryPage.readAlbumTargetState(expected, { fullProjection: true });
+      lastSettleEvidence = Object.fromEntries([
+        'busy', 'activeLoader', 'pendingViewTransition', 'startupHydrating', 'canonicalApplied',
+        'inputQuery', 'expectedQuery', 'locationQuery', 'canonicalInventoryComplete', 'canonicalScopeComplete',
+        'canonicalMatch', 'attachedMatch',
+      ].map((key) => [key, snapshot[key]]));
       const settled = !snapshot.busy && !snapshot.activeLoader && !snapshot.pendingViewTransition
         && !snapshot.startupHydrating && snapshot.canonicalApplied
         && snapshot.inputQuery === snapshot.expectedQuery
@@ -2259,6 +2492,11 @@ export class GalleryActions {
         attachedMatch: snapshot.attachedMatch,
       };
     }, { timeout: 30000 }).toEqual({ settled: true, canonicalMatch: false, attachedMatch: false });
+    } catch (error) {
+      error.message = `${error.message}
+Last settle evidence: ${JSON.stringify(lastSettleEvidence)}`;
+      throw error;
+    }
   }
 
   async openOwnedAlbumOrLooseTracksInTagEditor({ artist, album, year, searchToolbarActions,

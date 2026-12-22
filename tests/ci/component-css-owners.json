@@ -1,0 +1,390 @@
+{
+  "description": "Component -> owning stylesheet map for the Mandatory component reuse rule (AGENTS.md). A class listed here, with its BEM parts (__x, --x) and its ::before/::after, may be styled only in that component's css files. scripts/ci/validate-component-css-ownership.cjs checks the repository and scripts/hooks/component-css-ownership-hook.cjs checks each edit. hostSources are the markup files read to find page classes placed on a component's element (for the indicator-dot rule); hostClasses and hostAttributes record them (--sync-hosts).",
+  "scan": [
+    "music_app/static/css"
+  ],
+  "hostSources": {
+    "templates": [
+      "music_app/templates"
+    ],
+    "scripts": [
+      "music_app/static/js"
+    ],
+    "exclude": [
+      "music_app/static/js/runtime-bundle.js"
+    ]
+  },
+  "indicator": {
+    "maxSizePx": 12
+  },
+  "components": [
+    {
+      "id": "button",
+      "name": "Button / ActionButton (icons, indicator dot or badge)",
+      "owners": [
+        "music_app/templates/partials/button.html",
+        "music_app/static/js/button-component.js"
+      ],
+      "css": [
+        "music_app/static/css/button-component.css"
+      ],
+      "classes": [
+        "ui-button",
+        "action-button",
+        "ui-icon",
+        "ui-text-link",
+        "ui-external-link",
+        "ui-external-link-list"
+      ],
+      "macros": [
+        "ui_button",
+        "action_button",
+        "ui_link"
+      ],
+      "factories": [
+        "renderButton",
+        "renderActionButton"
+      ],
+      "hostClasses": [
+        "album-details-cover-nav",
+        "album-details-cover-nav--next",
+        "album-details-cover-nav--previous",
+        "album-details-header__action",
+        "album-details-header__selection-clear",
+        "background-reset",
+        "background-save",
+        "button-secondary",
+        "calendar-picker__day",
+        "compact-player-expand",
+        "cover-lookup-drawer-button",
+        "cover-lookup-drawer-clear",
+        "cover-lookup-drawer-close",
+        "cover-lookup-manual-submit",
+        "cover-lookup-modal-close",
+        "cover-lookup-task-cancel",
+        "cover-lookup-task-clear",
+        "cover-lookup-task-retry",
+        "custom-collection-detail__edit-art",
+        "duplicate-copy-review__delete",
+        "editor-footer-reset",
+        "gallery-action-button",
+        "gallery-info-button__glyph",
+        "gallery-menu-action",
+        "gallery-view-choice",
+        "image-lightbox-close",
+        "image-lightbox-retry",
+        "library-loader-back-button",
+        "library-loader-browse-button",
+        "library-loader-cancel-button",
+        "library-navigation-mode-action",
+        "member-actions-trigger",
+        "member-edit",
+        "mobile-artist-info-close",
+        "mobile-bar-action",
+        "mobile-tree-edge-anchor",
+        "non-album-modal-back",
+        "page-gallery-bar__back",
+        "page-gallery-bar__back--narrow-only",
+        "player-collapse-button",
+        "player-transport-icon",
+        "settings-button__icon",
+        "shell-navigation-compact-action",
+        "shell-navigation-rail-toggle",
+        "status-indicator",
+        "tag-editor-close",
+        "tag-editor-folder-load",
+        "tag-editor-open-folder",
+        "track-modal-close",
+        "track-modal-cover-tool",
+        "track-modal-duplicate-folder",
+        "track-modal-edit-tags",
+        "track-modal-folder",
+        "utility-detail-apply",
+        "utility-exception-action",
+        "utility-loop-pitch-button",
+        "utility-loop-remove",
+        "utility-modal-close",
+        "utility-rule-revert"
+      ],
+      "hostAttributes": [
+        "data-close-cover-lookup-delete-confirm",
+        "data-close-cover-lookup-modal",
+        "data-close-repair-confirm",
+        "data-close-tag-edit-confirm",
+        "data-close-tag-editor",
+        "data-gallery-bar-action",
+        "data-gallery-view-choice",
+        "data-open-tag-edit-confirm",
+        "data-save-cover-lookup-remote",
+        "data-settings-parent",
+        "data-start-cover-lookup",
+        "data-startup-retry",
+        "data-ui-button-action"
+      ]
+    },
+    {
+      "id": "form-controls",
+      "name": "Form controls (RadioOption, PathInput, TextSwitch, DropdownControl, pills)",
+      "owners": [
+        "music_app/templates/partials/form-controls.html",
+        "music_app/static/js/path-input.js"
+      ],
+      "css": [
+        "music_app/static/css/button-component.css"
+      ],
+      "classes": [
+        "ui-radio-option",
+        "ui-radio-group",
+        "ui-path-input",
+        "ui-input-action",
+        "ui-text-switch",
+        "ui-dropdown-control",
+        "ui-metadata-pill",
+        "ui-filter-pill"
+      ],
+      "macros": [
+        "ui_radio_option",
+        "ui_path_input"
+      ],
+      "hostClasses": [
+        "appearance-option",
+        "date-range-picker__control",
+        "mobile-settings-section-control",
+        "password-control",
+        "server-storage-choices"
+      ],
+      "hostAttributes": []
+    },
+    {
+      "id": "unfolding-action-button",
+      "name": "UnfoldingActionButton",
+      "owners": [
+        "music_app/static/js/unfolding-action-button.js"
+      ],
+      "css": [
+        "music_app/static/css/unfolding-action-button.css"
+      ],
+      "classes": [
+        "unfolding-action-button"
+      ],
+      "hostClasses": [
+        "gallery-view-choice",
+        "gallery-view-cluster"
+      ],
+      "hostAttributes": [
+        "data-gallery-bar-action",
+        "data-gallery-view-choice",
+        "data-gallery-view-cluster"
+      ]
+    },
+    {
+      "id": "search-input",
+      "name": "SearchInput",
+      "owners": [
+        "music_app/static/js/runtime/search-input.js"
+      ],
+      "css": [
+        "music_app/static/css/search-input.css"
+      ],
+      "classes": [
+        "search-field",
+        "search-field-control",
+        "search-field-button",
+        "search-field-action"
+      ],
+      "hostClasses": [
+        "search-input-wrap"
+      ],
+      "hostAttributes": [
+        "data-search-clear",
+        "data-search-submit"
+      ]
+    },
+    {
+      "id": "alerts",
+      "name": "Alerts (OnPageAlert, SmallAlert, AlertLabel)",
+      "owners": [
+        "music_app/templates/components/on-page-alert.html",
+        "music_app/static/js/runtime/alert-components.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/alert-components.css"
+      ],
+      "classes": [
+        "on-page-alert",
+        "small-alert",
+        "alert-label",
+        "ui-status-badge"
+      ],
+      "hostClasses": [],
+      "hostAttributes": [
+        "data-on-page-alert"
+      ]
+    },
+    {
+      "id": "dialogs",
+      "name": "Dialogs (app form modal, showAppFormDialog)",
+      "owners": [
+        "music_app/templates/partials/app-form-modal.html"
+      ],
+      "css": [
+        "music_app/static/css/dialog-component.css"
+      ],
+      "classes": [
+        "confirm-modal",
+        "confirm-modal-dialog",
+        "confirm-modal-title",
+        "confirm-modal-text",
+        "confirm-modal-actions",
+        "app-form-header",
+        "app-form-close",
+        "app-form-reading",
+        "app-form-anchored"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "navigation-tree",
+      "name": "Navigation tree and list items",
+      "owners": [
+        "music_app/static/js/navigation-tree.js",
+        "music_app/templates/components/navigation-tree.html",
+        "music_app/templates/components/navigation-tree-item.html"
+      ],
+      "css": [
+        "music_app/static/css/navigation-tree.css"
+      ],
+      "classes": [
+        "navigation-tree",
+        "navigation-tree-item",
+        "navigation-tree-shell",
+        "navigation-tree-skeleton",
+        "navigation-tree-mode-bar"
+      ],
+      "hostClasses": [
+        "artist-list",
+        "library-navigation-body",
+        "library-navigation-mode-rail",
+        "settings-nav",
+        "utility-list-item"
+      ],
+      "hostAttributes": [
+        "data-mobile-settings-list",
+        "data-navigation-tree",
+        "data-settings-nav",
+        "data-startup-preview-mode"
+      ]
+    },
+    {
+      "id": "context-menu",
+      "name": "Context menu (album-card-context-menu)",
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/album-artbox-and-gallery-card.css",
+        "music_app/static/css/runtime/trigger-anchor.css"
+      ],
+      "classes": [
+        "album-card-context-menu",
+        "album-card-context-menu-item"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "trigger-anchor",
+      "name": "Connected trigger anchor (anchored menus and panels)",
+      "owners": [
+        "music_app/static/js/runtime/trigger-anchor.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/trigger-anchor.css"
+      ],
+      "classes": [
+        "trigger-anchor-surface",
+        "trigger-anchor-open"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "compact-data-table",
+      "name": "CompactDataTable",
+      "owners": [
+        "music_app/static/js/runtime/compact-data-table.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/compact-data-table.css"
+      ],
+      "classes": [
+        "compact-data-table",
+        "compact-data-table-row",
+        "compact-data-table-header"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "album-track-table",
+      "name": "AlbumTrackTable",
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/album-track-table.css"
+      ],
+      "classes": [
+        "album-track-table"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "in-page-tabs",
+      "name": "InPageTabs",
+      "owners": [
+        "music_app/static/js/runtime/in-page-tabs.js"
+      ],
+      "css": [
+        "music_app/static/css/mobile-layout.css"
+      ],
+      "classes": [
+        "in-page-tabs"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "gallery-bar",
+      "name": "Gallery bar (every page header)",
+      "owners": [
+        "music_app/templates/partials/gallery-bar.html",
+        "music_app/templates/partials/page-gallery-bar.html"
+      ],
+      "css": [
+        "music_app/static/css/gallery-main.css",
+        "music_app/static/css/mobile-layout.css"
+      ],
+      "classes": [
+        "gallery-bar"
+      ],
+      "hostClasses": [
+        "gallery-divider__line",
+        "non-album-modal-header",
+        "page-gallery-bar"
+      ],
+      "hostAttributes": [
+        "data-gallery-bar",
+        "data-gallery-bar-instance",
+        "data-gallery-bar-layout",
+        "data-gallery-context-artist-divider",
+        "data-gallery-context-inline-total",
+        "data-gallery-context-metadata",
+        "data-gallery-context-mobile-summary",
+        "data-gallery-context-summary"
+      ]
+    }
+  ]
+}

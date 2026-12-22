@@ -1,4 +1,5 @@
 from __future__ import annotations
+from tests.py.cover_unit_safety import cover_unit_transports
 
 import hashlib
 import io
@@ -144,6 +145,54 @@ def test_automatic_write_guard_receives_final_encoded_cover_revision(tmp_path):
     }
 
 
+@pytest.mark.parametrize("remote_matches_embedded_art", [False, True])
+def test_automatic_cover_never_replaces_embedded_art_with_another_releases_art(tmp_path, remote_matches_embedded_art):
+    image_module = pytest.importorskip("PIL.Image")
+    image_draw = pytest.importorskip("PIL.ImageDraw")
+    id3 = pytest.importorskip("mutagen.id3")
+
+    def art(size, palette):
+        image = image_module.new("RGB", (size, size), palette[0])
+        draw = image_draw.Draw(image)
+        draw.ellipse((size // 4, size // 4, size * 3 // 4, size * 3 // 4), fill=palette[1])
+        draw.rectangle((0, size * 4 // 5, size, size), fill=palette[2])
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=92)
+        return buffer.getvalue()
+
+    archspire = ((20, 18, 12), (220, 170, 60), (70, 60, 40))
+    yaruga = ((200, 200, 205), (30, 60, 40), (120, 130, 125))
+    folder = tmp_path / "Archspire - The Vessel (2026)"
+    folder.mkdir()
+    track = folder / "01 - Archspire - Liminal Cypher.mp3"
+    track.write_bytes(b"")
+    tags = id3.ID3()
+    tags.add(id3.APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover", data=art(500, archspire)))
+    tags.save(track)
+    remote_bytes = art(1400, archspire if remote_matches_embedded_art else yaruga)
+    candidate = CoverCandidate(
+        source="youtube_music", url="https://images.example/the-vessel.jpg", width=1400, height=1400,
+        score=0.99, matched_artist="Archspire", matched_album="The Vessel",
+    )
+
+    written, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Archspire", "The Vessel", None, 2026, {".jpg"},
+        CoverSearchCache(), "AlbumHavenTests/1.0",  # Postgres-backed; no database here
+        cover_selection_origin="automatic",
+        reject_if_user_controlled=True,
+        automatic_write_guard=lambda write_action, **_kwargs: write_action(),
+        search_remote_cover_func=lambda *_args, **_kwargs: (candidate, []),
+        http_get_bytes_func=lambda *_args, **_kwargs: remote_bytes,
+    )
+
+    if remote_matches_embedded_art:
+        assert downloaded is True and written == folder / "cover.jpg"
+    else:
+        assert downloaded is False
+        assert detail["reason"] == "embedded_art_mismatch"
+        assert not (folder / "cover.jpg").exists()
+
+
 def test_satisfactory_local_cover_skips_remote_without_lookup_cache(tmp_path):
     image_module = pytest.importorskip("PIL.Image")
     folder = tmp_path / "Artist" / "Album"
@@ -246,6 +295,7 @@ def test_search_primary_remote_cover_keeps_apple_provider_threshold(monkeypatch)
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
     monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -367,6 +417,7 @@ def test_search_primary_remote_cover_logs_candidate_callback_failure_and_continu
             AssertionError("Deezer should stop provider traversal")
         ),
     )
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     def reject_publication(_candidate, **_kwargs):
         raise RuntimeError("snapshot unavailable")
@@ -416,12 +467,24 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
             matched_album="Album",
         )
 
-    def fail_spotify(*_args, **_kwargs):
-        raise AssertionError("Deezer should be acceptable before Spotify runs")
+    def fake_spotify(*_args, **_kwargs):
+        # The providers are asked together (main 2fa4c97d4), so Spotify may answer too; a larger
+        # acceptable answer from a later provider still loses to Deezer's.
+        calls.append(("spotify", None))
+        return CoverCandidate(
+            source="spotify",
+            url="https://images.example/spotify.jpg",
+            width=3000,
+            height=3000,
+            score=0.99,
+            matched_artist="Artist",
+            matched_album="Album",
+        )
 
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_provider_deezer, "search_deezer_cover", fake_deezer)
-    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fail_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_spotify", fake_spotify)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist",
@@ -435,7 +498,10 @@ def test_search_primary_remote_cover_uses_extracted_primary_resolvers(monkeypatc
 
     assert selected is not None
     assert selected.source == "deezer"
-    assert calls == [("apple", False), ("deezer", None)]
+    # Asked at the same time, in any order; each once, Apple without its web fallback.
+    assert len(calls) == len(set(calls))
+    assert {("apple", False), ("deezer", None)} <= set(calls) <= {("apple", False), ("deezer", None), ("spotify", None)}
+    # Judged in provider order, up to the first acceptable answer.
     assert [item["resolver"] for item in trace] == ["_search_apple", "_search_deezer"]
 
 
@@ -461,6 +527,8 @@ def test_search_primary_remote_cover_uses_extracted_apple_trace(monkeypatch):
     monkeypatch.setattr(cover_provider_apple, "begin_apple_request_trace", fake_begin)
     monkeypatch.setattr(cover_provider_apple, "search_apple", fake_apple)
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cover_refresh_provider, "_search_spotify", lambda *_args, **_kwargs: None)
 
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
@@ -577,6 +645,7 @@ def test_automatic_apple_stops_at_confident_1200_square(monkeypatch):
         height=1200, score=0.92, matched_artist="Artist", matched_album="Album",
     ))
     monkeypatch.setattr(cover_refresh_provider, "_search_deezer", lambda *_args, **_kwargs: pytest.fail("Deezer should not run"))
+    monkeypatch.setattr(cover_refresh_provider, "_search_youtube_music", lambda *_args, **_kwargs: None)  # no network
     selected, trace = cover_refresh_provider.search_primary_remote_cover(
         "Artist", "Album", None, 2001, "AlbumHavenTests/1.0",
         allow_apple_web_fallback=False, has_local_cover=False,
@@ -1310,6 +1379,62 @@ def test_user_controlled_cover_accepts_better_same_art_upgrade_and_marks_guard_p
         "preserve_user_ownership": True,
         "expected_cover_revision": hashlib.sha256(original_bytes).hexdigest(),
         "prepared_cover_bytes": upgraded_bytes,
+    }
+
+
+def test_same_art_upgrade_of_a_chosen_non_cover_file_targets_cover_jpg(tmp_path, monkeypatch):
+    """Owner 2026-12-07, FTC-COVERS-019: the upgrade writes cover.jpg and leaves the chosen file untouched."""
+    folder = tmp_path / "Artist" / "Album"
+    folder.mkdir(parents=True)
+    chosen = folder / "front.png"
+    chosen.write_bytes(b"user-chosen-front")
+    upgraded_bytes = b"better-same-art-cover"
+    candidate = CoverCandidate(
+        source="apple", url="https://images.example/same-art-upgrade.jpg", raw_bytes=upgraded_bytes,
+        width=1600, height=1600, score=0.99, matched_artist="Artist", matched_album="Album",
+    )
+    observed = {}
+
+    class DecodedImage:
+        def close(self):
+            return None
+
+    monkeypatch.setattr(cover_refresh_provider, "validated_selected_cover_path", lambda value: chosen)
+    monkeypatch.setattr(cover_refresh_provider, "image_dimensions", lambda *_args: (400, 400))
+    monkeypatch.setattr(cover_refresh_provider, "image_area", lambda *_args: 160_000)
+    monkeypatch.setattr(cover_refresh_provider, "image_sharpness", lambda *_args: 1.0)
+    monkeypatch.setattr(cover_refresh_provider, "measure_image_sharpness", lambda *_args: 2.0)
+    monkeypatch.setattr(
+        cover_refresh_provider, "images_are_visually_similar",
+        lambda existing_path, raw_bytes: existing_path == chosen and raw_bytes == upgraded_bytes, raising=False,
+    )
+
+    def write_cover(target_folder, raw_bytes):
+        (target_folder / "cover.jpg").write_bytes(raw_bytes)
+        return target_folder / "cover.jpg"
+
+    def guard(write_action, *, cover_selection_origin):
+        observed.update(
+            selected_cover_path=write_action.selected_cover_path,
+            user_selected_cover_path=getattr(write_action, "user_selected_cover_path", None),
+            expected_cover_revision=write_action.expected_cover_revision,
+        )
+        return write_action()
+
+    selected, downloaded, _detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Artist", "Album", None, 2001, {".jpg", ".png"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        cover_selection_origin="user", cover_selection_provenance="explicit", reject_if_user_controlled=True,
+        selected_cover_path=str(chosen), automatic_write_guard=guard,
+        search_remote_cover_func=lambda **_kwargs: (candidate, []),
+        decode_image_func=lambda _raw: (DecodedImage(), 1600, 1600), write_cover_func=write_cover,
+    )
+
+    assert (selected, downloaded) == (folder / "cover.jpg", True)
+    assert chosen.read_bytes() == b"user-chosen-front"
+    assert observed == {
+        "selected_cover_path": folder / "cover.jpg",
+        "user_selected_cover_path": chosen,
+        "expected_cover_revision": hashlib.sha256(b"user-chosen-front").hexdigest(),
     }
 
 

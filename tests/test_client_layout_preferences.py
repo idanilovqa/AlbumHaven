@@ -26,6 +26,7 @@ def test_mobile_defaults_are_independent_from_desktop():
 
 @pytest.mark.parametrize('changes', [
     {}, {'capabilities': ['admin']}, {'mobileGridColumns': True}, {'mobileGridColumns': 4},
+    {'trackTableScalePercent': 99}, {'trackTableScalePercent': 161}, {'trackTableScalePercent': 1.3},
     {'galleryDisplayPreferences': {'defaultGalleryDisplayMode': 'list'}},
     {'gallerySources': {'main_library': True, 'new_arrivals': True, 'hoard': 1}},
     {'combineSimilarArtists': {'Northlight': 'true'}},
@@ -38,6 +39,8 @@ def test_invalid_or_authorization_shaped_changes_are_rejected(changes):
 
 def test_valid_changes_are_partial_preference_families():
     assert normalize_changes({'mobileGridColumns': 3}) == {'mobileGridColumns': 3}
+    assert normalize_changes({'trackTableScalePercent': 160}) == {'trackTableScalePercent': 160}
+    assert default_preferences('mobile')['trackTableScalePercent'] == 100
     with pytest.raises(ValueError):
         normalize_profile('other-account')
 
@@ -65,6 +68,16 @@ def test_loading_preferences_requires_and_queries_exact_account():
     assert result['web_desktop']['mobileGridColumns'] == 2
     with pytest.raises(ValueError):
         repository.load_profiles(account_id=None)
+
+
+def test_page_render_reads_lease_the_shared_pool_instead_of_opening_a_connection():
+    # Every HTML page (gallery, Admin, Account) loads layout preferences; a new connection per render
+    # cost 110-590 ms on a loaded server against ~15 ms for a pooled read.
+    from music_app.services.postgres_connections import pooled_connection
+
+    config = {'ALBUM_HAVEN_APP_DATABASE_URL': 'test'}
+    assert PostgresClientLayoutPreferences(config)._connect is pooled_connection
+    assert PostgresRecentAlbums(config)._connect is pooled_connection
 
 
 def test_recent_albums_query_scopes_account_and_library_and_bounds_work():

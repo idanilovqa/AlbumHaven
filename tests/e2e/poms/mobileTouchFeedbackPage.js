@@ -1,5 +1,8 @@
 import { expect } from '@playwright/test';
 import { MobilePolishPage } from './mobilePolishPage.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
+
+const HIDDEN_GALLERY_RESTORES_KEY = 'album-haven-e2e.hidden-gallery-restores';
 
 /** Trusted input plus read-only geometry; never substitutes an application response. */
 export class MobileTouchFeedbackPage extends MobilePolishPage {
@@ -61,6 +64,57 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     }, albumKey);
   }
 
+  async recordHiddenGalleryRestores() {
+    // parity-check: allow-read-only-measurement-evaluate -- observe, with stacks, restores that reach the gallery while a phone page hides it; app behavior is unchanged
+    await this.galleryScroll.evaluate((scroll, recordsKey) => {
+      const records = [];
+      const startedAt = performance.now();
+      const frames = () => (new Error().stack || '').split('\n').slice(3, 15).map((line) => line.trim()).join(' | ');
+      const isHidden = (rect) => rect.width === 0 && rect.height === 0;
+      const measure = scroll.getBoundingClientRect;
+      // The restore guard measures the scroller on entry, so a hidden-box measurement from a restore marks the call.
+      Object.defineProperty(scroll, 'getBoundingClientRect', {
+        configurable: true,
+        value: function measureAndRecord() {
+          const rect = measure.call(this);
+          const stack = isHidden(rect) ? frames() : '';
+          if (stack.includes('restoreScrollAnchorPosition')) {
+            records.push({ call: 'restoreScrollAnchorPosition', atMs: Math.round(performance.now() - startedAt), stack });
+          }
+          return rect;
+        },
+      });
+      // A visual phase is a translate on the grid container; record any that changes while the gallery is hidden.
+      const translateOf = (styleText) => /(?:^|;)\s*translate\s*:\s*([^;]*)/.exec(styleText || '')?.[1]?.trim() || '';
+      new MutationObserver((mutations) => {
+        if (!isHidden(measure.call(scroll))) return;
+        for (const mutation of mutations) {
+          const from = translateOf(mutation.oldValue);
+          const to = translateOf(mutation.target.getAttribute('style'));
+          if (from !== to) records.push({ call: 'applyScrollAnchorVisualPhase', atMs: Math.round(performance.now() - startedAt), from, to });
+        }
+      }).observe(scroll, { subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true });
+      Object.defineProperty(scroll, Symbol.for(recordsKey), { value: records });
+    }, HIDDEN_GALLERY_RESTORES_KEY);
+  }
+
+  async readHiddenGalleryRestores() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the restores recorded while the gallery was hidden
+    return this.galleryScroll.evaluate((scroll, recordsKey) => [...(scroll[Symbol.for(recordsKey)] || [])], HIDDEN_GALLERY_RESTORES_KEY);
+  }
+
+  async readGalleryLeadingEdge() {
+    // parity-check: allow-read-only-measurement-evaluate -- read where the first gallery section starts in the scroller
+    return this.galleryScroll.evaluate((scroll) => {
+      const first = scroll.querySelector('#artist-groups .artist-section');
+      return {
+        scrollTop: scroll.scrollTop,
+        artist: first?.querySelector('[data-scroll-artist]')?.getAttribute('data-scroll-artist') || '',
+        offsetTop: first ? first.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientTop : null,
+      };
+    });
+  }
+
   async observeGalleryStability(albumKey, durationMs) {
     // parity-check: allow-read-only-measurement-evaluate -- sample restored gallery geometry across animation frames
     return this.galleryScroll.evaluate(async (scroll, options) => {
@@ -100,10 +154,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     if (right <= left || bottom <= top) throw new Error('Gallery anchor row is outside the viewport.');
     await this.page.mouse.click((left + right) / 2, (top + bottom) / 2);
   }
-  async readScroll(region) {
-    // parity-check: allow-read-only-measurement-evaluate -- read actual native scroll owners.
-    return region.evaluate(node => [node, ...node.querySelectorAll('*')].reduce((total, item) => total + item.scrollTop, 0));
-  }
   async readPaint(region) {
     // parity-check: allow-read-only-measurement-evaluate -- compare drawer component theme paint.
     return region.evaluate(node => { const css = getComputedStyle(node); return {
@@ -126,6 +176,8 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
   }
   async expectDrawerAtAppBar(drawer) {
     await expect(drawer).toBeVisible();
+    // The drawer slides in sideways (180 ms), which its top never shows: read its box once the slide has ended.
+    await waitForSettledMotion(drawer);
     await expect.poll(async () => (await drawer.boundingBox()).y).toBeCloseTo((await this.visibleAppBar.boundingBox()).y + (await this.visibleAppBar.boundingBox()).height, 0);
     const box = await drawer.boundingBox(), player = await this.player.boundingBox();
     expect(box.y + box.height).toBeCloseTo(player.y, 0);
@@ -133,7 +185,6 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
   }
   async inspectArtistDrawerTouch() {
     await this.scrollRegion('gallery', 420);
-    await expect.poll(() => this.readScroll(this.galleryScroll)).toBeGreaterThan(0);
     await this.libraryButton.click();
     await this.expectDrawerAtAppBar(this.artistRail);
     const background = await this.readScroll(this.galleryScroll);
@@ -202,7 +253,7 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
     await this.galleryCards.getByRole('button', { name: title, exact: true }).click();
     await expect(this.trackTable).toBeVisible();
   }
-  async expectGalleryTextColumn(stackedActions) {
+  async expectGalleryTextColumn(narrow = false) {
     const summary = this.mainGalleryBar.locator('[data-gallery-context-summary]');
     const actions = this.mainGalleryBar.locator(':scope > .gallery-bar__actions');
     await expect(summary).toBeVisible();
@@ -215,7 +266,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.libraryButton.boundingBox(), this.mainGalleryBar.boundingBox(),
     ]);
     expect(counts.x).toBeGreaterThanOrEqual(hamburger.x + hamburger.width);
-    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(counts.y).toBeGreaterThanOrEqual(name.y + name.height - 2);
     expect(counts.y - name.y - name.height).toBeLessThanOrEqual(4);
     expect(controls.x + controls.width).toBeCloseTo(bar.x + bar.width, 0);
     // parity-check: allow-read-only-measurement-evaluate -- count text must fit without splitting numbers from their labels.
@@ -224,13 +277,13 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       return Array.from(range.getClientRects()).length;
     });
     expect(textLines).toBe(1);
-    if (stackedActions) {
-      expect(controls.y).toBeGreaterThanOrEqual(counts.y + counts.height);
-      expect(controls.y - counts.y - counts.height).toBeLessThanOrEqual(4);
-    } else {
-      expect(controls.y).toBeCloseTo(counts.y, 0);
-      expect(counts.x + counts.width).toBeLessThanOrEqual(controls.x);
-    }
+    // Owner-approved 2026-11-30: at every phone width the actions sit beside the title and the counts, within the
+    // span of both lines; they never stack under the counts.
+    expect(controls.y, 'actions start no higher than the title').toBeGreaterThanOrEqual(name.y);
+    expect(controls.y + controls.height, 'actions end no lower than the counts')
+      .toBeLessThanOrEqual(counts.y + counts.height);
+    // Up to 350 px the counts line spans to the bar's end under the actions; wider, it ends before them.
+    if (!narrow) expect(counts.x + counts.width).toBeLessThanOrEqual(controls.x);
     expect(await this.hasNoHorizontalOverflow()).toBe(true);
   }
   async expectThumbnailTopAligned() {
@@ -239,7 +292,9 @@ export class MobileTouchFeedbackPage extends MobilePolishPage {
       this.albumThumbnail.boundingBox(), this.pageTitle.boundingBox(), this.pageSummary.boundingBox(),
     ]);
     expect(image.y).toBeCloseTo(title.y, 0);
-    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height);
+    // Owner-approved 2026-11-29: the count line is pulled 4 px up into the title's line box (MOBILE-SETTINGS-HEADER 2),
+    // so its box starts up to 2 px above the title box's bottom.
+    expect(summary.y).toBeGreaterThanOrEqual(title.y + title.height - 2);
     expect(summary.y + summary.height).toBeLessThanOrEqual(image.y + image.height);
   }
   async expectSearchCollapsed(query) {

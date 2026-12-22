@@ -132,6 +132,58 @@ def test_cover_lookup_accepts_the_corrected_unanimous_album_id(monkeypatch) -> N
     assert error is None
 
 
+def test_cover_lookup_adopts_the_current_album_when_a_save_retired_the_cards_id(monkeypatch) -> None:
+    """Owner (2026-12-09, ДДТ "Ремиксы"): a tag save re-keyed the album, so the open card still named the retired
+    album id. Its tracks all belong to the one current album, so the lookup opens that album instead of a 409."""
+    from music_app.routes import api_wave_d_asgi_routes as cover_routes
+
+    class FakeSnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths: set[str]) -> int:
+            assert track_paths == {"one.flac", "two.flac"}
+            return 92
+
+        def current_album_key_replacing(self, *, stale_album_id: int, album_id: int) -> str | None:
+            assert (stale_album_id, album_id) == (17, 92)
+            return "artist::album"
+
+    monkeypatch.setattr(cover_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshotRepository)
+    album = {"id": 17, "album_id": 17, "key": "artist::album::year::2000", "name": "Album"}
+
+    repository, album_id, error = cover_routes._resolved_snapshot_album_context({}, album, {"one.flac", "two.flac"})
+
+    assert error is None
+    assert isinstance(repository, FakeSnapshotRepository)
+    assert album_id == 92
+    assert (album["id"], album["album_id"], album["key"], album["name"]) == (92, 92, "artist::album", "Album")
+
+
+def test_cover_lookup_still_rejects_a_card_id_naming_another_current_album(monkeypatch) -> None:
+    from music_app.routes import api_wave_d_asgi_routes as cover_routes
+
+    class FakeSnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths: set[str]) -> int:
+            return 92
+
+        def current_album_key_replacing(self, *, stale_album_id: int, album_id: int) -> str | None:
+            assert (stale_album_id, album_id) == (17, 92)
+            return None
+
+    monkeypatch.setattr(cover_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshotRepository)
+    album = {"album_id": 17, "key": "artist::other"}
+
+    repository, album_id, error = cover_routes._resolved_snapshot_album_context({}, album, {"one.flac"})
+
+    assert (repository, album_id) == (None, None)
+    assert error == ({"ok": False, "error": "Album identity does not match the resolved track inventory"}, 409)
+    assert album == {"album_id": 17, "key": "artist::other"}
+
+
 def test_cover_lookup_refreshes_stale_paths_from_the_persisted_album_identity(
     monkeypatch,
 ):
@@ -639,3 +691,53 @@ def test_cover_lookup_task_identity_accepts_renamed_paths_for_same_album_id():
         track_paths={"new/01.flac"},
         album_id=92,
     )
+
+
+def test_cover_lookup_labels_a_path_only_task_with_its_album_renamed_in_place(monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as cover_routes
+
+    paths = {"main/01.flac", "main/02.flac"}
+
+    class FakeSnapshotRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            assert track_paths == paths
+            return 81
+
+        def resolve_album_track_context(self, *, album_id, album_key):
+            assert (album_id, album_key) == (81, None)
+            return {"album_id": 81, "album_key": "artist::renamed", "track_paths": sorted(paths)}
+
+    class FakeLineageRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve(self, **identity):
+            assert identity == {"album_id": 81, "album_key": "artist::renamed", "track_paths": paths}
+            # The rename's own transition (81:previous -> 81:renamed) reaches the album at depth 1.
+            return {"status": "resolved", "choices": [], "album": {
+                "album_id": 81, "album_key": "artist::renamed", "name": "Renamed", "album_artist": "Artist",
+                "year": 2026,
+            }}
+
+    monkeypatch.setattr(cover_routes, "AlbumCoverCandidateSnapshotRepository", FakeSnapshotRepository)
+    monkeypatch.setattr(cover_routes, "AlbumIdentityLineageRepository", FakeLineageRepository)
+    monkeypatch.setattr(cover_routes, "resolve_album_context", lambda _config, _album: None)
+    monkeypatch.setattr(
+        cover_routes, "_resolve_album_or_distributed_context",
+        lambda _config, album: SimpleNamespace(album_root="main", track_paths=cover_routes._album_track_paths(album)),
+    )
+
+    album, context = asyncio.run(
+        cover_routes._resolve_album_payload_context(
+            {},
+            {"album_id": 2147483646, "key": "historical", "name": "Saved Before Rename"},
+            fallback_track_paths=paths,
+            task_scoped=True,
+        )
+    )
+
+    assert (album["album_id"], album["key"], album["name"], album["year"]) == (81, "artist::renamed", "Renamed", 2026)
+    assert context.track_paths == paths

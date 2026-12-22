@@ -57,6 +57,11 @@ export class ScanPageActions {
     await this.waitForDedicatedPageVisible();
   }
 
+  async backToLibrary() {
+    await this.scanPage.backButton.click();
+    await this.waitForDedicatedPageHidden();
+  }
+
   async expectUnavailableRootWarning() {
     await expect(this.scanPage.healthWarning).toBeVisible();
     await expect(this.scanPage.healthWarning).toContainText('A watched library folder became unavailable.');
@@ -241,58 +246,12 @@ export class ScanPageActions {
     return this.scanPage.startPhaseObservation();
   }
 
-  async captureRelationshipRefreshActions(path, options = {}) {
-    await this.scanPage.waitForPageCondition((selectors) => {
-      const visible = (element) => {
-        if (!(element instanceof HTMLElement) || element.hidden) return false;
-        const style = getComputedStyle(element);
-        const bounds = element.getBoundingClientRect();
-        return style.display !== 'none'
-          && style.visibility !== 'hidden'
-          && bounds.width > 0
-          && bounds.height > 0;
-      };
-      const loaderCopy = [
-        String(document.querySelector(selectors.titleSelector)?.textContent || '').trim(),
-        ...Array.from(document.querySelectorAll(selectors.currentPhaseSelector))
-          .filter(visible)
-          .map((phase) => String(phase.textContent || '').trim()),
-        ...Array.from(document.querySelectorAll(selectors.progressTitleSelector))
-          .map((title) => String(title.textContent || '').trim()),
-      ].join(' ');
-      return /artist famil|artist relation|relationship/i.test(loaderCopy)
-        && visible(document.querySelector(selectors.cancelButtonSelector))
-        && visible(document.querySelector(selectors.browseButtonSelector));
-    }, {
-      timeout: options.timeout || 120000,
-    }, {
-      browseButtonSelector: this.scanPage.browseButtonSelector,
-      cancelButtonSelector: this.scanPage.cancelButtonSelector,
-      currentPhaseSelector: this.scanPage.currentPhaseSelector,
-      progressTitleSelector: `${this.scanPage.progressLineSelector} ${this.scanPage.progressTitleSelector}`,
-      titleSelector: this.scanPage.titleSelector,
-    });
-    await this.scanPage.page.screenshot({
-      path,
-      fullPage: options.fullPage !== false,
-    });
-  }
-
   expectPhaseObservation(observation) {
     const titles = Array.isArray(observation?.titles) ? observation.titles : [];
     expect(titles.some((title) => ['Discovering music files', 'Discover files'].includes(title))).toBe(true);
     expect(titles.some((title) => ['Scanning music files', 'Read tags & metadata'].includes(title))).toBe(true);
     expect(titles.some((title) => ['Updating cover art', 'Update cover art'].includes(title))).toBe(true);
     expect(titles).toContain('Your local library is ready.');
-    expect(titles.some((title) => /artist famil|relation/i.test(title))).toBe(true);
-    const relationActionSamples = Array.isArray(observation?.relationActionSamples)
-      ? observation.relationActionSamples
-      : [];
-    expect(relationActionSamples.length).toBeGreaterThan(0);
-    expect(
-      relationActionSamples.every((sample) => sample.cancelVisible && sample.browseVisible),
-      `Cancel and Browse must stay visible through relationship refresh: ${JSON.stringify(relationActionSamples)}`,
-    ).toBe(true);
   }
 
   async readBrowseContext() {

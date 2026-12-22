@@ -1,8 +1,5 @@
 package org.albumhaven.playback.engine
 
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-
 /** Fixed-capacity interleaved stereo float ring, as in gapless-playback-processor.js. */
 class PcmRing(val capacityFrames: Int) {
     init {
@@ -17,22 +14,6 @@ class PcmRing(val capacityFrames: Int) {
     private var writeFrame = 0
 
     val freeFrames: Int get() = capacityFrames - bufferedFrames
-
-    fun appendLittleEndian(bytes: ByteArray, offset: Int, frames: Int) {
-        require(frames in 0..freeFrames) { "frames exceed free ring capacity" }
-        val source = ByteBuffer.wrap(bytes, offset, frames * AhpcFrameCodec.BYTES_PER_FRAME)
-            .slice()
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .asFloatBuffer()
-        var remaining = frames
-        while (remaining > 0) {
-            val run = minOf(remaining, capacityFrames - writeFrame)
-            source.get(samples, writeFrame * CHANNELS, run * CHANNELS)
-            writeFrame = (writeFrame + run) % capacityFrames
-            remaining -= run
-        }
-        bufferedFrames += frames
-    }
 
     /** Appends [frames] interleaved stereo frames of [source] from sample [offsetSamples], as decoded audio arrives. */
     fun appendFloats(source: FloatArray, offsetSamples: Int, frames: Int) {

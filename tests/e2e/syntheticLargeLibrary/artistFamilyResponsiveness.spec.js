@@ -6,12 +6,14 @@ import {
   expectPostgresLibraryBrowseTelemetry,
   measureActionTime,
   logBenchmarkTimingResults,
+  observeInteractionBreakdown,
 } from '../helpers/index.js';
 import {
   enterAndWaitForPostgresBrowseWarmRoot,
   readRuntimeView,
   requirePostgresRuntimeEnv,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
@@ -52,7 +54,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     searchToolbarActions,
     stepLogger,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
 
     requirePostgresRuntimeEnv('the Neal Morse duplicate-heading regression');
     await galleryActions.goto();
@@ -124,7 +126,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       expect(structure.primaryDraggable).toBe('false');
       expect(structure.anchorEnvelope).toBe('right');
       expect(structure.anchorWidth).toMatch(/^\d+px$/);
-      expect(structure.anchorHeight).toMatch(/^\d+px$/);
+      expect(structure.anchorGap).toMatch(/^\d+px$/);
       expect(structure.total).toMatch(/^\d+ albums?$/);
       expect(structure.title).toBe(EXPECTED_FAMILY.primary + ' Family');
       expect(structure.totalLeft).toBeGreaterThan(structure.titleRight);
@@ -229,7 +231,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     stepLogger,
     trackModalActions,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
 
     requirePostgresRuntimeEnv('the Neal Morse artist-family benchmark');
     await galleryActions.goto();
@@ -661,6 +663,9 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     expect(nealAlbumNames.length).toBeGreaterThan(6);
     expect(nealAlbumNames[0]).not.toEqual(nealAlbumNames[6]);
 
+    // Kept for an over-budget open only: its requests, long tasks and frames, and album-open marks.
+    // It starts before the preparation, so nothing but the click stands between that and the timing.
+    const firstAlbumOpenBreakdown = await observeInteractionBreakdown(page);
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 0);
     const firstAlbumOpenMs = await stepLogger.step('Open the first visible Neal Morse album details', async () => (
       measureActionTime(
@@ -672,6 +677,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
         },
       )
     ));
+    const firstAlbumOpenTimeline = await firstAlbumOpenBreakdown.stop();
     await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
     await artistFamilyLocalReport.recordTimingCheckpoint({
       key: 'neal-first-album-open',
@@ -888,6 +894,11 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       benchmarkResults: benchmarkEvaluation.results,
       benchmarkFailures: benchmarkEvaluation.failures,
     });
+    if (benchmarkEvaluation.failures.some((failure) => failure.startsWith('nealFirstAlbumOpenMs'))) {
+      const breakdown = JSON.stringify(firstAlbumOpenTimeline, null, 2);
+      await test.info().attach('neal-first-album-open-breakdown.json', { body: breakdown, contentType: 'application/json' });
+      console.log(`[album-open-breakdown] nealFirstAlbumOpenMs ${firstAlbumOpenMs} ms\n${breakdown}`);
+    }
     expect(benchmarkEvaluation.failures, benchmarkEvaluation.failures.join('\n')).toEqual([]);
   });
 });

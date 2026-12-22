@@ -29,6 +29,9 @@ const selectedBrowser = runtimeFlags.browser;
 const browserProjectUse = resolveBrowserProjectUse(selectedBrowser);
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   metadata: {
     providerBaseURL,
   },
@@ -62,7 +65,7 @@ module.exports = defineConfig({
           ...(browserProjectUse.launchOptions || {}),
           args: [
             ...(browserProjectUse.launchOptions?.args || []),
-            '--enable-features=PerformanceMeasureMemory',
+            '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
           ],
         },
       },

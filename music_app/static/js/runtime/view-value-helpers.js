@@ -70,7 +70,8 @@ function shouldShowLibraryLoader(view, status = {}, options = {}) {
   if (pendingViewTransition) {
     return true;
   }
-  if (hasSearch && emptyView) {
+  // A search whose only matches are loose tracks found them: it is not "Nothing found" (they show in Loose Tracks).
+  if (hasSearch && emptyView && !options.looseSearchMatches) {
     return true;
   }
   if (sidebarOnlyRootPreview && awaitingInitialDataRefresh) {
@@ -108,7 +109,12 @@ function shouldRunImmediateStartupHydration(view, bootstrap = {}) {
     bootstrap?.scanInProgress
     || bootstrap?.relationsInProgress
   );
-  return !startupWorkActive || !isEffectivelyEmptyView(view);
+  // A cold scan's empty library waits for scan completion, but a pasted search
+  // or artist URL renders an empty shell that only its hydration can fill.
+  const requestsSpecificView = Boolean(
+    String(view?.query || '').trim() || String(view?.selected_artist || '').trim()
+  );
+  return !startupWorkActive || requestsSpecificView || !isEffectivelyEmptyView(view);
 }
 
 function deepCloneJson(value) {

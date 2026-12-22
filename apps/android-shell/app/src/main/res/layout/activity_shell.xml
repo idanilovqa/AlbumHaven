@@ -22,9 +22,9 @@
         android:scaleType="fitXY"
         android:visibility="gone" />
 
-    <!-- The one battery offer (BatteryPrompt): the sandbox warning's alert, info variant; non-blocking. -->
+    <!-- The shell's one-time offers (BatteryPrompt, NotificationPrompt), one at a time: the sandbox warning's alert, info variant; non-blocking. -->
     <LinearLayout
-        android:id="@+id/battery_prompt"
+        android:id="@+id/offer_card"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
@@ -53,14 +53,13 @@
             android:orientation="vertical">
 
             <TextView
-                android:id="@+id/battery_prompt_title"
+                android:id="@+id/offer_title"
                 style="@style/RecoveryTitle"
                 android:accessibilityLiveRegion="polite"
-                android:gravity="start"
-                android:text="@string/battery_prompt_title" />
+                android:gravity="start" />
 
             <TextView
-                android:id="@+id/battery_prompt_reason"
+                android:id="@+id/offer_reason"
                 style="@style/RecoveryMessage"
                 android:layout_marginTop="4dp"
                 android:gravity="start" />
@@ -72,15 +71,14 @@
                 android:orientation="horizontal">
 
                 <Button
-                    android:id="@+id/battery_prompt_allow"
-                    style="@style/RecoveryAction"
-                    android:text="@string/battery_prompt_allow" />
+                    android:id="@+id/offer_allow"
+                    style="@style/RecoveryAction" />
 
                 <Button
-                    android:id="@+id/battery_prompt_decline"
+                    android:id="@+id/offer_decline"
                     style="@style/RecoveryAction"
                     android:layout_marginStart="8dp"
-                    android:text="@string/battery_prompt_decline" />
+                    android:text="@string/offer_decline" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

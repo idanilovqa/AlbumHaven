@@ -42,6 +42,8 @@ from music_app.routes.api_integration_helpers import (
 from music_app.routes.web_asgi import _etag_matches, _not_modified_response, _not_modified_since_matches
 from music_app.services.app_logging import log_app_event
 from music_app.services.client_surfaces import resolve_client_surface_class
+from music_app.services.capability_ui import is_current_library_owner
+from music_app.services.cue_corrections import CueCorrectionError, CueCorrectionService
 from music_app.services.foobar_integrations import build_foobar_help_payload, build_foobar_integration_payload
 from music_app.services.lastfm import (
     LastfmError,
@@ -93,6 +95,7 @@ from music_app.services.loops import (
     resolve_loop_media_path,
 )
 from music_app.services.playback_session_payloads import normalize_playback_track_payload
+from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
 from music_app.services.track_preferences import save_track_preference
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 
@@ -134,6 +137,32 @@ def _client_surface_class_from_asgi(request: Request) -> str:
     return resolve_client_surface_class(requested_value)
 
 
+def _resolve_track_preference_ref(request: Request, payload: dict[str, object]) -> str:
+    media_ref = str(payload.get("media_ref") or "").strip()
+    if media_ref:
+        service = PlaybackReferenceService({
+            **request.app.state.config,
+            **request.app.state.auth_policy_config,
+        })
+        resolved = service.resolve_resume_library_paths(
+            request.state.current_actor,
+            [media_ref],
+        )
+        track_ref = str(resolved.get(media_ref) or "").strip()
+        if not track_ref:
+            raise PlaybackContractError(403)
+        return track_ref
+
+    track_ref = str(payload.get("track_ref") or "").strip()
+    if track_ref and is_current_library_owner(request.state.current_actor) and allowed_actions_for_request(
+        request, ("library.paths.read",),
+    ).as_payload().get("library.paths.read") is True:
+        return track_ref
+    if track_ref:
+        raise PlaybackContractError(403)
+    return ""
+
+
 async def _json_payload(request: Request) -> JsonDict | None:
     try:
         payload = await request.json()
@@ -157,6 +186,49 @@ def _json_response(value: ResponseValue) -> JSONResponse:
         payload, status_code = value
         return JSONResponse(payload, status_code=status_code)
     return JSONResponse(value)
+
+
+@router.get("/utilities/cue-editor")
+async def utilities_cue_editor(request: Request) -> JSONResponse:
+    await require_action("library.files.edit_tags")(request)
+    try:
+        payload = await run_in_threadpool(
+            CueCorrectionService(_app_config(request)).load_editor,
+            actor=request.state.current_actor,
+            cue_segment_ref=request.query_params.get("cue_segment_ref"),
+        )
+    except CueCorrectionError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+    return JSONResponse({"ok": True, **payload}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/utilities/cue-corrections")
+async def utilities_cue_corrections(request: Request) -> JSONResponse:
+    await require_action("library.files.edit_tags")(request)
+    payload = await _json_payload(request)
+    if payload is None:
+        return JSONResponse({"ok": False, "error": "Invalid payload"}, status_code=400)
+    action = payload.pop("action", None)
+    service = CueCorrectionService(_app_config(request))
+    try:
+        if action == "apply":
+            result = await run_in_threadpool(
+                service.apply,
+                actor=request.state.current_actor,
+                payload=payload,
+            )
+        elif action == "restore":
+            result = await run_in_threadpool(
+                service.restore,
+                actor=request.state.current_actor,
+                cue_segment_ref=payload.get("cue_segment_ref"),
+                kind=payload.get("kind"),
+            )
+        else:
+            raise CueCorrectionError("Invalid CUE correction action.")
+    except CueCorrectionError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _invalid_payload_response(error: str = "Invalid payload", status_code: int = 400) -> tuple[JsonDict, int]:
@@ -254,23 +326,59 @@ def _safe_lastfm_connection_error(error: LastfmError) -> str:
     return "Last.fm rejected the connection."
 
 
+# The Last.fm total is a live API call (seconds over the internet). Settings >
+# Integrations answers at once with the last total this server remembers (and
+# whether it is still current); the page then asks for a refresh separately and
+# updates only that number. The local listen counts are always fresh, and a
+# scrobble recorded since the total was read (playback, retry, Submit) makes the
+# remembered total stale at once.
+_LASTFM_TOTAL_TTL_SECONDS = 300.0
+_LASTFM_TOTAL_CACHE: dict[int, tuple[float, int, int | None]] = {}
+
+
+def _lastfm_total_scrobbles(
+    config: dict[str, Any], *, account_id: int, session: object, refresh: bool, scrobbled: int,
+) -> tuple[int | None, bool]:
+    """Return (total, current). Only ``refresh`` contacts Last.fm, and only once per window."""
+    import time
+
+    cached = _LASTFM_TOTAL_CACHE.get(int(account_id))
+    now = time.monotonic()
+    current = (
+        cached is not None
+        and now - cached[0] < _LASTFM_TOTAL_TTL_SECONDS
+        and cached[1] == scrobbled
+    )
+    if current or not refresh:
+        return (cached[2] if cached is not None else None), current
+    try:
+        total = get_lastfm_total_scrobbles(config, session=session)
+    except LastfmError:
+        return (cached[2] if cached is not None else None), False
+    _LASTFM_TOTAL_CACHE[int(account_id)] = (now, scrobbled, total)
+    return total, True
+
+
 def _lastfm_scrobble_summary(
-    config: dict[str, Any], *, account_id: int, library_id: int, session: object | None,
+    config: dict[str, Any], *, account_id: int, library_id: int, session: object | None, refresh_total: bool = False,
 ) -> JsonDict:
     counts = build_listen_history_status_counts(
         config, account_id=account_id, library_id=library_id,
     )
-    lastfm_total = None
-    if session is not None:
-        try:
-            lastfm_total = get_lastfm_total_scrobbles(config, session=session)
-        except LastfmError:
-            lastfm_total = None
+    scrobbled = int(counts["listen_history_count"])
+    lastfm_total, lastfm_total_current = (
+        _lastfm_total_scrobbles(
+            config, account_id=account_id, session=session, refresh=refresh_total, scrobbled=scrobbled,
+        )
+        if session is not None
+        else (None, True)
+    )
     return {
-        "scrobbled": int(counts["listen_history_count"]),
+        "scrobbled": scrobbled,
         "pending": int(counts["pending_scrobble_count"]),
         "too_old": int(counts["too_old_scrobble_count"]),
         "lastfm_total": lastfm_total,
+        "lastfm_total_current": lastfm_total_current,
         # Settings shows these beside Scrobbled, so each summary refresh brings them up to date too.
         "playback_statistics": _playback_statistics(config, account_id=account_id, library_id=library_id),
     }
@@ -431,15 +539,19 @@ async def utilities_lastfm_scrobbles(request: Request) -> JSONResponse:
         account_id=scope.account_id,
         library_id=scope.library_id,
         session=session,
+        refresh_total=request.query_params.get("refresh_total") == "1",
     )
     if progress:
+        # A progress read never reports a total, so it says nothing about whether one is current.
         del summary["lastfm_total"]
+        del summary["lastfm_total_current"]
     can_submit = allowed_actions_for_request(
         request, ("integration.lastfm.scrobbles.submit",),
     ).allows("integration.lastfm.scrobbles.submit")
     return JSONResponse({
         "ok": True, **summary, "can_submit": can_submit,
-        "submission": lastfm_submission_status(scope.account_id),
+        # In worker mode a keyed read of the account's latest Submit job: off the event loop.
+        "submission": await run_in_threadpool(lastfm_submission_status, scope.account_id, config=config),
     })
 
 
@@ -448,6 +560,7 @@ async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
     config = _app_config(request)
     logger = _app_logger(request)
     scope = await history_scope_for_request(request)
+    _LASTFM_TOTAL_CACHE.pop(int(scope.account_id), None)
     retry_summary = {
         "pending_before": 0,
         "attempted": 0,
@@ -494,7 +607,7 @@ async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
         )
         return _json_response(({"ok": False, "error": error, **retry_summary}, 409))
     # The retry worker sends the scrobbles in batches; the page follows the pending count.
-    submission = request_lastfm_submission(scope)
+    submission = await run_in_threadpool(request_lastfm_submission, scope, config=config)
     return JSONResponse({
         "ok": True,
         "scrobbled": int(counts["listen_history_count"]),
@@ -586,6 +699,7 @@ async def utilities_local_playlist_import_execute() -> JSONResponse:
 @router.post("/utilities/integrations/lastfm")
 async def utilities_lastfm_settings(request: Request) -> JSONResponse:
     history_scope = await history_scope_for_request(request)
+    _LASTFM_TOTAL_CACHE.pop(int(history_scope.account_id), None)
     owner = {"account_id": history_scope.account_id, "library_id": history_scope.library_id}
     config = _app_config(request)
     logger = _app_logger(request)
@@ -676,7 +790,7 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
                 pass
         raise
 
-    request_lastfm_reconnect_retry(history_scope.account_id)
+    await run_in_threadpool(request_lastfm_reconnect_retry, history_scope.account_id, config=config)
     return JSONResponse({"ok": True, "integration": await run_in_threadpool(_enrich_lastfm_status, config, integration, **owner)})
 
 
@@ -832,6 +946,18 @@ async def create_saved_loop(request: Request) -> JSONResponse:
     return await run_in_threadpool(_create_saved_loop_response, config, scope, library_state, logger, payload, history_scope)
 
 
+def _library_file_entry(config: dict[str, object], library_state: dict[str, object], path: str) -> JsonDict | None:
+    """One track's library entry, read by key; the runtime mirror only without the library database."""
+    from music_app.services.library_browse_postgres import (
+        PostgresLibraryBrowseRepository,
+        is_library_browse_postgres_available,
+    )
+
+    if is_library_browse_postgres_available(config):
+        return PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths({path}).get(path)
+    return (library_state.get("file_cache") or {}).get(path)
+
+
 def _create_saved_loop_response(config: dict[str, object], scope: dict[str, object], library_state: dict[str, object], logger: logging.Logger, payload: JsonDict, history_scope: HistoryScope | None) -> JSONResponse:
     validated, error_response = validate_loop_create_payload(payload)
     if error_response is not None:
@@ -843,7 +969,7 @@ def _create_saved_loop_response(config: dict[str, object], scope: dict[str, obje
         get_loop=lambda config, key: get_loop(config,key,**scope),
         resolve_loop_media_path=lambda config,key: resolve_loop_media_path(config,key,**scope),
         normalize_music_file_path=lambda raw_path: resolve_configured_media_path(config, raw_path),
-        file_cache=library_state.get("file_cache", {}) or {},
+        file_entry=lambda path: _library_file_entry(config, library_state, path),
         scope=scope,
     )
     if source_error is not None:
@@ -1091,9 +1217,12 @@ async def track_preferences_write(request: Request) -> JSONResponse:
 
 
 def _track_preferences_write_response(request: Request, config: dict[str, object], payload: JsonDict) -> JSONResponse:
-    track_ref = str(payload.get("track_ref") or "").strip()
+    try:
+        track_ref = _resolve_track_preference_ref(request, payload)
+    except PlaybackContractError as exc:
+        return _json_response(({"ok": False, "error": str(exc)}, exc.status_code))
     if not track_ref:
-        return _json_response(({"ok": False, "error": "Track preference payload must include a track_ref."}, 400))
+        return _json_response(({"ok": False, "error": "Track preference payload must include a track_ref or media_ref."}, 400))
 
     track_preference_payload = payload.get("track_preference")
     if not isinstance(track_preference_payload, dict):
@@ -1106,9 +1235,17 @@ def _track_preferences_write_response(request: Request, config: dict[str, object
             config,
             track_ref,
             track_preference_payload,
+            actor_id=str(request.state.current_actor.account_id),
+            account_id=request.state.current_actor.account_id,
+            library_id=request.state.current_actor.current_library_id,
             client_surface_class=_client_surface_class_from_asgi(request),
         )
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
 
-    return JSONResponse({"ok": True, **result})
+    response_result = dict(result)
+    media_ref = str(payload.get("media_ref") or "").strip()
+    if media_ref:
+        response_result.pop("track_ref", None)
+        response_result["media_ref"] = media_ref
+    return JSONResponse({"ok": True, **response_result})

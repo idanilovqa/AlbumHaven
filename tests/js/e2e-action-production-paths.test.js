@@ -22,22 +22,22 @@ test('notification history performance data preserves unowned tasks and uses the
   assert.match(spec, /const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/u);
 });
 
-test('scan and cover refresh idle wait includes queued post-scan cover work', async () => {
+const IDLE_STATUS = {
+  scan_in_progress: false,
+  covers_in_progress: false,
+  pending_cover_refresh_after_scan: false,
+  problematic_index_in_progress: false,
+};
+
+for (const [title, busy] of [
+  ['queued post-scan cover work', { pending_cover_refresh_after_scan: true }],
+  // FTC-PATH-VIS-001: Problematic Files lists the scan's albums only once its index has caught up.
+  ['the Problematic Files index catching up', { problematic_index_in_progress: true }],
+]) test(`scan and cover refresh idle wait includes ${title}`, async () => {
   const { AppBarActions } = await import(pathToFileURL(
     path.join(repoRoot, 'tests/e2e/actions/appBarActions.js'),
   ).href);
-  const statuses = [
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: true,
-    },
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: false,
-    },
-  ];
+  const statuses = [{ ...IDLE_STATUS, ...busy }, IDLE_STATUS];
   let reads = 0;
   const page = {
     url: () => 'https://album-haven.test/',
@@ -63,7 +63,7 @@ test('scan and cover refresh idle wait includes queued post-scan cover work', as
   });
 
   assert.equal(reads, 2);
-  assert.equal(result.pending_cover_refresh_after_scan, false);
+  assert.equal(result, IDLE_STATUS);
 });
 
 test('cover cache diagnostics inspect the opaque production key and exact stored epoch', async () => {
@@ -156,7 +156,7 @@ test('Artist Tree folding waits for the shell transition to settle', async () =>
   assert.equal(result.transitioning, false);
 });
 
-test('sidebar selection actions unfold the Artist Tree before using its links', async () => {
+test('sidebar selection actions show the Artists tree before using its links', async () => {
   const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
   const calls = [];
   const indexedArtist = {
@@ -175,8 +175,7 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
       async click() { calls.push('all-click'); },
     },
   });
-  actions.setArtistTreeFolded = async (folded) => {
-    assert.equal(folded, false);
+  actions.showArtistsTree = async () => {
     calls.push('unfold');
   };
 
@@ -189,6 +188,36 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
     'unfold', 'named-click',
     'unfold', 'all-scroll', 'all-click',
   ]);
+});
+
+test('showing the Artists tree unfolds a folded panel and switches an unfolded one on its view rail', async () => {
+  const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
+  const run = async ({ folded, tree, railShown }) => {
+    const calls = [];
+    const sidebarList = {
+      async getAttribute(name) { assert.equal(name, 'data-navigation-tree'); return tree; },
+    };
+    const actions = new NavigationPanelActions({
+      sidebarList,
+      async readArtistTreeFoldState() { return { folded, transitioning: false }; },
+      // Pointing at the edge brings the hidden view rail back.
+      libraryViewsEdge: { async click() { calls.push('edge'); railShown = true; } },
+      artistsViewButton: {
+        async isVisible() { return railShown; },
+        async click() { calls.push('artists'); tree = 'artists'; },
+      },
+    });
+    actions.setArtistTreeFolded = async (value) => { calls.push(`fold:${value}`); tree = 'artists'; };
+    // The settled tree is asserted through Playwright; only the user actions are recorded here.
+    await actions.showArtistsTree().catch((error) => {
+      if (!/toHaveAttribute|toBeVisible|expect|locator/i.test(String(error?.message || error))) throw error;
+    });
+    return calls;
+  };
+  assert.deepEqual(await run({ folded: true, tree: 'custom-collections', railShown: false }), ['fold:false']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: false }), ['edge', 'artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: true }), ['artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'artists', railShown: false }), []);
 });
 
 test('cover toast entrance observation is cancelled when native search fails', async () => {
@@ -573,7 +602,8 @@ test('FTC-TAGS-023 keeps SQL in a helper and browser behavior in actions', () =>
   );
   assert.match(
     spec,
-    /FTC-TAGS-023[\s\S]*temporarilyRevokeRuntimeDeletePrivileges[\s\S]*applyAndWaitForAsyncFailure[\s\S]*privilegeGuard\.restore\(\)[\s\S]*applyAndWaitForSavedFiles/,
+    // Owner-approved (2026-11-29): the case fails at its file write, as FTC-TAGS-008.
+    /FTC-TAGS-023[\s\S]*temporarilyMakeGeneratedMp3Unwritable[\s\S]*applyAndWaitForFailure[\s\S]*unwritableTrack\.restore\(\)[\s\S]*failure_stage\)\.toBe\('media_write'\)[\s\S]*applyAndWaitForSavedFiles/,
   );
 });
 
@@ -641,7 +671,9 @@ test('active sidebar viewport evidence uses the scrolling sidebar and excludes t
     navigation,
     /document\.querySelector\(selectors\.globalPlayerSelector\)/,
   );
-  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ selectors\.viewportPadding/);
+  // The tree list scrolls: unscrolled, its first row may sit on the list's top edge; scrolled, rows clear it.
+  assert.match(navigation, /const topPadding = sidebar\.scrollTop > 0 \? selectors\.viewportPadding : 0;/);
+  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ topPadding/);
   assert.match(
     navigation,
     /const visibleBottom = Math\.min\([\s\S]*sidebarRect\.bottom - selectors\.viewportPadding,[\s\S]*playerRect\.top - selectors\.viewportPadding[\s\S]*activeRect\.bottom <= visibleBottom/,
@@ -830,32 +862,67 @@ test('Scan Page phase observation reads current titles without nested subprogres
   for (const label of stageTitles) assert.ok(result.titles.includes(label), `Missing active phase: ${label}`);
   assert.ok(result.titles.every((label) => !label.includes('180 of 1001 albums')));
   assert.ok(!result.titles.includes('Hidden future phase'));
-  assert.ok(result.relationActionSamples.length > 0);
+  assert.deepEqual(Object.keys(result).sort(), ['titles']);
   const actions = new ScanPageActions(scanPage);
   actions.expectPhaseObservation(result);
-  assert.throws(() => actions.expectPhaseObservation({ ...result, relationActionSamples: [{ cancelVisible: false, browseVisible: true }] }));
-  let screenshots = 0;
-  scanPage.page.screenshot = async () => { screenshots += 1; };
-  scanPage.waitForPageCondition = async (predicate, options, selectors) => {
-    assert.equal(options.timeout, 120000);
-    assert.equal(vm.runInNewContext(`(${predicate.toString()})(selectors)`, {
-      selectors, HTMLElement: Element,
-      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
-      document: {
-        querySelector: (selector) => ({
-          [scanPage.titleSelector]: new Element('Scanning the library'),
-          [scanPage.cancelButtonSelector]: cancel, [scanPage.browseButtonSelector]: browse,
-        }[selector] || null),
-        querySelectorAll: (selector) => selector === '#library-loader-phase-guide [data-scan-stage].is-current'
-          ? [stages[3]] : [],
-      },
-    }), true);
+  // Owner (2026-12-04): artist relations move to the MusicBrainz work, so a scan without a relations
+  // phase is complete; every other phase stays required.
+  actions.expectPhaseObservation({ titles: result.titles.filter((label) => label !== 'Refresh artist relations') });
+  for (const required of ['Discover files', 'Read tags & metadata', 'Update cover art', 'Your local library is ready.']) {
+    assert.throws(() => actions.expectPhaseObservation({ titles: result.titles.filter((label) => label !== required) }),
+      undefined, `Missing ${required} must fail`);
+  }
+});
+
+test('Scan Page phase observation counts a stage shorter than one poll by its completed elapsed time', async () => {
+  // OPS-003C (run 47272294216): a quick scan read its tags between two status polls, so the guide drew
+  // "Read tags & metadata" only as complete, with its recorded elapsed time, and never as current.
+  const vm = require('node:vm');
+  const { ScanPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/scanPage.js')).href);
+  class Element {
+    constructor(label = '', progress = null) {
+      this.textContent = label; this.hidden = false;
+      this.title = { textContent: label };
+      this.progress = progress === null ? null : { textContent: progress };
+    }
+    getBoundingClientRect() { return { width: 100, height: 30 }; }
+    querySelector(selector) {
+      return { strong: this.title, '[data-stage-progress]': this.progress }[selector] || null;
+    }
+  }
+  const scanPage = Object.create(ScanPage.prototype);
+  const loader = new Element();
+  let current = [new Element('Discover files', '12 files found')];
+  let complete = [];
+  let inspect;
+  scanPage.page = {
+    async evaluateHandle(callback, selectors) {
+      const observation = vm.runInNewContext(`(${callback.toString()})(selectors)`, {
+        selectors, HTMLElement: Element,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+        document: {
+          documentElement: {},
+          querySelector: (selector) => (selector === scanPage.loaderSelector ? loader : null),
+          querySelectorAll: (selector) => ({
+            [scanPage.currentPhaseSelector]: current, [scanPage.completePhaseSelector]: complete,
+          }[selector] || []),
+        },
+        MutationObserver: class { constructor(callback) { inspect = callback; } observe() {} disconnect() {} },
+      });
+      return { evaluate: async (read) => read(observation), dispose: async () => {} };
+    },
   };
-  await actions.captureRelationshipRefreshActions('unused-unit-test-path');
-  assert.equal(screenshots, 1);
-  stages[3].hidden = true;
-  await assert.rejects(() => actions.captureRelationshipRefreshActions('unused-unit-test-path'));
-  assert.equal(screenshots, 1, 'hidden relation labels cannot satisfy a screenshot prerequisite');
+  const observation = await scanPage.startPhaseObservation();
+  // The next render already shows covers: discover and metadata ran, the skipped relations did not.
+  current = [new Element('Update cover art', '0 of 4 albums checked')];
+  complete = [
+    new Element('Discover files', 'elapsed 1s'),
+    new Element('Read tags & metadata', 'elapsed 0s'),
+    new Element('Refresh artist relations', ''),
+  ];
+  inspect();
+  const { titles } = await observation.finish();
+  assert.deepEqual([...titles], ['Discover files', 'Update cover art', 'Read tags & metadata']);
 });
 
 test('dedicated scan action acceptance follows the current secondary Browse and quiet Cancel GalleryBar', async () => {
@@ -947,7 +1014,7 @@ test('incremental scan actions expose separate busy and completion boundaries', 
         async get(pathname, options) {
           assert.equal(pathname, 'http://127.0.0.1:4173/status');
           assert.deepEqual(options, {
-            headers: { Cookie: '__Host-album_haven_session=scan-session' },
+            headers: { Cookie: '__Host-album_haven_session=scan-session', Connection: 'close' },
           });
           interactions.push('status-probe');
           return {
@@ -1065,6 +1132,7 @@ test('functional browser requests explicitly carry secure loopback session cooki
       headers: {
         Accept: 'application/json',
         Cookie: '__Host-album_haven_session=opaque-session; album_haven_session_csrf=csrf-token',
+        Connection: 'close',
       },
       timeout: 1234,
     },
@@ -1331,7 +1399,7 @@ test('cover lookup and loop journeys select exact seeded albums before feature a
     coverLookup,
     /FTC-COVERS-013[\s\S]*holdLaterProviderFixture\(\)[\s\S]*waitForLaterProviderFixtureBlocked\(\)[\s\S]*waitForPartialRemoteCandidates\(\)[\s\S]*waitForTaskActive\(taskTitle\)[\s\S]*selectFirstRemoteCoverAndSave\(\{[\s\S]*?stableCoverLocator:\s*trackModalActions\.trackModal\.detailedCoverImage,[\s\S]*?\}\)[\s\S]*waitForTaskStatus\(taskTitle, '1 covers found'[\s\S]*releaseLaterProviderFixture\(\)[\s\S]*reloadAndOpenDrawer\(\)/,
   );
-  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*selectedCoverPath = await coverPathForReference\(selection\.payload\?\.optimistic_cover_ref\)[\s\S]*modal\.activeLocalCover\.coverPath[\s\S]*selectedCoverPath/);
+  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*modal\.activeLocalCover\.coverPath\)\.toMatch\(\/\[\\\\\/\]cover\\\.jpg\$\/i\)/);
   assert.match(
     coverLookup,
     /selectedRemoteCandidateId = selection\.candidateId[\s\S]*readRemoteCandidateEvidence\([\s\S]*selectedRemoteCandidateId[\s\S]*persistedSelectedRemoteCover\.sha256[\s\S]*selectedRemoteCover\.sha256/,
@@ -1446,7 +1514,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
     resolution: '.cover-lookup-art-resolution',
     source: '.cover-lookup-art-source',
   };
-  const card = ({ id, imageSrc, name, resolution, selected, source }) => {
+  const card = ({ id, imageSrc, name, resolution, selected, source, suggested }) => {
     const descendants = new Map([
       [selectors.image, { getAttribute: (attribute) => (attribute === 'src' ? imageSrc : null) }],
       [selectors.name, { textContent: name }],
@@ -1454,7 +1522,9 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       [selectors.source, { textContent: source }],
     ]);
     return {
-      classList: { contains: (className) => className === 'is-active' && selected },
+      classList: {
+        contains: (className) => (className === 'is-active' && selected) || (className === 'is-suggested' && suggested),
+      },
       getAttribute: (attribute) => (attribute === 'data-select-remote-cover' ? id : null),
       querySelector: (selector) => descendants.get(selector) || null,
     };
@@ -1467,6 +1537,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     }),
     card({
       id: 'coverartarchive:release-017:booklet',
@@ -1475,6 +1546,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     }),
   ];
   let evaluateAllCalls = 0;
@@ -1508,6 +1580,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '2937x6819',
       selected: true,
       source: 'Manual URL',
+      suggested: false,
     },
     {
       id: 'coverartarchive:release-017:booklet',
@@ -1516,6 +1589,7 @@ test('FTC-COVERS-017 reads each remote candidate set from one atomic browser sna
       resolution: '1200x1200',
       selected: false,
       source: 'Cover Art Archive',
+      suggested: true,
     },
   ]);
   assert.equal(evaluateAllCalls, 1, 'The action must capture one browser-side candidate snapshot.');
@@ -1687,7 +1761,7 @@ test('manual all-provider scenarios explicitly opt into normal provider results'
 
 test('automatic cover scans isolate the coverless candidate without weakening later improvement coverage', () => {
   const spec = read('tests/e2e/specs/coverLookup.spec.js');
-  const coverlessTitle = 'FTC-COVERS-018 automatic lookup applies the first acceptable cover and stops later providers';
+  const coverlessTitle = 'FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that applies the first acceptable cover and stops later providers, and an existing album with a user cover is never searched';
   const improvementTitle = 'FTC-COVERS-019 automatic improvement preserves a user-owned cover and clears after gallery open';
 
   const readScenario = (title) => {
@@ -1707,12 +1781,14 @@ test('automatic cover scans isolate the coverless candidate without weakening la
   const coverlessMode = coverlessScenario.indexOf(
     "setProviderFixtureMode('automatic-coverless')",
   );
-  const coverlessScan = coverlessScenario.indexOf('triggerIncrementalScanAndWaitForBusy()');
-  assert.ok(coverlessMode >= 0, 'FTC-COVERS-018 must opt into the Fixture08-only provider mode.');
+  // Owner (2026-11-22): the automatic lookup runs for a new album the watcher finds, never a scan's whole library.
+  const coverlessCopy = coverlessScenario.indexOf('createWatchedAlbumFixture(');
+  assert.ok(coverlessMode >= 0, 'FTC-COVERS-018 must opt into the automatic-coverless provider mode.');
   assert.ok(
-    coverlessMode < coverlessScan,
-    'FTC-COVERS-018 must isolate provider results before its automatic scan starts.',
+    coverlessCopy > coverlessMode,
+    'FTC-COVERS-018 must isolate provider results before the watcher finds the new album.',
   );
+  assert.doesNotMatch(coverlessScenario, /triggerIncremental|triggerFullRescan/u, 'FTC-COVERS-018 starts no scan.');
   assert.doesNotMatch(coverlessScenario, /setProviderFixtureMode\('automatic-scan'\)/u);
 
   const improvementScenario = readScenario(improvementTitle);
@@ -1736,76 +1812,61 @@ test('automatic cover scans isolate the coverless candidate without weakening la
   );
 });
 
-test('FTC-COVERS-018 proves the neutral Fixture 09 candidate cannot mutate its user cover', () => {
+test('FTC-COVERS-018 proves an existing album with a user cover is never searched and keeps its cover', () => {
   const spec = read('tests/e2e/specs/coverLookup.spec.js');
   const coverLookupActions = read('tests/e2e/actions/coverLookupActions.js');
-  const title = 'FTC-COVERS-018 automatic lookup applies the first acceptable cover and stops later providers';
+  const title = 'FTC-COVERS-018 a new album the watcher finds gets an automatic lookup that applies the first acceptable cover and stops later providers, and an existing album with a user cover is never searched';
   const scenarioStart = spec.indexOf(`test('${title}',`);
   assert.ok(scenarioStart >= 0, `Expected exact scenario title: ${title}`);
   const scenarioEnd = spec.indexOf("\ntest('", scenarioStart + title.length);
   const scenario = spec.slice(scenarioStart, scenarioEnd < 0 ? undefined : scenarioEnd);
-  const scanBoundary = scenario.indexOf('triggerIncrementalScanAndWaitForBusy()');
-  assert.ok(scanBoundary >= 0, 'FTC-COVERS-018 must retain the real incremental-scan boundary.');
+  const watcherBoundary = scenario.indexOf('createWatchedAlbumFixture(');
+  assert.ok(watcherBoundary >= 0, 'FTC-COVERS-018 must add its new album through the watcher.');
 
-  const beforeScan = scenario.slice(0, scanBoundary);
+  const beforeWatcher = scenario.slice(0, watcherBoundary);
   assert.match(
-    beforeScan,
+    beforeWatcher,
     /selectAlbumDetailsByIdentityAndReadPayload\(\s*USER_OWNED_IMPROVEMENT_TARGET,?\s*\)/u,
   );
-  assert.match(beforeScan, /neutralBaselineAlbum\s*=\s*opened\.album/u);
-  assert.match(beforeScan, /expect\(neutralBaselineAlbum\.cover_selection_origin\)\.toBe\('user'\)/u);
-  assert.match(beforeScan, /expect\(neutralBaselineAlbum\.local_cover_width\)\.toBe\(640\)/u);
-  assert.match(beforeScan, /expect\(neutralBaselineAlbum\.local_cover_height\)\.toBe\(640\)/u);
+  assert.match(beforeWatcher, /neutralBaselineAlbum\s*=\s*opened\.album/u);
+  assert.match(beforeWatcher, /expect\(neutralBaselineAlbum\.cover_selection_origin\)\.toBe\('user'\)/u);
+  assert.match(beforeWatcher, /expect\(neutralBaselineAlbum\.local_cover_width\)\.toBe\(640\)/u);
+  assert.match(beforeWatcher, /expect\(neutralBaselineAlbum\.local_cover_height\)\.toBe\(640\)/u);
   assert.match(
-    beforeScan,
+    beforeWatcher,
     /expect\(USER_COVER_LINKED_FIELDS\.every\(\(field\) => neutralBaselineAlbum\[field\] !== null\)\)\.toBe\(true\)/u,
   );
-  assert.match(
-    beforeScan,
-    /neutralBaselineFullSizeCover\s*=\s*await coverLookupActions\.readFullSizeCoverEvidence\(\{[\s\S]*?coverPath:\s*await coverPathForReference\(neutralBaselineAlbum\.cover_ref\),[\s\S]*?coverRevision:\s*neutralBaselineAlbum\.cover_revision,[\s\S]*?\}\)/u,
-  );
-  assert.match(beforeScan, /trackModalActions\.waitForCoverLookupImprovementIndicator\(false\)/u);
+  assert.match(beforeWatcher, /trackModalActions\.waitForCoverLookupImprovementIndicator\(false\)/u);
 
-  const afterScan = scenario.slice(scanBoundary);
-  assert.match(
-    afterScan,
-    /waitForAutomaticProviderSearch\(\s*USER_OWNED_IMPROVEMENT_TARGET,?\s*\)/u,
+  const afterWatcher = scenario.slice(watcherBoundary);
+  assert.doesNotMatch(
+    afterWatcher,
+    /waitForAutomaticProviderSearch\(\s*USER_OWNED_IMPROVEMENT_TARGET/u,
+    'the existing album is never searched',
   );
+  assert.match(afterWatcher, /expect\(searchedExisting\)\.toEqual\(\[\]\)/u);
   assert.match(
-    afterScan,
+    afterWatcher,
     /selectAlbumDetailsByIdentityAndReadPayload\(\s*USER_OWNED_IMPROVEMENT_TARGET,?\s*\)/u,
   );
-  assert.match(afterScan, /neutralPreservedAlbum\s*=\s*opened\.album/u);
+  assert.match(afterWatcher, /neutralPreservedAlbum\s*=\s*opened\.album/u);
   assert.match(
-    afterScan,
+    afterWatcher,
     /expect\(neutralPreservedAlbum\.cover_selection_origin\)\.toBe\(neutralBaselineAlbum\.cover_selection_origin\)/u,
   );
   assert.match(
-    afterScan,
+    afterWatcher,
     /expect\(neutralPreservedAlbum\.cover_ref\)\.toBe\(neutralBaselineAlbum\.cover_ref\)/u,
   );
   assert.match(
-    afterScan,
+    afterWatcher,
     /expect\(neutralPreservedAlbum\.cover_revision\)\.toBe\(neutralBaselineAlbum\.cover_revision\)/u,
   );
   assert.match(
-    afterScan,
+    afterWatcher,
     /for \(const field of USER_COVER_LINKED_FIELDS\) \{\s*expect\(neutralPreservedAlbum\[field\]\)\.toBe\(neutralBaselineAlbum\[field\]\);\s*\}/u,
   );
-  assert.match(afterScan, /trackModalActions\.waitForCoverLookupImprovementIndicator\(false\)/u);
-  assert.match(
-    afterScan,
-    /neutralCandidate\s*=\s*candidates\.find\([\s\S]*?automatic-coverless-neutral[\s\S]*?\)/u,
-  );
-  assert.match(afterScan, /expect\(neutralCandidate\.resolution\)\.toBe\('600x600'\)/u);
-  assert.match(afterScan, /expect\(neutralCandidate\.selected\)\.toBe\(false\)/u);
-  assert.match(
-    afterScan,
-    /neutralCandidateEvidence\s*=\s*await coverLookupActions\.readRemoteCandidateEvidence\(neutralCandidate\.id\)/u,
-  );
-  assert.match(afterScan, /expect\(neutralCandidateEvidence\.naturalWidth\)\.toBe\(600\)/u);
-  assert.match(afterScan, /expect\(neutralCandidateEvidence\.naturalHeight\)\.toBe\(600\)/u);
-  assert.match(afterScan, /expect\(neutralCandidateEvidence\.src\)\.toContain\('automatic-coverless-neutral'\)/u);
+  assert.match(afterWatcher, /trackModalActions\.waitForCoverLookupImprovementIndicator\(false\)/u);
   assert.match(
     coverLookupActions,
     /naturalHeight:\s*element instanceof HTMLImageElement \? element\.naturalHeight : 0/u,
@@ -1817,13 +1878,9 @@ test('FTC-COVERS-018 proves the neutral Fixture 09 candidate cannot mutate its u
     'Displayed-image evidence must return the browser-decoded natural height.',
   );
   assert.match(
-    afterScan,
-    /expect\(providerEvidence\.fixture_neutral_original_source_sha256\)\.toBe\(\s*neutralBaselineFullSizeCover\.sha256\.toLowerCase\(\),?\s*\)/u,
-  );
-  assert.match(
-    afterScan,
-    /expect\(evidenceAfterOpen\)\.toEqual\(evidenceBeforeOpen\)/u,
-    'Opening the persisted neutral result must not issue another provider search.',
+    afterWatcher,
+    /expect\(await coverLookupActions\.readProviderFixtureEvidence\(\)\)\.toEqual\(evidence\)/u,
+    'Opening the existing album must not issue a provider search.',
   );
 });
 
@@ -2080,7 +2137,8 @@ test('fresh browser sessions retain independent ownership and clean up every con
       const sessions = [];
       const attachments = [];
       const dependencyNames = [
-        'GalleryActions', 'GalleryPage', 'CoverLookupActions', 'CoverLookup',
+        'GalleryActions', 'GalleryPage', 'ArtistPageSettingsActions', 'ArtistPageSettings',
+        'CoverLookupActions', 'CoverLookup',
         'SearchToolbarActions', 'SearchToolbar', 'TagEditorActions', 'TagEditor',
         'TrackModalActions', 'TrackModal',
       ];
@@ -2211,7 +2269,7 @@ test('all E2E specs inherit guarded fixtures and cannot create direct browser pa
       const freshBrowserSessionFixture = source.slice(fixtureStart, fixtureEnd);
       assert.match(
         freshBrowserSessionFixture,
-        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
+        /freshBrowserSession: async \(\{\s*browser,\s*testArtifacts,\s*authenticateFreshBrowserSession,\s*storageState,\s*initialArtistTreeFolded,\s*\}, use, testInfo\)[\s\S]*browser\.newContext\([\s\S]*storageState: authenticateFreshBrowserSession \? storageState : withArtistTreePreference\(\s*\{ cookies: \[\], origins: \[\] \}, configuredBaseUrl, initialArtistTreeFolded,\s*\)[\s\S]*installContextRequestInterceptionGuard\(context\)[\s\S]*context\.newPage\(\)[\s\S]*new GalleryActions\(new GalleryPage\(page, testInfo\)\)[\s\S]*new ArtistPageSettingsActions\(new ArtistPageSettings\(page, testInfo\)\)[\s\S]*new CoverLookupActions\(new CoverLookup\(page, testInfo\)\)[\s\S]*new TrackModalActions\(new TrackModal\(page, testInfo\)\)[\s\S]*restoreInterceptionGuard\(\)[\s\S]*context\.close\(\)[\s\S]*session\.restoreInterceptionGuard\(\)[\s\S]*session\.context\.close\(\)/,
       );
       assert.equal(
         (freshBrowserSessionFixture.match(/\.newContext\s*\(/g) || []).length,
@@ -2616,7 +2674,7 @@ test('tag moves protect transient topology where observable and settle every rep
   );
   assert.match(
     caseSource,
-    /Move the second track into the same destination album[\s\S]*?Verify effective source numbering and the incomplete-order diagnosis[\s\S]*?settingsModalAppBarActions\.openSettings\(\)[\s\S]*?utilityTabBarActions\.openTab\('problematic-files'\)[\s\S]*?utilityProblematicFilesActions\.search\(SPLIT_ORIGINAL_ALBUM\)[\s\S]*?utilityProblematicFilesActions\.selectAlbumByTitle\(SPLIT_ORIGINAL_ALBUM\)[\s\S]*?readSelectedDetailSummary\(\)[\s\S]*?expect\(\[\.\.\.new Set\(detail\.problemReasons\)\]\)\.toEqual\(\[[\s\S]*?'Incomplete track order: Disc 1 missing 1, 2',[\s\S]*?\]\)[\s\S]*?settingsModalAppBarActions\.closeSettings\(\)[\s\S]*?galleryActions\.goto\(ARTIST_VIEW_URL\)[\s\S]*?Repeat the same destination move through the owner-reported fifth edit/,
+    /Move the second track into the same destination album[\s\S]*?Verify effective source numbering and the incomplete-order diagnosis[\s\S]*?settingsModalAppBarActions\.openSettings\(\)[\s\S]*?utilityTabBarActions\.openTab\('problematic-files'\)[\s\S]*?utilityProblematicFilesActions\.search\(SPLIT_ORIGINAL_ALBUM\)[\s\S]*?utilityProblematicFilesActions\.selectAlbumByTitle\(SPLIT_ORIGINAL_ALBUM\)[\s\S]*?readSelectedDetailSummary\(\)[\s\S]*?expect\(\[\.\.\.new Set\(detail\.problemReasons\)\]\)\.toEqual\(\[\s*'Incomplete track order: Disc 1 missing 1, 2',\s*\]\)[\s\S]*?settingsModalAppBarActions\.closeSettings\(\)[\s\S]*?galleryActions\.goto\(ARTIST_VIEW_URL\)[\s\S]*?Repeat the same destination move through the owner-reported fifth edit/,
     'after move 2, the production E2E must verify the exact Problematic Files diagnosis before edits 3-5 continue',
   );
   assert.match(
@@ -2662,17 +2720,17 @@ test('tag moves protect transient topology where observable and settle every rep
   );
 });
 
-test('FTC-TAGS-008 terminal-failure compensation reloads one exact two-track rarity card before later cases', () => {
+test('FTC-TAGS-008 failed-write cleanup reloads one exact two-track rarity card before later cases', () => {
   const spec = read('tests/e2e/specs/albumTagRename.spec.js');
-  const caseStart = spec.indexOf("test('FTC-TAGS-008 keeps an accepted terminal failure");
+  const caseStart = spec.indexOf("test('FTC-TAGS-008 keeps a failed file write readable");
   const caseEnd = spec.indexOf("test('FTC-TAGS-009", caseStart);
   const caseSource = spec.slice(caseStart, caseEnd);
 
   assert.ok(caseStart >= 0 && caseEnd > caseStart);
   assert.match(
     caseSource,
-    /readVisibleHistoryText\(\)[\s\S]*?settingsModalAppBarActions\.closeSettings\(\)[\s\S]*?privilegeGuard\.restore\(\)[\s\S]*?Reload the compensated rarity fixture as one exact two-track album[\s\S]*?trackModalActions\.closeIfOpen\(\)[\s\S]*?page\.reload\(\{ waitUntil: 'domcontentloaded' \}\)[\s\S]*?waitForGalleryReady\(\)[\s\S]*?readAlbumIdentityCardCount\(\{[\s\S]*?album:\s*FAILURE_FIXTURE_ALBUM[\s\S]*?year:\s*FIXTURE_YEAR[\s\S]*?\}\)\)\.toBe\(1\)[\s\S]*?waitForExactAlbumDetails\(\{[\s\S]*?trackTitles:\s*\['Apply Rarity Here', 'Remain Editable'\]/,
-    'terminal-failure cleanup must prove the reloaded rarity identity has one card and its exact two physical tracks',
+    /unwritableTrack\.restore\(\)[\s\S]*?readVisibleHistoryText\(\)[\s\S]*?settingsModalAppBarActions\.closeSettings\(\)[\s\S]*?changedId3Frames\(filesBefore, filesAfter\)[\s\S]*?Reload the unchanged rarity fixture as one exact two-track album[\s\S]*?trackModalActions\.closeIfOpen\(\)[\s\S]*?page\.reload\(\{ waitUntil: 'domcontentloaded' \}\)[\s\S]*?waitForGalleryReady\(\)[\s\S]*?readAlbumIdentityCardCount\(\{[\s\S]*?album:\s*FAILURE_FIXTURE_ALBUM[\s\S]*?year:\s*FIXTURE_YEAR[\s\S]*?\}\)\)\.toBe\(1\)[\s\S]*?waitForExactAlbumDetails\(\{[\s\S]*?trackTitles:\s*\['Apply Rarity Here', 'Remain Editable'\]/,
+    'failed-write cleanup must restore the file, prove both files unchanged, and reload one card with its exact two tracks',
   );
 });
 
@@ -2715,18 +2773,26 @@ test('terminal tag-save contracts keep one pending POST authoritative without st
 
 test('FTC-TAGS-008 keeps terminal failure actionable and opens the exact Log History detail', () => {
   const spec = read('tests/e2e/specs/albumTagRename.spec.js');
-  const caseStart = spec.indexOf("test('FTC-TAGS-008 keeps an accepted terminal failure");
+  const caseStart = spec.indexOf("test('FTC-TAGS-008 keeps a failed file write readable");
   const caseEnd = spec.indexOf("test('FTC-TAGS-009", caseStart);
   const caseSource = spec.slice(caseStart, caseEnd);
 
   assert.ok(caseStart >= 0 && caseEnd > caseStart);
   assert.match(caseSource, /utilityLogHistoryActions/);
-  assert.match(caseSource, /expect\(failure\.task\.error\)\.toContain\('ignored_versions'\)/);
-  assert.match(caseSource, /expect\(failure\.alertText\)\.toContain\('ignored_versions'\)/);
+  // The file write fails on the real media path (no interception): the page shows the owner's copy, and the
+  // raw error stays in Log History with every path shown as "[path]" (Log History never shows a path).
+  assert.doesNotMatch(caseSource, /page\.route\(|temporarilyRevokeRuntimeDeletePrivileges/);
+  assert.match(caseSource, /temporarilyMakeGeneratedMp3Unavailable\(\{[\s\S]*?filename: FAILURE_FIXTURE_TRACK/);
+  assert.match(caseSource, /applyAndWaitForFailure\(\{ expectedErrorPattern: \/\^Save failed: Read-only files\$\/u \}\)/);
+  assert.match(caseSource, /expect\(failure\.payload\.failure_stage\)\.toBe\('media_write'\)/);
+  assert.match(caseSource, /expect\(failure\.alertText\)\.not\.toContain\(FAILURE_FIXTURE_TRACK\)/);
   assert.match(
     caseSource,
-    /expectTerminalFailureRemainsReadable\(failure\.task\.error\)[\s\S]*?openLogHistoryFromFailure\(\)[\s\S]*?utilityLogHistoryActions\.waitForReady\(\)[\s\S]*?readVisibleHistoryText\(\)[\s\S]*?toContain\(failure\.task\.error\)/,
+    /openLogHistoryFromFailure\(\)[\s\S]*?utilityLogHistoryActions\.waitForReady\(\)[\s\S]*?const historyText = await utilityLogHistoryActions\.readVisibleHistoryText\(\);\s*expect\(historyText\)\.toContain\(redactedFailureError\)/,
   );
+  assert.match(caseSource, /expect\(redactedFailureError\)\.toContain\('\[path\]'\)/);
+  assert.match(caseSource, /unwritableTrack\.sourcePath,[\s\S]*?expect\(historyText\)\.not\.toContain\(realPath\)/);
+  assert.doesNotMatch(caseSource, /\.toContain\(failureError\)/);
 });
 
 test('FTC-TAGS-020 completion observation uses the authoritative edit POST without save-task polling', () => {
@@ -3026,6 +3092,7 @@ test('sparse tag response observation starts while the initial topology observat
     method: () => 'POST',
     postDataJSON: () => ({
       album: { key: 'sparse-source' },
+      client_request_id: '6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f',
       confirmed: true,
       updates: {
         'D:\\Synthetic Music\\Rarity Artist\\Sparse Album\\01 Apply Rarity.mp3': {
@@ -3277,7 +3344,8 @@ test('terminal tag-edit failure waits for the failure notification before readin
     timeout: 1000,
   });
 
-  assert.ok(events.includes('to.be.visible'));
+  assert.ok(events.includes('to.be.hidden'));
+  assert.ok(!events.includes('to.be.visible'));
   assert.ok(events.includes('to.have.text'));
   assert.equal(result.alertText, 'permission denied table ignored_versions');
 });
@@ -3347,7 +3415,7 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
   const scenario = spec.slice(scenarioStart, nextScenario);
   assert.match(
     scenario,
-    /async \(\{[\s\S]*?\n\s*stepLogger,\n\s*\}, testInfo\) => \{/,
+    /async \(\{[\s\S]*?\n\s*stepLogger,\n\s*\}\) => \{/,
   );
   assert.doesNotMatch(
     scenario,
@@ -3454,6 +3522,7 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       super();
       this.complete = complete;
       this.naturalWidth = naturalWidth;
+      this.currentSrc = productionSrc;
       this.attributes = new Map([
         ['data-production-cover-src', productionSrc],
         ['loading', loading],
@@ -3538,6 +3607,11 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       hasFirstDecodedVisibleGalleryCover(args),
       true,
       'first-cover paint accepts decoded server markup before hydration metadata arrives',
+    );
+    assert.deepEqual(
+      hasFirstDecodedVisibleGalleryCover({ ...args, sources: true }).sources,
+      ['/cover?path=visible'],
+      'the diagnostic read lists exactly the covers the wait accepts',
     );
     visibleImage.complete = false;
     visibleImage.naturalWidth = 0;
@@ -3892,6 +3966,55 @@ test('mounted gallery checkpoints wait for the final unchanged virtual-grid meas
       true,
       'The checkpoint settles only after an unchanged measurement matches the rendered viewport.',
     );
+  } finally {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalHTMLElement === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = originalHTMLElement;
+    if (originalDiagnostics === undefined) delete globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+    else globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = originalDiagnostics;
+  }
+});
+
+test('after a resize the gallery settles only once the grid has laid out and measured its current width', async () => {
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href;
+  const { hasSettledVirtualGalleryMeasurement } = await import(moduleUrl);
+  class FakeElement {}
+  const gallery = new FakeElement();
+  Object.assign(gallery, { scrollTop: 3258, clientWidth: 1164 });
+  const originalDocument = globalThis.document;
+  const originalHTMLElement = globalThis.HTMLElement;
+  const originalDiagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  globalThis.HTMLElement = FakeElement;
+  globalThis.document = { querySelector: () => gallery };
+  // FTC-GALLERY-032: the earlier layout at 924 px is settled at the old scroll position; the viewport grew since.
+  const grid = {
+    latestScroll: { renderGeneration: 4, renderRafOwner: 12, scrollTop: 3258 },
+    latestRender: { renderGeneration: 4, renderRafOwner: 12, viewportTop: 3258 },
+    latestMeasurement: { changed: false, renderGeneration: 4, scrollTop: 3258 },
+    lastByType: {
+      'resize-applied': { sequence: 20, layoutWidth: 920 },
+      'measure-completed': { sequence: 21, changed: false },
+    },
+  };
+  globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = grid;
+  const args = { galleryScrollSelector: '#albums-scroll', atCurrentWidth: true };
+
+  try {
+    assert.equal(hasSettledVirtualGalleryMeasurement({ galleryScrollSelector: '#albums-scroll' }), true,
+      'Without the option only the latest measurement counts.');
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'The layout at the old width is not the settled gallery: its scroll move is still to come.');
+    grid.lastByType['resize-applied'] = { sequence: 30, layoutWidth: 1160 };
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'A layout at the new width that has not been measured since is not settled.');
+    Object.assign(gallery, { scrollTop: 2399 });
+    grid.lastByType['measure-completed'] = { sequence: 31, changed: false };
+    Object.assign(grid.latestScroll, { scrollTop: 2399 });
+    Object.assign(grid.latestRender, { viewportTop: 2399 });
+    Object.assign(grid.latestMeasurement, { scrollTop: 2399 });
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), true,
+      'Laid out and measured at the current width, at the scroll position that layout moved to.');
   } finally {
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
@@ -4364,6 +4487,7 @@ test('gallery album scroll uses directional wheel input when an attached virtual
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     },
     {
       attached: true,
@@ -4484,6 +4608,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
     width: 600,
     height: 500,
   });
+  Object.assign(gallery, { scrollTop: 240, clientHeight: 500, scrollHeight: 1800 });
   const card = new FakeElement({
     left: 40,
     top: 80,
@@ -4523,6 +4648,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
         intersects: true,
         offscreen: false,
         scrollDirection: 0,
+        gallery: { scrollTop: 240, maxScrollTop: 1300 },
       },
     );
     assert.equal(evaluateAllCalls, 1);
@@ -4586,6 +4712,7 @@ test('gallery album scroll accepts a target that intersects after the final atta
         intersects: false,
         offscreen: true,
         scrollDirection: -1,
+        gallery: { scrollTop: 1000, maxScrollTop: 100000 },
       };
     }
     return {
@@ -4765,6 +4892,47 @@ test('gallery album scroll stops after exhausting the measured scroll boundary',
   assert.equal(scrollTop, 1350);
 });
 
+test('gallery album scroll judges the boundary on the geometry the target was measured against', async () => {
+  // FTC-ARTIST-FAMILY-019: the target was measured above the viewport before the virtual grid reset the
+  // new artist's gallery to the top; a scroll read after the reset said "at the top" and the helper
+  // failed after 0 scroll actions instead of following the target.
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
+  const { GalleryActions } = await import(moduleUrl);
+  const wheelDeltas = [];
+  const movementWaits = [];
+  const viewportStates = [
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: -1,
+      gallery: { scrollTop: 750, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: true, offscreen: false, scrollDirection: 0,
+      gallery: { scrollTop: 450, maxScrollTop: 750 } },
+  ];
+  let scrollTop = 0;
+  const actions = new GalleryActions({
+    async waitForGalleryScrollMovement(previousScrollTop, direction) {
+      movementWaits.push([previousScrollTop, direction]);
+    },
+    sectionByArtistHeading() {
+      return { getByRole: () => ({ first: () => ({ async count() { return 1; } }) }) };
+    },
+  });
+  actions.readGalleryScrollState = async () => ({ scrollTop, clientHeight: 600, maxScrollTop: 750 });
+  actions.scrollGalleryBy = async (deltaY) => {
+    wheelDeltas.push(deltaY);
+    scrollTop = Math.max(0, Math.min(750, scrollTop + deltaY));
+  };
+  actions.readAlbumGalleryViewportState = async () => viewportStates.shift();
+
+  await actions.scrollToAlbumUnderHeading('Control Signal Partner', 'Control Partner Solo');
+
+  assert.equal(viewportStates.length, 0);
+  assert.deepEqual(wheelDeltas, [-450, 450]);
+  assert.deepEqual(movementWaits, [[0, -1], [0, 1]]);
+});
+
 test('gallery album scroll fails after bounded attempts while an attached target stays non-intersecting', async () => {
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
   const { GalleryActions } = await import(moduleUrl);
@@ -4794,6 +4962,7 @@ test('gallery album scroll fails after bounded attempts while an attached target
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     };
   };
 
@@ -5147,7 +5316,7 @@ test('the long cover notification lifecycle owns enough CI budget to reach cance
 test('the rating authority scan lifecycle owns enough CI budget for queued cover refresh work', () => {
   const albumRatings = read('tests/e2e/specs/albumRatings.spec.js');
   const scenarioStart = albumRatings.indexOf(
-    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'",
+    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'",
   );
   const scenario = albumRatings.slice(scenarioStart);
 
@@ -5398,6 +5567,7 @@ test('cover lookup measures exact no-size production cover bytes through the act
     headers: {
       Accept: 'image/*',
       Cookie: '__Host-album_haven_session=cover-session',
+      Connection: 'close',
     },
   });
   assert.deepEqual(evidence, {
@@ -5985,17 +6155,10 @@ test('Problematic Files mutation completion ignores matching identities outside 
   const { UtilityProblematicFilesActions } = await import(moduleUrl);
     let disposed = false;
     let delegated = null;
-    const activeListItem = {
-      async getAttribute() { return 'album-previous'; },
-    };
     const actions = new UtilityProblematicFilesActions({
-      activeListItem,
-      titleForListItem(item) {
-        assert.equal(item, activeListItem);
-        return { async textContent() { return 'Album Previous'; } };
-      },
-      async readListItemMeta(item) { assert.equal(item, activeListItem); return 'Artist · 2009'; },
-      async waitForMutationRemovalAndPreviousSelection(expected, options) {
+      activeListItem: { async count() { return 0; } },
+      detailEmptyState: { async textContent() { return ' Select an entry from the list to see the details. '; } },
+      async waitForMutationRemovalWithoutSelection(expected, options) {
         delegated = { expected, options };
       },
     });
@@ -6003,32 +6166,21 @@ test('Problematic Files mutation completion ignores matching identities outside 
       async dispose() { disposed = true; },
     };
 
-    assert.deepEqual(await actions.waitForMutationRemovalAndPreviousSelection({
-      removedKey: 'album-removed',
-      previousKey: 'album-previous',
-      scrollTop: 237,
-    }, { timeout: 4321 }), {
-      key: 'album-previous',
-      title: 'Album Previous',
-      meta: 'Artist · 2009',
+    const expected = { removedKey: 'album-removed', previousKey: 'album-previous', previousTop: 136, scrollTop: 237 };
+    assert.deepEqual(await actions.waitForMutationRemovalWithoutSelection(expected, { timeout: 4321 }), {
+      activeCount: 0,
+      detailText: 'Select an entry from the list to see the details.',
     });
-    assert.deepEqual(delegated, {
-      expected: {
-        removedKey: 'album-removed',
-        previousKey: 'album-previous',
-        scrollTop: 237,
-      },
-      options: { timeout: 4321 },
-    });
+    assert.deepEqual(delegated, { expected, options: { timeout: 4321 } });
     assert.equal(disposed, true);
 
   const pom = read('tests/e2e/poms/utilityProblematicFilesTab.js');
   const helper = pom
-    .split('async waitForMutationRemovalAndPreviousSelection', 2)[1]
+    .split('async waitForMutationRemovalWithoutSelection', 2)[1]
     .split('\n  get ', 1)[0];
   assert.match(helper, /const list = document\.querySelector\(value\.listSelector\)/);
   assert.match(helper, /list\.querySelectorAll\(value\.itemSelector\)/);
-  assert.match(helper, /list\.querySelector\(value\.activeSelector\)/);
+  assert.match(helper, /!list\.querySelector\(value\.activeSelector\)/);
 });
 
 test('Settings measurement prepares the real button action and observes the modal in one POM condition', async () => {
@@ -6036,7 +6188,8 @@ test('Settings measurement prepares the real button action and observes the moda
   const { SettingsModalAppBarActions } = await import(moduleUrl);
   const originalDocument = global.document;
   try {
-    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [] };
+    let tabPending = true;
+    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [], hasAttribute: name => tabPending && name === 'data-utility-tab-pending' };
     global.document = {
       querySelector(selector) {
         return ['#utility-modal', '#utility-modal [role="dialog"][aria-label="Settings"]', '#utility-modal [role="tablist"][aria-label="Settings sections"]', '.utility-modal-body'].includes(selector)
@@ -6056,6 +6209,8 @@ test('Settings measurement prepares the real button action and observes the moda
       async waitForPageCondition(callback, options, argument) {
         conditionCalls += 1;
         assert.equal(options.timeout, 4321);
+        assert.equal(callback(argument), false, 'a visible body still hidden for its tab render is not open');
+        tabPending = false;
         assert.equal(callback(argument), true);
       },
     });
@@ -6802,4 +6957,37 @@ test('Edit Tags duration gates use the shared timing-budget helper', () => {
     performanceSpec,
     /expectTimingBudget\(\s*expect,\s*probe\.durationMs,\s*CONCURRENT_PROBE_BUDGET/,
   );
+});
+
+// FTC-ALBUM-DETAILS-031 reads 14 Cover Look Up cards; each read named its file through a new Python
+// process and database connection, twice, about 5 s a card, so the case ran out of its 300 s on a busy
+// runner. A reference names one file for good, so each is looked up once per test process.
+test('cover references are read from the database once per reference', async () => {
+  const { createCoverReferences } = await import(pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/coverReferences.js'),
+  ).href);
+  const queries = [];
+  const named = [['RefOne', 'C:/Music/Album/cover.jpg'], ['RefTwo', 'C:/Music/Album/back.jpg']];
+  const references = createCoverReferences(async (refs, paths) => {
+    queries.push({ refs, paths });
+    return named.filter(([reference, coverPath]) => refs.includes(reference) || paths.includes(coverPath));
+  });
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    assert.equal(await references.coverPathForReference('RefOne'), 'C:/Music/Album/cover.jpg');
+  }
+  assert.equal(queries.length, 1, 'a card read again names its file without another query');
+  // A file's reference is asked each time (a database reset names it anew), and its answer is kept.
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwo');
+  named[1][0] = 'RefTwoAfterReset';
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwoAfterReset');
+  assert.equal(await references.coverPathForReference('RefTwo'), 'C:/Music/Album/back.jpg');
+  assert.equal(queries.length, 3);
+
+  // A reference the server has not named is asked again; an empty one never is.
+  assert.equal(await references.coverPathForReference('RefNew'), '');
+  named.push(['RefNew', 'C:/Music/Album/new.jpg']);
+  assert.equal(await references.coverPathForReference('RefNew'), 'C:/Music/Album/new.jpg');
+  assert.equal(await references.coverPathForReference(''), '');
+  assert.equal(queries.length, 5);
 });

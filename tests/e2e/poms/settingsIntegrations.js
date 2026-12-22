@@ -10,7 +10,9 @@ export class SettingsIntegrations {
     this.guide = page.getByRole('dialog', { name: 'Foobar2000 setup instructions', exact: true });
     this.watcherWarning = page.locator('#toast-layer .system-warning-notification').filter({ hasText: 'Library watcher needs attention' });
     this.dismissWatcherWarning = this.watcherWarning.getByRole('button', { name: 'Dismiss', exact: true });
-    this.save = this.detail.getByRole('button', { name: 'Save library settings', exact: true });
+    // The page's actions live in the Settings dialog's always-visible footer, shared with Appearance.
+    this.footer = page.locator('#utility-modal-footer');
+    this.save = this.footer.getByRole('button', { name: 'Save', exact: true });
     this.error = this.detail.locator('[data-on-page-alert="error"]');
     this.search = page.locator('#utility-problematic-search');
     this.visibleNavigation = page.locator('[data-utility-integration-key]:visible');
@@ -99,6 +101,17 @@ export class SettingsIntegrations {
     await this.picker.getByRole('button', { name: cancel ? 'Cancel' : 'Choose folder', exact: true }).click();
     await expect(this.picker).toBeHidden();
     if (!cancel) await expect(this.roots(title).last()).toHaveValue(new RegExp(`[\\\\/]${escapedFolder}$`, 'u'));
+  }
+  /** The app-owned folder the picker opens on, read from the picker's own path line. */
+  async readPickerBase(title) {
+    await this.section(title).getByRole('button', { name: new RegExp(`^Choose ${title} folder `, 'u') }).last().click();
+    await expect(this.picker).toBeVisible();
+    await this.picker.getByRole('button', { name: 'settings-root-picker-fixture', exact: true }).click();
+    await expect(this.pickerPath).toHaveText(/[\\/]settings-root-picker-fixture$/u);
+    const base = String(await this.pickerPath.textContent()).trim();
+    await this.picker.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(this.picker).toBeHidden();
+    return base;
   }
   async acknowledgeUnavailableRootWarning() {
     await expect(this.watcherWarning).toBeVisible();

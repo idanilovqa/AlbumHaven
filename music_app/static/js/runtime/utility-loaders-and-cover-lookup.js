@@ -1,14 +1,19 @@
+// How often an open Problematic Files tab asks again while its index fills.
+const PROBLEMATIC_INDEXING_POLL_MS = 2000;
+// The one pending indexing poll; it asks only while Problematic Files is the open Settings tab (opening the
+// tab again loads it anew).
+let problematicIndexingPollTimer = 0;
+
 async function loadProblematicFiles(force = false, options = {}) {
-  const shouldRender = () => options.render !== false && state.utility.activeTab === 'problematic-files';
+  if (force) state.utility.problematicServerSearchCache = {};
+  // 'when-open' (a Settings-intent prefetch) paints only once the modal is open.
+  const renderRequested = () => (options.render === 'when-open'
+    ? isUtilityModalOpen()
+    : options.render !== false);
+  const shouldRender = () => renderRequested() && state.utility.activeTab === 'problematic-files';
   const shouldRenderInitialPage = () => (
     options.renderInitialPage === true
     && state.utility.activeTab === 'problematic-files'
-    && !String(state.utility.searchQuery || '').trim()
-    && !(state.utility.selectedProblemFilters || []).length
-  );
-  const canRenderBoundedPage = () => (
-    !String(state.utility.searchQuery || '').trim()
-    && !(state.utility.selectedProblemFilters || []).length
   );
   const navigationOwnsRendering = () => Boolean(
     state.utility.problematicNavigationActiveToken,
@@ -29,20 +34,31 @@ async function loadProblematicFiles(force = false, options = {}) {
     && pendingCompleteLoad.problematicSummaryRequestToken
       === Number(state.utility.problematicSummaryRequestToken || 0)
   ) {
+    // Returning to the tab while the complete list loads shows the first page
+    // it already has, not the tab shell's "Loading..." until the list completes.
+    if (state.utility.loaded && shouldRenderInitialPage()) renderProblematicFilesTab();
     return pendingCompleteLoad;
   }
   if (state.utility.loaded && !force) {
-    if (shouldRender() && !navigationOwnsRendering()) renderUtilityModalContent();
+    if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
     return;
   }
-  // A refresh keeps the complete list it replaces on screen; only a first load paints a bounded page.
-  const refreshesCompleteList = state.utility.loaded === true
-    && state.utility.problematicFilesComplete === true;
+  // The list is paged (owner, BUGFIX-14): a load reads one page, a refresh re-reads the rows already
+  // shown in one request and replaces them in one commit, so the list never shrinks to a page and regrows.
+  const refreshesShownList = state.utility.loaded === true;
+  const pageLimit = refreshesShownList
+    ? Math.min(200, Math.max(50, (state.utility.problematicFiles || []).length))
+    : 50;
   state.utility.loading = true;
-  state.utility.problematicFilesComplete = false;
+  if (!refreshesShownList) {
+    state.utility.problematicFilesComplete = false;
+    state.utility.problematicArtistItems = [];
+  }
+  state.utility.problematicArtistHasMore = !refreshesShownList;
+  state.utility.problematicArtistNextCursor = '';
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
-  if (shouldRender() && !navigationOwnsRendering()) renderUtilityModalContent();
+  if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
   let settleInitialSummary;
   const initialSummaryPromise = new Promise((resolve) => { settleInitialSummary = resolve; });
   initialSummaryPromise.problematicSummaryRequestToken = requestToken;
@@ -58,7 +74,6 @@ async function loadProblematicFiles(force = false, options = {}) {
     let responseStatus = 0;
     let loadSucceeded = false;
     let loadError = '';
-    let boundedPayloadCommitted = false;
     let previousSummaryItems = [];
     try {
       const fetchSummary = async (url) => {
@@ -76,17 +91,39 @@ async function loadProblematicFiles(force = false, options = {}) {
         if (!response.ok) {
           throw new Error(readProblematicPayloadError(data, 'Unable to load problematic files.'));
         }
+        if (data?.indexing) {
+          // The one-time index fill after an update: show its progress, then load the list.
+          const indexing = new Error('Problematic Files is indexing.');
+          indexing.problematicIndexing = data.indexing;
+          throw indexing;
+        }
         return data;
       };
       const commitSummary = (data, preserveSelectedDetail, continuation = false) => {
-        const { summaryItems, initialDetail, operationalItems } = validateProblematicSummaryPayload(data);
+        const validated = validateProblematicSummaryPayload(data);
+        const { initialDetail, operationalItems } = validated;
+        const summaryItems = keepSettledProblematicSaves(validated.summaryItems, { complete: data.complete !== false });
         const stateCommitStartedAt = getProblematicUtilityNow();
+        state.utility.problematicIndexing = null;
+        if (Array.isArray(data.problem_reason_types)) {
+          state.utility.completeProblemReasonTypes = data.problem_reason_types
+            .map((reason) => String(reason || '').trim())
+            .filter(Boolean);
+        }
         initialDetailKey = String(initialDetail?.key || '').trim();
         const selectedKey = String(state.utility.selectedProblematicKey || '');
-        const selectedDetail = preserveSelectedDetail
-          ? state.utility.problematicFiles.find(item => item.key === selectedKey
-            && (item.detail_loaded === true || item.musicbrainz_detail))
+        const selectedAlbum = preserveSelectedDetail
+          ? (state.utility.problematicFiles || []).find(item => item.key === selectedKey)
           : null;
+        // A kept detail must still describe the album: once its problems changed (an exclusion
+        // reverted, say), the fresh summary replaces it and the detail reloads at once.
+        const freshSelectedSummary = summaryItems.find(item => item.key === selectedKey);
+        const sameProblems = (left, right) => JSON.stringify([...(left?.problem_reasons || [])].sort())
+          === JSON.stringify([...(right?.problem_reasons || [])].sort());
+        const selectedDetail = selectedAlbum
+          && (selectedAlbum.detail_loaded === true || selectedAlbum.musicbrainz_detail)
+          && (!freshSelectedSummary || sameProblems(selectedAlbum, freshSelectedSummary))
+          ? selectedAlbum : null;
         const selectedSummary = selectedDetail && selectedKey !== initialDetailKey
           ? summaryItems.find(item => item.key === selectedKey) : null;
         const previousSummary = previousSummaryItems.find(item => item.key === selectedKey);
@@ -94,18 +131,68 @@ async function loadProblematicFiles(force = false, options = {}) {
         // Client request ownership does not prove that the server snapshot is unchanged.
         const unchangedSelection = continuation && previousSummary && nextSummary
           && JSON.stringify(previousSummary) === JSON.stringify(nextSummary);
-        const selectedPendingDetail = unchangedSelection && selectedKey !== initialDetailKey
+        const selectedPendingDetail = preserveSelectedDetail && selectedKey !== initialDetailKey
           ? state.utility.detailLoadPromises?.[selectedKey] : null;
         const refreshChangedSelection = continuation && previousSummary && nextSummary
           && !unchangedSelection && selectedKey !== initialDetailKey;
+        // A background refresh (another album changed, a cover run ended) keeps the open detail when the album's
+        // own summary row is the one the last load read: reading it again showed the same detail reloading on
+        // every change elsewhere (owner, 12-08, Sandbox1: "it constantly reloads").
+        const shownSummaryJson = state.utility.problematicShownSummaryJson || {};
+        const selectedUnchangedSinceLastLoad = options.keepUnchangedDetail === true && !continuation
+          && Boolean(nextSummary) && shownSummaryJson[selectedKey] === JSON.stringify(nextSummary);
+        if (!continuation) {
+          state.utility.problematicShownSummaryJson = Object.fromEntries(
+            summaryItems.map((item) => [item.key, JSON.stringify(item)]));
+        }
         initialDetailMerged = false;
+        // A track-opened album stays listed until the complete list can confirm it, unless it no longer
+        // lists that track: a list read during a merge still held the merged-away album (FTC-TAGS-020).
+        const focusedTrackPath = String(state.utility.focusedTrackPath || '');
+        const listsFocusedTrack = (album) => {
+          const paths = [
+            ...(Array.isArray(album?.track_paths) ? album.track_paths : []),
+            ...(Array.isArray(album?.tracks) ? album.tracks.map((track) => track?.path) : []),
+          ].map((path) => String(path || '')).filter(Boolean);
+          // Only a loaded membership can show the track has left; a summary row without one keeps its pin.
+          if (!focusedTrackPath || (!paths.length && album?.detail_loaded !== true)) return true;
+          return paths.includes(focusedTrackPath);
+        };
+        // A track-opened (or selected) album stays listed while the page cannot say whether it is still a
+        // problem: only when it sorts after the page's last row and more pages follow. Within the page's
+        // range, absent means gone.
+        const pageMayHold = (album) => {
+          if (!album || data.complete !== false || data.has_more === false) return false;
+          const last = summaryItems.at(-1);
+          if (!last) return true;
+          const text = (item, field) => String(item?.[field] || '').toLowerCase();
+          return (text(album, 'name').localeCompare(text(last, 'name'))
+            || text(album, 'album_artist').localeCompare(text(last, 'album_artist'))
+            || String(album.year || '').localeCompare(String(last.year || ''))
+            || text(album, 'key').localeCompare(text(last, 'key'))) > 0;
+        };
+        const pinnedKey = String(
+          state.utility.pinnedProblematicKey
+          || (data.complete === false && selectedAlbum && !state.utility.problematicMutation
+            && listsFocusedTrack(selectedAlbum) ? selectedKey : ''),
+        );
+        const pinCandidate = pinnedKey && !summaryItems.some((item) => item.key === pinnedKey)
+          ? state.utility.problematicFiles.find((item) => item.key === pinnedKey) || null
+          : null;
+        // Nor can a read say anything of an album a save still running makes (a read right after its commit can
+        // come from the index before it evaluated the save, FTC-TAGS-020).
+        const awaitsItsSave = (album) => Boolean(album) && Object.values(state.utility.pendingProblematicSaveTasks || {})
+          .some((entry) => (entry?.optimisticAlbums || []).some((optimistic) => optimistic?.key === album.key));
+        const pinnedAlbum = pageMayHold(pinCandidate) || awaitsItsSave(pinCandidate) ? pinCandidate : null;
+        if (!pinnedAlbum) state.utility.pinnedProblematicKey = '';
         state.utility.problematicFiles = summaryItems.map((item) => {
           if (initialDetailKey && String(item?.key || '').trim() === initialDetailKey) {
             initialDetailMerged = true;
             return { ...item, ...initialDetail, detail_loaded: true };
           }
-          return item === selectedSummary && (!continuation || unchangedSelection) ? selectedDetail : item;
-        });
+          // Visible problem controls stay usable until the forced refresh replaces them.
+          return item === selectedSummary ? selectedDetail : item;
+        }).concat(pinnedAlbum ? [pinnedAlbum] : []);
         state.utility.libraryWatchHealthProblems = operationalItems;
         state.utility.detailLoadPromises = selectedPendingDetail
           ? { [selectedKey]: selectedPendingDetail } : {};
@@ -113,34 +200,38 @@ async function loadProblematicFiles(force = false, options = {}) {
       state.utility.loaded = true;
       state.utility.problematicLoadError = '';
         stateCommitMs += roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
+        // A kept detail pinned past this page (its album sorts on a later one) is read again too: only its own
+        // detail can show what a change did to it (FTC-NON-ALBUM-014). An absent unpinned album is gone.
+        const pinnedSelection = Boolean(selectedDetail && pinnedAlbum === selectedDetail && selectedKey !== initialDetailKey);
         return { selectedKey, selectedDetail,
-          selectedSummary: (continuation && unchangedSelection) ? null : selectedSummary,
+          selectedSummary: (continuation && unchangedSelection) || (selectedDetail && selectedUnchangedSinceLastLoad)
+            ? null : (selectedSummary || (pinnedSelection ? selectedDetail : null)),
           refreshChangedSelection };
       };
 
-      let data = await fetchSummary('/utilities/problematic-files?limit=50');
+      const data = await fetchSummary(`/utilities/problematic-files?limit=${pageLimit}`);
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-      let committedSelection = commitSummary(data, options.preserveSelectedDetail === true);
-      boundedPayloadCommitted = data.complete === false;
+      const committedSelection = commitSummary(
+        data,
+        options.preserveSelectedDetail === true || data.complete === false,
+      );
+      // The page carries the first Artist rows; Artist paging restarts after them.
+      if (refreshesShownList) state.utility.problematicArtistItems = [];
+      state.utility.problematicArtistHasMore = true;
+      state.utility.problematicHasMore = data.has_more === true
+        || (data.has_more === undefined && data.complete === false);
+      state.utility.problematicNextCursor = String(data.next_cursor || '');
+      // The index revision this page was read at: the status poll reads the list again once it moves.
+      state.utility.problematicIndexRevision = data.index_revision ?? null;
       settleInitialSummary(state.utility.problematicFiles);
-      if (boundedPayloadCommitted) {
-        state.utility.problematicFilesComplete = false;
-        const completePayloadPromise = fetchSummary('/utilities/problematic-files');
-        if (state.utility.loadPromise === requestPromise) {
-          state.utility.loading = false;
-          state.utility.loadPromise = null;
-        }
-        if (canRenderBoundedPage()
-            && ((shouldRender() && !navigationOwnsRendering() && !refreshesCompleteList)
-              || shouldRenderInitialPage())) {
-          renderUtilityModalContent();
-          await waitForProblematicUtilityRenderFrame();
-        }
-        data = await completePayloadPromise;
-        if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
-        committedSelection = commitSummary(data, true, true);
+      // Track navigation paints the page it waits on even when this load draws nothing else.
+      if (shouldRenderInitialPage()) {
+        renderProblematicFilesTab();
+        await waitForProblematicUtilityRenderFrame();
       }
-      state.utility.problematicFilesComplete = true;
+      scheduleProblematicServerSearch();
+      scheduleBrowserTimeout(() => { void loadNextProblematicArtistPage(); }, 0);
+      state.utility.problematicFilesComplete = !state.utility.problematicHasMore;
       loadSucceeded = true;
       const { selectedKey, selectedDetail, selectedSummary, refreshChangedSelection } = committedSelection;
       if (selectedSummary || refreshChangedSelection) {
@@ -165,9 +256,22 @@ async function loadProblematicFiles(force = false, options = {}) {
       return state.utility.problematicFiles;
     } catch (error) {
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken) return null;
+      if (error?.problematicIndexing) {
+        state.utility.problematicIndexing = error.problematicIndexing;
+        state.utility.loaded = false;
+        state.utility.problematicLoadError = '';
+        clearBrowserTimeout(problematicIndexingPollTimer);
+        problematicIndexingPollTimer = scheduleBrowserTimeout(() => {
+          problematicIndexingPollTimer = 0;
+          if (state.utility.problematicIndexing && isUtilityModalOpen()
+            && state.utility.activeTab === 'problematic-files') void loadProblematicFiles(true);
+        }, PROBLEMATIC_INDEXING_POLL_MS);
+        if (shouldRender()) renderProblematicFilesTab();
+        return null;
+      }
       loadError = String(error?.message || error || 'Unable to load problematic files.');
       console.error('[AlbumHaven][Utilities] Failed to load problematic files.', error);
-      if (!boundedPayloadCommitted) {
+      if (!refreshesShownList) {
         state.utility.problematicFiles = [];
         state.utility.libraryWatchHealthProblems = [];
         state.utility.detailLoadPromises = {};
@@ -195,7 +299,7 @@ async function loadProblematicFiles(force = false, options = {}) {
       if (stillOwner) {
         const renderStartedAt = getProblematicUtilityNow();
         if (shouldRender() && !navigationOwnsRendering()) {
-          renderUtilityModalContent();
+          renderProblematicFilesTab();
           await waitForProblematicUtilityRenderFrame();
         }
         recordProblematicUtilityDiagnostics('summary', {
@@ -220,23 +324,253 @@ async function loadProblematicFiles(force = false, options = {}) {
   return requestPromise;
 }
 
-async function waitForProblematicFilesComplete() {
-  if (state.utility.problematicFilesComplete !== false) return true;
-  const pending = state.utility.completeLoadPromise || state.utility.loadPromise;
-  if (!pending) return false;
-  await pending;
-  return state.utility.problematicFilesComplete === true;
+let problematicServerSearchTimer = 0;
+
+async function loadNextProblematicArtistPage() {
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const activeRequest = state.utility.problematicArtistLoadPromise;
+  if (
+    activeRequest
+    && Number(activeRequest.problematicSummaryRequestToken || 0) === summaryToken
+  ) return activeRequest;
+  if (state.utility.problematicArtistHasMore === false) return null;
+  const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const request = (async () => {
+    try {
+      const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
+      const { summaryItems } = validateProblematicSummaryPayload(data);
+      const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
+      const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
+      const changed = additions.length > 0 || data.cursor_restarted === true;
+      // An unchanged owner keeps its array, so the merged list is not built again.
+      if (changed) {
+        state.utility.problematicArtistItems = data.cursor_restarted === true
+          ? summaryItems
+          : [...(state.utility.problematicArtistItems || []), ...additions];
+      }
+      const hadMore = state.utility.problematicArtistHasMore;
+      state.utility.problematicArtistNextCursor = String(data.next_cursor || '');
+      state.utility.problematicArtistHasMore = data.has_more === true && summaryItems.length > 0;
+      // The last Artist page also ends "Loading more results…".
+      if ((changed || hadMore !== state.utility.problematicArtistHasMore)
+          && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) {
+        renderProblematicFilesTab();
+      }
+      return additions;
+    } catch (error) {
+      console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      return null;
+    } finally {
+      if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+    }
+  })();
+  request.problematicSummaryRequestToken = summaryToken;
+  state.utility.problematicArtistLoadPromise = request;
+  return request;
+}
+
+// A later page can bring in an album whose detail the search results or the Artist page already loaded. It joins
+// with that detail: the open entry went back to Loading and read its detail again, and a read in between saw no
+// problems (FTC-DUPES-005).
+function withLoadedProblematicDetails(items) {
+  const loaded = new Map([
+    ...(state.utility.problematicServerSearchItems || []),
+    ...(state.utility.problematicArtistItems || []),
+  ].filter((item) => item?.key && item.detail_loaded === true).map((item) => [String(item.key), item]));
+  return loaded.size ? items.map((item) => loaded.get(String(item?.key || '')) || item) : items;
+}
+
+async function loadNextProblematicFilesPage() {
+  if (state.utility.problematicPageLoadPromise || !state.utility.problematicHasMore) return state.utility.problematicPageLoadPromise;
+  const requestToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const cursor = String(state.utility.problematicNextCursor || '');
+  let answered = false;
+  let dropped = false;
+  const request = (async () => {
+    try {
+      const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
+      // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
+      if (Number(state.utility.problematicSummaryRequestToken || 0) !== requestToken
+          || String(state.utility.problematicNextCursor || '') !== cursor) {
+        dropped = true;
+        return null;
+      }
+      const summaryItems = withLoadedProblematicDetails(
+        keepSettledProblematicSaves(validateProblematicSummaryPayload(data).summaryItems),
+      );
+      const known = new Set((state.utility.problematicFiles || []).map((item) => String(item?.key || '')));
+      const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
+      state.utility.problematicFiles = data.cursor_restarted === true
+        ? summaryItems
+        : [...(state.utility.problematicFiles || []), ...additions];
+      state.utility.problematicNextCursor = String(data.next_cursor || '');
+      state.utility.problematicHasMore = data.has_more === true && summaryItems.length > 0;
+      state.utility.problematicFilesComplete = !state.utility.problematicHasMore;
+      if (Array.isArray(data.problem_reason_types)) {
+        state.utility.completeProblemReasonTypes = Array.from(new Set([
+          ...(state.utility.completeProblemReasonTypes || []),
+          ...data.problem_reason_types.map((reason) => String(reason || '').trim()).filter(Boolean),
+        ]));
+      }
+      answered = true;
+      return additions;
+    } catch (error) {
+      console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      return null;
+    } finally {
+      if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
+      // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
+      if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    }
+  })();
+  state.utility.problematicPageLoadPromise = request;
+  return request;
+}
+
+// One page of a search or filter (problematicServerQuery) from the server.
+function problematicServerQueryUrl({ q, reasons }, cursor = '') {
+  const params = new URLSearchParams({ limit: '50' });
+  if (q) params.set('q', q);
+  reasons.forEach((reason) => params.append('reason', reason));
+  if (cursor) params.set('cursor', cursor);
+  return `/utilities/problematic-files?${params}`;
+}
+
+function scheduleProblematicServerSearch() {
+  if (problematicServerSearchTimer) clearBrowserTimeout(problematicServerSearchTimer);
+  problematicServerSearchTimer = 0;
+  const query = problematicServerQuery();
+  state.utility.problematicServerSearchRequestToken = Number(
+    state.utility.problematicServerSearchRequestToken || 0,
+  ) + 1;
+  if (!query.key && state.utility.problematicServerSearchSettledQuery) {
+    // The album chosen from the results stays listed once the search is cleared.
+    const selectedKey = String(state.utility.selectedProblematicKey || '');
+    const selectedSearchItem = (state.utility.problematicServerSearchItems || [])
+      .find((item) => String(item?.key || '') === selectedKey);
+    if (selectedSearchItem && !(state.utility.problematicFiles || [])
+      .some((item) => String(item?.key || '') === selectedKey)) {
+      state.utility.problematicFiles = [...(state.utility.problematicFiles || []), selectedSearchItem];
+      state.utility.pinnedProblematicKey = selectedKey;
+    }
+  }
+  if (state.utility.problematicServerSearchSettledQuery !== query.key) {
+    state.utility.problematicServerSearchItems = [];
+    state.utility.problematicServerSearchSettledQuery = '';
+    state.utility.problematicServerSearchHasMore = false;
+    state.utility.problematicServerSearchNextCursor = '';
+  }
+  state.utility.problematicServerSearchPendingQuery = '';
+  if (!query.key) return;
+  const cached = state.utility.problematicServerSearchCache?.[query.key];
+  if (cached) {
+    state.utility.problematicServerSearchItems = cached.items;
+    state.utility.problematicServerSearchSettledQuery = query.key;
+    state.utility.problematicServerSearchHasMore = cached.hasMore;
+    state.utility.problematicServerSearchNextCursor = cached.nextCursor;
+    if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    return;
+  }
+  state.utility.problematicServerSearchPendingQuery = query.key;
+  problematicServerSearchTimer = scheduleBrowserTimeout(() => {
+    problematicServerSearchTimer = 0;
+    void searchProblematicFilesOnServer(query);
+  }, 250);
+}
+
+async function searchProblematicFilesOnServer(query) {
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
+  let data;
+  try {
+    const response = await fetch(problematicServerQueryUrl(query), { headers: { Accept: 'application/json' } });
+    if (!response.ok) return;
+    data = await response.json();
+  } catch (error) {
+    console.warn('[AlbumHaven][Utilities] Problematic Files search failed.', error);
+    return;
+  }
+  // A newer query or reload supersedes this answer.
+  if (problematicServerQuery().key !== query.key
+    || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
+    || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return;
+  state.utility.problematicServerSearchPendingQuery = '';
+  state.utility.problematicServerSearchSettledQuery = query.key;
+  state.utility.problematicServerSearchItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+  state.utility.problematicServerSearchHasMore = data?.has_more === true;
+  state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
+  rememberProblematicServerSearchAnswer();
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+async function loadNextProblematicServerSearchPage() {
+  const query = problematicServerQuery();
+  if (!query.key || state.utility.problematicServerSearchSettledQuery !== query.key
+      || !state.utility.problematicServerSearchHasMore) return null;
+  if (state.utility.problematicServerSearchLoadPromise) return state.utility.problematicServerSearchLoadPromise;
+  const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
+  const searchToken = Number(state.utility.problematicServerSearchRequestToken || 0);
+  const cursor = String(state.utility.problematicServerSearchNextCursor || '');
+  let answered = false;
+  const request = (async () => {
+    try {
+      const response = await fetch(problematicServerQueryUrl(query, cursor), {
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      if (problematicServerQuery().key !== query.key
+          || Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken
+          || Number(state.utility.problematicServerSearchRequestToken || 0) !== searchToken) return null;
+      const knownSearch = new Set(state.utility.problematicServerSearchItems.map((item) => String(item?.key || '')));
+      const pageItems = keepSettledProblematicSaves(Array.isArray(data?.items) ? data.items : []);
+      const additions = pageItems.filter((item) => item?.key && !knownSearch.has(String(item.key)));
+      state.utility.problematicServerSearchItems = data?.cursor_restarted === true
+        ? pageItems
+        : [...state.utility.problematicServerSearchItems, ...additions];
+      state.utility.problematicServerSearchNextCursor = String(data?.next_cursor || '');
+      state.utility.problematicServerSearchHasMore = data?.has_more === true;
+      rememberProblematicServerSearchAnswer();
+      answered = true;
+      return additions;
+    } finally {
+      if (state.utility.problematicServerSearchLoadPromise === request) {
+        state.utility.problematicServerSearchLoadPromise = null;
+      }
+      // A filter's later pages can add no row the list does not already show (its loaded rows match), so the
+      // list stays at its end: rendered once this page is no longer in flight, it asks for the next one.
+      if (answered && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+    }
+  })();
+  state.utility.problematicServerSearchLoadPromise = request;
+  return request;
 }
 
 async function loadProblematicAlbumDetail(albumKey, force = false, options = {}) {
   const normalizedKey = String(albumKey || '').trim();
   if (!normalizedKey) return null;
-  const currentAlbum = (state.utility.problematicFiles || []).find((item) => String(item?.key || '') === normalizedKey) || null;
+  const currentAlbum = [
+    ...(state.utility.problematicFiles || []),
+    ...(state.utility.problematicArtistItems || []),
+    ...(state.utility.problematicServerSearchItems || []),
+  ].find((item) => String(item?.key || '') === normalizedKey) || null;
   if (currentAlbum?.detail_loaded === true && !force) {
     return currentAlbum;
   }
-  // MusicBrainz artist rows load their own detail from the MusicBrainz API.
-  if (typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum)) {
+  // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
+  if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
+    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -287,29 +621,37 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         || String(state.utility.selectedProblematicKey || '') !== normalizedKey
       ) return null;
       const stateCommitStartedAt = getProblematicUtilityNow();
-      state.utility.problematicFiles = (state.utility.problematicFiles || []).map((item) => (
-        String(item?.key || '') === normalizedKey
-          ? {
-            ...item,
-            ...detail,
-            detail_loaded: true,
-            detail_load_failed: false,
-          }
-          : item
-      ));
+      for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+        state.utility[owner] = (state.utility[owner] || []).map((item) => (
+          String(item?.key || '') === normalizedKey
+            ? {
+              ...item,
+              ...detail,
+              detail_loaded: true,
+              detail_load_failed: false,
+            }
+            : item
+        ));
+      }
       loadSucceeded = true;
       stateCommitMs = roundProblematicUtilityMs(getProblematicUtilityNow() - stateCommitStartedAt);
-      return (state.utility.problematicFiles || []).find((item) => String(item?.key || '') === normalizedKey) || null;
+      return [
+        ...(state.utility.problematicFiles || []),
+        ...(state.utility.problematicArtistItems || []),
+        ...(state.utility.problematicServerSearchItems || []),
+      ].find((item) => String(item?.key || '') === normalizedKey) || null;
     } catch (error) {
       if (Number(state.utility.problematicDetailRequestToken || 0) !== requestToken) return null;
       loadError = String(error?.message || error || 'Unable to load problematic album detail.');
       console.error('[AlbumHaven][Utilities] Failed to load problematic album detail.', error);
       if (state.utility.detailLoadPromises?.[normalizedKey] === nextPromise) {
-        state.utility.problematicFiles = (state.utility.problematicFiles || []).map((item) => (
-          String(item?.key || '') === normalizedKey
-            ? { ...item, detail_load_failed: true }
-            : item
-        ));
+        for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+          state.utility[owner] = (state.utility[owner] || []).map((item) => (
+            String(item?.key || '') === normalizedKey
+              ? { ...item, detail_load_failed: true }
+              : item
+          ));
+        }
         showToast('Unable to load the selected problematic album.', 'error', 3200);
       }
       return null;
@@ -327,7 +669,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         && String(state.utility.selectedProblematicKey || '') === normalizedKey
       ) {
         const renderStartedAt = getProblematicUtilityNow();
-        renderUtilityModalContent({ preserveProblematicTree: true });
+        renderProblematicFilesTab({ preserveProblematicTree: true });
         await waitForProblematicUtilityRenderFrame();
         renderMs = roundProblematicUtilityMs(getProblematicUtilityNow() - renderStartedAt);
       }
@@ -426,6 +768,24 @@ function validateProblematicSummaryPayload(payload) {
     initialDetail: validateProblematicDetailPayload(initialDetailValue, initialDetailKey),
     operationalItems,
   };
+}
+
+// Album Details opens a track's album directly: waiting for the complete list
+// took tens of seconds on a large library whenever the album was off page one.
+async function loadProblematicAlbumDetailForTrackPath(trackPath) {
+  const path = String(trackPath || '').trim();
+  if (!path) return null;
+  try {
+    const response = await fetch(`/utilities/problematic-files/detail?track_path=${encodeURIComponent(path)}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return validateProblematicDetailPayload(data, String(data?.key || '').trim());
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to load the problematic album for a track.', error);
+    return null;
+  }
 }
 
 function validateProblematicDetailPayload(payload, requestedKey) {
@@ -569,6 +929,100 @@ async function fetchCoverForAlbum(album, options = {}) {
 
 async function fetchCoverForProblematicAlbum(album) {
   await fetchCoverForAlbum(album, { refreshProblematicFiles: true });
+}
+
+let duplicateCopyRemovalBusy = false;
+async function performDuplicateCopyRemoval(album, copy) {
+  const albumKey = String(album?.key || '').trim();
+  const copyRef = String(copy?.copy_ref || '').trim();
+  if (!albumKey || !copyRef || duplicateCopyRemovalBusy) return false;
+  duplicateCopyRemovalBusy = true;
+  let removedEntry = null;
+  try {
+    const previewResponse = await fetch(
+      `/utilities/problematic-files/duplicate-copy-preview?album_key=${encodeURIComponent(albumKey)}&copy_ref=${encodeURIComponent(copyRef)}`,
+      { headers: { Accept: 'application/json' } },
+    );
+    const previewPayload = await previewResponse.json().catch(() => ({}));
+    if (!previewResponse.ok || !previewPayload.ok) {
+      throw new Error(previewPayload.error || 'Unable to preview duplicate-copy removal.');
+    }
+    const preview = previewPayload.preview || {};
+    const folderName = String(preview.folder_name || copy.folder_name || `Copy ${copy.copy_number || ''}`).trim();
+    const survivingCopies = Number(preview.surviving_copy_count || 0);
+    const files = (count, kind) => `${count} ${kind} ${count === 1 ? 'file' : 'files'}`;
+    // The dialog opens from the library's stored folder counts; the folder is checked on disk only when the
+    // delete is confirmed. Until the one-time count reaches this folder, its other files are not numbered.
+    const counted = Number.isInteger(preview.folder_audio_file_count) && Number.isInteger(preview.folder_other_file_count);
+    const contents = counted
+      ? `${files(preview.folder_audio_file_count, 'audio')}${preview.folder_other_file_count ? ` and ${files(preview.folder_other_file_count, 'other')}` : ''}`
+      : `${files(Number(preview.indexed_audio_file_count || 0), 'audio')} and every other file in it`;
+    const counting = !counted && preview.folder_counting
+      ? ` Other files are still being counted (${Number(preview.folder_counting.folders_counted || 0)} folders so far).`
+      : '';
+    const confirmed = await showAppConfirmDialog({
+      title: 'Delete duplicate copy?',
+      message: `Delete the folder "${folderName}" with its ${contents}? This cannot be undone; ${survivingCopies} other ${survivingCopies === 1 ? 'copy remains' : 'copies remain'}.${counting}`,
+      cancelLabel: 'Cancel',
+      acceptLabel: 'Delete copy',
+      danger: true,
+    });
+    if (!confirmed) return false;
+    // Owner 2026-11-16: the album leaves the list at once and a loader takes its place while the copy is deleted.
+    // The entry, its loaded detail and its place are kept, so a failed delete puts them back (DUP-COPY-DELETE-01).
+    const priorFiles = state.utility.problematicFiles || [];
+    const removedIndex = priorFiles.findIndex((item) => String(item?.key || '') === albumKey);
+    removedEntry = removedIndex < 0 ? null : { item: priorFiles[removedIndex], index: removedIndex,
+      selected: String(state.utility.selectedProblematicKey || '') === albumKey };
+    state.utility.problematicFiles = priorFiles.filter((item) => String(item?.key || '') !== albumKey);
+    if (removedEntry?.selected) state.utility.selectedProblematicKey = '';
+    state.utility.duplicateCopyRemovalPending = { albumKey };
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        album_key: albumKey,
+        copy_ref: copyRef,
+        confirmation_ref: String(preview.confirmation_ref || ''),
+        confirmed: true,
+      }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !payload.ok) {
+      throw new Error(payload.error || 'Unable to delete the duplicate copy.');
+    }
+    state.utility.duplicateCopyRemovalPending = null;
+    await loadProblematicFiles(true);
+    if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    showToast(
+      payload.cleanup_pending ? payload.message : 'Duplicate copy deleted.',
+      payload.cleanup_pending ? 'error' : 'success',
+      4000,
+    );
+    // The gallery catches up in the background; the deletion's result never waits for it.
+    void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
+    return true;
+  } catch (error) {
+    console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
+    showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    if (state.utility.duplicateCopyRemovalPending) {
+      // Nothing changed on the server: the entry returns to its place from memory, selected again unless
+      // another entry was opened meanwhile, with its loaded detail. No list or detail request is sent.
+      state.utility.duplicateCopyRemovalPending = null;
+      const current = state.utility.problematicFiles || [];
+      if (removedEntry && !current.some((item) => String(item?.key || '') === albumKey)) {
+        state.utility.problematicFiles = [
+          ...current.slice(0, removedEntry.index), removedEntry.item, ...current.slice(removedEntry.index),
+        ];
+      }
+      if (removedEntry?.selected && !state.utility.selectedProblematicKey) state.utility.selectedProblematicKey = albumKey;
+      if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+    }
+    return false;
+  } finally {
+    duplicateCopyRemovalBusy = false;
+  }
 }
 
 async function performAlbumMove(album, action, options = {}) {
@@ -767,6 +1221,7 @@ async function loadUtilityRules(force = false) {
     ? readProblemExclusionMutationRevision()
     : 0;
   state.utility.rulesLoading = true;
+  state.utility.rulesLoadFailed = false;
   renderUtilityModalContent();
   state.utility.rulesLoadPromise = (async () => {
     try {
@@ -779,6 +1234,8 @@ async function loadUtilityRules(force = false) {
       state.utility.rules = mergePendingProblemExclusionRules(
         Array.isArray(data.rules) ? data.rules : [],
       );
+      // 6.5 (11-24): Ignore or Unignore changes a held publication kept back and the drain could not apply.
+      state.utility.failedIgnoredRepairs = Array.isArray(data.failed_ignored_repairs) ? data.failed_ignored_repairs : [];
       if (Array.isArray(data.ignored_version_keys)) {
         mergeViewPayload({
           ignored_version_keys: data.ignored_version_keys,
@@ -787,6 +1244,7 @@ async function loadUtilityRules(force = false) {
       state.utility.rulesLoaded = true;
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to load rules.', error);
+      state.utility.rulesLoadFailed = true;
       state.utility.rules = mergePendingProblemExclusionRules([]);
       showToast('Unable to load utility rules.', 'error', 3200);
     } finally {
@@ -798,9 +1256,13 @@ async function loadUtilityRules(force = false) {
   return state.utility.rulesLoadPromise;
 }
 
-async function loadUtilityLoops(force = false) {
+// `background`: a live change from elsewhere refreshes the saved loops in place. The list keeps its expanded
+// groups, selection and detail view and shows no loading state, as it does without live updates.
+async function loadUtilityLoops(force = false, { background = false } = {}) {
   const utility = state.utility;
-  if (utility.loopsLoading) return utility.loopsLoadPromise;
+  // A load under way answers a second request, except an open of the tab during a background refresh: that
+  // load shows its own loading text and list, and the refresh's answer, no longer current, is dropped.
+  if (utility.loopsLoading && !(force && !background && utility.loopsLoadBackground)) return utility.loopsLoadPromise;
   if (utility.loopsLoaded && utility.loopsActionProjectionLoaded === true && !force) {
     renderUtilityModalContent();
     return;
@@ -812,14 +1274,19 @@ async function loadUtilityLoops(force = false) {
     && Number(utility.loopDataGeneration || 0) === generation
     && Number(utility.loopMutationGeneration || 0) === mutationGeneration;
   utility.loopsLoading = true;
+  utility.loopsLoadBackground = background;
+  const errorShown = Boolean(utility.loopsLoadError);
   utility.loopsLoadError = '';
-  renderUtilityModalContent();
+  if (!background) renderUtilityModalContent();
+  let alreadyShown = false;
   const loadPromise = (async () => {
     try {
       const response = await fetch('/utilities/loops', { headers: { Accept: 'application/json' } });
       const data = await response.json();
       if (!isCurrent()) return;
       if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load saved loops');
+      alreadyShown = background && !errorShown && utilityLoopsPayloadShown(utility, data);
+      if (alreadyShown) return;
       utility.allowedActions = { ...(utility.allowedActions || {}) };
       for (const action of ['library.loops.read', 'library.loops.create', 'library.loops.delete', 'library.loops.reorder']) {
         utility.allowedActions[action] = data.allowed_actions?.[action] === true;
@@ -830,28 +1297,60 @@ async function loadUtilityLoops(force = false) {
       utility.loops = Array.isArray(data.loops) ? data.loops : [];
       utility.loopsLoaded = true;
       const groupedLoops = groupUtilityLoops(utility.loops || []);
-      collapseAllUtilityLoopGroups();
-      const selectedGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || '')) || groupedLoops[0];
+      const keptGroup = groupedLoops.find(group => String(group.key || '') === String(utility.selectedLoopGroupKey || ''));
+      if (background) {
+        const collapsed = utility.collapsedLoopGroups || {};
+        utility.collapsedLoopGroups = Object.fromEntries(groupedLoops
+          .map(group => String(group?.key || ''))
+          .filter(Boolean)
+          .map(groupKey => [groupKey, Object.hasOwn(collapsed, groupKey) ? collapsed[groupKey] : true]));
+      } else {
+        collapseAllUtilityLoopGroups();
+      }
+      const selectedGroup = keptGroup || groupedLoops[0];
       utility.selectedLoopGroupKey = String(selectedGroup?.key || '');
-      if (!(selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''))) {
+      const keptLoop = (selectedGroup?.loops || []).some(loop => String(loop.id || '') === String(utility.selectedLoopId || ''));
+      if (!keptLoop) {
         utility.selectedLoopId = String(selectedGroup?.loops?.[0]?.id || '');
       }
-      utility.selectedLoopDetailMode = 'group';
+      if (!background || !keptGroup || !keptLoop) utility.selectedLoopDetailMode = 'group';
     } catch (error) {
       if (!isCurrent()) return;
       console.error('[AlbumHaven][Loops] Failed to load loops.', error);
       utility.loopsLoadError = 'Unable to load saved loops. Reopen the Loops tab to retry.';
       showToast('Unable to load saved loops.', 'error', 3200);
     } finally {
+      // "Loading loops..." drawn while this load ran (Settings reopened during a background refresh) is
+      // replaced when it ends, even by an answer it drops as unchanged or superseded by a save.
+      let loadingShown = false;
       if (utility.loopsLoadPromise === loadPromise) {
         utility.loopsLoading = false;
         utility.loopsLoadPromise = null;
+        loadingShown = utility.loopsLoadingShown === true;
+        utility.loopsLoadingShown = false;
       }
-      if (isCurrent() && utility.activeTab === 'loops') renderUtilityModalContent();
+      if (state.utility === utility && utility.activeTab === 'loops'
+          && ((isCurrent() && !alreadyShown) || loadingShown)) renderUtilityModalContent();
     }
   })();
   utility.loopsLoadPromise = loadPromise;
   return loadPromise;
+}
+
+// The Loops tab drew its loading text: the load under way redraws the tab when it ends.
+function noteUtilityLoopsLoadingShown() {
+  state.utility.loopsLoadingShown = true;
+}
+
+// The loops and actions a background load read are the ones on screen (the live event of this tab's own drag or
+// delete): redrawing would replace every loop's audio and stop the loop that is playing, as main never does.
+function utilityLoopsPayloadShown(utility, data) {
+  const canonical = value => JSON.stringify(value, (key, item) => (item && typeof item === 'object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(name => [name, item[name]])) : item));
+  const actions = ['library.loops.read', 'library.loops.create', 'library.loops.delete', 'library.loops.reorder'];
+  return utility.loopsLoaded === true
+    && actions.every(action => (utility.allowedActions?.[action] === true) === (data.allowed_actions?.[action] === true))
+    && canonical(utility.loops || []) === canonical(Array.isArray(data.loops) ? data.loops : []);
 }
 
 function normalizeUtilityLogHistoryRevision(value) {
@@ -893,10 +1392,34 @@ function invalidateLastfmScrobbleSummary() {
   owner.requestGeneration += 1;
   owner.followToken += 1;
   owner.summary = null;
+  owner.preSubmitSummary = null;
+  owner.rememberedTotal = null;
+  owner.refreshingTotal = false;
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = false;
   return owner;
+}
+
+// Owner (2026-11-21): Submit shows the expected result at once (every pending scrobble
+// sent); the worker's actual saved numbers replace it when the run ends, and a failed
+// run rolls back to the numbers shown before Submit.
+function applyOptimisticLastfmSubmission(owner) {
+  const before = owner.summary;
+  if (!before) return;
+  const pending = Number(before.pending) || 0;
+  owner.preSubmitSummary = { ...before };
+  owner.summary = {
+    ...before,
+    scrobbled: (Number(before.scrobbled) || 0) + pending,
+    lastfm_total: before.lastfm_total == null ? null : Number(before.lastfm_total) + pending,
+    pending: 0,
+  };
+}
+
+function rollBackOptimisticLastfmSubmission(owner) {
+  if (owner.preSubmitSummary) owner.summary = owner.preSubmitSummary;
+  owner.preSubmitSummary = null;
 }
 
 function isLastfmSubmissionActive(payload) {
@@ -934,6 +1457,67 @@ function normalizeLastfmScrobbleSummary(payload, fallback = {}) {
   };
 }
 
+// The Last.fm total last shown, for the current Last.fm username only: { username, total }, replaced
+// when the username changes (owner, 2026-12-04).
+const LASTFM_TOTAL_STORAGE_KEY = 'albumHaven.lastfmTotal';
+// Earlier versions kept one key per username and never removed any; the first read moves them away.
+const LASTFM_TOTAL_STORAGE_PREFIX = 'albumHaven.lastfmTotal.';
+let lastfmTotalKeysMigrated = false;
+
+function readRememberedLastfmTotal(username) {
+  if (typeof getLocalStorageItem !== 'function') return null;
+  let remembered = null;
+  try {
+    remembered = JSON.parse(getLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY) || 'null');
+  } catch {
+    remembered = null;
+  }
+  if (!lastfmTotalKeysMigrated) {
+    lastfmTotalKeysMigrated = true;
+    const earlier = remembered ? null : Number(getLocalStorageItem(LASTFM_TOTAL_STORAGE_PREFIX + username) || NaN);
+    if (typeof removeLocalStorageItemsWithPrefix === 'function') removeLocalStorageItemsWithPrefix(LASTFM_TOTAL_STORAGE_PREFIX);
+    if (Number.isInteger(earlier) && earlier >= 0) {
+      rememberLastfmTotal(username, earlier);
+      return earlier;
+    }
+  }
+  const total = remembered?.username === username ? Number(remembered.total) : NaN;
+  return Number.isInteger(total) && total >= 0 ? total : null;
+}
+
+function rememberLastfmTotal(username, total) {
+  if (total == null || typeof setLocalStorageItem !== 'function') return;
+  // Remembering is a convenience; the next refresh shows the total anyway.
+  setLocalStorageItem(LASTFM_TOTAL_STORAGE_KEY, JSON.stringify({ username: String(username), total: Number(total) }));
+}
+
+function paintLastfmTotal(owner) {
+  const node = document.querySelector('#utility-modal [data-lastfm-total]');
+  if (node) node.textContent = `LastFM Total: ${formatLastfmTotal(owner)}`;
+}
+
+// Asking Last.fm takes seconds: the page shows the last known total at once
+// and this replaces only that number when the fresh one arrives.
+async function refreshLastfmTotal(owner, requestGeneration, username) {
+  const isCurrent = () => state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration;
+  owner.refreshingTotal = true;
+  try {
+    const response = await fetch('/utilities/integrations/lastfm/scrobbles?refresh_total=1', { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    const total = data.lastfm_total == null ? NaN : Number(data.lastfm_total);
+    if (!response.ok || !data.ok || !Number.isInteger(total) || total < 0 || !isCurrent() || !owner.summary) return;
+    owner.summary = { ...owner.summary, lastfm_total: total };
+    rememberLastfmTotal(username, total);
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to refresh the Last.fm total.', error);
+  } finally {
+    if (isCurrent()) {
+      owner.refreshingTotal = false;
+      paintLastfmTotal(owner);
+    }
+  }
+}
+
 async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnError = false } = {}) {
   const owner = ensureLastfmScrobbleState();
   if (!lastfm?.connected) {
@@ -942,6 +1526,9 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
   }
   if (owner.loading && !replace) return owner.loadPromise;
   const requestGeneration = ++owner.requestGeneration;
+  const username = String(lastfm.username || '');
+  owner.rememberedTotal = readRememberedLastfmTotal(username);
+  owner.refreshingTotal = false;
   owner.loading = true;
   renderUtilityModalContent();
   const loadPromise = (async () => {
@@ -950,7 +1537,12 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to load Last.fm scrobble status');
       if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === requestGeneration) {
-        owner.summary = normalizeLastfmScrobbleSummary(data, lastfm);
+        const summary = normalizeLastfmScrobbleSummary(data, lastfm);
+        if (summary.lastfm_total == null) summary.lastfm_total = owner.summary?.lastfm_total ?? owner.rememberedTotal;
+        else rememberLastfmTotal(username, summary.lastfm_total);
+        // An optimistic Submit keeps its expected numbers until the run ends.
+        if (!(owner.submitting && owner.preSubmitSummary)) owner.summary = summary;
+        if (data.lastfm_total_current === false) void refreshLastfmTotal(owner, requestGeneration, username);
         // A run started earlier, or from another page, keeps reporting its progress here.
         if (!owner.submitting && isLastfmSubmissionActive(data)) followLastfmScrobbleSubmission(owner, lastfm);
       }
@@ -1167,6 +1759,27 @@ async function runLocalPlaylistImportAnalysis() {
   }
 }
 
+// A prefetch this recent is as fresh as a forced reload; inventory changes
+// still refresh an open list through the status poll.
+const PROBLEMATIC_PREFETCH_FRESH_MS = 5000;
+
+function isUtilityModalOpen() {
+  const overlay = getUtilityModalElements().overlay;
+  return Boolean(overlay && !overlay.hidden);
+}
+
+// Opening the account menu signals Settings: when Settings would open on
+// Problematic Files, overlap its cold first page with the menu interaction.
+function prefetchProblematicFilesForSettingsIntent() {
+  if (isUtilityModalOpen() || state.utility.activeTab !== 'problematic-files') return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  if (typeof window !== 'undefined' && window.AlbumHavenCapabilities
+      && !window.AlbumHavenCapabilities.allowsUtilityTab('problematic-files')) return;
+  if (state.utility.loading || state.utility.completeLoadPromise) return;
+  state.utility.problematicPrefetchedAt = Date.now();
+  void loadProblematicFiles(true, { render: 'when-open' });
+}
+
 function loadActiveUtilityTab(force = false) {
   if (typeof window !== 'undefined' && window.AlbumHavenCapabilities && !window.AlbumHavenCapabilities.allowsUtilityTab(state.utility.activeTab)) return null;
   if (state.utility.activeTab === 'rules') {
@@ -1189,7 +1802,9 @@ function loadActiveUtilityTab(force = false) {
     renderUtilityModalContent();
     return null;
   }
-  return loadProblematicFiles(force);
+  const freshPrefetch = state.utility.loaded
+    && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
+  return loadProblematicFiles(force && !freshPrefetch);
 }
 
 function scheduleUtilityOpenLoad(force = false, delay = 0) {
@@ -1322,7 +1937,14 @@ function scheduleUtilityModalOpenWorkAfterPaint(generation, forceLoad) {
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(run));
 }
 
-function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad = true } = {}) {
+// What the Problematic Files body shows: its selected album and search.
+function renderedProblematicViewKey() {
+  return `${state.utility.selectedProblematicKey || ''}${state.utility.searchQuery || ''}`;
+}
+
+// Reopening Settings keeps the Problematic Files search and clears only the selection, as on main
+// (754510f36, FTC-UTIL-PROBLEMS-001); routes that open a fresh list pass resetSearch: true.
+function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoad = true } = {}) {
   if (typeof isMobileClient === 'function' && isMobileClient() && !mobileUtilityTabAllowed(state.utility.activeTab)) state.utility.activeTab = 'appearance';
   const els = getUtilityModalElements();
   if (!els.overlay) return;
@@ -1343,6 +1965,9 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
     utilityCoverLoadSuspensionToken = virtualGrid.suspendSelectedArtistCoverLoadsForUserAction();
   }
   deferActiveStartupViewForUtilityModal();
+  // Owner (11-08): Settings never flashes another section (mobile showed Problematic Files before Appearance).
+  // The shell still paints first; its body stays hidden until the requested section renders.
+  els.overlay.toggleAttribute?.('data-utility-tab-pending', els.overlay.getAttribute?.('data-active-tab') !== state.utility.activeTab);
   els.overlay.hidden = false;
   document.body.classList.add('modal-open');
   if (state.utility.activeTab === 'loops') {
@@ -1350,6 +1975,7 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
   }
   if (resetSelection) {
     state.utility.selectedProblematicKey = '';
+    state.utility.problematicSelectionCleared = false;
     state.utility.pendingRepairKey = '';
   state.utility.pendingProblemSuggestions = null;
   state.utility.pendingRuleRevert = null;
@@ -1369,6 +1995,11 @@ function openUtilityModal({ resetSearch = true, resetSelection = true, forceLoad
   }
   if (resetSearch) {
     state.utility.searchQuery = '';
+  }
+  // Nor another album: Problematic Files opened for a new target or search keeps its body hidden too.
+  if (state.utility.activeTab === 'problematic-files'
+      && els.overlay.getAttribute?.('data-rendered-problematic-view') !== renderedProblematicViewKey()) {
+    els.overlay.toggleAttribute?.('data-utility-tab-pending', true);
   }
   if (state.utility.pendingOpenLoadTimer) {
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
@@ -1514,6 +2145,7 @@ async function submitPendingLastfmScrobbles() {
   owner.loading = false;
   owner.loadPromise = null;
   owner.submitting = true;
+  applyOptimisticLastfmSubmission(owner);
   renderUtilityModalContent();
   try {
     const response = await fetch('/utilities/integrations/lastfm/scrobbles/submit', {
@@ -1521,10 +2153,16 @@ async function submitPendingLastfmScrobbles() {
       headers: { Accept: 'application/json' },
     });
     const data = await response.json().catch(() => ({}));
-    if (state.utility.lastfmScrobbles === owner && owner.requestGeneration === submitGeneration) {
-      owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
+    const current = state.utility.lastfmScrobbles === owner && owner.requestGeneration === submitGeneration;
+    if (!response.ok || !data.ok) {
+      // A refused Submit rolls back and keeps the fresher counts the refusal carries.
+      if (current) {
+        rollBackOptimisticLastfmSubmission(owner);
+        owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
+      }
+      throw new Error(data.error || LASTFM_SUBMIT_ERROR);
     }
-    if (!response.ok || !data.ok) throw new Error(data.error || LASTFM_SUBMIT_ERROR);
+    if (current && !owner.preSubmitSummary) owner.summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
     // The server sends the scrobbles in the background; Submit stays busy while the count falls.
     if (stillSubmitting()) followLastfmScrobbleSubmission(owner, lastfm);
     return true;
@@ -1540,6 +2178,9 @@ async function submitPendingLastfmScrobbles() {
 function followLastfmScrobbleSubmission(owner, lastfm) {
   const token = ++owner.followToken;
   let unchangedPolls = 0;
+  // The worker's real progress; an optimistic Submit shows its expected numbers meanwhile.
+  const shown = owner.preSubmitSummary || owner.summary;
+  let progress = { pending: shown?.pending, scrobbled: shown?.scrobbled };
   owner.submitting = true;
   renderUtilityModalContent();
   const following = () => state.utility.lastfmScrobbles === owner && owner.followToken === token;
@@ -1557,10 +2198,13 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
     }
     if (!following()) return;
     const summary = normalizeLastfmScrobbleSummary(data, owner.summary || lastfm);
-    if (summary.pending !== owner.summary?.pending || summary.scrobbled !== owner.summary?.scrobbled) {
-      owner.summary = summary;
+    if (summary.pending !== progress.pending || summary.scrobbled !== progress.scrobbled) {
+      progress = { pending: summary.pending, scrobbled: summary.scrobbled };
       unchangedPolls = 0;
-      renderUtilityModalContent();
+      if (!owner.preSubmitSummary) {
+        owner.summary = summary;
+        renderUtilityModalContent();
+      }
     } else {
       unchangedPolls += 1;
     }
@@ -1571,7 +2215,13 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
     } else if (unchangedPolls >= LASTFM_SUBMISSION_MAX_UNCHANGED_POLLS) {
       owner.followToken += 1;
       owner.submitting = false;
-      renderUtilityModalContent();
+      if (owner.preSubmitSummary) {
+        // Left to the server: the expected numbers are not confirmed, so show the store's.
+        rollBackOptimisticLastfmSubmission(owner);
+        await loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
+      } else {
+        renderUtilityModalContent();
+      }
     } else {
       window.setTimeout(pollLastfmScrobbleSubmission, LASTFM_SUBMISSION_POLL_MS);
     }
@@ -1582,6 +2232,15 @@ function followLastfmScrobbleSubmission(owner, lastfm) {
 async function finishLastfmScrobbleSubmission(owner, lastfm, error) {
   owner.followToken += 1;
   owner.submitting = false;
+  if (error) {
+    // A failed run rolls back to the numbers before Submit; the refresh below then shows
+    // the store's numbers, which differ only if some batches were sent before the failure.
+    rollBackOptimisticLastfmSubmission(owner);
+    renderUtilityModalContent();
+  } else {
+    // Confirmed: the refresh below replaces the expected numbers with the saved ones.
+    owner.preSubmitSummary = null;
+  }
   await loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
   if (error) {
     state.utility.logHistoryLoaded = false;
@@ -1595,6 +2254,7 @@ function closeUtilityModal(skipAppearanceGuard = false) {
   if (skipAppearanceGuard !== true && typeof confirmBackgroundAppearanceLeave === 'function' && !confirmBackgroundAppearanceLeave(() => closeUtilityModal(true))) return;
   if (typeof dismissMobilePage === 'function' && dismissMobilePage('utilities')) return;
   if (typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
+  if (typeof unmountUtilityPageFooter === 'function') unmountUtilityPageFooter();
   if (typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(getUtilityModalElements()?.detail);
   const els = getUtilityModalElements();
   if (!els.overlay) return;
@@ -1802,14 +2462,129 @@ function hideRepairProgressOverlay() {
   }
 }
 
+function getTagEditorTrackIdentity(track) {
+  return String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+}
+
+function getTagEditorTrackFormat(track) {
+  if (track?.cue_segment_ref || track?.cueSegmentRef) return 'CUE';
+  return getTrackFileType(track);
+}
+
+// Owner 2026-12-05: "00:5:00" was refused, so Apply never enabled. A time is read as mm:ss[:ff] with one- or
+// two-digit seconds and frames (75 a second) and shown as mm:ss:ff once committed.
+function parseCueTimecode(value) {
+  const match = String(value || '').trim().match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/);
+  const [minutes, seconds, frames = 0] = match ? match.slice(1).filter(Boolean).map(Number) : [];
+  if (!match || seconds > 59 || frames > 74) {
+    throw new Error('Enter the time as mm:ss or mm:ss:ff (seconds 0-59, frames 0-74).');
+  }
+  return ((minutes * 60) + seconds) * 75 + frames;
+}
+
+function formatCueTimecode(value) {
+  const totalFrames = Number(value);
+  if (!Number.isInteger(totalFrames) || totalFrames < 0) return '';
+  const minutes = Math.floor(totalFrames / (60 * 75));
+  const seconds = Math.floor(totalFrames / 75) % 60;
+  const frames = totalFrames % 75;
+  return [minutes, seconds, frames].map(part => String(part).padStart(2, '0')).join(':');
+}
+
+// A track's END is the next track's INDEX 01: one boundary, so a draft of either shows in both fields at once,
+// with every neighbouring start the draft pushes along. The last track ends where its image does.
+function getCueBoundaryFrames(tracks, index, draft) {
+  const startOf = (track) => {
+    const identity = getTagEditorTrackIdentity(track);
+    const moved = draft?.cue_segment_ref === identity ? draft : draft?.moves?.find(move => move.cue_segment_ref === identity);
+    return moved ? moved.start_frame : track?.cue_structure?.start_frame;
+  };
+  const next = tracks[index + 1];
+  return { index01: startOf(tracks[index]), end: next ? startOf(next) : tracks[index]?.cue_structure?.end_frame };
+}
+
+// What the owner typed into a timecode field stays there until it is committed valid or applied.
+function getCueTypedValue(track, field) {
+  const typing = state.tagEditor?.cueTyping;
+  return typing?.field === field && typing.identity === getTagEditorTrackIdentity(track) ? typing.value : null;
+}
+
+// The shortest a track may become when a moved boundary pushes its neighbours along (cue_corrections.py).
+const CUE_MIN_TRACK_FRAMES = 75;
+
+// Owner 2026-12-05: "the border of the next cue track index should move. no overlapping." The starts of one image's
+// tracks once track [index] starts at [startFrame]: every neighbour it would overlap moves along, keeping a second.
+// The same rule as cue_corrections.cascade_cue_boundaries, which applies it.
+function cascadeCueBoundaries(starts, imageEnd, index, startFrame) {
+  const earliest = index * CUE_MIN_TRACK_FRAMES;
+  const latest = imageEnd - (starts.length - index) * CUE_MIN_TRACK_FRAMES;
+  if (startFrame < earliest || startFrame > latest) {
+    throw new Error(`This time leaves no room for the other tracks. Choose a time from ${formatCueTimecode(earliest)} to ${formatCueTimecode(latest)}.`);
+  }
+  const moved = [...starts];
+  moved[index] = startFrame;
+  for (let position = index - 1; position >= 0; position -= 1) {
+    moved[position] = Math.min(moved[position], moved[position + 1] - CUE_MIN_TRACK_FRAMES);
+  }
+  for (let position = index + 1; position < moved.length; position += 1) {
+    moved[position] = Math.max(moved[position], moved[position - 1] + CUE_MIN_TRACK_FRAMES);
+  }
+  return moved;
+}
+
+// The correction a typed time makes (the target's start, which Apply sends) and the neighbouring starts it moves
+// (`moves`, shown at once and set by the server's same rule). Only the tracks of the target's image move.
+function buildCueBoundaryCorrection(tracks, trackIdentity, field, value) {
+  const cueTracks = Array.isArray(tracks) ? tracks : [];
+  const selectedIndex = cueTracks.findIndex(
+    track => getTagEditorTrackIdentity(track) === String(trackIdentity || ''),
+  );
+  const targetIndex = field === 'end' ? selectedIndex + 1 : selectedIndex;
+  if (!['end', 'index_01'].includes(field) || selectedIndex < 0 || targetIndex >= cueTracks.length) {
+    throw new Error('CUE boundary is not editable.');
+  }
+  const target = cueTracks[targetIndex];
+  const targetIdentity = getTagEditorTrackIdentity(target);
+  const baseRevision = String(target?.cue_structure?.base_revision_sha256 || '');
+  if (!targetIdentity || !/^[0-9a-f]{64}$/.test(baseRevision)) {
+    throw new Error('CUE revision is unavailable.');
+  }
+  const startFrame = parseCueTimecode(value);
+  // Changed back to the saved time, the boundary has nothing to apply.
+  if (startFrame === Number(target.cue_structure.start_frame)) return null;
+  const image = cueTracks.filter(track => (
+    String(track?.cue_structure?.media_file_name || '') === String(target.cue_structure.media_file_name || '')
+  ));
+  const starts = image.map(track => Number(track?.cue_structure?.start_frame));
+  const imageEnd = Number(image[image.length - 1]?.cue_structure?.end_frame);
+  if (!starts.every(Number.isFinite) || !Number.isFinite(imageEnd)) throw new Error('CUE boundary is not editable.');
+  const moved = cascadeCueBoundaries(starts, imageEnd, image.indexOf(target), startFrame);
+  return {
+    cue_segment_ref: targetIdentity,
+    base_revision_sha256: baseRevision,
+    start_frame: startFrame,
+    moves: image
+      .map((track, index) => ({ cue_segment_ref: getTagEditorTrackIdentity(track), start_frame: moved[index] }))
+      .filter((move, index) => move.cue_segment_ref !== targetIdentity && move.start_frame !== starts[index]),
+  };
+}
+
 function getTagEditorTracks(album, mode = 'problematic') {
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   if (mode === 'all') return tracks;
+  if (mode === 'selected') {
+    const selectedPaths = new Set(
+      (Array.isArray(album?.selected_track_paths) ? album.selected_track_paths : [])
+        .map(path => String(path || ''))
+        .filter(Boolean),
+    );
+    return tracks.filter(track => selectedPaths.has(getTagEditorTrackIdentity(track)));
+  }
   const problemPaths = new Set((Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : [])
     .map((row) => String(row.path || ''))
     .filter(Boolean));
   if (!problemPaths.size) return tracks;
-  return tracks.filter((track) => problemPaths.has(String(track.path || '')));
+  return tracks.filter((track) => problemPaths.has(getTagEditorTrackIdentity(track)));
 }
 
 function getTrackTagInitialValues(track, album) {
@@ -1826,7 +2601,11 @@ function getTrackTagInitialValues(track, album) {
       : String(album?.raw_name || album?.name || ''),
     title: String(track?.title || ''),
     genre: String(track?.genre || ''),
-    year: String(track?.year ?? album?.year ?? ''),
+    // A track that reports its own year (even an erased one) wins over the
+    // album summary, which may predate the last save.
+    year: Object.prototype.hasOwnProperty.call(track || {}, 'year')
+      ? String(track?.year ?? '')
+      : String(album?.year ?? ''),
     track_number: String(track?.track_number ?? ''),
     disc_number: String(track?.disc_number ?? ''),
     total_discs: String(track?.total_discs ?? ''),
@@ -1842,7 +2621,7 @@ function getTrackTagInitialValues(track, album) {
 function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
   const updates = {};
   (tracks || []).forEach((track) => {
-    const path = String(track?.path || '');
+    const path = getTagEditorTrackIdentity(track);
     if (!path) return;
     const currentValues = valuesByPath?.[path];
     if (!currentValues || typeof currentValues !== 'object') return;
@@ -1864,18 +2643,54 @@ function buildChangedTagEditorUpdates(album, tracks, valuesByPath) {
 
 function applyTagEditsToNonAlbumView(album, updates) {
   const view = state.view || (state.view = {});
-  const currentTracks = Array.isArray(view.non_album_tracks)
-    ? view.non_album_tracks.slice()
-    : [];
+  view.non_album_tracks = applyTagEditsToNonAlbumTracks(view.non_album_tracks, album, updates);
+  // Owner 2026-11-18: the library-wide list behind Loose Tracks and every collection page follows the same
+  // edit, so the open page and the collections tree change at once instead of after a reload.
+  // The owned list wins over the view's copy: a background refresh can leave the view with an empty list.
+  const ownedLibraryTracks = typeof currentLibraryLooseTracks === 'function' ? currentLibraryLooseTracks(view) : null;
+  const libraryBase = ownedLibraryTracks || (Array.isArray(view.library_non_album_tracks) ? view.library_non_album_tracks : null);
+  if (libraryBase) {
+    const libraryTracks = applyTagEditsToNonAlbumTracks(libraryBase, album, updates);
+    if (ownedLibraryTracks) replaceCurrentLibraryLooseTracks(libraryTracks, view);
+    view.library_non_album_tracks = libraryTracks;
+  }
+  // A collection read on its own follows the same edit.
+  if (typeof updateCollectionLooseTracks === 'function') {
+    updateCollectionLooseTracks((tracks) => applyTagEditsToNonAlbumTracks(tracks, album, updates));
+  }
+  if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
+  if (typeof syncCustomCollectionsAfterTagEdit === 'function') syncCustomCollectionsAfterTagEdit();
+  // Owner 2026-11-18: an edit that empties the open collection follows its tracks to the collection the last of
+  // them went to, and the tree selects it; otherwise the open page redraws in place.
+  const destination = collectionLeftByTagEdit(updates);
+  if (destination && typeof openLooseTracksPage === 'function') openLooseTracksPage({ collectionName: destination });
+  else if (typeof refreshOpenLooseTracksPage === 'function') refreshOpenLooseTracksPage();
+  return view.non_album_tracks;
+}
+
+function collectionLeftByTagEdit(updates) {
+  if (typeof libraryLooseTracksPageOpen !== 'function' || !libraryLooseTracksPageOpen()) return '';
+  const openCollection = String(state.ui?.nonAlbumCollectionName || '').trim();
+  if (!openCollection || typeof getVisibleNonAlbumTracks !== 'function'
+    || getVisibleNonAlbumTracks({ libraryWide: true, collectionName: openCollection }).length) return '';
+  const destinations = Object.values(updates || {})
+    .map((edits) => String(edits?.custom_collection_name || '').trim())
+    .filter((name) => name && name !== openCollection);
+  return destinations.at(-1) || '';
+}
+
+function applyTagEditsToNonAlbumTracks(tracks, album, updates) {
+  const currentTracks = Array.isArray(tracks) ? tracks.slice() : [];
+  // A track is known by its path, or by its media reference where the list carries no paths; a track with
+  // neither stays as it is (it used to be dropped, emptying the list for such a viewer).
+  const identity = (track) => String(track?.path || track?.media_ref || track?.mediaRef || '');
   const tracksByPath = new Map(
     (Array.isArray(album?.tracks) ? album.tracks : [])
-      .map((track) => [String(track?.path || ''), track])
+      .map((track) => [identity(track), track])
       .filter(([path]) => path),
   );
   const nextByPath = new Map(
-    currentTracks
-      .map((track) => [String(track?.path || ''), track])
-      .filter(([path]) => path),
+    currentTracks.map((track, index) => [identity(track) || `unidentified:${index}`, track]),
   );
   Object.entries(updates || {}).forEach(([path, edits]) => {
     const hasAlbumEdit = Object.prototype.hasOwnProperty.call(edits || {}, 'album');
@@ -1905,7 +2720,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
     nextByPath.set(normalizedPath, {
       ...track,
       ...edits,
-      path: normalizedPath,
+      ...(track.path || !(track.media_ref || track.mediaRef) ? { path: normalizedPath } : {}),
       artist: String(track?.artist || album?.album_artist || 'Unknown Artist'),
       title: String(edits.title || track?.title || 'Unknown track'),
       album: albumName,
@@ -1917,9 +2732,7 @@ function applyTagEditsToNonAlbumView(album, updates) {
       display_path: String(track?.display_path || track?.file_name || ''),
     });
   });
-  view.non_album_tracks = Array.from(nextByPath.values());
-  if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
-  return view.non_album_tracks;
+  return Array.from(nextByPath.values());
 }
 
 function normalizeCommittedTrackTagValues(values) {
@@ -1975,6 +2788,26 @@ function installCommittedTagValues(album, committedValues) {
   });
 
   applyTagEditsToNonAlbumView(album, committedValues);
+  // An Exception or Album save can move a track into or out of Loose Tracks without raising the inventory
+  // revision their reads are keyed by, so the committed save forgets the artist's count and the library's
+  // search answer, and asks again for those on screen.
+  const changesLooseMembership = Object.values(committedValues).some((values) => (
+    values && typeof values === 'object'
+    && ['album', 'exception_type', 'custom_collection_name'].some((field) => Object.prototype.hasOwnProperty.call(values, field))
+  ));
+  if (!changesLooseMembership || !state.view) return;
+  if (typeof refreshLooseTrackProblemFlagsAfterSave === 'function') {
+    void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
+  }
+  delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_tracks_hydrated_scope;
+  if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
+    delete state.view.non_album_track_count_scope;
+    void hydrateArtistNonAlbumAvailability().catch(() => {});
+  }
+  if (String(state.view.query || '').trim() && typeof hydrateLibraryNonAlbumTracks === 'function') {
+    void hydrateLibraryNonAlbumTracks().catch(() => {});
+  }
 }
 
 function getTagEditorPendingIconMarkup() {
@@ -2103,12 +2936,82 @@ function openTagEditorExceptionMenu() {
   return true;
 }
 
-function selectTagEditorExceptionOption(value) {
+function toggleTagEditorExceptionMenu(input) {
+  if (input?.getAttribute('aria-expanded') === 'true') {
+    closeTagEditorExceptionMenu();
+    return false;
+  }
+  return openTagEditorExceptionMenu();
+}
+
+// Owner rule (2026-11-29): a track whose Album tag is non-empty belongs to that album, so an exception and a
+// non-empty Album tag never coexist. Choosing one on tracks that have the other asks first (the shared
+// confirm dialog); Yes clears the other on those tracks, No changes nothing. The server keeps the same rule.
+async function confirmTagEditorAlbumExceptionRule(field, nextValue, selectedPaths) {
+  const value = String(nextValue || '').trim();
+  if (!value) return true;
+  const values = state.tagEditor.values || {};
+  const clearedField = field === 'exception_type' ? 'album' : 'exception_type';
+  const affected = selectedPaths.filter((path) => String(values[path]?.[clearedField] ?? '').trim());
+  if (!affected.length) return true;
+  const tracks = affected.length === 1 ? 'this track' : `these ${affected.length} tracks`;
+  const accepted = await showAppConfirmDialog(field === 'exception_type'
+    ? {
+      title: 'Clear the Album tag?',
+      message: `A track with an exception doesn't belong to an album. Setting "${value}" clears the Album tag of ${tracks}.`,
+      acceptLabel: 'Clear Album',
+      cancelLabel: 'Cancel',
+    }
+    : {
+      title: 'Remove the exception?',
+      message: `A track with an Album tag belongs to that album. Setting the Album to "${value}" removes the exception of ${tracks}.`,
+      acceptLabel: 'Remove exception',
+      cancelLabel: 'Cancel',
+    });
+  if (!accepted) return false;
+  affected.forEach((path) => {
+    values[path] = {
+      ...values[path],
+      [clearedField]: '',
+      ...(clearedField === 'exception_type' ? { custom_collection_name: '' } : {}),
+    };
+  });
+  const clearedInput = getTagEditorElements().form?.querySelector(`[data-tag-field="${clearedField}"]`);
+  if (clearedInput) clearedInput.value = getTagEditorFieldDisplayValue(clearedField, selectedPaths).value;
+  if (clearedField === 'exception_type') syncTagEditorCollectionFields(selectedPaths);
+  return true;
+}
+
+async function selectTagEditorExceptionOption(value) {
   const input = getTagEditorElements().form?.querySelector('[data-tag-field="exception_type"]');
   if (!input) return;
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  closeTagEditorExceptionMenu();
+  if (!(await confirmTagEditorAlbumExceptionRule('exception_type', value, selectedPaths))) {
+    input.focus?.({ preventScroll: true });
+    return;
+  }
   input.value = String(value || '');
   input.dispatchEvent(new Event('input', { bubbles: true }));
   closeTagEditorExceptionMenu({ restoreFocus: true });
+}
+
+// A committed Album value (change) on tracks with an exception asks first; No restores the Album they had.
+async function confirmTagEditorAlbumChange(albumInput) {
+  const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
+  const before = state.tagEditor.albumBeforeEdit || {};
+  state.tagEditor.albumBeforeEdit = null;
+  if (await confirmTagEditorAlbumExceptionRule('album', albumInput.value, selectedPaths)) {
+    syncTagEditorPendingChanges();
+    return true;
+  }
+  selectedPaths.forEach((path) => {
+    if (!Object.prototype.hasOwnProperty.call(before, path)) return;
+    state.tagEditor.values[path] = { ...(state.tagEditor.values[path] || {}), album: before[path] };
+  });
+  albumInput.value = getTagEditorFieldDisplayValue('album', selectedPaths).value;
+  syncTagEditorPendingChanges();
+  return false;
 }
 
 function syncTagEditorCollectionFields(selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || [])) {
@@ -2136,13 +3039,18 @@ function syncTagEditorPendingChanges() {
     state.tagEditor.values || {},
   );
   const pendingPaths = new Set(Object.keys(pending));
+  if (state.tagEditor.cueDraft?.cue_segment_ref) {
+    pendingPaths.add(String(state.tagEditor.cueDraft.cue_segment_ref));
+    (state.tagEditor.cueDraft.moves || []).forEach(move => pendingPaths.add(String(move.cue_segment_ref)));
+  }
   if (els.albumInput) {
     els.albumInput.removeAttribute('aria-invalid');
     els.albumInput.removeAttribute('aria-describedby');
   }
   if (els.applyButton) {
-    els.applyButton.disabled = pendingPaths.size === 0
-      || !syncTagEditorCollectionFields();
+    els.applyButton.disabled = state.tagEditor.activeView === 'cue'
+      ? !state.tagEditor.cueDraft
+      : pendingPaths.size === 0 || !syncTagEditorCollectionFields();
   }
   els.list?.querySelectorAll('[data-tag-editor-track]').forEach((button) => {
     const path = String(button.getAttribute('data-tag-editor-track') || '');
@@ -2187,6 +3095,52 @@ function inferOptimisticBlankAlbumMembership(target, tracks) {
   if (siblings.length < 2 || albumNames.size !== 1) return '';
   if (!siblings.some(([, number]) => Math.abs(number - targetNumber) === 1)) return '';
   return albumNames.values().next().value;
+}
+
+// Tracks moved into an album that already exists join it, so the optimistic
+// album is the merged one. Only a destination whose track list is fully known
+// can be joined; otherwise the server's answer completes it.
+function joinCompleteDestinationAlbum(bucket, sourceTrackPaths) {
+  const key = String(bucket?.key || '').trim().toLowerCase();
+  if (!key) return;
+  const candidates = [
+    typeof getCachedHydratedTrackModalAlbum === 'function' ? getCachedHydratedTrackModalAlbum(key) : null,
+    typeof getIndexedAlbum === 'function' ? getIndexedAlbum(key) : null,
+  ];
+  const destination = candidates.find((candidate) => (
+    candidate
+    && Array.isArray(candidate.tracks)
+    && candidate.tracks.length
+    && !(typeof albumRequiresHydration === 'function' && albumRequiresHydration(candidate))
+  ));
+  if (!destination) return;
+  const movedPaths = new Set(bucket.tracks.map((track) => String(track?.path || '')));
+  const destinationTracks = destination.tracks.filter((track) => {
+    const path = String(track?.path || '');
+    return !movedPaths.has(path) && !sourceTrackPaths.has(path);
+  });
+  if (!destinationTracks.length) return;
+  bucket.tracks = [...deepCloneJson(destinationTracks), ...bucket.tracks];
+  bucket.total_duration_seconds += destinationTracks.reduce((total, track) => total + Number(track?.duration_seconds || 0), 0);
+  if (destination.album_id != null) bucket.album_id = destination.album_id;
+  ['cover_ref', 'cover_preview_url'].forEach((field) => {
+    if (destination[field]) bucket[field] = destination[field];
+  });
+  // Server track rows cover only part of the merged list; the tracks describe it.
+  delete bucket.track_rows;
+}
+
+// Owner (2026-11-29, TRACK-ARTIST-FEATURED): an edited credit shows on its Album Details row at Save. The server's
+// row is stale, so the row is rebuilt from the edited track: its own title, and its artist when that artist is
+// not the album's. The server's row replaces it once the save is read back.
+function buildOptimisticCreditTrackRow(sourceTrackRow, track, albumArtist) {
+  const artist = String(track?.artist || '').trim();
+  const ownsAlbum = artist.toLocaleLowerCase() === String(albumArtist || '').trim().toLocaleLowerCase();
+  return {
+    ...deepCloneJson(sourceTrackRow),
+    title: String(track?.title || '').trim() || sourceTrackRow.title,
+    secondary_artist: artist && !ownsAlbum ? artist : null,
+  };
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -2312,6 +3266,9 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         key: canonicalKeyParts.join('::'),
         name: albumName,
         album_artist: albumArtist,
+        root_provenance: deepCloneJson(album?.root_provenance || visibleSourceAlbum?.root_provenance || null),
+        library_root_category: album?.library_root_category || visibleSourceAlbum?.library_root_category,
+        source: album?.source || visibleSourceAlbum?.source,
         cover_ref: track?.cover_ref || album?.cover_ref || coverSourceAlbum?.cover_ref || null,
         cover_preview_url: track?.cover_preview_url || album?.cover_preview_url || coverSourceAlbum?.cover_preview_url || null,
         remote_cover_url: track?.remote_cover_url || album?.remote_cover_url || coverSourceAlbum?.remote_cover_url || null,
@@ -2342,8 +3299,10 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         Object.prototype.hasOwnProperty.call(edits, field)
       )),
     );
-    if (sourceTrackRow && !invalidatesServerTrackRow && Array.isArray(bucket.track_rows)) {
-      bucket.track_rows.push(deepCloneJson(sourceTrackRow));
+    if (sourceTrackRow && Array.isArray(bucket.track_rows)) {
+      bucket.track_rows.push(invalidatesServerTrackRow
+        ? buildOptimisticCreditTrackRow(sourceTrackRow, track, bucket.album_artist)
+        : deepCloneJson(sourceTrackRow));
     }
     bucket.total_duration_seconds += Number(track?.duration_seconds || 0);
     if (!bucket.cover_ref && track?.cover_ref) bucket.cover_ref = track.cover_ref;
@@ -2376,6 +3335,7 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
       groupedAlbum.key = `${baseKey}::year::${year}`;
     }
   });
+  groupedAlbums.forEach((groupedAlbum) => joinCompleteDestinationAlbum(groupedAlbum, sourceTrackPaths));
 
   return groupedAlbums
     .map((bucket) => {
@@ -2432,7 +3392,7 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
 }
 
 function getSelectedTagEditorPaths(tracks) {
-  const validPaths = new Set((tracks || []).map((track) => String(track.path || '')).filter(Boolean));
+  const validPaths = new Set((tracks || []).map(getTagEditorTrackIdentity).filter(Boolean));
   let selectedPaths = Array.isArray(state.tagEditor.selectedPaths)
     ? state.tagEditor.selectedPaths.map((path) => String(path || '')).filter((path) => validPaths.has(path))
     : [];
@@ -2440,20 +3400,33 @@ function getSelectedTagEditorPaths(tracks) {
     selectedPaths = [String(state.tagEditor.selectedPath)];
   }
   if (!Array.isArray(state.tagEditor.selectedPaths) && !selectedPaths.length && tracks.length) {
-    selectedPaths = [String(tracks[0].path || '')].filter(Boolean);
+    selectedPaths = [getTagEditorTrackIdentity(tracks[0])].filter(Boolean);
   }
   state.tagEditor.selectedPaths = selectedPaths;
   state.tagEditor.selectedPath = selectedPaths[0] || '';
   return selectedPaths;
 }
 
+function getTagEditorTrackDisplayName(track) {
+  const title = String(track?.title || '').trim();
+  if (String(track?.media_ref || track?.mediaRef || '').trim()) return title || 'Track';
+  // A CUE track has no file of its own; its identity is an opaque cue: key (owner 2026-11-17: "not helpful").
+  if (!String(track?.path || '').trim() && String(track?.cue_segment_ref || track?.cueSegmentRef || '').trim()) {
+    const number = Number.parseInt(String(track?.track_number ?? ''), 10);
+    return [Number.isInteger(number) && number > 0 ? String(number).padStart(2, '0') : '', title || 'Track']
+      .filter(Boolean).join('. ');
+  }
+  // Track paths are opaque references: the server names each file with it.
+  return getTrackFileName(track) || title || '';
+}
+
 function getTagEditorTrackPathAt(index) {
   const track = (state.tagEditor.tracks || [])[index];
-  return String(track?.path || '');
+  return getTagEditorTrackIdentity(track);
 }
 
 function getTagEditorTrackIndex(path) {
-  return (state.tagEditor.tracks || []).findIndex((track) => String(track.path || '') === String(path || ''));
+  return (state.tagEditor.tracks || []).findIndex((track) => getTagEditorTrackIdentity(track) === String(path || ''));
 }
 
 function getTagEditorRangePaths(startPath, endPath) {
@@ -2472,7 +3445,7 @@ function getTagEditorRangePaths(startPath, endPath) {
 
 function setTagEditorSelectedPaths(paths, anchorPath = '') {
   const seen = new Set();
-  const validPaths = new Set((state.tagEditor.tracks || []).map((track) => String(track.path || '')).filter(Boolean));
+  const validPaths = new Set((state.tagEditor.tracks || []).map(getTagEditorTrackIdentity).filter(Boolean));
   const selectedPaths = (paths || [])
     .map((path) => String(path || ''))
     .filter((path) => path && validPaths.has(path) && !seen.has(path) && seen.add(path));
@@ -2519,28 +3492,84 @@ function renderTagEditorArtwork(selectedPaths) {
   const focusedPath = selectedPathSet.has(String(state.tagEditor.anchorPath || ''))
     ? String(state.tagEditor.anchorPath || '')
     : (selectedPaths[0] || '');
-  const track = (state.tagEditor.tracks || []).find((item) => String(item.path || '') === focusedPath);
+  const track = (state.tagEditor.tracks || []).find((item) => getTagEditorTrackIdentity(item) === focusedPath);
   const coverRef = track?.cover_ref || state.tagEditor.album?.cover_ref || '';
-  const label = getTrackFileName(track) || track?.title || 'selected track';
-  // Only an actor who may read paths gets a track's real location (`display_path`).
+  const label = getTagEditorTrackDisplayName(track) || 'selected track';
+  // Only an actor who may read paths gets a track's real location (`display_path`). A CUE track shows the
+  // image file it plays (owner-only: only the owner's CUE structure carries it).
   const displayPath = String(track?.display_path || '');
   const separatorIndex = Math.max(displayPath.lastIndexOf('/'), displayPath.lastIndexOf('\\'));
-  const folderPath = separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
+  const folderPath = String(track?.path || '').trim() && separatorIndex > 0 ? displayPath.slice(0, separatorIndex) : '';
+  const locationLabel = folderPath
+    || (track?.cue_structure ? String(track.cue_structure.media_file_name || '') || 'No image' : '');
   const artwork = coverRef
     ? `<img src="/cover/${encodeURIComponent(coverRef)}" alt="Artwork for ${escapeHtml(label)}">`
     : `<div class="tag-editor-artwork-placeholder" role="img" aria-label="No album artwork">${buildMissingAlbumMarkHtml()}</div>`;
-  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-path" title="${escapeHtml(folderPath)}">${escapeHtml(folderPath)}</div>`;
+  const canOpenFolder = Boolean(folderPath) && !(typeof window !== 'undefined' && window.AlbumHavenCapabilities
+    && !window.AlbumHavenCapabilities.allows('library.files.open_location'));
+  // Same ActionButton and open-location route as the Album Details folder action.
+  // UI-6 (owner, 11-08 evening): right-aligned, and not shown at all when this client cannot open folders.
+  const openFolderButton = canOpenFolder ? ButtonComponent.renderActionButton({
+    ariaLabel: 'Open this folder in File Explorer',
+    title: 'Open this folder in File Explorer',
+    // UI-6 (owner): no outline; the bare action, like the Album Details header folder button.
+    presentation: 'bare',
+    className: 'tag-editor-open-folder',
+    iconClass: 'album-details-header__action-icon album-details-header__action-icon--folder',
+    attributes: { 'data-open-tag-editor-folder': focusedPath },
+  }) : '';
+  const loadFolderButton = state.tagEditor?.folderHasUnloadedTracks === true ? ButtonComponent.renderButton({
+    label: 'Load all tracks from the folder',
+    variant: 'secondary',
+    size: 'small',
+    className: 'tag-editor-folder-load ui-text-link',
+    disabled: Boolean(state.tagEditor.folderLoading),
+    attributes: { 'data-load-tag-editor-folder': '1', ...(state.tagEditor.folderLoading ? { 'aria-busy': 'true' } : {}) },
+  }) : '';
+  els.artwork.innerHTML = `${artwork}<div class="tag-editor-folder-location"><div class="tag-editor-folder-copy"><div class="tag-editor-folder-path" title="${escapeHtml(locationLabel)}">${escapeHtml(locationLabel)}</div>${loadFolderButton}</div>${openFolderButton}</div>`;
+}
+
+function tagEditorFolderRequestBody(tagEditor, sourcePath, extra = {}) {
+  return JSON.stringify({
+    source_path: sourcePath,
+    album: {
+      key: String(tagEditor.album?.key || tagEditor.album?.album_key || ''),
+      tracks: (tagEditor.tracks || []).map((track) => ({ path: String(track.path || '') })),
+    },
+    ...extra,
+  });
+}
+
+// Shows "Load all tracks from the folder" only when the album folder (every disc) has files not in the editor.
+async function refreshTagEditorFolderCompleteness(tagEditor) {
+  const sourcePath = String(tagEditor?.tracks?.[0]?.path || '');
+  if (!sourcePath) return;
+  try {
+    const response = await fetch('/utilities/tag-editor/folder-files', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: tagEditorFolderRequestBody(tagEditor, sourcePath, { paths_only: true }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (state.tagEditor !== tagEditor || !response.ok || !data.ok) return;
+    const loaded = new Set((tagEditor.tracks || []).map((track) => normalizeTagEditorPathKey(track.path)));
+    tagEditor.folderHasUnloadedTracks = (Array.isArray(data.paths) ? data.paths : [])
+      .some((path) => !loaded.has(normalizeTagEditorPathKey(path)));
+    if (getTagEditorElements().overlay?.hidden !== true) renderTagEditorArtwork(getSelectedTagEditorPaths(tagEditor.tracks || []));
+  } catch {
+    // Without a folder listing the action stays hidden; editing the loaded tracks is unaffected.
+  }
 }
 
 function getTagEditorFocusedPath() {
   const tracks = state.tagEditor?.tracks || [];
-  const knownPaths = new Set(tracks.map((track) => String(track.path || '')).filter(Boolean));
+  const knownPaths = new Set(tracks.map(getTagEditorTrackIdentity).filter(Boolean));
   const anchorPath = String(state.tagEditor?.anchorPath || '');
   if (knownPaths.has(anchorPath)) return anchorPath;
   const selectedPath = (state.tagEditor?.selectedPaths || [])
     .map((path) => String(path || ''))
     .find((path) => knownPaths.has(path));
-  return selectedPath || String(tracks[0]?.path || '');
+  return selectedPath || getTagEditorTrackIdentity(tracks[0]);
 }
 
 function normalizeTagEditorPathKey(path) {
@@ -2550,25 +3579,15 @@ function normalizeTagEditorPathKey(path) {
 async function loadTagEditorFolderFiles() {
   const tagEditor = state.tagEditor;
   const sourcePath = getTagEditorFocusedPath();
-  const button = document.getElementById('tag-editor-folder-load');
   if (!tagEditor || !sourcePath || tagEditor.folderLoading) return;
 
   tagEditor.folderLoading = true;
-  if (button) {
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-  }
+  renderTagEditorArtwork(getSelectedTagEditorPaths(tagEditor.tracks || []));
   try {
     const response = await fetch('/utilities/tag-editor/folder-files', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        source_path: sourcePath,
-        album: {
-          key: String(tagEditor.album?.key || tagEditor.album?.album_key || ''),
-          tracks: (tagEditor.tracks || []).map((track) => ({ path: String(track.path || '') })),
-        },
-      }),
+      body: tagEditorFolderRequestBody(tagEditor, sourcePath),
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load files from this folder.');
@@ -2587,21 +3606,25 @@ async function loadTagEditorFolderFiles() {
       tagEditor.values[path] = getTrackTagInitialValues(track, tagEditor.album);
     });
 
+    tagEditor.folderHasUnloadedTracks = false;
     if (!addedTracks.length) {
       showRepairAlert('All supported files from this folder are already loaded.', 'success');
       return;
     }
-    tagEditor.tracks = [...tagEditor.tracks, ...addedTracks];
-    renderTagEditor();
+    // The folder listing is in disc order (CD1 files, then CD2, ...): keep the editor in that order.
+    const folderOrder = new Map((Array.isArray(data.tracks) ? data.tracks : [])
+      .map((track, index) => [normalizeTagEditorPathKey(track?.path), index]));
+    const position = (track) => folderOrder.get(normalizeTagEditorPathKey(track.path)) ?? Number.MAX_SAFE_INTEGER;
+    tagEditor.tracks = [...tagEditor.tracks, ...addedTracks]
+      .map((track, index) => ({ track, index }))
+      .sort((a, b) => (position(a.track) - position(b.track)) || (a.index - b.index))
+      .map(({ track }) => track);
   } catch (error) {
     showRepairAlert(error.message || 'Unable to load files from this folder.', 'error');
   } finally {
     if (state.tagEditor === tagEditor) {
       tagEditor.folderLoading = false;
-    }
-    if (button && state.tagEditor === tagEditor) {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+      renderTagEditor();
     }
   }
 }
@@ -2654,6 +3677,20 @@ function showTagEditorReorderCue(beforePath = null) {
   if (state.tagEditor.reorder) state.tagEditor.reorder.beforePath = beforePath || null;
 }
 
+// Whether an editor's track list holds a CUE track is fixed for that list; asking once spares
+// every redraw (each drag-selection step) a pass over all of its tracks.
+const tagEditorCueTracks = new WeakMap();
+function tagEditorCueTrack(tracks) {
+  if (!tagEditorCueTracks.has(tracks)) {
+    tagEditorCueTracks.set(tracks, tracks.find(track => track?.cue_segment_ref || track?.cueSegmentRef) || null);
+  }
+  return tagEditorCueTracks.get(tracks);
+}
+
+function tagEditorSubtitleText(album, fileCount, selectedCount) {
+  return `${album.tag_editor_title || album.name || 'Album'} - ${fileCount} file${fileCount === 1 ? '' : 's'} in editor - ${selectedCount} selected`;
+}
+
 function renderTagEditor(options = {}) {
   const els = getTagEditorElements();
   if (!els.overlay || !els.list || !els.form) return;
@@ -2663,9 +3700,120 @@ function renderTagEditor(options = {}) {
 
   const selectedPaths = getSelectedTagEditorPaths(tracks);
   const selectedPathSet = new Set(selectedPaths);
+  // Only a loaded or failed CUE needs to know which track is the CUE one.
+  const cueTrack = state.tagEditor.cueLoaded || state.tagEditor.cueError ? tagEditorCueTrack(tracks) : null;
+  const cueLoaded = Boolean(cueTrack && state.tagEditor.cueLoaded);
+  const cueEnabled = cueLoaded && state.tagEditor.canEditCueStructure
+    && (typeof matchMedia !== 'function' || matchMedia('(min-width: 769px)').matches);
+  const activeView = cueEnabled && state.tagEditor.activeView === 'cue' ? 'cue' : 'tags';
+  state.tagEditor.activeView = activeView;
+  if (els.viewTabs) {
+    els.viewTabs.hidden = !cueEnabled;
+    els.viewTabs.innerHTML = cueEnabled ? buildInPageTabsHtml({
+      id: 'tag-editor-view-tabs-control',
+      label: 'Edit Tags views',
+      selectedKey: activeView,
+      tabs: [
+        { key: 'tags', label: 'Tags' },
+        { key: 'cue', label: 'CUE structure' },
+      ],
+    }) : '';
+  }
+  const showCue = activeView === 'cue';
+  if (els.cueStructure) els.cueStructure.hidden = !showCue;
+  if (els.artwork) els.artwork.hidden = showCue;
+  // A drag-selection step never changes the view, so it leaves the form's fields alone.
+  if (!(options.preserveTrackList && Array.isArray(options.changedSelectionPaths))) {
+    els.form.querySelectorAll('[data-tag-field]').forEach((input) => {
+      const fieldHost = input.closest('label, .tag-editor-exception-field');
+      if (fieldHost) fieldHost.hidden = showCue;
+    });
+  }
+  if (els.cueAlert) {
+    const focusedTrack = tracks.find(
+      track => getTagEditorTrackIdentity(track) === getTagEditorFocusedPath(),
+    );
+    const canRestore = activeView === 'cue'
+      ? focusedTrack?.cue_boundary_corrected
+      : focusedTrack?.cue_metadata_corrected;
+        const sourceRestoreAction = state.tagEditor.canRestoreCueSource
+          ? '<button class="button ui-button ui-button--quiet ui-button--small" type="button" data-restore-cue-source="1">Restore prior CUE</button>'
+          : '';
+        const message = state.tagEditor.cueError || (state.tagEditor.cueWritesSource
+          ? 'Apply writes supported corrections to the external CUE and retains one prior revision.'
+          : 'Display only stores CUE corrections in this library. Source files are not changed.');
+    // A failed CUE load says so; it used to leave no trace and simply never offer the CUE view.
+    const showCueAlert = cueLoaded || Boolean(cueTrack && state.tagEditor.cueError);
+    const severity = state.tagEditor.cueError ? 'error' : 'warning';
+    // A loaded CUE's error is a change that was not applied (an invalid or overlapping time, a refused save).
+    const title = state.tagEditor.cueError
+      ? (cueLoaded ? 'CUE change not applied' : 'CUE structure unavailable')
+      : (state.tagEditor.cueWritesSource ? 'Write in tags' : 'Display only');
+    // Owner 2026-11-17: a compact alert in the footer that expands upward over the form, never pushing it.
+    const expanded = showCueAlert && state.tagEditor.cueAlertExpanded === true;
+    els.cueAlert.hidden = !showCueAlert;
+    els.cueAlert.innerHTML = showCueAlert ? `${buildSmallAlertHtml({
+      severity,
+      message: state.tagEditor.cueError || title,
+      interactive: true,
+      attributes: {
+        'aria-expanded': String(expanded),
+        'aria-controls': 'tag-editor-cue-alert-details',
+        'data-toggle-tag-editor-cue-alert': '1',
+      },
+    })}<div class="tag-editor-cue-alert__details" id="tag-editor-cue-alert-details"${expanded ? '' : ' hidden'}>${buildOnPageAlertHtml({
+      severity,
+      title,
+      message,
+      actionsHtml: [
+        canRestore
+          ? '<button class="button ui-button ui-button--quiet ui-button--small" type="button" data-restore-cue-correction="1">Restore correction</button>'
+          : '',
+        sourceRestoreAction,
+      ].filter(Boolean).join(''),
+    })}</div>` : '';
+  }
+  if (showCue) {
+    const focusedIdentity = getTagEditorFocusedPath();
+    const focusedIndex = tracks.findIndex(track => getTagEditorTrackIdentity(track) === focusedIdentity);
+    const shownIndex = Math.max(focusedIndex, 0);
+    const focusedTrack = tracks[shownIndex];
+    const frames = getCueBoundaryFrames(tracks, shownIndex, state.tagEditor.cueDraft);
+    if (els.cueIndex01) {
+      els.cueIndex01.value = getCueTypedValue(focusedTrack, 'index_01') ?? formatCueTimecode(frames.index01);
+      els.cueIndex01.disabled = !focusedTrack?.cue_structure;
+    }
+    if (els.cueEnd) {
+      els.cueEnd.value = getCueTypedValue(focusedTrack, 'end') ?? formatCueTimecode(frames.end);
+      els.cueEnd.disabled = !tracks[shownIndex + 1]?.cue_structure;
+    }
+    if (els.cueIndexes) {
+      const indexes = Array.isArray(focusedTrack?.cue_structure?.internal_indexes)
+        ? focusedTrack.cue_structure.internal_indexes : [];
+      els.cueIndexes.textContent = indexes.length
+        ? indexes.map(index => `INDEX ${String(index.number).padStart(2, '0')} - ${formatCueTimecode(index.frame)}`).join(' | ')
+        : 'No additional indexes';
+    }
+  }
+  if (els.applyButton) {
+    if (showCue) {
+      els.applyButton.removeAttribute('data-open-tag-edit-confirm');
+      els.applyButton.removeAttribute('data-apply-cue-metadata');
+      els.applyButton.setAttribute('data-apply-cue-correction', '1');
+      els.applyButton.disabled = !state.tagEditor.cueDraft;
+    } else if (cueLoaded) {
+      els.applyButton.removeAttribute('data-open-tag-edit-confirm');
+      els.applyButton.removeAttribute('data-apply-cue-correction');
+      els.applyButton.setAttribute('data-apply-cue-metadata', '1');
+    } else {
+      els.applyButton.removeAttribute('data-apply-cue-correction');
+      els.applyButton.removeAttribute('data-apply-cue-metadata');
+      els.applyButton.setAttribute('data-open-tag-edit-confirm', '1');
+    }
+  }
 
   if (els.subtitle) {
-    els.subtitle.textContent = `${album.tag_editor_title || album.name || 'Album'} - ${tracks.length} file${tracks.length === 1 ? '' : 's'} in editor - ${selectedPaths.length} selected`;
+    els.subtitle.textContent = tagEditorSubtitleText(album, tracks.length, selectedPaths.length);
   }
   renderTagEditorArtwork(selectedPaths);
   if (els.autoNumberButton) {
@@ -2691,7 +3839,7 @@ function renderTagEditor(options = {}) {
   const canPreserveTrackList = existingTrackButtons.length === tracks.length
     && tracks.every((track, index) => (
       String(existingTrackButtons[index]?.getAttribute('data-tag-editor-track') || '')
-      === String(track.path || '')
+      === getTagEditorTrackIdentity(track)
     ));
   if (changedSelectionPaths) {
     changedSelectionPaths.forEach((path) => {
@@ -2701,16 +3849,20 @@ function renderTagEditor(options = {}) {
   } else if (canPreserveTrackList) {
     existingTrackButtons.forEach(syncTrackRowSelection);
   } else {
+    const showFolderNames = new Set(tracks.map(getAlbumTrackFolderName)).size > 1;
     const rows = tracks.map((track) => {
-      const path = String(track.path || '');
-      const fileType = getTrackFileType(track);
-      const filename = getTrackFileName(track) || track.title || '';
+      const path = getTagEditorTrackIdentity(track);
+      const fileType = getTagEditorTrackFormat(track);
+      const filename = getTagEditorTrackDisplayName(track);
+      // Multi-disc albums print the disc under the file name ("CD 2"); other multi-folder sets print the folder.
+      const discNumber = showFolderNames ? getAlbumTrackDiscNumber(track) : null;
+      const folderName = showFolderNames ? (discNumber ? `CD ${discNumber}` : getAlbumTrackFolderName(track)) : '';
       return `
         <div class="tag-editor-track ${selectedPathSet.has(path) ? 'is-active' : ''}" role="listitem" data-tag-editor-track="${escapeHtml(path)}" title="${escapeHtml(track.display_path || filename)}">
           <span class="tag-editor-track-accent" aria-hidden="true"></span>
           <button class="tag-editor-reorder-grip" type="button" draggable="true" data-tag-editor-reorder-grip="${escapeHtml(path)}" aria-label="Reorder ${escapeHtml(filename)}; use Arrow Up or Arrow Down"><span aria-hidden="true">⋮⋮</span></button>
           <button class="tag-editor-track-select" type="button" aria-pressed="${selectedPathSet.has(path) ? 'true' : 'false'}">
-            <span class="tag-editor-track-title">${escapeHtml(filename)}</span>
+            <span class="tag-editor-track-name"><span class="tag-editor-track-title">${escapeHtml(filename)}</span>${folderName ? `<span class="tag-editor-track-folder">${escapeHtml(folderName)}</span>` : ''}</span>
             ${fileType ? `<span class="utility-repair-file-type">${escapeHtml(fileType)}</span>` : ''}
           </button>
         </div>
@@ -2726,7 +3878,9 @@ function renderTagEditor(options = {}) {
     const displayValue = getTagEditorFieldDisplayValue(field, selectedPaths);
     input.disabled = selectedPaths.length === 0;
     input.value = displayValue.value;
-    input.placeholder = displayValue.mixed ? 'Mixed values' : '';
+    input.placeholder = displayValue.mixed
+      ? 'Mixed values'
+      : (field === 'exception_type' ? 'None' : '');
   });
   syncTagEditorCollectionFields(selectedPaths);
   syncTagEditorPendingChanges();

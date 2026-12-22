@@ -1,5 +1,9 @@
 const PLAYER_APPEARANCE_STORAGE_KEY = 'albumhaven.playerAppearance.v1';
 const COMBINE_SIMILAR_ARTISTS_STORAGE_KEY = 'albumhaven.combineSimilarArtists.v1';
+// The order this device made its combine choices in, oldest first. The choices themselves stay a
+// { [artist]: true } object (also the account's synced preference), whose key order JavaScript does not
+// keep for all-digit artist names.
+const COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY = 'albumhaven.combineSimilarArtistsOrder.v1';
 const GALLERY_DISPLAY_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryDisplayPreferences.v1';
 const GALLERY_PLAYBACK_PREFERENCES_STORAGE_KEY = 'albumhaven.galleryPlaybackPreferences.v1';
 const ALBUM_OPEN_MODE_STORAGE_KEY = 'albumhaven.albumOpenMode.v1';
@@ -170,11 +174,32 @@ function loadAlbumOpenMode() {
   return normalizeAlbumOpenMode(getLocalStorageItem(ALBUM_OPEN_MODE_STORAGE_KEY));
 }
 
+// At most this many artists keep a combine choice; the oldest choice goes first. Only "on" is kept: an
+// artist with no choice does not combine.
+const COMBINE_SIMILAR_ARTISTS_LIMIT = 200;
+
 function persistCombineSimilarArtistsPreferences() {
+  const choices = state.gallery.combineSimilarArtistsByArtist || {};
+  const combined = Object.keys(choices).filter(artist => choices[artist] === true);
+  const recorded = new Set((state.gallery.combineSimilarArtistsOrder || []).filter(artist => choices[artist] === true));
+  // Choices made before the order was kept are older than any it records.
+  const order = [...combined.filter(artist => !recorded.has(artist)), ...recorded].slice(-COMBINE_SIMILAR_ARTISTS_LIMIT);
+  state.gallery.combineSimilarArtistsOrder = order;
+  state.gallery.combineSimilarArtistsByArtist = Object.fromEntries(order.map(artist => [artist, true]));
+  setLocalStorageItem(COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY, JSON.stringify(order));
   setLocalStorageItem(
     COMBINE_SIMILAR_ARTISTS_STORAGE_KEY,
-    JSON.stringify(state.gallery.combineSimilarArtistsByArtist || {}),
+    JSON.stringify(state.gallery.combineSimilarArtistsByArtist),
   );
+}
+
+function loadCombineSimilarArtistsOrder() {
+  try {
+    const order = JSON.parse(getLocalStorageItem(COMBINE_SIMILAR_ARTISTS_ORDER_STORAGE_KEY) || '[]');
+    return Array.isArray(order) ? order.filter(artist => typeof artist === 'string') : [];
+  } catch (_error) {
+    return [];
+  }
 }
 
 function persistGalleryDisplayPreferences() {
@@ -268,6 +293,7 @@ function persistPlayerAppearance() {
 
 function restorePersistedClientPreferences() {
   state.gallery.combineSimilarArtistsByArtist = loadCombineSimilarArtistsPreferences();
+  state.gallery.combineSimilarArtistsOrder = loadCombineSimilarArtistsOrder();
   state.gallery.displayPreferences = loadGalleryDisplayPreferences();
   state.gallery.playbackPreferences = loadGalleryPlaybackPreferences();
   state.gallery.albumOpenMode = loadAlbumOpenMode();

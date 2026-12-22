@@ -23,7 +23,7 @@ test('stop waits for the matching stopped acknowledgment before fixture restorat
       environment: createValidEnvironment(root, controlDirectory),
       createNonce: () => 'fixture-stop',
       pollIntervalMs: 1,
-      timeoutMs: 100,
+      timeoutMs: 10_000, // Real file writes; the fake sleep drives polling.
       async sleep() {
         polls += 1;
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'))), {
@@ -226,46 +226,101 @@ test('restart writes one atomic nonce request and resolves only its ready acknow
   }
 });
 
-test('a restart with the device copy switched off asks for exactly that and waits for ready', async () => {
+test('restart keeps polling while Windows briefly refuses the acknowledgment file', async () => {
   const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
   const { root, controlDirectory } = createOwnedDirectories();
+  const nonce = 'refused-ack-nonce';
+  const ackPath = path.join(controlDirectory, 'restart-ack.json');
+  const originalReadFileSync = fs.readFileSync;
+  let refusals = 0;
+  let currentTime = 0;
+  fs.readFileSync = (filename, ...args) => {
+    if (path.resolve(String(filename)) === path.resolve(ackPath) && refusals < 2) {
+      refusals += 1;
+      const error = new Error('operation not permitted');
+      error.code = refusals === 1 ? 'EPERM' : 'EBUSY';
+      throw error;
+    }
+    return originalReadFileSync(filename, ...args);
+  };
   try {
     const lifecycle = createManagedAppLifecycle({
-      environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'copy-off-restart',
-      pollIntervalMs: 1, timeoutMs: 100,
-      async sleep() {
-        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
-          { nonce: 'copy-off-restart', appCopy: 'off' });
-        fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'copy-off-restart', status: 'ready' }));
+      environment: createValidEnvironment(root, controlDirectory),
+      createNonce: () => nonce,
+      now: () => currentTime,
+      pollIntervalMs: 1,
+      timeoutMs: 100,
+      async sleep(milliseconds) {
+        currentTime += milliseconds;
+        fs.writeFileSync(ackPath, JSON.stringify({ nonce, status: 'ready' }));
       },
     });
-    assert.deepEqual(await lifecycle.restart({ appCopy: 'off' }), { nonce: 'copy-off-restart', status: 'ready' });
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    assert.deepEqual(await lifecycle.restart(), { nonce, status: 'ready' });
+    assert.equal(refusals, 2);
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
-test('watcher cleanup emits a validated runner-owned directory identity and waits for ready acknowledgment', async () => {
+for (const [label, options] of [['the device copy switched off', { appCopy: 'off' }], ['the change catch-up switched on', { changeCatchUp: 'on' }]]) {
+  test(`a restart with ${label} asks for exactly that and waits for ready`, async () => {
+    const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
+    const { root, controlDirectory } = createOwnedDirectories();
+    try {
+      const lifecycle = createManagedAppLifecycle({
+        environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'option-restart',
+        pollIntervalMs: 1, timeoutMs: 100,
+        async sleep() {
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
+            { nonce: 'option-restart', ...options });
+          fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'option-restart', status: 'ready' }));
+        },
+      });
+      assert.deepEqual(await lifecycle.restart(options), { nonce: 'option-restart', status: 'ready' });
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const ownedDirectoryName of ['watcher-grouped-feature-credit', 'watcher-artist-collation-curly']) {
+  test(`watcher cleanup emits validated ${ownedDirectoryName} identity and waits for ready acknowledgment`, async () => {
+    const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
+    const { root, controlDirectory } = createOwnedDirectories();
+    try {
+      const lifecycle = createManagedAppLifecycle({
+        environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'watcher-cleanup-2',
+        pollIntervalMs: 1, timeoutMs: 10_000,
+        async sleep() {
+          assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
+            {
+              nonce: 'watcher-cleanup-2',
+              operation: 'watcher-cleanup',
+              ownedDirectoryName,
+            });
+          fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'watcher-cleanup-2', status: 'ready' }));
+        },
+      });
+      assert.equal(typeof lifecycle.cleanupWatcherFixture, 'function');
+      assert.deepEqual(
+        await lifecycle.cleanupWatcherFixture(ownedDirectoryName),
+        { nonce: 'watcher-cleanup-2', status: 'ready' },
+      );
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+test('watcher cleanup rejects unowned directories without sending a lifecycle request', async () => {
   const { createManagedAppLifecycle } = await loadManagedAppLifecycle();
   const { root, controlDirectory } = createOwnedDirectories();
   try {
-    const lifecycle = createManagedAppLifecycle({
-      environment: createValidEnvironment(root, controlDirectory), createNonce: () => 'watcher-cleanup-2',
-      pollIntervalMs: 1, timeoutMs: 100,
-      async sleep() {
-        assert.deepEqual(JSON.parse(fs.readFileSync(path.join(controlDirectory, 'restart-request.json'), 'utf8')),
-          {
-            nonce: 'watcher-cleanup-2',
-            operation: 'watcher-cleanup',
-            ownedDirectoryName: 'watcher-grouped-feature-credit',
-          });
-        fs.writeFileSync(path.join(controlDirectory, 'restart-ack.json'), JSON.stringify({ nonce: 'watcher-cleanup-2', status: 'ready' }));
-      },
-    });
-    assert.equal(typeof lifecycle.cleanupWatcherFixture, 'function');
-    assert.deepEqual(
-      await lifecycle.cleanupWatcherFixture('watcher-grouped-feature-credit'),
-      { nonce: 'watcher-cleanup-2', status: 'ready' },
-    );
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    const lifecycle = createManagedAppLifecycle({ environment: createValidEnvironment(root, controlDirectory) });
+    for (const directory of ['arbitrary-directory', '../watcher-artist-collation-curly', 'watcher-artist-collation-curly/child']) {
+      await assert.rejects(lifecycle.cleanupWatcherFixture(directory), /runner-owned directory identity/);
+    }
+    assert.equal(fs.existsSync(path.join(controlDirectory, 'restart-request.json')), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('concurrent watcher cleanups with different owners are serialized independently', async () => {
@@ -278,7 +333,7 @@ test('concurrent watcher cleanups with different owners are serialized independe
       environment: createValidEnvironment(root, controlDirectory),
       createNonce: () => nonces.shift(),
       pollIntervalMs: 1,
-      timeoutMs: 100,
+      timeoutMs: 10_000,
       async sleep() {
         const request = JSON.parse(fs.readFileSync(
           path.join(controlDirectory, 'restart-request.json'),

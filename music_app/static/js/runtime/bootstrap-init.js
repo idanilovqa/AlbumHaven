@@ -2,9 +2,14 @@ const STARTUP_PREVIEW_HYDRATION_DELAY_MS = 0;
 
 restorePlayerAppearance();
 attachModalEvents();
-document.querySelectorAll('[data-account-menu-component]').forEach(attachAccountMenu);
+document.querySelectorAll('[data-account-menu-component]').forEach((component) => attachAccountMenu(component, {
+  onOpen: (menu) => {
+    if (menu.querySelector('[data-open-utilities="1"]')) prefetchProblematicFilesForSettingsIntent();
+  },
+}));
 attachCoverLookupModalEvents();
 attachCoverLookupDeleteConfirmEvents();
+if (typeof startPreviewMoveAttention === 'function') startPreviewMoveAttention();
 if (typeof loadCoverLookupNotificationCounts === 'function') {
   void loadCoverLookupNotificationCounts({ toast: false });
 }
@@ -86,18 +91,6 @@ function resolveInitialHydrationEndpoint(startupHydration, options = {}) {
   }
   return serverEndpoint;
 }
-document.addEventListener('pointerdown', (event) => {
-  suppressRefocusViewportInteraction(event);
-}, true);
-document.addEventListener('click', (event) => {
-  suppressRefocusViewportClick(event);
-}, true);
-document.addEventListener('mouseover', (event) => {
-  noteViewportRefocusHoverIntent(event);
-}, true);
-document.addEventListener('wheel', (event) => {
-  noteViewportRefocusWheelIntent(event);
-}, { capture: true, passive: true });
 state.ui.pendingSidebarRevealArtist = String(state.view.selected_artist || '').trim();
 const bootstrap = bootstrapState.bootstrap;
 const startupHydration = bootstrap.startupHydration || {};
@@ -109,6 +102,8 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
+// Its whole tree follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
+state.ui.rootArtistTreeDeferred = Boolean(hasPagedRootInitialView && bootstrapState.view?.artists_sidebar_deferred);
 // A view standing in while the server is unreachable is refreshed once the server answers
 // (onServerAnswer below), never by a startup request that can only fail.
 const shouldStartImmediateHydration = hasPagedRootInitialView || shellMainContentKind === 'discovery_center_page'
@@ -171,14 +166,12 @@ if (shouldTreatStartupPreviewAsVisibleReady) {
   renderView();
 }
 if (typeof initGalleryMain === 'function') initGalleryMain();
-if (hasPagedRootInitialView) {
-  scheduleBrowserAnimationFrame(() => {
-    scheduleBrowserAnimationFrame(() => { void loadNextRootGalleryPage(); });
-  });
-}
+if (hasPagedRootInitialView) holdRootGalleryContinuationUntilIdle();
 if (typeof initMobileNavigation === 'function') initMobileNavigation();
 if (typeof syncMobileHome === 'function') syncMobileHome();
 startupMetrics.markInitialRender(state.view);
+// The Custom Collections tree's catalog loads once the gallery has painted, so opening that tree draws it at once.
+if (typeof prefetchCustomCollectionCatalogWhenIdle === 'function') prefetchCustomCollectionCatalogWhenIdle();
 const hasAuthoritativeServerRenderedInitialView = Boolean(
   hasPagedRootInitialView || (
     !bootstrap.partialView
@@ -240,6 +233,7 @@ updateStatusIndicator({
     : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
+if (typeof startLibraryLiveEvents === 'function') startLibraryLiveEvents(bootstrap.liveEventsHead);
 state.wasCoverPollingBusy = Boolean(bootstrap.coversInProgress);
 const shouldAwaitInitialDataRefresh = Boolean(
   shouldStartImmediateHydration
@@ -286,6 +280,18 @@ if (shouldStartImmediateHydration) {
       && !hydrationOriginQuery
       && !hydrationOriginArtist
     );
+    // The start-up tree hydration that does not apply (the user's navigation took the view first, or the gallery
+    // was still being prepared) leaves the first-start preview's few artists in the sidebar: the root tree's first
+    // window is read at once (loadDeferredRootArtistTree waits out a gallery still being prepared), and a failed
+    // read is retried by the status poll, as a paged root page's is.
+    const deferRootTreeUnlessApplied = (applied) => {
+      if (startupHydrationTier !== 'sidebar' || applied === true) return;
+      state.ui.rootArtistTreeDeferred = true;
+      if (typeof loadDeferredRootArtistTree !== 'function') return;
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
+    };
     const runHydration = () => {
       if (
         (
@@ -301,13 +307,17 @@ if (shouldStartImmediateHydration) {
         )
       ) {
         state.awaitingInitialDataRefresh = false;
+        deferRootTreeUnlessApplied(false);
         return;
       }
-      fetchAndRender(immediateHydrationEndpoint, false, {
+      void Promise.resolve(fetchAndRender(immediateHydrationEndpoint, false, {
         startupRefresh: true,
         preserveScroll: true,
         startupHydrationTier,
         startupHydrationFollowupEndpoint: resolvedStartupHydrationFollowupEndpoint,
+      })).then(deferRootTreeUnlessApplied, (error) => {
+        deferRootTreeUnlessApplied(false);
+        throw error;
       });
     };
     const scheduleHydration = () => {
@@ -334,9 +344,13 @@ if (shouldStartImmediateHydration) {
 }
 
 // A page shown from the Android app's copy brings its view up to date in place once the server
-// answers, keeping its scroll position and open album (app-copy.js).
-window.AlbumHavenAppCopy?.onServerAnswer(() => {
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+// answers, keeping its scroll position and open album (app-copy.js). It first reads the account's
+// saved preferences again: the kept page holds those of when it was kept, so its Sources could show
+// New Arrivals alone after all three were chosen (owner, 2026-12-15). New Sources replace a request
+// still in flight for the kept ones, which would otherwise keep the refresh from running.
+window.AlbumHavenAppCopy?.onServerAnswer(async () => {
+  const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker
@@ -346,6 +360,10 @@ if (window.AlbumHavenAppCopy?.viewMissing) {
 }
 
 document.addEventListener('contextmenu', (event) => {
+  if (event.target.closest('#non-album-modal [data-track-row-path]') && showLooseTracksContextMenu(event)) {
+    event.preventDefault();
+    return;
+  }
   const sidebarArtist = event.target.closest('[data-sidebar-artist]');
   if (sidebarArtist) {
     event.preventDefault();
@@ -355,6 +373,11 @@ document.addEventListener('contextmenu', (event) => {
       event.clientY,
       sidebarArtist.getAttribute('data-sidebar-artist') || '',
     );
+    return;
+  }
+  const artboxShell = event.target.closest('#track-modal-cover .track-modal-cover-shell');
+  if (artboxShell && showAlbumArtboxContextMenu(event.clientX, event.clientY, Number(artboxShell.dataset.artboxSlot || 0))) {
+    event.preventDefault();
     return;
   }
   const versionTab = event.target.closest('[data-version-context-key]');
@@ -374,6 +397,7 @@ document.addEventListener('click', (event) => {
   if (!event.target.closest('#artist-tree-context-menu') && typeof hideArtistTreeContextMenu === 'function') {
     hideArtistTreeContextMenu();
   }
+  hideLooseTracksContextMenu();
   if (!event.target.closest('#status-context-menu')) {
     hideStatusContextMenu();
   }
@@ -392,18 +416,22 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     hideVersionContextMenu();
     hideStatusContextMenu(true);
+    hideLooseTracksContextMenu();
   }
 });
 
 window.addEventListener('blur', hideStatusContextMenu);
 window.addEventListener('blur', hideVersionContextMenu);
+window.addEventListener('blur', hideLooseTracksContextMenu);
 window.addEventListener('resize', () => {
   hideStatusContextMenu();
   hideVersionContextMenu();
+  hideLooseTracksContextMenu();
 });
 window.addEventListener('scroll', () => {
   hideStatusContextMenu();
   hideVersionContextMenu();
+  hideLooseTracksContextMenu();
 }, true);
 
 
@@ -413,8 +441,8 @@ document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   clearAlbumCardLongPressGesture();
   const trigger = albumCard.querySelector('[data-album-key]');
-  const album = trigger ? getIndexedAlbum(trigger.getAttribute('data-album-key') || '') : null;
-  showAlbumCardContextMenu(event.clientX, event.clientY, album);
+  const album = trigger ? resolveGalleryCardAlbum(trigger.getAttribute('data-album-key') || '') : null;
+  showAlbumCardContextMenu(event.clientX, event.clientY, album, albumCard);
 }, true);
 
 document.addEventListener('click', (event) => {
@@ -432,7 +460,6 @@ document.addEventListener('keydown', (event) => {
 
 window.addEventListener('blur', () => {
   hideAlbumCardContextMenu();
-  state.ui.pendingAppRefocusSuppression = true;
 });
 
 function reconcileLoopEditSessionExpiry(event) {
@@ -442,13 +469,10 @@ function reconcileLoopEditSessionExpiry(event) {
   }
 }
 
+// Coming back to the window never swallows input: the first click or key after
+// focus returns acts like any other (owner 2026-12-09).
 window.addEventListener('focus', () => {
   reconcileLoopEditSessionExpiry();
-  if (state.ui.pendingAppRefocusSuppression) {
-    armViewportRefocusSuppression();
-  }
-  state.ui.pendingAppRefocusSuppression = false;
-  state.ui.ignoreOverlayCloseUntil = Date.now() + 450;
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -458,11 +482,9 @@ document.addEventListener('visibilitychange', () => {
       });
     }
     reconcileLoopEditSessionExpiry();
-    handleViewportRefocusVisibilityChange();
     return;
   }
   if (document.visibilityState !== 'hidden') return;
-  handleViewportRefocusVisibilityChange();
   persistPlayerState(true, { preservePlayingState: true });
 });
 document.addEventListener('pointerdown', reconcileLoopEditSessionExpiry, true);
@@ -506,9 +528,7 @@ window.addEventListener('pageshow', (event) => {
 window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
-window.addEventListener('scroll', () => {
-  hideAlbumCardContextMenu();
-}, true);
+window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();
@@ -520,8 +540,19 @@ if (tagEditorFooter) {
   EditorPage.mountFooter(tagEditorFooter, {
     showReset: false,
     canSave: false,
-    leadingElement: document.getElementById('tag-editor-auto-number-controls'),
+    // Owner 2026-11-17: the CUE notice lives in the footer as a compact alert that expands, where alerts go.
+    leadingElement: [
+      document.getElementById('tag-editor-cue-alert'),
+      document.getElementById('tag-editor-auto-number-controls'),
+    ],
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },
-    primary: { label: 'Apply', attributes: { 'data-open-tag-edit-confirm': '1' } },
+    // getTagEditorElements finds Apply by id: CUE mode swaps its data-* action attribute.
+    primary: { label: 'Apply', attributes: { id: 'tag-editor-apply', 'data-open-tag-edit-confirm': '1' } },
   });
+}
+
+// Standalone admin pages link back to the library-owned Settings surface.
+if (new URL(window.location.href).searchParams.get("settings") === "appearance") {
+  setUtilityActiveTab("appearance");
+  openUtilityModal();
 }

@@ -27,6 +27,14 @@ to the same functional-shard runner used by CI, and removes its state afterward.
   Windows service. The cluster must already be running and must be the data
   directory of the configured service; otherwise run the hosted gates.
 
+Test-only pacing for the gallery catch-up after a restore (migration 0344), so an end-to-end case can watch its
+progress. Never set them in production; unset, the catch-up runs at its defaults (250 albums per batch, no pause):
+
+- `ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS`: albums per batch, clamped to 1–250.
+- `ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS`: milliseconds between batches, clamped to 0–2000.
+
+The app reads them once when a catch-up starts and logs once that they are in effect.
+
 The runner connects through `localhost`. Do not replace it with `127.0.0.1`:
 pgpass host matching is exact, and the supported local entry is scoped to
 `localhost`.
@@ -85,10 +93,15 @@ alone does not prove a hang.
 Run one complete shard:
 
 ```powershell
-npm run test:e2e:functional:local -- -Shard gallery-search-visual-1
+npm run test:e2e:functional:local -- -Shard functional-1
 ```
 
-Run all four functional shards sequentially:
+Shards are named `functional-1` to `functional-N` by the measured assignment in
+`tests/ci/functional-shards.json`; each case also names its `suite`
+(`gallery-search-visual`, `cover-providers`, `metadata-mutations`,
+`playback-utilities`), which the regression gates select by.
+
+Run every functional shard sequentially:
 
 ```powershell
 npm run test:e2e:functional:local -- -All
@@ -102,7 +115,7 @@ or Python executable without changing the supported setup path:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-functional-e2e-local.ps1 `
-  -Shard gallery-search-visual-1 `
+  -Shard functional-1 `
   -FixtureDistribution $env:ALBUM_HAVEN_TEST_DATA_DIST `
   -PythonPath $env:PLAYWRIGHT_PYTHON
 ```

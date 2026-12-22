@@ -93,6 +93,30 @@ def test_load_returns_the_singleton_storage_state():
     assert "inventory_count" in connection.calls[0][0]
     assert "inventory_bytes" in connection.calls[0][0]
     assert connection.calls[0][0].count("from app.generated_preview_inventory") == 1
+    # UI-8: the summary separates re-checked previews and previews left to be regenerated.
+    assert "as rechecked_count" in connection.calls[0][0]
+    assert "item.status = 'skipped' and item.actual_sha256 is not null" in connection.calls[0][0]
+
+
+def test_polled_state_reads_lease_the_shared_pool_while_the_move_lock_keeps_its_own_connection(monkeypatch):
+    # Every library page and the Server page poll load(); a fresh connection per poll costs 100+ ms.
+    # The move's session advisory lock must never sit on a pooled connection.
+    from music_app.services import generated_preview_storage_postgres as module
+
+    leased, opened = [], []
+    read = FakeConnection([FakeCursor(row=storage_row())])
+    lock = FakeConnection([FakeCursor(row={"acquired": True}), FakeCursor(row={"unlocked": True})])
+    monkeypatch.setattr(module, "_leased_connection", lambda url: leased.append(url) or nullcontext(read))
+    monkeypatch.setattr(module, "_lock_session_connect", lambda url: opened.append(url) or nullcontext(lock))
+    repository = PostgresGeneratedPreviewStorageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": DATABASE_URL})
+
+    assert repository.load()["mode"] == "album_folders"
+    with repository.operation_lock() as acquired:
+        assert acquired is True
+
+    assert leased == [DATABASE_URL]
+    assert opened == [DATABASE_URL]
+    assert "pg_advisory_unlock" in lock.calls[-1][0]
 
 
 def test_request_location_is_revision_guarded_and_records_requested_target():
@@ -176,6 +200,8 @@ def test_record_inventory_upserts_only_published_preview_metadata():
     assert "insert into app.generated_preview_inventory" in sql
     assert "on conflict (managed_relative_path) do update" in sql
     assert "current_path = excluded.current_path" in sql
+    # An identical preview keeps its updated_at; the row still returns for the relocation steps.
+    assert "else generated_preview_inventory.updated_at" in sql and "returning *" in sql
     assert "insert into app.generated_preview_relocation_items" in sql
     assert "for update" in sql
     assert "reopened as" in sql
@@ -303,6 +329,11 @@ def test_complete_item_records_one_terminal_checkpoint(status):
     sql, params = connection.calls[0]
     assert "update app.generated_preview_relocation_items" in sql
     assert "finished_at = now()" in sql
+    assert "set current_path = finished.target_path" in sql
+    assert "and %(status)s <> 'failed'" in sql
+    # UI-8: a preview re-checked during the move records the checksum it moved with, and the planned bytes follow.
+    assert "sha256 = case when %(status)s = 'completed' then finished.actual_sha256" in sql
+    assert "total_bytes = total_bytes + case when %(status)s <> 'failed' then %(byte_count)s - finished.expected_bytes" in sql
     assert params["status"] == status
 
 
@@ -352,6 +383,9 @@ def test_cancel_and_retry_are_idempotent_state_transitions():
     assert retried["operation_state"] == "queued"
     assert "in ('queued', 'running', 'cancel_requested')" in cancel_connection.calls[0][0]
     assert "item.status in ('failed', 'skipped')" in retry_connection.calls[0][0]
+    # A preview the move skipped was counted as completed: Retry takes that count back before moving it again.
+    assert "completed_count = completed_count - (select item_count from counted_skips)" in retry_connection.calls[0][0]
+    assert "where status = 'skipped' and actual_sha256 is not null" in retry_connection.calls[0][0]
 
 
 def test_retry_resumes_canceled_items_before_another_destination_can_replace_them():
@@ -393,3 +427,61 @@ def test_non_owner_serialization_never_exposes_server_paths():
     assert "requested_root" not in public
     assert owner["active_root"] == "C:/private/previews"
     assert owner["requested_root"] == "D:/private/previews"
+
+
+def test_covered_source_paths_lists_where_the_moves_previews_came_from():
+    """Owner (11-09): the move cleans the album folders its previews came from."""
+    connection = FakeConnection([FakeCursor(rows=[{"source_path": "N:/Music/Album/.album-haven/cover_variants/ab/1.jpg"}])])
+
+    paths = repository_for(connection).covered_source_paths(operation_id="10e2fc89-439a-4f74-a508-97596cf20771")
+
+    assert paths == ["N:/Music/Album/.album-haven/cover_variants/ab/1.jpg"]
+    sql, params = connection.calls[0]
+    assert "select distinct source_path from app.generated_preview_relocation_items" in sql
+    assert params == {"operation_id": "10e2fc89-439a-4f74-a508-97596cf20771"}
+
+
+def test_an_identical_inventory_upsert_keeps_updated_at_and_a_change_moves_it():
+    # Real Postgres: an unchanged preview leaves its row's value as it was (P9-CI-033, owner-approved).
+    import os
+    import time
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from tests.e2e.support import isolatedPostgres
+
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs are not configured.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    repository = PostgresGeneratedPreviewStorageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url})
+    relative = f"v1/cover_variants/ab/ab{os.getpid():x}{time.monotonic_ns():x}.jpg"
+    preview = {
+        "current_path": f"D:/Music/Album/.album-haven/cover_variants/{relative[-30:]}",
+        "album_preview_path": f"D:/Music/Album/.album-haven/cover_variants/{relative[-30:]}",
+        "managed_relative_path": relative,
+        "byte_count": 123,
+        "sha256": "b" * 64,
+    }
+
+    def updated_at():
+        with psycopg.connect(setup_url, row_factory=dict_row) as connection:
+            return connection.execute(
+                "select updated_at from app.generated_preview_inventory where managed_relative_path = %s",
+                (relative,),
+            ).fetchone()["updated_at"]
+
+    try:
+        first = repository.record_inventory(**preview)
+        recorded = updated_at()
+        time.sleep(0.05)
+        again = repository.record_inventory(**preview)
+        assert again["id"] == first["id"] and updated_at() == recorded
+        time.sleep(0.05)
+        repository.record_inventory(**{**preview, "byte_count": 124})
+        assert updated_at() > recorded
+    finally:
+        with psycopg.connect(setup_url) as connection:
+            connection.execute("delete from app.generated_preview_inventory where managed_relative_path = %s", (relative,))
+            connection.commit()

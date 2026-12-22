@@ -52,32 +52,37 @@ class _FakePool:
         self.min_size = min_size
         self.max_size = max_size
 
+    def close(self):
+        pass
 
-def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_workload(monkeypatch):
+
+def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(monkeypatch):
     _FakePool.created = []
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _FakePool)
     monkeypatch.setattr(postgres_connections, "_pools", {})
+    url = "postgresql://isolated/test"
 
-    postgres_connections.prewarm_connection_pool("postgresql://isolated/test")
+    postgres_connections.prewarm_connection_pool(url)
 
-    assert set(postgres_connections._pools) == {
-        ("postgresql://isolated/test", "default"),
-        ("postgresql://isolated/test", "browse"),
-    }
-    assert len(_FakePool.created) == 2
-    assert [pool.options["max_size"] for pool in _FakePool.created] == [8, 4]
-    # Pools start cold; only gallery and search reads keep a connection once one succeeded.
-    assert [pool.options["min_size"] for pool in _FakePool.created] == [0, 0]
-    assert [pool.min_size for pool in _FakePool.created] == [0, 1]
+    # A save leases below its intent lock's session lease, so its pools one level deeper are warm too.
+    assert list(postgres_connections._pools) == [
+        (url, "browse"), (url, "default"), (url, "cover-references"), (url, "cover_inventory"),
+        (url, "track-references"), (url, "session"), (url, "save"), (url, "save", 1), (url, "browse", 1),
+        (url, "playback"),
+    ]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4, 4]
+    # Pools start cold; once one succeeded the request pools keep two connections and a save's pools one.
+    assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 10
+    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
+    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 4
     for pool in _FakePool.created:
         assert pool.options["max_waiting"] == 32
         assert pool.options["timeout"] == 30
         assert pool.options["max_idle"] == 120
-        assert pool.options["max_lifetime"] == 600
         assert pool.options["kwargs"]["connect_timeout"] == 15
-        assert pool.connection_calls == 1
-        assert pool.acquired == 1
-        assert pool.released == 1
+        assert pool.acquired == pool.released == pool.connection_calls
+    # One lease each, and one more of the pool a deeper one is opened beneath.
+    assert [pool.acquired for pool in _FakePool.created] == [2, 1, 1, 1, 1, 1, 2, 1, 1, 1]
 
 
 def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_unwinds(monkeypatch):
@@ -96,6 +101,26 @@ def test_a_lease_nested_inside_another_comes_from_a_deeper_pool_and_the_depth_un
     assert list(postgres_connections._pools) == [(url, "default"), (url, "browse", 1), (url, "default", 2)]
     assert [pool.options["max_size"] for pool in _FakePool.created] == [8, 4, 4]
     assert [(pool.acquired, pool.released) for pool in _FakePool.created] == [(2, 2), (1, 1), (1, 1)]
+
+
+def test_playback_leases_its_own_pool_so_background_work_never_queues_a_start(monkeypatch):
+    # Sandbox1, 2026-12-08: claims and stream resolves waited 0.5-1.3 s on the shared default
+    # pool behind cover look-ups. Playback's default leases come from a pool of its own.
+    _FakePool.created = []
+    monkeypatch.setattr(postgres_connections, "ConnectionPool", _FakePool)
+    monkeypatch.setattr(postgres_connections, "_pools", {})
+    url = "postgresql://isolated/test"
+
+    with postgres_connections.playback_connections():
+        with postgres_connections.pooled_connection(url):
+            pass
+        with postgres_connections.pooled_connection(url, workload="browse"):
+            pass
+    with postgres_connections.pooled_connection(url):
+        pass
+
+    assert list(postgres_connections._pools) == [(url, "playback"), (url, "browse"), (url, "default")]
+    assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 4, 8]
 
 
 def test_a_lease_released_on_another_thread_unwinds_the_acquiring_threads_depth(monkeypatch):
@@ -161,6 +186,9 @@ class _DriverConnection:
 
     def __init__(self):
         self.closed = False
+        self.broken = False
+        self.ended_by_server = False  # the backend is gone; the client learns it on its next statement
+        self.statements = []
         self.pgconn = self
         self.autocommit = False
         self.isolation_level = self.read_only = self.deferrable = None
@@ -182,9 +210,16 @@ class _DriverConnection:
     def rollback(self):
         pass
 
+    def cursor(self):
+        return self
+
     def execute(self, *statement):
         if self.closed:
             raise psycopg.OperationalError("the connection is closed")
+        self.statements.append(statement[0])
+        if self.ended_by_server:
+            self.closed = self.broken = True
+            raise psycopg.OperationalError("server closed the connection unexpectedly")
         self.executed = statement
         return self
 
@@ -199,9 +234,11 @@ class _Driver:
         self.attempts = 0
         self.refused = threading.Event()
         self.connections = []
+        self.connect_calls = []
 
-    def connect(self, *_args, **_kwargs):
+    def connect(self, *args, **kwargs):
         self.attempts += 1
+        self.connect_calls.append((args, kwargs))
         time.sleep(self.delay)
         if self.refusing:
             self.refused.set()
@@ -219,6 +256,8 @@ def driver(monkeypatch):
     monkeypatch.setattr(postgres_connections, "_pools", {})
     monkeypatch.setattr(postgres_connections, "_connect_states", {})
     monkeypatch.setattr(postgres_connections, "_held", {})
+    # No warm minimum unless a test asks for one, so "the pool's connection" is a single object.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 0)
     yield driver
     postgres_connections.close_pools()
 
@@ -272,7 +311,7 @@ def test_a_failed_growth_attempt_is_forgotten_once_the_healthy_connection_expire
 
     # The pool discards the closed connection on its next check and opens another.
     postgres_connections._pools[(_URL, "default")].check()
-    assert _checkout(5) is not only
+    assert _checkout(5) != only
 
 
 def test_an_unreachable_database_fails_the_first_and_every_later_checkout_at_once(driver):
@@ -303,7 +342,7 @@ def test_losing_the_last_connection_to_an_outage_fails_checkouts_at_once(driver)
 def test_a_slow_healthy_first_connection_is_waited_for(driver):
     driver.delay = 5.5
 
-    assert _checkout() is driver.connections[0]
+    assert _checkout() == driver.connections[0]
 
 
 def test_creating_a_lease_never_waits_only_entering_it_does(driver):
@@ -311,7 +350,7 @@ def test_creating_a_lease_never_waits_only_entering_it_does(driver):
 
     assert driver.attempts == 0
     with lease as connection:
-        assert connection is driver.connections[0]
+        assert connection == driver.connections[0]
 
 
 @pytest.mark.parametrize("requests_during_outage", [True, False])
@@ -360,7 +399,7 @@ def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver):
     recovered_by = time.perf_counter() + 4
     while True:
         try:
-            assert _checkout(1) is not only
+            assert _checkout(1) != only
             break
         except psycopg.OperationalError:
             assert time.perf_counter() < recovered_by, "the stale queue kept the pool from reconnecting"
@@ -387,7 +426,7 @@ def test_a_borrowers_session_setting_never_reaches_the_next_borrower(driver, set
         setattr(first, setting, changed)
 
     with postgres_connections.pooled_connection(_URL) as following:
-        assert following is first
+        assert following == first
         assert getattr(following, setting) == default
 
 
@@ -415,7 +454,7 @@ def test_a_session_lease_is_never_reused_and_never_takes_a_request_connection(dr
 
     assert holder.closed
     with postgres_connections.session_connection(_URL) as following:
-        assert following is not holder
+        assert following != holder
     assert list(postgres_connections._pools) == [(_URL, "session")]
     assert postgres_connections._pools[(_URL, "session")].max_size == 8, "room for concurrent saves"
 
@@ -492,3 +531,488 @@ def test_a_cover_runs_shared_connection_never_leases_again_after_the_run(driver)
         with shared.transaction():
             pass
     assert leased == []
+
+
+def _open_connections(driver):
+    return [connection for connection in driver.connections if not connection.closed]
+
+
+def _wait_until(condition, timeout=5.0):
+    deadline = time.perf_counter() + timeout
+    while not condition():
+        assert time.perf_counter() < deadline, "timed out"
+        time.sleep(0.02)
+
+
+def test_a_request_pool_keeps_its_warm_minimum_open_past_the_idle_timeout(driver, monkeypatch):
+    # 11-25: the first request after a restart or an idle spell connected and planned cold (0.4-3.5 s).
+    monkeypatch.setattr(postgres_connections, "_MAX_IDLE_SECONDS", 0.1)
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+
+    for workload in ("default", "browse", "cover-references", "cover_inventory"):
+        with postgres_connections.pooled_connection(_URL, workload=workload):
+            pass
+    pools = {workload: postgres_connections._pools[(_URL, workload)] for workload in (
+        "default", "browse", "cover-references", "cover_inventory")}
+    _wait_until(lambda: len(_open_connections(driver)) == 8)
+    time.sleep(0.6)  # several idle periods
+
+    assert {workload: pool.get_stats()["pool_size"] for workload, pool in pools.items()} == dict.fromkeys(pools, 2)
+    assert len(_open_connections(driver)) == 8
+
+
+def test_a_broken_idle_connection_is_replaced_and_its_replacement_warmed(driver, monkeypatch):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_IDLE_CHECK_SECONDS", 0.0)
+    warmed = []
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers={"browse": lambda connect: warmed.append(connect(_URL).execute("select warm"))}
+    )
+    browse = postgres_connections._pools[(_URL, "browse")]
+    broken = list(browse._pool)
+    assert len(broken) >= 2
+    for connection in broken:
+        connection.close()  # the server restarted under the idle pool
+
+    with postgres_connections.pooled_connection(_URL, workload="browse") as served:
+        assert served not in broken and not served.closed
+    _wait_until(lambda: len(browse._pool) >= 2)
+    replacements = list(browse._pool)
+    assert not set(map(id, replacements)) & set(map(id, broken))
+    # Each replacement runs the warm-up once it sits idle.
+    _wait_until(lambda: set(map(id, replacements)) <= set(map(id, warmed)))
+
+
+def test_startup_warm_up_runs_each_workloads_statements_on_every_warm_connection_before_the_first_request(
+    driver, monkeypatch
+):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    executed = []
+
+    def warmer(name):
+        def warm(connect):
+            with connect(_URL) as connection:
+                # The test driver's execute returns its connection.
+                executed.append((name, connection.execute(f"select {name}"), connection.read_only))
+        return warm
+
+    warmers = {workload: warmer(workload) for workload in ("default", "browse", "cover-references", "cover_inventory")}
+    postgres_connections.prewarm_connection_pool(_URL, warmers=warmers)
+
+    for workload in warmers:
+        pool = postgres_connections._pools[(_URL, workload)]
+        idle = list(pool._pool)
+        assert len(idle) >= 2, (workload, pool.get_stats())
+        warmed = [connection for name, connection, _read_only in executed if name == workload]
+        assert {id(connection) for connection in idle} <= {id(connection) for connection in warmed}
+        assert all(connection.read_only is None for connection in idle), "warm-up settings never reach a request"
+    assert all(read_only is True for _name, _connection, read_only in executed), "warm-up never writes"
+    with postgres_connections.pooled_connection(_URL, workload="browse") as first_request:
+        assert first_request in [connection for name, connection, _read_only in executed if name == "browse"]
+
+
+def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transaction_open(driver):
+    def failing(connect):
+        with connect(_URL):
+            raise psycopg.errors.UndefinedTable("relation does not exist")
+
+    postgres_connections.prewarm_connection_pool(_URL, warmers={"browse": failing})
+
+    with postgres_connections.pooled_connection(_URL, workload="browse") as connection:
+        assert connection.pgconn.transaction_status == TransactionStatus.IDLE
+
+
+def test_the_warm_up_waits_while_a_foreground_request_is_in_flight_and_runs_after_it(driver, monkeypatch):
+    # 11-28: warm-up reads beside the first selected-artist request after a start pushed it past its budget.
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    ran = []
+    request = foreground_requests.foreground_request()
+    request.__enter__()
+    prewarm = threading.Thread(target=postgres_connections.prewarm_connection_pool, args=(_URL,), kwargs={
+        "warmers": {"browse": lambda connect: ran.append(connect(_URL).execute("select warm"))}})
+    prewarm.start()
+    time.sleep(0.5)
+    assert ran == [], "no warm-up read runs while a request is in flight"
+    request.__exit__(None, None, None)
+    prewarm.join(10)
+    assert not prewarm.is_alive()
+    assert len(ran) >= 2
+
+
+def test_a_request_arriving_mid_warm_up_stops_its_remaining_reads(driver, monkeypatch):
+    from music_app.services import foreground_requests
+
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_FOREGROUND_WAIT_SECONDS", 0.3)
+    reads = []
+
+    def warm(connect):
+        reads.append("first")
+        with foreground_requests.foreground_request():  # a request arrives during the first read
+            for name in ("second", "third"):
+                try:
+                    connect(_URL)
+                    reads.append(name)
+                except Exception:
+                    pass
+
+    postgres_connections.prewarm_connection_pool(_URL, warmers={"browse": warm})
+
+    assert "second" not in reads and "third" not in reads
+    browse = postgres_connections._pools[(_URL, "browse")]
+    assert not any(getattr(connection, "_album_haven_warmed", False) for connection in browse._pool)
+
+
+def test_only_one_connection_warms_at_a_time_across_pools(driver, monkeypatch):
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    active, overlaps = [0], []
+    lock = threading.Lock()
+
+    def warm(connect):
+        with lock:
+            active[0] += 1
+            overlaps.append(active[0])
+        time.sleep(0.02)
+        with lock:
+            active[0] -= 1
+
+    warmers = dict.fromkeys(("default", "browse", "cover-references", "cover_inventory"), warm)
+    postgres_connections.prewarm_connection_pool(_URL, warmers=warmers)
+
+    assert overlaps and max(overlaps) == 1
+
+
+def test_the_startup_warm_up_waits_for_a_pool_connection_still_opening_and_warms_it_before_returning(
+    driver, monkeypatch
+):
+    # 12-04 (CI): a pool's first lease opens one connection and the warm minimum opens the rest while it is out;
+    # the last connected slowly, the warm-up ran out of borrows on the warm ones and returned with it cold.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setattr(postgres_connections, "_warm_pool_later", lambda *_args: None)  # no background warm-up
+    connect = driver.connect
+
+    def slow_second_connection(*args, **kwargs):
+        if driver.attempts == 1:
+            time.sleep(1.0)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(driver, "connect", slow_second_connection)
+
+    postgres_connections.prewarm_connection_pool(
+        _URL, warmers={"browse": lambda connect: connect(_URL).execute("select warm")}
+    )
+
+    browse = postgres_connections._pools[(_URL, "browse")]
+    idle = list(browse._pool)
+    assert len(idle) == browse.get_stats()["pool_size"] == 2
+    assert all(getattr(connection, "_album_haven_warmed", False) for connection in idle)
+
+
+def test_a_request_counts_as_in_flight_from_arrival_until_its_response_starts():
+    import asyncio
+
+    from music_app.services import foreground_requests
+
+    seen = []
+
+    async def app(_scope, _receive, send):
+        seen.append(("handling", foreground_requests.busy()))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        seen.append(("streaming body", foreground_requests.busy()))
+        await send({"type": "http.response.body", "body": b""})
+
+    async def send(_message):
+        pass
+
+    middleware = foreground_requests.ForegroundRequestMiddleware(app)
+    asyncio.run(middleware({"type": "http"}, None, send))
+    asyncio.run(middleware({"type": "websocket"}, None, send))
+
+    assert seen == [
+        ("handling", True), ("streaming body", False),  # an HTTP request
+        ("handling", False), ("streaming body", False),  # a websocket is never a request in flight
+    ]
+    assert not foreground_requests.busy()
+
+
+def test_a_new_connection_is_lent_at_once_and_warmed_only_once_it_sits_idle(driver, monkeypatch):
+    # 11-28: warming inside the pool's connect step held the first selected-artist request for a cold read.
+    monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
+    monkeypatch.setitem(postgres_connections._connection_warmers, (_URL, "browse"), lambda connect: time.sleep(1.0))
+    started = time.perf_counter()
+
+    with postgres_connections.pooled_connection(_URL, workload="browse"):
+        assert time.perf_counter() - started < 0.5
+    browse = postgres_connections._pools[(_URL, "browse")]
+    _wait_until(lambda: len(browse._pool) >= 2 and all(
+        getattr(connection, "_album_haven_warmed", False) for connection in browse._pool), timeout=10)
+
+
+class _ShrinkingPool:
+    """Lends its oldest idle connection; once two were lent and returned, the idle shrink closes the first."""
+
+    max_size = 4
+
+    def __init__(self, connections):
+        self._pool = list(connections)
+        self.returned = []
+
+    def get_stats(self):
+        return {"pool_size": len(self._pool), "pool_available": len(self._pool)}
+
+    def getconn(self, timeout=None):
+        return self._pool.pop(0)
+
+    def putconn(self, connection):
+        self._pool.append(connection)
+        self.returned.append(connection)
+        if len(self.returned) == 2:
+            self._pool.remove(self.returned[0])
+            self.returned[0].close()
+
+
+def test_the_warm_up_finishes_only_once_every_connection_the_pool_keeps_is_warm():
+    # 12-04: a pool resized to its warm minimum while the warm-up's lease is out keeps one connection more until
+    # the idle shrink closes one. When it closed a warmed one, the warm-up counted two warmed connections against
+    # a pool of two and stopped, leaving the newest cold (`test_postgres_warm_connections_live.py`, PR Gates run
+    # 47424879834).
+    pool = _ShrinkingPool(_DriverConnection() for _ in range(3))
+
+    assert postgres_connections._warm_idle_connections(pool, lambda _connect: None)
+
+    assert len(pool._pool) == 2
+    assert all(getattr(connection, "_album_haven_warmed", False) for connection in pool._pool)
+
+
+def test_warm_up_is_done_only_when_every_open_connection_is_warm():
+    """psycopg's resize grows a pool by the change in its minimum, so the first lease leaves one connection
+    above it, which the pool closes once idle. A warmed connection it closes no longer counts: the warm-up
+    goes on to the one still cold instead of reporting the pool warm."""
+
+    class Connection:
+        def __init__(self, name):
+            self.name, self.closed = name, False
+
+        def __getattr__(self, _session_setting):  # the session defaults the warm-up restores
+            return None
+
+        def rollback(self):
+            pass
+
+    first, second, newest = Connection("first"), Connection("second"), Connection("newest")
+
+    class Pool:
+        max_size = 4
+
+        def __init__(self):
+            self.idle = [first, second, newest]
+
+        def get_stats(self):
+            return {"pool_size": sum(not c.closed for c in (first, second, newest)), "pool_available": len(self.idle)}
+
+        def getconn(self, timeout=None):
+            return self.idle.pop(0)
+
+        def putconn(self, connection):
+            self.idle.append(connection)
+            if connection is second:  # the pool closes its oldest idle connection, already warmed
+                first.closed = True
+                self.idle.remove(first)
+
+    assert postgres_connections._warm_idle_connections(Pool(), lambda connect: connect())
+    assert [c.name for c in (first, second, newest) if getattr(c, "_album_haven_warmed", False)] == [
+        "first", "second", "newest"]
+
+
+def test_warm_up_waits_for_a_connection_still_opening_instead_of_reborrowing_warm_ones():
+    """The pool counts the connection resize is still opening; borrowing the warm ones again makes no
+    progress, so the warm-up waits for the new one rather than running out of attempts."""
+
+    class Connection:
+        closed = False
+
+        def __init__(self, name):
+            self.name = name
+
+        def __getattr__(self, _session_setting):
+            return None
+
+        def rollback(self):
+            pass
+
+    first, second, opening = Connection("first"), Connection("second"), Connection("opening")
+    opens_at = time.monotonic() + 0.3
+
+    class Pool:
+        max_size = 1  # few attempts: the old warm-up gave up after three borrows
+
+        def __init__(self):
+            self.idle = [first, second]
+
+        def get_stats(self):
+            if opening not in self.idle and time.monotonic() >= opens_at and getattr(opening, "_album_haven_warmed", None) is None:
+                self.idle.append(opening)
+            return {"pool_size": 3, "pool_available": len(self.idle)}
+
+        def getconn(self, timeout=None):
+            return self.idle.pop(0)
+
+        def putconn(self, connection):
+            self.idle.append(connection)
+
+    assert postgres_connections._warm_idle_connections(Pool(), lambda connect: connect())
+    assert getattr(opening, "_album_haven_warmed", None) is True
+
+
+def test_an_idle_connection_costs_a_round_trip_only_when_its_server_closed_it():
+    # 12-08: the empty-query probe ran on every lease of a connection idle for 30 s, adding a statement to requests.
+    import socket
+
+    class _Idle:
+        closed = False
+
+        def __init__(self, sock):
+            self._sock = sock
+
+        def fileno(self):
+            return self._sock.fileno()
+
+    ours, servers = socket.socketpair()
+    try:
+        assert postgres_connections._may_be_dropped(_Idle(ours)) is False
+        servers.close()  # the server ended the backend
+        assert postgres_connections._may_be_dropped(_Idle(ours)) is True
+    finally:
+        ours.close()
+
+
+def test_every_pooled_and_session_connection_asks_tcp_for_keepalives_unless_its_url_sets_its_own(driver):
+    # 12-08: a database on another machine can vanish without closing the socket (a dropped network, a NAT or
+    # firewall idle timeout, a host losing power). Keepalives end such a connection so the idle check sees it.
+    with postgres_connections.pooled_connection(_URL):
+        pass
+    with postgres_connections.session_connection(_URL):
+        pass
+    tuned = _URL + "?keepalives_idle=5&tcp_user_timeout=9000"
+    with postgres_connections.pooled_connection(tuned):
+        pass
+
+    defaults = {"keepalives": 1, "keepalives_idle": 30, "keepalives_interval": 10, "keepalives_count": 3,
+                "tcp_user_timeout": 30000}
+    plain = [kwargs for args, kwargs in driver.connect_calls if args[0] == _URL]
+    (tuned_kwargs,) = [kwargs for args, kwargs in driver.connect_calls if args[0] == tuned]
+    assert len(plain) >= 2, "the request pool and the session pool each connected"
+    for kwargs in plain:
+        assert {name: kwargs.get(name) for name in defaults} == defaults
+    # A value in the URL wins over the default; the others still apply.
+    assert "keepalives_idle" not in tuned_kwargs and "tcp_user_timeout" not in tuned_kwargs
+    assert {name: tuned_kwargs.get(name) for name in ("keepalives", "keepalives_interval", "keepalives_count")} == {
+        "keepalives": 1, "keepalives_interval": 10, "keepalives_count": 3}
+
+
+def _lend_once_then_end_its_backend(driver, workload="default"):
+    with postgres_connections.pooled_connection(_URL, workload=workload):
+        pass
+    (ended,) = driver.connections
+    ended.ended_by_server = True  # within the idle check's window, so the lease cannot see it
+    return ended
+
+
+def _statements(driver):
+    return [statement for connection in driver.connections for statement in connection.statements]
+
+
+@pytest.mark.parametrize("read", [
+    "select pg_backend_pid() as pid",
+    "  -- the first read\n  WITH recent AS (select 1) select * from recent",
+    psycopg.sql.SQL("select {} as one").format(psycopg.sql.Literal(1)),
+])
+def test_a_first_read_on_a_connection_its_server_ended_is_served_by_a_fresh_connection(driver, read):
+    ended = _lend_once_then_end_its_backend(driver)
+
+    with postgres_connections.pooled_connection(_URL) as connection:
+        connection.row_factory = tuple_row  # a setting made before the first statement carries over
+        assert connection.execute(read).executed == (read,)
+        assert connection != ended and not connection.closed
+        assert connection.row_factory is tuple_row
+
+    assert ended.statements == [read], "the ended connection is tried once, then discarded"
+    with postgres_connections.pooled_connection(_URL) as following:
+        assert following != ended
+
+
+def _read_after_a_read(connection, ended):
+    ended.ended_by_server = False
+    connection.execute("select 1")
+    ended.ended_by_server = True  # the server ends it between the lease's statements
+    connection.execute("select 2")
+
+
+def _read_after_a_write(connection, ended):
+    # The write was lost with the ended connection: replaying the read elsewhere would read without it.
+    ended.ended_by_server = False
+    connection.execute("insert into app.pool_probe (id) values (1)")
+    ended.ended_by_server = True
+    connection.execute("select id from app.pool_probe")
+
+
+def _read_after_an_advisory_lock(connection, ended):
+    # The lock was lost with the ended connection: replaying the read elsewhere would read unlocked.
+    ended.ended_by_server = False
+    connection.execute("select pg_advisory_xact_lock(1)")
+    ended.ended_by_server = True
+    connection.execute("select 1")
+
+
+def _read_through_a_cursor(connection, _ended):
+    # A cursor taken from the lease is bound to its connection: only the lease's own first execute may retry.
+    connection.cursor().execute("select 1")
+
+
+@pytest.mark.parametrize(("use", "sent"), [
+    (lambda connection, _ended: connection.execute("insert into app.pool_probe (id) values (%s)", (1,)),
+     ["insert into app.pool_probe (id) values (%s)"]),
+    (lambda connection, _ended: connection.execute("update app.pool_probe set id = 2"),
+     ["update app.pool_probe set id = 2"]),
+    (lambda connection, _ended: connection.execute("with moved as (delete from app.pool_probe returning id) select * from moved"),
+     ["with moved as (delete from app.pool_probe returning id) select * from moved"]),
+    (lambda connection, _ended: connection.execute("select 1; select 2"), ["select 1; select 2"]),
+    (lambda connection, _ended: connection.execute("call app.pool_probe_proc()"), ["call app.pool_probe_proc()"]),
+    (lambda connection, _ended: connection.execute("select pg_advisory_lock(1)"), ["select pg_advisory_lock(1)"]),
+    (lambda connection, _ended: (setattr(connection, "autocommit", True), connection.execute("select 1")), ["select 1"]),
+    (_read_after_a_read, ["select 1", "select 2"]),
+    (_read_after_a_write, ["insert into app.pool_probe (id) values (1)", "select id from app.pool_probe"]),
+    (_read_after_an_advisory_lock, ["select pg_advisory_xact_lock(1)", "select 1"]),
+    (_read_through_a_cursor, ["select 1"]),
+], ids=["insert", "update", "writing-cte", "two-statements", "call", "advisory-lock", "autocommit-read",
+        "read-after-a-read", "read-after-a-write", "read-after-an-advisory-lock", "read-through-a-cursor"])
+def test_a_statement_that_may_have_changed_state_is_never_retried_on_a_connection_its_server_ended(driver, use, sent):
+    ended = _lend_once_then_end_its_backend(driver)
+
+    with pytest.raises(psycopg.OperationalError, match="server closed the connection unexpectedly"):
+        with postgres_connections.pooled_connection(_URL) as connection:
+            use(connection, ended)
+
+    assert ended.statements == sent
+    assert _statements(driver) == sent, "the failed statement was sent again on another connection"
+
+
+def test_a_query_error_on_a_live_connection_is_never_retried(driver):
+    with postgres_connections.pooled_connection(_URL):
+        pass
+    (only,) = driver.connections
+
+    def cancelled(*statement):
+        only.statements.append(statement[0])
+        raise psycopg.errors.QueryCanceled("canceling statement due to statement timeout")
+
+    only.execute = cancelled
+    with pytest.raises(psycopg.errors.QueryCanceled):
+        with postgres_connections.pooled_connection(_URL) as connection:
+            connection.execute("select pg_sleep(60)")
+
+    assert only.statements == ["select pg_sleep(60)"]
+    assert len(driver.connections) == 1
+

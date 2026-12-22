@@ -2,11 +2,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import re
 
 from music_app.services.ignored_repairs import (
     create_ignored_repair_keys,
     delete_ignored_repair_keys,
+    repair_key_for_rule,
 )
+
+# A stored rule's own id, for a rule whose path names no track of the library: such a path could only leave
+# the track reference boundary as null, and a path never leaves as itself. Stored repair keys always hold "::".
+_RULE_ROW_KEY = re.compile(r"rule-([1-9][0-9]{0,17})")
+
+
+def rule_row_key(rule_id: object) -> str:
+    return f"rule-{int(rule_id)}"
 
 
 JsonDict = dict[str, object]
@@ -50,6 +60,8 @@ class ProblemExclusionItem:
 class ProblemExclusionResult:
     applied_items: list[JsonDict]
     removed_legacy_row_keys: list[str]
+    # "pending" while a publication holds the library: the Ignore is kept and applied after it ends.
+    status: str
 
 
 def parse_problem_exclusion_items(payload: Mapping[str, object]) -> tuple[ProblemExclusionItem, ...]:
@@ -135,10 +147,14 @@ def create_problem_exclusions(
         for legacy_row_key in item.get("legacy_row_keys") or []
         if _text(legacy_row_key)
     })
-    create_ignored_repair_keys(
+    status = create_ignored_repair_keys(
         config,
         row_keys,
         album_keys_by_repair_key=album_keys_by_repair_key,
+        # Owner (11-24): the name the user saw, shown again if the album or file is later gone.
+        labels_by_repair_key={
+            _text(item.get("row_key")): label for item in ordered_resolved if (label := _rule_label(item))
+        },
         remove_row_keys=set(legacy_row_keys),
     )
     return ProblemExclusionResult(
@@ -150,15 +166,26 @@ def create_problem_exclusions(
             for item in ordered_resolved
         ],
         removed_legacy_row_keys=legacy_row_keys,
+        status=status,
     )
 
 
-def revert_problem_exclusion(config: dict, raw_row_key: object) -> str:
+def _rule_label(item: Mapping[str, object]) -> str:
+    if _text(item.get("scope")) == "album":
+        return " – ".join(part for part in (_text(item.get("artist")), _text(item.get("album"))) if part)
+    return _text(item.get("filename"))
+
+
+def revert_problem_exclusion(config: dict, raw_row_key: object) -> tuple[str, str]:
+    """(row key, "applied" or "pending" while a publication holds the library)."""
     row_key = _text(raw_row_key)
     if not row_key:
         raise ValueError("Missing ignored problem key")
-    delete_ignored_repair_keys(config, {row_key})
-    return row_key
+    if rule := _RULE_ROW_KEY.fullmatch(row_key):
+        repair_key = repair_key_for_rule(config, int(rule.group(1)))
+        # Already reverted: as deleting a key no rule holds, nothing is left to do.
+        return row_key, delete_ignored_repair_keys(config, {repair_key}) if repair_key else "applied"
+    return row_key, delete_ignored_repair_keys(config, {row_key})
 
 
 def _resolved_owner_matches(

@@ -38,18 +38,21 @@ $gates = @{
                 'tests/py/test_problematic_file_projection_migration_postgres.py')
         )
         Node = @('tests/js/runtime/utility-problematic-load-diagnostics.test.js',
-            'tests/js/runtime/utility-problematic-tab.test.js', 'tests/js/runtime/problematic-files-virtual-list.test.js',
+            'tests/js/runtime/problematic-files-virtual-list.test.js',
             'tests/js/runtime/utility-problematic-focused-track-render.test.js',
             'tests/js/runtime/problem-exclusion-mutations.test.js', 'tests/js/problematic-payload-evidence.test.js',
             'tests/js/performance-change-impact.test.js', 'tests/js/e2e-performance-helper-guards.test.js')
-        Components = @('problematicFilesVirtualFocus.spec.js')
+        Components = @('problematicFilesVirtualFocus.spec.js', 'problemFilterMenuScroll.spec.js', 'problematicListSelectionLeaves.spec.js')
         FunctionalArea = 'problematic-files'
         Performance = @{ Profile = 'utility-problematic-files'; Targets = 'utility-problematic-files,problematic-files-focused' }
     }
     'html-reload' = @{
         FixtureProfiles = @('synthetic-production-library')
         Pytest = @(, @('tests/py/test_web_bootstrap.py', 'tests/py/test_runtime_asset_versions.py',
-                'tests/py/test_runtime_shutdown.py'))
+                'tests/py/test_runtime_shutdown.py',
+                # A lifecycle-owned worker: counted on real Postgres to do no library-wide work at start or idle.
+                'tests/py/test_local_cover_inventory.py', 'tests/py/test_local_cover_inventory_postgres.py',
+                'tests/py/test_local_cover_inventory_bounded_contracts.py'))
         Performance = @{ Profile = 'synthetic-production-library'; Targets = 'artist-tree-scroll-navigation' }
     }
     'edit-tags' = @{
@@ -58,7 +61,7 @@ $gates = @{
                 'tests/py/test_tag_edit_recovery.py', 'tests/py/test_tag_edit_intents_postgres.py',
                 'tests/py/test_postgres_structural_tag_edit.py'))
         Node = @('tests/js/runtime/tag-editor-*.test.js', 'tests/js/runtime/utility-tag-edit-optimistic.test.js')
-        FunctionalShard = 'metadata-mutations'
+        FunctionalSuite = 'metadata-mutations'
         Performance = @{ Profile = 'synthetic-production-library'; Targets = 'edit-tags-post-edit' }
     }
     'bounded-interactions' = @{ FixtureProfiles = @() }
@@ -98,7 +101,11 @@ if ($Gate -eq 'focused') {
     $shardScript = Join-Path $dataRoot 'scripts\ci\resolve-ci-shard.cjs'
     $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_SHARDS;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the performance shard seed profiles.' }
-    ($seedJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
+    $shardTargets = @(($seedJson | ConvertFrom-Json).PSObject.Properties)
+    $shardTargets | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
+    # Targets run in PR Gates' shard order (the dispatch helper sorts them), so shared-app batches form as they do there.
+    $shardOrder = @($shardTargets | ForEach-Object { $_.Name })
+    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_) })
     $targetSeedProfiles = [ordered]@{}
     foreach ($targetName in $focusedTargets) {
         $target = @($registry.targets | Where-Object { $_.name -ceq $targetName })
@@ -248,6 +255,27 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
         $env:ALBUM_HAVEN_FIXTURE_ROOT = Get-ProfileRoot $FixtureProfile
         $env:ALBUM_HAVEN_MEDIA_ROOT = Join-Path $env:ALBUM_HAVEN_FIXTURE_ROOT 'media'
     }
+    # As in PR Gates: the preloaded-derived target derives its fixture with the pinned artwork generator.
+    $derivedFixture = @{}
+    if ($FixtureMode -eq 'preloaded-derived') {
+        $generatorCheckout = [string]$env:ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT
+        $generatorCommit = '38aa02ef034c6235362950946fdf15a4a9a65dc4'
+        if ([string]::IsNullOrWhiteSpace($generatorCheckout) -or -not [IO.Path]::IsPathRooted($generatorCheckout)) {
+            throw 'Set ALBUM_HAVEN_ARTWORK_GENERATOR_CHECKOUT to the absolute path of the pinned album-haven-test-data checkout.'
+        }
+        $generatorHead = ([string](& git -C $generatorCheckout rev-parse HEAD)).Trim().ToLowerInvariant()
+        if ($LASTEXITCODE -ne 0 -or $generatorHead -ne $generatorCommit) {
+            throw "Artwork-diversity generator checkout HEAD mismatch: $generatorHead"
+        }
+        $derivedFixture = @{
+            GeneratorCheckout = $generatorCheckout
+            ExpectedFixtureRelease = 'fixtures-v1.0.30'
+            BaseManifestSha256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752'
+            GeneratorCommit = $generatorCommit
+            VariantCount = 512
+            SourceMaxEdge = 960
+        }
+    }
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
             -Targets $TargetList `
@@ -262,7 +290,8 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
             -GithubEnv (Join-Path $performanceTemp 'database.env') `
             -PythonPath $PythonPath `
             -ShardName $ShardName `
-            -PerformanceContract local
+            -PerformanceContract local `
+            @derivedFixture
     } "Measured targets $TargetList"
 }
 
@@ -293,20 +322,21 @@ if ($Gate -eq 'focused') {
     Complete-Gate
 }
 
-if ($definition.FunctionalShard) {
-    Invoke-Checked { & $functionalRunner -Shard $definition.FunctionalShard @functionalCommon } "Functional shard $($definition.FunctionalShard)"
-}
-if ($definition.FunctionalArea) {
+# A suite or an area runs wherever the measured assignment places its cases, each shard's share
+# with that shard's own isolated setup.
+if ($definition.FunctionalSuite -or $definition.FunctionalArea) {
     $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
+    $selection = if ($definition.FunctionalSuite) { "suite $($definition.FunctionalSuite)" } else { $definition.FunctionalArea }
     foreach ($shard in $contract.shards) {
         # Not $cases: variable names ignore case, so that would assign to the [string]$Cases parameter.
-        $areaCases = @($shard.invocations | ForEach-Object { $_.cases } | Where-Object {
-            @($_.areas) + @($_.area) -contains $definition.FunctionalArea
+        $shardCases = @($shard.invocations | ForEach-Object { $_.cases } | Where-Object {
+            if ($definition.FunctionalSuite) { $_.suite -ceq $definition.FunctionalSuite }
+            else { @($_.areas) + @($_.area) -contains $definition.FunctionalArea }
         } | ForEach-Object { $_.case })
-        if ($areaCases.Count -eq 0) { continue }
+        if ($shardCases.Count -eq 0) { continue }
         Invoke-Checked {
-            & $functionalRunner -Shard $shard.name -Cases $areaCases @functionalCommon
-        } "Functional $($definition.FunctionalArea) cases in $($shard.name)"
+            & $functionalRunner -Shard $shard.name -Cases $shardCases @functionalCommon
+        } "Functional $selection cases in $($shard.name)"
     }
 }
 

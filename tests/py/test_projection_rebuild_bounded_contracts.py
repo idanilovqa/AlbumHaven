@@ -18,7 +18,10 @@ import pytest
 
 from music_app.services.relation_projection_postgres import RELATION_PROJECTION_BUILDER_VERSION
 from tests.py.bounded_interactions import OperationCounts, assert_plateau, measure_scale_pair
-from tests.py.test_relation_projection_postgres import _config, _morse_rows, _ProjectionDatabase
+from tests.py.test_relation_projection_postgres import _config
+
+
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
 
 def _registered(interaction_id: str) -> dict[str, object]:
@@ -70,46 +73,42 @@ def _count_relation_builds(monkeypatch) -> list[int]:
 
 
 def test_scheduled_relation_rebuild_contract_coalesces_triggers_and_converges_at_production_trigger_count(monkeypatch):
+    """Saves' queued relation work coalesces into one running and one trailing journal replay at any trigger
+    count, and never builds the whole library's relations (FTC-TAGS-026P): no builder call, no publication."""
     from music_app.services import relation_projection_postgres as projection
+    from music_app.services import scoped_relation_projection as scoped
     from music_app.services import state as state_service
 
-    monkeypatch.setattr(projection, "Jsonb", None)
     executor = _CapturingExecutor()
     monkeypatch.setattr(state_service, "_HYDRATE_EXECUTOR", executor)
     builds = _count_relation_builds(monkeypatch)
-    ensure = projection.ensure_relation_projection_ready
+    monkeypatch.setattr(state_service, "ensure_relation_projection_ready",
+                        lambda *_args, **_kwargs: pytest.fail("a save ran the whole-library relation readiness"))
 
     def run(trigger_count: int) -> OperationCounts:
-        database = _ProjectionDatabase(source_rows=_morse_rows())
-        monkeypatch.setattr(projection, "_connect", database.connect)
         builds[0] = 0
         passes: list[int] = []
 
-        def ensure_with_triggers_arriving(config, **kwargs):
-            # More structural edits arrive while the rebuild runs.
+        def replay_with_triggers_arriving(config, **_kwargs):
+            # More structural edits arrive while the replay runs.
             if not passes:
                 for _ in range(trigger_count):
                     state_service.schedule_relation_projection_rebuild(_config(), reason="structural_tag_edit")
             passes.append(builds[0])
-            return ensure(config, **kwargs)
+            return {"initialized": True, "updated": False}
 
-        monkeypatch.setattr(state_service, "ensure_relation_projection_ready", ensure_with_triggers_arriving)
-        publications_after_wave = []
+        monkeypatch.setattr(scoped, "ensure_pending_relation_projection_ready", replay_with_triggers_arriving)
         for _wave in range(3):
             passes.clear()
             for _ in range(trigger_count):
                 state_service.schedule_relation_projection_rebuild(_config(), reason="structural_tag_edit")
             assert len(executor.submitted) == 1
             executor.run_all()
-            # One running pass, then one trailing pass for the triggers that
-            # arrived meanwhile; the trailing pass finds the sources unchanged.
+            # One running replay, then one trailing replay for the triggers that arrived meanwhile.
             assert len(passes) == 2
             assert state_service._RELATION_REBUILD_PENDING is False
-            publications_after_wave.append(database.events.count("scan_cache_save"))
-        # The first pass builds the missing projection once; later passes reuse it.
-        assert builds[0] == 1 and publications_after_wave[0] == 1
-        assert_plateau(publications_after_wave, warmup_samples=1, label="relation publications")
-        return OperationCounts(builder_calls=builds[0], generation_changes=publications_after_wave[-1])
+        assert builds[0] == 0, "the queued work never builds the whole library's relations"
+        return OperationCounts(builder_calls=builds[0], generation_changes=0)
 
     measure_scale_pair(
         run=run, **_registered("py:services/state.py#_run_scheduled_relation_projection_rebuild"),
@@ -164,7 +163,8 @@ class _GalleryConnection:
 
 
 @pytest.mark.parametrize("interaction_id", [
-    "py:services/gallery_projection_postgres.py#ensure_gallery_projection_ready",
+    # The executor entrypoint ensure_gallery_projection_ready once had is now _schedule_gallery_projection_refresh's
+    # refresh (case 60's contract); a5f110ace's sync dropped that stale entry, so this one id carries it.
     "py:services/gallery_projection_postgres.py#publish_gallery_projection",
 ])
 def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at_production_trigger_count(
@@ -187,19 +187,31 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
         return prepare(*args, **kwargs)
 
     monkeypatch.setattr(projection, "_ensure_gallery_projection_ready", counted_prepare)
+    # Startup and every refresh own each Sources scope (6e6b25199, owner-approved). The registered budgets are
+    # the per-scope ones times this count, so a regression within one scope still fails; builder_calls is flat.
+    scopes = len(projection.common_gallery_scope_params())
+    registered = _registered(interaction_id)
+    assert registered["budgets"] == {
+        "builder_calls": 7, "generation_changes": 2 * scopes, "unrelated_reads": 3 * scopes,
+    }
 
     def run(trigger_count: int) -> OperationCounts:
         store = _GalleryProjectionStore()
-        alias_loads = [0]
+        alias_loads, status_reads = [0], [0]
 
         def load_alias_maps(**_kwargs):
             alias_loads[0] += 1
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
+        def read_status(_query="", *, connection):
+            status_reads[0] += 1
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
         # The browse repository reads ready relations and no missing albums.
         repository = SimpleNamespace(
             _connect_to_database=store.connect,
             _load_relation_alias_maps=load_alias_maps,
+            _load_keyed_alias_maps=read_status,
             _load_missing_album_rows=lambda **_kwargs: [],
         )
         monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *_args, **_kwargs: repository)
@@ -208,33 +220,33 @@ def test_gallery_projection_refresh_contract_coalesces_triggers_and_converges_at
         publications_after_wave = []
         for _wave in range(3):
             for _ in range(trigger_count):
-                projection.schedule_gallery_projection_refresh(config)
+                projection._schedule_gallery_projection_refresh(config)
             # One queued refresh; the rest wait as a single trailing refresh.
             assert len(executor.submitted) == 1
             executor.run_all()
             assert not projection._PENDING
             publications_after_wave.append(store.publications)
-        # Both common scopes publish once; unchanged generations publish nothing.
-        assert publications_after_wave[0] == 2
+        # Every scope publishes once; unchanged generations publish nothing.
+        assert publications_after_wave[0] == scopes
         assert_plateau(publications_after_wave, warmup_samples=1, label="gallery publications")
         # A new source generation publishes each scope once more.
         store.generation += 1
-        projection.schedule_gallery_projection_refresh(config)
+        projection._schedule_gallery_projection_refresh(config)
         executor.run_all()
-        assert store.publications == 4
-        # Two rebuilds load the library's alias maps, once before and once for
-        # each scope; the passes that find both scopes published load none.
-        loads = alias_loads[0]
-        assert loads == 6
-        # Published scopes don't hide a relation rebuild that is still due.
+        assert store.publications == 2 * scopes
+        # Two rebuilds read the relation projection's status once each (by key, BI-18) and load the library's
+        # alias maps once for each scope they build; the passes that find every scope published read neither.
+        reads = (alias_loads[0], status_reads[0])
+        assert reads == (2 * scopes, 2)
+        # Published scopes don't hide a relation rebuild that is still due: one more status read, no whole maps.
         store.relations_stale = True
         projection.ensure_gallery_projection_ready(config)
-        assert alias_loads[0] == loads + 1
+        assert (alias_loads[0], status_reads[0]) == (reads[0], reads[1] + 1)
         return OperationCounts(
-            builder_calls=passes[0] - 1, generation_changes=store.publications, unrelated_reads=loads,
+            builder_calls=passes[0] - 1, generation_changes=store.publications, unrelated_reads=sum(reads),
         )
 
-    measure_scale_pair(run=run, **_registered(interaction_id))
+    measure_scale_pair(run=run, **registered)
 
 
 def test_in_memory_relation_build_contract_runs_once_across_production_hydration_triggers(tmp_path, monkeypatch):

@@ -186,6 +186,22 @@ the run is named `... for sandbox<N>`. Stable takes none of the three.
 Approve the `android-stable` deployment when the sign job waits; sandbox signs
 without approval. Promote and accept sandbox before stable.
 
+### Automatic stable builds after a release
+
+`android-auto-stable.yml` runs when a release is published. It finds the pull
+request the release commit merged and compares that pull request's head with the
+commit of the newest `android/stable/<N>` tag. The APK is built only from
+`apps/android-shell`, so when none of the changed files is a stable APK source
+(tests, test fixtures, the sandbox flavor, build output and Markdown are not), it
+builds nothing and its summary says why. Otherwise it dispatches the stable
+promotion of the pull request head. Android Promote still applies every stable
+check. A head without a passed PR Gates pipeline (an admin merge) fails this
+workflow with that reason; it never forces a promotion. Only the owner forces one,
+from Android Promote with `force_reason`. To check a release again, run the
+workflow with its `tag` input. A release created with the workflow
+`GITHUB_TOKEN` starts no workflow, so releases must be published from an
+account.
+
 ### Sandbox test builds from a pull request
 
 When the repository owner adds the `test_build` label to a same-repository pull

@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
+const { device } = require('../helpers/listen-outbox-device');
 
 const runtimeDir = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
 const outboxPath = path.join(runtimeDir, 'player-listen-outbox.js');
@@ -11,89 +12,6 @@ const outboxSource = fs.readFileSync(outboxPath, 'utf8');
 const helperSource = fs.readFileSync(helperPath, 'utf8');
 const OWNER = 'owner-a';
 const FALLBACK_KEY = 'album-haven-listen-outbox';
-
-const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
-
-/**
- * The IndexedDB of one device, as far as the outbox uses it: an object store keyed by `key` and a
- * cursor over the `startedAtUnix` index, answered asynchronously. [counter] counts cursor steps.
- */
-function fakeIndexedDb() {
-  const stores = new Map();
-  const state = { counter: null };
-  const later = (run) => setImmediate(run);
-  const request = (run) => {
-    const pending = {};
-    later(() => {
-      try {
-        pending.result = run();
-        pending.onsuccess?.();
-      } catch (error) {
-        pending.error = error;
-        pending.onerror?.();
-      }
-    });
-    return pending;
-  };
-  const objectStore = (name) => {
-    const records = stores.get(name);
-    return {
-      get: (key) => request(() => clone(records.get(key))),
-      put: (value) => request(() => { records.set(value.key, clone(value)); return value.key; }),
-      delete: (key) => request(() => { records.delete(key); }),
-      createIndex() {},
-      index: (field) => ({
-        openCursor() {
-          const cursorRequest = {};
-          const ordered = [...records.values()].sort((left, right) => left[field] - right[field]
-            || (left.key < right.key ? -1 : 1));
-          let position = 0;
-          const step = () => later(() => {
-            if (position >= ordered.length) {
-              cursorRequest.result = null;
-            } else {
-              state.counter?.count('itemsVisited');
-              cursorRequest.result = { value: clone(ordered[position++]), continue: step };
-            }
-            cursorRequest.onsuccess?.();
-          });
-          step();
-          return cursorRequest;
-        },
-      }),
-    };
-  };
-  const database = {
-    transaction: (name) => ({ objectStore: () => objectStore(name) }),
-    createObjectStore: (name) => { stores.set(name, new Map()); return objectStore(name); },
-  };
-  return {
-    state,
-    records: () => [...(stores.get('records') || new Map()).values()],
-    open() {
-      const opening = {};
-      later(() => {
-        opening.result = database;
-        if (!stores.has('records')) opening.onupgradeneeded?.();
-        opening.onsuccess?.();
-      });
-      return opening;
-    },
-  };
-}
-
-/** One device: its local storage and, unless it has none, its IndexedDB, shared by every page on it. */
-function device({ indexedDb = true } = {}) {
-  const values = new Map();
-  return {
-    indexedDB: indexedDb ? fakeIndexedDb() : undefined,
-    localStorage: {
-      getItem: (key) => (values.has(key) ? values.get(key) : null),
-      setItem: (key, value) => values.set(key, String(value)),
-      removeItem: (key) => values.delete(key),
-    },
-  };
-}
 
 function storedRecords(phone) {
   if (phone.indexedDB) return phone.indexedDB.records();
@@ -512,4 +430,73 @@ test('bounded interaction: one replay tick sends one listen however many wait on
       return { requests: requests.slice(before).map(({ url }) => url), metrics };
     },
   });
+});
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** [count] stored listens as an earlier page left them on [phone], oldest first. */
+function seedRecords(phone, count, changes = () => ({})) {
+  const records = Array.from({ length: count }, (_, index) => {
+    const payload = completion(`seeded-${index}`, { startedAtUnix: 1000 + index });
+    return { key: `${payload.device_id}:${payload.session_id}`, owner: OWNER, startedAtUnix: payload.started_at_unix,
+      sequence: 1, failed: false, payload, ...changes(index) };
+  });
+  if (phone.indexedDB) phone.indexedDB.seed(records);
+  else {
+    const kept = JSON.parse(phone.localStorage.getItem(FALLBACK_KEY) || '{}');
+    records.forEach((record) => { kept[record.key] = record; });
+    phone.localStorage.setItem(FALLBACK_KEY, JSON.stringify(kept));
+  }
+}
+
+for (const indexedDb of [true, false]) {
+  const where = indexedDb ? 'IndexedDB' : 'the local storage fallback';
+
+  test(`in ${where}, the device keeps at most 5000 listens: the oldest goes first and the client log says so`, async () => {
+    const phone = device({ indexedDb });
+    const logged = [];
+    const { context } = loadPage({ phone, persistBrowserLogHistoryEntries: async (entries) => { logged.push(...entries); } });
+    await context.storeListenCompletion(completion('first-of-page', { startedAtUnix: 5 }));
+    seedRecords(phone, 4999);
+    await context.storeListenCompletion(completion('newest', { startedAtUnix: 9_999_999 }));
+
+    const kept = storedRecords(phone).map((record) => record.payload.session_id);
+    assert.equal(kept.length, 5000);
+    assert.ok(!kept.includes('first-of-page'), 'the oldest listen went');
+    assert.ok(kept.includes('newest') && kept.includes('seeded-0'));
+    assert.equal(logged.length, 1);
+    assert.match(logged[0].message, /^1 oldest unsent listen\(s\) were dropped: this device keeps at most 5000\.$/);
+
+    // A newer checkpoint of a kept listen replaces it and drops nothing.
+    await context.storeListenCompletion(completion('newest', { startedAtUnix: 9_999_999, sequence: 2 }));
+    assert.equal(storedRecords(phone).length, 5000);
+    assert.equal(logged.length, 1);
+  });
+
+  test(`in ${where}, a refused listen goes 30 days after it was refused; an undated one is dated first`, async () => {
+    const phone = device({ indexedDb });
+    const logged = [];
+    const { context } = loadPage({ phone, persistBrowserLogHistoryEntries: async (entries) => { logged.push(...entries); } });
+    await context.storeListenCompletion(completion('pending'));
+    const now = Date.now();
+    seedRecords(phone, 3, (index) => ({ failed: true, ...[{ failedAtMs: now - 31 * DAY_MS }, { failedAtMs: now - 29 * DAY_MS }, {}][index] }));
+
+    await context.expireFailedListens();
+
+    const kept = new Map(storedRecords(phone).map((record) => [record.payload.session_id, record]));
+    assert.deepEqual([...kept.keys()].sort(), ['pending', 'seeded-1', 'seeded-2']);
+    assert.ok(kept.get('seeded-2').failedAtMs >= now, 'an undated refusal is dated now, and goes 30 days later');
+    assert.equal(logged.length, 1);
+    assert.match(logged[0].message, /^1 listen\(s\) the server refused 30 days ago or more were removed\.$/);
+  });
+}
+
+test('a permanent refusal is dated so it can expire', async () => {
+  const { context, phone } = loadPage({ respond: () => answer(400, { ok: false, error: 'refused' }) });
+  const before = Date.now();
+  await context.storeListenCompletion(completion('refused'));
+  await context.replayListenOutbox();
+  const [record] = storedRecords(phone);
+  assert.equal(record.failed, true);
+  assert.ok(record.failedAtMs >= before);
 });

@@ -41,7 +41,6 @@ def explicit_config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
     }
 
@@ -72,6 +71,22 @@ def test_split_album_artist_members_requires_explicitly_spaced_slash():
         "MONO",
         "A.A. Williams",
     ]
+
+
+def test_unspaced_slash_band_name_never_collapses_into_its_prefix_artist():
+    # ID-001: 'To/Die/For' is one band; it must not become the artist 'To'.
+    from music_app.services.library import _canonicalize_artist_names, build_albums_from_file_cache
+
+    assert _canonicalize_artist_names(["To/Die/For", "To"])[0] == ["To/Die/For", "To"]
+    assert _canonicalize_artist_names(["Owner / Guest", "Owner"])[0] == ["Owner"]
+    entries = {}
+    for index, artist in enumerate(("To/Die/For", "To/Die/For", "To")):
+        path = f"C:/Music/To Die For/1999 - All Eternity/0{index + 1}.mp3"
+        entries[path] = _entry(path=path, title=f"Track {index}", artist=artist,
+                               album_artist="To/Die/For", album="All Eternity", track_number=index + 1)
+    (album,) = build_albums_from_file_cache(entries)
+    assert album.album_artist == "To/Die/For"
+    assert album.artists == ["To/Die/For"]
 
 
 def _entry(*, path: str, title: str, artist: str, album_artist: str, album: str, track_number: int) -> dict[str, object]:
@@ -374,7 +389,7 @@ def test_build_albums_from_file_cache_preserves_persisted_non_compilation_family
     assert inferred_relation_views["folder_related"] == {}
 
 
-def test_build_albums_from_file_cache_names_few_artists_behind_various_artists_tag():
+def test_build_albums_from_file_cache_infers_split_from_two_track_artists():
     album_name = "Watcher Joint Credit Release"
     member_artists = ("Jordsjø", "Breidablik")
     file_cache = {
@@ -395,6 +410,25 @@ def test_build_albums_from_file_cache_names_few_artists_behind_various_artists_t
     assert albums[0].is_compilation is True
     assert albums[0].album_artist == "Jordsjø / Breidablik"
     assert albums[0].artists == list(member_artists)
+
+
+@pytest.mark.parametrize("album_artist", ["Various Artists", "First Artist / Absent Artist"])
+def test_explicit_split_keeps_both_main_artists_with_unequal_track_counts(album_artist):
+    file_cache = {
+        f"track-{index}": {
+            **_entry(
+                path=f"C:/Music/Split/{index:02}.mp3", title=f"Track {index}",
+                artist=artist, album_artist=album_artist, album="Explicit Split",
+                track_number=index,
+            ),
+            "album_type": "Split",
+        }
+        for index, artist in enumerate(["First Artist"] * 5 + ["Second Artist"], 1)
+    }
+    album = build_albums_from_file_cache(file_cache)[0]
+    assert album.artists == ["First Artist", "Second Artist"]
+    assert album.album_artist == "First Artist / Second Artist"
+    assert [track.artist for track in album.tracks] == ["First Artist"] * 5 + ["Second Artist"]
 
 
 def test_build_albums_from_file_cache_deduplicates_repeated_composite_album_artist_names():
@@ -883,6 +917,20 @@ def test_album_detail_track_payload_preserves_editable_genre():
     detail = album_to_dict(album)
 
     assert detail["tracks"][0]["genre"] == "Progressive Rock"
+
+
+def test_cue_track_payload_uses_opaque_segment_reference_without_a_path():
+    from music_app.services.library import _track_to_dict
+
+    track = Track(
+        path=None, title="Virtual track", duration_seconds=2,
+        cue_segment_ref="cue:logical", source_kind="external",
+    )
+
+    payload = _track_to_dict(track)
+    assert payload["path"] is None
+    assert payload["cue_segment_ref"] == "cue:logical"
+    assert payload["source_kind"] == "external"
 
 
 def test_album_preview_to_dict_cache_signature_tracks_visible_album_notes_changes():
@@ -1779,6 +1827,30 @@ def test_track_album_container_preserves_path_normalization_contract(raw, as_pat
     assert str(value) == (str(Path(raw)) if as_path else raw)
 
 
+def test_disjoint_bonus_tracks_are_not_duplicate_album_sources(tmp_path):
+    from music_app.services import library
+
+    def track(folder, title):
+        return Track(path=tmp_path / folder / f'{title}.mp3', title=title,
+                     album_artist='Beardfish', album='+4626-COMFORTZONE', year=2015,
+                     track_number=1, duration_seconds=180)
+
+    main = track('Album', 'Hold On')
+    bonus = track('Album/The Early Years - Outtakes and Demos', 'Poison Ivy')
+    album = Album(key='album', name='+4626-COMFORTZONE', album_artist='Beardfish', tracks=[main, bonus])
+    library._link_duplicate_album_sources([album])
+    assert get_album_duplicate_sources(album) == []
+    contexts = library._link_duplicate_album_sources([album], defer_source_payloads=True)
+    assert contexts[0]['has_duplicate_files'] is False
+
+    copy = Album(key='copy', name=album.name, album_artist='Beardfish', tracks=[track('Copy', 'Hold On')])
+    bonus_album = Album(key='bonus', name=album.name, album_artist='Beardfish', tracks=[bonus])
+    main_album = Album(key='main', name=album.name, album_artist='Beardfish', tracks=[main])
+    contexts = library._link_duplicate_album_sources([main_album, copy, bonus_album], defer_source_payloads=True)
+    assert [context['has_duplicate_files'] for context in contexts] == [True, True, False]
+    assert len(contexts[0]['materialize_sources']()) == 2
+
+
 def test_link_duplicate_album_sources_resolves_each_sibling_container_once(monkeypatch, tmp_path):
     from music_app.services import library
 
@@ -1817,7 +1889,7 @@ def test_link_duplicate_album_sources_keeps_separatorless_path_kinds_distinct(mo
         album_artist="Artist",
         tracks=[
             Track(path=Path("01.flac"), title="One", album_artist="Artist", album="Album", year=2001),
-            Track(path=Path("C:02.flac"), title="Two", album_artist="Artist", album="Album", year=2001),
+            Track(path=Path("C:02.flac"), title="One", album_artist="Artist", album="Album", year=2001),
         ],
     )
     resolved = []
@@ -1838,11 +1910,11 @@ def test_link_duplicate_album_sources_keeps_last_path_record_and_mixed_folder_id
     from music_app.services import library
 
     shared_path = tmp_path / "Copy B" / "CD1" / "01.mp3"
-    old = Track(path=shared_path, title="Old", album_artist="Wrong artist", album="Album", year=2001,
+    old = Track(path=shared_path, title="Old", track_number=1, album_artist="Wrong artist", album="Album", year=2001,
                 library_root_id="old-root")
-    replacement = Track(path=shared_path, title="Replacement", album_artist="Artist", album="Album", year=2001,
+    replacement = Track(path=shared_path, title="Replacement", track_number=1, album_artist="Artist", album="Album", year=2001,
                         library_root_id="replacement-root")
-    companion = Track(path=tmp_path / "Copy A" / "01.mp3", title="Companion",
+    companion = Track(path=tmp_path / "Copy A" / "01.mp3", title="Replacement",
                       album_artist="Artist", album="Album", year=2001, library_root_id="companion-root")
     mixed = [
         Track(path=tmp_path / "Mixed" / f"{index}.mp3", title=str(index),
@@ -1860,7 +1932,7 @@ def test_link_duplicate_album_sources_keeps_last_path_record_and_mixed_folder_id
     sources = albums[0]._cached_duplicate_sources
     assert [source["folder_name"] for source in sources] == ["Copy A", "Copy B"]
     assert [source["label"] for source in sources] == ["1", "2"]
-    assert [[track["title"] for track in source["tracks"]] for source in sources] == [["Companion"], ["Replacement"]]
+    assert [[track["title"] for track in source["tracks"]] for source in sources] == [["Replacement"], ["Replacement"]]
     assert albums[1]._cached_duplicate_sources == sources
     assert albums[2]._cached_duplicate_sources == []
     assert albums[0].tracks == [old, companion]
@@ -1868,7 +1940,7 @@ def test_link_duplicate_album_sources_keeps_last_path_record_and_mixed_folder_id
     assert albums[1].root_provenance["root_ids"] == ["replacement-root", "companion-root"]
 
 
-def test_get_album_duplicate_sources_accepts_mismatched_tracks_for_same_album_identity(monkeypatch):
+def test_get_album_duplicate_sources_rejects_disjoint_tracks_for_same_album_identity(monkeypatch):
     serialized_titles: list[str] = []
 
     def fake_track_to_dict(track):
@@ -1914,9 +1986,9 @@ def test_get_album_duplicate_sources_accepts_mismatched_tracks_for_same_album_id
 
     payload = get_album_duplicate_sources(album)
 
-    assert len(payload) == 2
+    assert payload == []
     assert getattr(album, "_cached_duplicate_sources") == payload
-    assert serialized_titles == ["Alpha", "Gamma"]
+    assert serialized_titles == []
 
 
 def test_build_album_base_payload_keeps_shared_album_fields():
@@ -2301,3 +2373,23 @@ def test_explicit_separate_release_splits_conflicting_file_years():
         ("artist::album::year::2004", ["First"]),
         ("artist::album::year::2014", ["Second"]),
     ]
+
+
+# Owner, 2026-12-01: a split is two consecutive blocks of one artist each, each block at least 40% of the tracks.
+@pytest.mark.parametrize(("track_artists", "expected"), [
+    (["IR8"] * 5 + ["Sexoturica"] * 5, ("IR8", "Sexoturica")),  # a clean split
+    (["IR8"] * 4 + ["Sexoturica"] * 6, ("IR8", "Sexoturica")),  # a near-half split
+    (["Odric Vale", "Senna Hollis"] * 3 + ["Odric Vale"] * 4, None),  # interleaved artists
+    (["Odric Vale"] * 7 + ["Senna Hollis"] * 3, None),  # 70/30
+    (["Odric Vale", "Senna Hollis"] * 5, None),  # equal but interleaved
+    (["IR8"] * 5 + ["Sexoturica"] * 4 + ["Third Act"], None),  # a third artist
+    (["IR8"] * 5 + [None] + ["Sexoturica"] * 5, None),  # a track with no single artist
+    (["IR8"] * 10, None),  # one artist
+    (["Various Artists"] * 5 + ["Sexoturica"] * 5, None),
+    (["Jordsjø", "Breidablik"], None),  # one track each: no split release
+    (["IR8", "IR8", "Sexoturica", "Sexoturica"], ("IR8", "Sexoturica")),
+])
+def test_split_release_artists(track_artists, expected):
+    from music_app.services.library import split_release_artists
+
+    assert split_release_artists(track_artists) == expected

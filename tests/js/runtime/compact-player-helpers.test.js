@@ -88,7 +88,7 @@ for (const savedMode of [null, 'expanded', 'compact']) {
   test(`desktop return restores compact-player controls with ${savedMode || 'absent'} saved mode`, t => {
     const { context, controls } = loadQueueController(t);
     const events = new Map();
-    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
     Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
     controls.previous.addEventListener = () => {};
     controls.next.addEventListener = () => {};
@@ -110,7 +110,7 @@ test('a floating player resize re-clamps only its x/y position, not the drag sta
   const { context, controls } = loadQueueController(t);
   const events = new Map();
   const properties = new Map();
-  const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+  const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
   Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
   controls.player.style.setProperty = (key, value) => properties.set(key, value);
   controls.previous.addEventListener = controls.next.addEventListener = () => {};
@@ -304,7 +304,7 @@ test('compact controller reduces a folded follow-sidebar player to the rail cont
   });
   const element = () => ({
     hidden: false, inert: false, classList: classes(), dataset: {},
-    style: { setProperty() {} }, setAttribute() {}, querySelector() { return null; },
+    style: { setProperty() {} }, setAttribute() {}, toggleAttribute() {}, querySelector() { return null; },
   });
   const player = element(), expanded = element(), compact = element(), root = element();
   const collapse = element(), expand = element(), shell = element(), tree = element();
@@ -427,6 +427,25 @@ test('floating controller keeps the player within the practical viewport edge', 
   assert.match(controller, /const FLOATING_COMPACT_PLAYER_LEFT_MARGIN = 12/);
   assert.equal((controller.match(/margin: FLOATING_COMPACT_PLAYER_MARGIN/g) || []).length, 4);
   assert.equal((controller.match(/leftMargin: FLOATING_COMPACT_PLAYER_LEFT_MARGIN/g) || []).length, 3);
+});
+
+test('a compact player on a song with no file says so in its label and disables Play', t => {
+  const { context, controls, tracks } = loadQueueController(t);
+  const titleText = { textContent: '' };
+  const play = { disabled: false, setAttribute() {}, querySelector() { return null; } };
+  Object.assign(controls, { titleText, play, compact: { toggleAttribute() {} } });
+  context.isPlaybackPlayingElsewhere = () => false;
+  const sync = (trackUnplayable) => context.syncCompactPlayerUi({
+    displayTrack: tracks[0], hasTrack: true, lockedByAnotherTab: false, trackUnplayable,
+    playback: { paused: true, src: tracks[0].src },
+  });
+
+  sync(true);
+  assert.equal(titleText.textContent, 'Playback unavailable for this track');
+  assert.equal(play.disabled, true);
+
+  sync(false);
+  assert.equal(play.disabled, false);
 });
 
 test('docked queue controls disable previous and next at their respective boundaries', () => {
@@ -601,26 +620,13 @@ test('compact metadata summary omits missing separators', () => {
   assert.equal(h.buildCompactPlayerMetadataSummary(null), '');
 });
 
-test('compact metadata row motion ignores rounding and scales with real overflow', () => {
-  const h = loadHelper();
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion()), {
-    overflowing: false, distance: 0, durationMs: 0,
-  });
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion({
-    scrollWidth: 101, clientWidth: 100,
-  })), { overflowing: false, distance: 0, durationMs: 0 });
-  assert.deepEqual(plain(h.resolveCompactPlayerMetadataRowMotion({
-    scrollWidth: 200, clientWidth: 100,
-  })), { overflowing: true, distance: 100, durationMs: 4200 });
-});
-
 for (const enabled of [true, false]) {
   test(`compact mode reload uses the same ${enabled ? 'device' : 'browser'} preference owner as writes`, t => {
     const browserValues = new Map(), deviceValues = new Map();
     const storage = values => ({ getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value) });
     const mount = () => {
       const { context, controls } = loadQueueController(t);
-      const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+      const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
       Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
       controls.previous.addEventListener = controls.next.addEventListener = () => {};
       context.document = { documentElement: { ...element(), getAttribute: () => 'docked' }, getElementById: () => null };
@@ -645,7 +651,7 @@ test('bounded interaction: docked compact player resizes and shell class changes
   const run = async (queueLength) => {
     const counter = createInteractionCounter();
     const { context, controls } = loadQueueController(t);
-    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, addEventListener() {}, querySelector() { return null; } });
+    const element = () => ({ dataset: {}, hidden: false, style: { setProperty() {} }, classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }, setAttribute() {}, toggleAttribute() {}, addEventListener() {}, querySelector() { return null; } });
     Object.assign(controls, { player: element(), expanded: element(), compact: element(), collapse: element(), expand: element() });
     controls.previous.addEventListener = controls.next.addEventListener = () => {};
     const events = new Map();
@@ -675,4 +681,66 @@ test('bounded interaction: docked compact player resizes and shell class changes
     budgets: { itemsVisited: 20, listeners: 0, observers: 0 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
+});
+
+function compactPresentationHarness({ style }) {
+  const classes = value => ({
+    values: new Set(value ? [value] : []),
+    toggle(name, enabled) { if (enabled) this.values.add(name); else this.values.delete(name); },
+    add(name) { this.values.add(name); },
+    remove(name) { this.values.delete(name); },
+    contains(name) { return this.values.has(name); },
+  });
+  const element = () => ({
+    hidden: false, inert: false, classList: classes(), dataset: {},
+    style: { setProperty() {} }, setAttribute() {}, toggleAttribute() {}, querySelector() { return null; },
+  });
+  const player = element(), expanded = element(), compact = element(), root = element();
+  const collapse = element(), expand = element(), shell = element(), tree = element();
+  let geometryReads = 0;
+  const properties = new Map();
+  player.style.setProperty = (key, value) => properties.set(key, value);
+  tree.getBoundingClientRect = () => { geometryReads += 1; return { left: 8, width: 264 }; };
+  root.getAttribute = name => name === 'data-compact-player-style' ? style
+    : name === 'data-docked-compact-player-behavior' ? 'stay_docked' : null;
+  const frames = [];
+  const context = loadHelper();
+  Object.assign(context, {
+    state: { player: { current: null, playbackQueue: null } },
+    getPlayerPlaybackSnapshot: () => ({ paused: true, src: '' }),
+    document: {
+      documentElement: root, activeElement: null, body: element(),
+      getElementById: id => id === 'app-shell' ? shell : id === 'shell-navigation-rail' ? tree : null,
+    },
+    window: {
+      setTimeout, clearTimeout, innerWidth: 1200, innerHeight: 800, localStorage: {}, addEventListener() {},
+      requestAnimationFrame: (callback) => frames.push(callback),
+    },
+  });
+  vm.runInContext(fs.readFileSync(controllerPath, 'utf8'), context, { filename: controllerPath });
+  context.compactPlayerElements = () => ({ player, expanded, compact, collapse, expand });
+  return { context, frames, properties, reads: () => geometryReads, runFrames: () => frames.splice(0).forEach(callback => callback()) };
+}
+
+test('an expanded player never reads the rail geometry when Album Details opens', () => {
+  const { context, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
+  context.applyCompactPlayerMode('expanded', { persist: false });
+  context.document.body.classList.add('modal-open');
+  context.syncDockedCompactPresentation();
+  runFrames();
+  assert.equal(reads(), 0, 'reading it would force a layout of the whole page');
+});
+
+test('a docked player reads the rail geometry once, in the next frame, however often it syncs', () => {
+  const { context, properties, reads, runFrames } = compactPresentationHarness({ style: 'docked' });
+  context.applyCompactPlayerMode('compact', { persist: false });
+  runFrames();
+  const before = reads();
+  context.document.body.classList.add('modal-open');
+  context.syncDockedCompactPresentation();
+  context.syncDockedCompactPresentation();
+  assert.equal(reads(), before, 'no layout is forced while the page is mid-update');
+  runFrames();
+  assert.equal(reads(), before + 1);
+  assert.equal(properties.get('--compact-docked-left'), '8px');
 });

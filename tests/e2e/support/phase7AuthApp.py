@@ -8,16 +8,24 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
+import socket
 import socketserver
+import subprocess
 import sys
 import tempfile
 import threading
 from typing import Any, Callable
 from time import monotonic
 
-from isolatedLibraryApp import configure_isolated_environment, ProviderFixtureService
+from isolatedLibraryApp import (
+    configure_isolated_environment,
+    hibp_range_fixture_body,
+    ProviderFixtureService,
+)
 from isolatedPostgres import (
     IsolatedDatabaseOwnershipLock,
+    prepare_app_to_serve,
     prepare_isolated_database,
     reset_application_tables,
     resolve_isolated_database_urls,
@@ -44,6 +52,7 @@ class CaptureState:
         self.reset_fixture: Callable[[], None] | None = None
         self.database_action: Callable[[str], None] | None = None
         self.database_state: Callable[[], dict[str, object]] | None = None
+        self.reset_in_progress = threading.Event()
 
     def add(self, payload: bytes) -> None:
         if not self.delivery_gate.wait(timeout=30):
@@ -168,7 +177,7 @@ class _SMTPServer(_CaptureRequestDrain, socketserver.ThreadingTCPServer):
 class _ControlHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path.startswith("/range/"):
-            body = ("0" * 35 + ":1\r\n").encode("ascii")
+            body = hibp_range_fixture_body()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -450,7 +459,88 @@ def _start_thread(server: Any, name: str) -> threading.Thread:
     return thread
 
 
+class _ServedApp:
+    """One production app in its own process, so a fixture reset can stop it, rewrite the tables while
+    nothing serves or warms up, and start a fresh process on the same port, as a deploy does. A process,
+    not a thread: an app's shutdown ends its process-wide executors for good."""
+
+    def __init__(self, port: int, name: str, *, prepare: bool, tls: tuple[str, str] | None = None) -> None:
+        self.port = port
+        self.name = name
+        self.prepare = prepare
+        self.tls = tls
+        self.process: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        command = [sys.executable, str(Path(__file__).resolve()), "--serve-app", str(self.port)]
+        process = subprocess.Popen(
+            command + (["--prepare"] if self.prepare else [])
+            + (["--tls-cert", self.tls[0], "--tls-key", self.tls[1]] if self.tls else []),
+            env=os.environ.copy(),
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        self.process = process
+        deadline = monotonic() + 180
+        while True:
+            if process.poll() is not None:
+                raise RuntimeError(f"{self.name} exited with {process.returncode} before it started serving.")
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=1):
+                    return
+            except OSError:
+                pass
+            if monotonic() > deadline:
+                raise TimeoutError(f"{self.name} did not start serving within 180 s.")
+            threading.Event().wait(0.1)
+
+    def serving(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def stop(self) -> bool:
+        process = self.process
+        if process is None or process.poll() is not None:
+            self.process = None
+            return True
+        process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+        try:
+            process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            return False
+        self.process = None
+        return True
+
+
+def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None) -> None:
+    import asyncio
+    import uvicorn
+    from music_app import create_asgi_app
+
+    app = create_asgi_app()
+    if prepare:
+        prepare_app_to_serve(app)
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="warning",
+        ssl_certfile=tls_cert, ssl_keyfile=tls_key, loop="none",
+    )
+    server = uvicorn.Server(config)
+    # The Selector loop, as deployments serve (music_app/services/child_process.py): the Proactor loop's accept
+    # loop stops for good when a client resets mid-accept (WinError 64), as the readiness probe in
+    # _ServedApp.start can, and the app then never answers again.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(server.serve())
+    if not server.started:
+        sys.exit(3)  # As uvicorn.run: _ServedApp.start reports a start that never served.
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--serve-app"]:
+        serve_args = argparse.ArgumentParser()
+        serve_args.add_argument("--prepare", action="store_true")
+        serve_args.add_argument("--tls-cert")
+        serve_args.add_argument("--tls-key")
+        options = serve_args.parse_args(sys.argv[3:])
+        _serve_app(int(sys.argv[2]), prepare=options.prepare, tls_cert=options.tls_cert, tls_key=options.tls_key)
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--smtp-port", type=int, required=True)
@@ -474,7 +564,7 @@ def main() -> None:
     database_owned = False
     created_servers: list[Any] = []
     started_servers: list[Any] = []
-    application_servers: list[tuple[Any, threading.Thread]] = []
+    served_apps: list[_ServedApp] = []
     original_failure: BaseException | None = None
     provider_service = None
     try:
@@ -493,6 +583,10 @@ def main() -> None:
             provider_port=args.provider_port,
         )
         (temp_root / "media").mkdir(parents=True, exist_ok=True)
+        if args.mobile_layout_media or args.playback_media or args.android_handover_media:
+            # These inventories seed tags their generated files don't carry, as the preloaded fixtures'
+            # do (isolatedLibraryApp): a startup catch-up that re-reads the whole root would replace them.
+            os.environ.setdefault("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "off")
         # Every suite owns its current normal Postgres root and inventory, even
         # when the auth-only suite intentionally has no playable media.
         playback_inventory = {}
@@ -518,6 +612,20 @@ def main() -> None:
                 seed_mobile_demo_loops(runtime_database_url, playback_inventory, temp_root / "app-data")
 
         def reset_fixture() -> None:
+            # A reset rewrites product tables: no app may serve or run its startup rebuilds meanwhile, and the
+            # next app starts from the rewritten rows exactly as a deploy would (rule 68).
+            state.reset_in_progress.set()
+            try:
+                for served in reversed(served_apps):
+                    if not served.stop():
+                        raise RuntimeError(f"{served.name} did not stop before the fixture reset.")
+                _rewrite_fixture()
+                for served in served_apps:
+                    served.start()
+            finally:
+                state.reset_in_progress.clear()
+
+        def _rewrite_fixture() -> None:
             reset_application_tables(setup_database_url)
             seed_bootstrap_owner_and_library(setup_database_url)
             _bootstrap_owner(runtime_database_url)
@@ -552,28 +660,15 @@ def main() -> None:
             )
             provider_service.start()
 
-        from music_app import create_asgi_app
-
-        app = create_asgi_app()
-        import uvicorn
-
+        # HTTPS when given the caller's throwaway certificate (Android's WebView keeps Secure cookies only then).
+        tls = {"tls": (args.tls_cert, args.tls_key)} if args.tls_cert else {}
+        served_apps.append(_ServedApp(args.port, "album-haven-phase7-app", prepare=True, **tls))
         if args.worker_port is not None:
-            worker_app = create_asgi_app()
-            worker_server = uvicorn.Server(
-                uvicorn.Config(
-                    worker_app,
-                    host="127.0.0.1",
-                    port=args.worker_port,
-                    log_level="warning",
-                )
-            )
-            worker_thread = threading.Thread(
-                target=worker_server.run,
-                name="album-haven-phase7-secondary-worker",
-                daemon=True,
-            )
-            worker_thread.start()
-            application_servers.append((worker_server, worker_thread))
+            served_apps.append(_ServedApp(
+                args.worker_port, "album-haven-phase7-secondary-worker", prepare=False, **tls,
+            ))
+        for served in served_apps:
+            served.start()
         print(
             f"Phase 7 production E2E app listening on http://127.0.0.1:{args.port}; "
             f"SMTP capture control on http://127.0.0.1:{args.control_port}"
@@ -584,10 +679,14 @@ def main() -> None:
             ),
             flush=True,
         )
-        uvicorn.run(
-            app, host="127.0.0.1", port=args.port, log_level="warning",
-            ssl_certfile=args.tls_cert, ssl_keyfile=args.tls_key,
-        )
+        try:
+            while True:
+                threading.Event().wait(0.5)
+                serving = all(served.serving() for served in served_apps)
+                if not serving and not state.reset_in_progress.is_set():
+                    raise RuntimeError("The E2E app stopped serving.")
+        except KeyboardInterrupt:
+            pass
     except BaseException as exc:
         original_failure = exc
         raise
@@ -605,10 +704,8 @@ def main() -> None:
                 server.begin_shutdown()
             except Exception as exc:
                 capture_cleanup_failures.append(exc)
-        for server, thread in reversed(application_servers):
-            server.should_exit = True
-            thread.join(timeout=10)
-            if thread.is_alive():
+        for served in reversed(served_apps):
+            if not served.stop():
                 application_shutdown_proven = False
         for server in reversed(created_servers):
             if server in started_servers:

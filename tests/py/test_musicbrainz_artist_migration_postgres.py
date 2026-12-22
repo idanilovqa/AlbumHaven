@@ -70,10 +70,7 @@ def _dedicated_database_urls_or_skip(
     return setup_url, runtime_url
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
-        connection.execute("drop schema if exists app, integration, library, ops cascade")
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def _apply_pre_delivery_migrations(setup_url: str) -> None:
@@ -101,8 +98,8 @@ def test_delivery_1_migration_is_next_and_lexically_ordered():
     start = names.index(MIGRATION_NAME)
     assert names[start:start + 5] == [MIGRATION_NAME, DISCOGS_MIGRATION_NAME, RECHECK_MIGRATION_NAME,
                                       MATCHER_VERSION_MIGRATION_NAME, ALBUM_EVIDENCE_MIGRATION_NAME]
-    # 0112 is the ported Problematic Files path projection, also a reserved number.
-    assert names[names.index(MIGRATION_NAME) - 1].startswith("0112_")
+    # 0125 (the local cover inventory) is the highest migration numbered below Delivery 1's block.
+    assert names[names.index(MIGRATION_NAME) - 1].startswith("0125_")
 
 
 def test_migration_creates_only_the_required_artist_foundation_and_display_projection():

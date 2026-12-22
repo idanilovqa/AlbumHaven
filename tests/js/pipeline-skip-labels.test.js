@@ -5,7 +5,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 const { applyPipelineSkips } = require('../../scripts/ci/classify-pr-review-scope.cjs');
-const { ANDROID_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
+const { ANDROID_JOBS, FUNCTIONAL_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
+const { workflowJobOf } = require('../../scripts/ci/pipeline-change-class.cjs');
 
 const scope = { mode: 'full', pipelineMode: 'full', functionalChange: true, functionalLines: 500 };
 const trusted = { repository: 'owner/app', headRepository: 'owner/app' };
@@ -33,7 +34,8 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   const jobResults = Object.fromEntries(REQUIRED_JOBS.map(name => [name, 'success']));
   jobResults.pr_agent_review = jobResults.codex_review = 'skipped';
   for (const name of ANDROID_JOBS) jobResults[name] = 'success';
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, runAndroid: true, jobResults };
+  const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');
@@ -45,7 +47,8 @@ test('review waiver permits complete tests but skipped tests never authorize rel
 
 test('workflow honors test skips without publishing a false reviewed baseline', () => {
   const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8');
-  for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
+  const suites = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
+  for (const name of new Set(suites.map(workflowJobOf))) {
     const start = workflow.indexOf(`  ${name}:`);
     const next = workflow.slice(start + 3).search(/^  [a-z0-9_]+:\s*$/m);
     const block = workflow.slice(start, next < 0 ? undefined : start + 3 + next);
@@ -81,7 +84,8 @@ test('CLI emits independent controls while retaining every full test family', ()
       process: { stdout: { write() {} }, stderr: { write() {} } },
     }, { filename });
     module.exports.runCli({
-      PR_EVENT_ACTION: 'synchronize', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
+      // A pull request becoming ready for review runs the merge-candidate tier.
+      PR_EVENT_ACTION: 'ready_for_review', PR_BASE_SHA: 'a'.repeat(40), PR_HEAD_SHA: 'b'.repeat(40),
       PR_LABELS_JSON: JSON.stringify(labels), GITHUB_EVENT_PATH: 'event.json',
       GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
     });
@@ -94,10 +98,11 @@ test('CLI emits independent controls while retaining every full test family', ()
     assert.equal(values.skip_tests, String(labels.includes('skip_tests')));
     assert.equal(values.pipeline_mode, 'full');
     assert.equal(values.functional_change, 'true');
-    assert.equal(JSON.parse(values.functional_shards_json).length, 8);
-    assert.equal(JSON.parse(values.performance_shards_json).length, 6);
+    assert.equal(JSON.parse(values.functional_shards_json).length, 40);
+    assert.equal(JSON.parse(values.performance_shards_json).length, 9);
     assert.equal(values.run_phase7_auth, 'true');
     assert.equal(values.run_phase7_admin, 'true');
+    assert.equal(values.run_mobile_e2e, 'true');
     assert.equal(values.run_android, 'false');
   }
 });

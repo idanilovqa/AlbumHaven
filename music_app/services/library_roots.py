@@ -32,6 +32,12 @@ _CATEGORY_BADGE_LABELS = {
     _HOARD_ROOTS_KEY: "Hoard",
     _NEW_ARRIVALS_ROOTS_KEY: "New",
 }
+# Library Data Corrections: "display_only" (default) shows readable text
+# without touching media; "write_tags" also writes the corrections into tags.
+METADATA_CORRECTIONS_KEY = "metadata_corrections"
+METADATA_CORRECTIONS_DISPLAY_ONLY = "display_only"
+METADATA_CORRECTIONS_WRITE_TAGS = "write_tags"
+_METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRECTIONS_WRITE_TAGS)
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK = RLock()
 
@@ -122,17 +128,73 @@ def configured_library_root_paths_snapshot(
 def normalize_library_root_settings(raw_payload: object, *, fallback_main_root: Path) -> dict[str, object]:
     payload = raw_payload if isinstance(raw_payload, dict) else {}
 
-    return _normalize_library_root_settings_payload(
+    return _validated_root_identities(_normalize_library_root_settings_payload(
         _with_resolved_paths(payload),
         fallback_main_root=fallback_main_root,
-    )
+    ))
 
 
 def normalize_persisted_library_root_settings(raw_payload: object) -> dict[str, object]:
     """Validates settings about to be saved, resolving their paths once."""
     if not isinstance(raw_payload, dict):
         raise ValueError("Persisted library root settings must be a JSON object.")
-    return read_persisted_library_root_settings(_with_resolved_paths(raw_payload))
+    return _validated_root_identities(read_persisted_library_root_settings(_with_resolved_paths(raw_payload)))
+
+
+def _all_roots(settings: dict[str, object]) -> list[dict[str, object]]:
+    return [
+        root
+        for category in _ROOT_KEYS
+        for root in (settings.get(category) or [])
+        if isinstance(root, dict)
+    ]
+
+
+def _validated_root_identities(settings: dict[str, object]) -> dict[str, object]:
+    """Reject a root that is another root's folder, or nests in it, under another path: a mapped drive and its
+    UNC share, a link (design 2026-12-08, section 6). Stats each root folder and its parents once per save."""
+    overlaps = overlapping_library_roots(_all_roots(settings))
+    if overlaps:
+        later, earlier = overlaps[0]
+        raise ValueError(
+            f"Library roots cannot be the same folder or nest under another path: {earlier['path']} and "
+            f"{later['path']}"
+        )
+    return settings
+
+
+def _directory_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        stat_result = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (int(stat_result.st_dev), int(stat_result.st_ino)) if stat_result.st_ino else None
+
+
+def overlapping_library_roots(
+    roots: list[dict[str, object]],
+) -> list[tuple[dict[str, object], dict[str, object]]]:
+    """Pairs (later root, earlier root) whose folders are one folder, or one inside the other, by directory
+    identity rather than by path. A handful of stats: each root folder and its parents."""
+    lineages: list[tuple[dict[str, object], tuple[int, int] | None, set[tuple[int, int]]]] = []
+    for root in roots:
+        path = Path(str(root.get("path") or ""))
+        if not str(path):
+            continue
+        own = _directory_identity(path)
+        lineage = {identity for folder in path.parents if (identity := _directory_identity(folder)) is not None}
+        if own is not None:
+            lineage.add(own)
+        lineages.append((root, own, lineage))
+    overlaps = []
+    for index, (later, later_own, later_lineage) in enumerate(lineages):
+        for earlier, earlier_own, earlier_lineage in lineages[:index]:
+            if (later_own is not None and later_own in earlier_lineage) or (
+                earlier_own is not None and earlier_own in later_lineage
+            ):
+                overlaps.append((later, earlier))
+                break
+    return overlaps
 
 
 def read_persisted_library_root_settings(raw_payload: object) -> dict[str, object]:
@@ -193,6 +255,7 @@ def empty_library_root_settings() -> dict[str, object]:
         _HOARD_ROOTS_KEY: [],
         _NEW_ARRIVALS_ROOTS_KEY: [],
         "move_policy": {},
+        METADATA_CORRECTIONS_KEY: METADATA_CORRECTIONS_DISPLAY_ONLY,
     }
 
 
@@ -228,7 +291,15 @@ def _normalize_library_root_settings_payload(
         _HOARD_ROOTS_KEY: hoard_roots,
         _NEW_ARRIVALS_ROOTS_KEY: new_arrivals_roots,
         "move_policy": move_policy,
+        METADATA_CORRECTIONS_KEY: _normalize_metadata_corrections(payload.get(METADATA_CORRECTIONS_KEY)),
     }
+
+
+def _normalize_metadata_corrections(value: object) -> str:
+    mode = str(value or METADATA_CORRECTIONS_DISPLAY_ONLY).strip()
+    if mode not in _METADATA_CORRECTIONS_MODES:
+        raise ValueError(f"Library Data Corrections must be one of: {', '.join(_METADATA_CORRECTIONS_MODES)}.")
+    return mode
 
 
 def get_primary_music_root(config: dict[str, object]) -> Path:
@@ -241,7 +312,10 @@ def get_primary_music_root(config: dict[str, object]) -> Path:
 
 
 def get_library_roots(config: dict[str, object]) -> list[dict[str, object]]:
-    settings = load_library_root_settings(config)
+    return _roots_with_category(load_library_root_settings(config))
+
+
+def _roots_with_category(settings: dict[str, object]) -> list[dict[str, object]]:
     roots: list[dict[str, object]] = []
     for key in _ROOT_KEYS:
         for root in settings.get(key, []):
@@ -334,9 +408,51 @@ def summarize_root_provenance_payloads(payloads: list[dict[str, object]] | tuple
 
 
 def library_root_cache_identity(config: dict[str, object]) -> str:
-    payload = load_library_root_settings(config)
+    """Hash of the settings a scan's stored entries depend on.
+
+    A stored snapshot is reused only while this matches, so settings that do not
+    change what a scan reads stay out: changing them must not force every file
+    to be re-read. Excluding a key keeps the hash snapshots already carry.
+    """
+    return library_root_settings_identity(load_library_root_settings(config))
+
+
+def library_root_settings_identity(settings: dict[str, object]) -> str:
+    payload = dict(settings)
+    payload.pop(METADATA_CORRECTIONS_KEY, None)
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def library_root_cache_identities(config: dict[str, object]) -> frozenset[str]:
+    """Every identity a snapshot of these same roots may carry.
+
+    Builds before Library Data Corrections left the hash also included the
+    corrections setting; a slot still on such a build publishes that form, and
+    a browse slot that accepted only the new form found no snapshot at all.
+    """
+    return _identities_of_settings(load_library_root_settings(config))
+
+
+def _identities_of_settings(settings: dict[str, object]) -> frozenset[str]:
+    legacy = json.dumps(dict(settings), sort_keys=True, separators=(",", ":"))
+    return frozenset({library_root_settings_identity(settings), hashlib.sha256(legacy.encode("utf-8")).hexdigest()})
+
+
+class PinnedRootIdentity(str):
+    """A scan's root identity, with every stored form that means the same roots.
+
+    It stays comparable after the settings change under the running scan."""
+
+    same_roots: frozenset[str]
+
+
+def pin_library_scan_roots(config: dict[str, object]) -> tuple[list[dict[str, object]], PinnedRootIdentity]:
+    """The roots one scan walks and the identity it loads and publishes under, from one settings read."""
+    settings = load_library_root_settings(config)
+    identity = PinnedRootIdentity(library_root_settings_identity(settings))
+    identity.same_roots = _identities_of_settings(settings)
+    return _roots_with_category(settings), identity
 
 
 def resolve_configured_media_path(
@@ -430,25 +546,77 @@ def relative_parts_within_roots(
     """A path's parts below the first configured root holding it.
 
     Lexical only: shaping inventory paths for display or matching never touches
-    the filesystem or reloads root settings.
+    the filesystem or reloads root settings. For many paths against one root
+    snapshot, call one RootRelativeParts instead.
     """
-    raw_path = str(raw_path or "").strip()
-    if not raw_path:
+    return RootRelativeParts(configured_root_paths)(raw_path)
+
+
+class RootRelativeParts:
+    """relative_parts_within_roots for many paths against one root snapshot.
+
+    Each root is parsed once per path flavour, and an anchored path is matched
+    by comparing the strings of itself and its parents with each root's, as
+    pathlib's ``relative_to`` compares them (case-folded for Windows paths),
+    instead of building a path object per parent and root.
+    """
+
+    def __init__(self, configured_root_paths: Iterable[Path]) -> None:
+        self._roots = tuple(configured_root_paths)
+        self._parsed: dict[type, list[tuple[PurePosixPath | PureWindowsPath, str, int]]] = {}
+
+    def _parsed_roots(self, path_type: type) -> list[tuple[PurePosixPath | PureWindowsPath, str, int]]:
+        parsed = self._parsed.get(path_type)
+        if parsed is None:
+            parsed = []
+            for configured_root in self._roots:
+                root = path_type(str(configured_root))
+                # (root, its case-normalized string, the number of its parts below the anchor)
+                parsed.append((root, _normcase(path_type, str(root)), len(root.parts) - bool(root.anchor)))
+            self._parsed[path_type] = parsed
+        return parsed
+
+    def __call__(self, raw_path: object) -> tuple[str, ...] | None:
+        raw_path = str(raw_path or "").strip()
+        if not raw_path:
+            return None
+        path_type = (
+            PureWindowsPath
+            if re.match(r"^[A-Za-z]:[\\/]", raw_path) or "\\" in raw_path
+            else PurePosixPath
+        )
+        candidate = path_type(raw_path)
+        anchor = candidate.anchor
+        tail = candidate.parts[1:] if anchor else candidate.parts
+        prefixes: set[str] | None = None
+        for root, root_key, root_depth in self._parsed_roots(path_type):
+            if not anchor or (root.drive and not root.root):
+                # An unanchored path, or a root without a separator (a bare drive such as "C:"), keeps pathlib's own
+                # comparison; inventory paths and configured roots are anchored.
+                try:
+                    parts = candidate.relative_to(root).parts
+                except ValueError:
+                    continue
+            else:
+                if prefixes is None:
+                    # The candidate itself and each of its parents, as pathlib formats and compares them.
+                    sep = "\\" if path_type is PureWindowsPath else "/"
+                    prefixes = {
+                        _normcase(path_type, anchor + sep.join(tail[:depth])) for depth in range(len(tail) + 1)
+                    }
+                if root_key not in prefixes:
+                    continue
+                parts = tail[root_depth:]
+                if path_type is PureWindowsPath and any(part[1:2] == ":" for part in parts):
+                    # A part that reads as a drive (``X:``): relative_to's own result, which differs by Python version.
+                    parts = candidate.relative_to(root).parts
+            if parts and all(part not in {"", ".", ".."} for part in parts):
+                return tuple(parts)
         return None
-    path_type = (
-        PureWindowsPath
-        if re.match(r"^[A-Za-z]:[\\/]", raw_path) or "\\" in raw_path
-        else PurePosixPath
-    )
-    candidate = path_type(raw_path)
-    for configured_root in configured_root_paths:
-        try:
-            relative = candidate.relative_to(path_type(str(configured_root)))
-        except ValueError:
-            continue
-        if relative.parts and all(part not in {"", ".", ".."} for part in relative.parts):
-            return tuple(relative.parts)
-    return None
+
+
+def _normcase(path_type: type, text: str) -> str:
+    return text.lower() if path_type is PureWindowsPath else text
 
 
 def open_directory_ref(track_path: object, directory: object) -> str:

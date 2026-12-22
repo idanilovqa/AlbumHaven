@@ -4,27 +4,42 @@ import { GlobalPlayer } from '../poms/globalPlayer.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 import { UtilityIntegrationsTab } from '../poms/utilityIntegrationsTab.js';
 
-test('Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }) => {
+test('Artist Tree album Back keeps the restored mobile gallery position stable', async ({ page, app }, testInfo) => {
   await app.libraryButton.click();
   await app.artist('Northlight').click();
-  await expect(app.galleryContextName).toHaveText(/^Northlight(?: family)?$/);
+  await expect(app.galleryContextName).toHaveText('Northlight family');
   await expect(app.galleryCards.first()).toBeVisible();
   await app.scrollRegion('gallery', 700);
 
   const before = await app.readVisibleGalleryAnchor();
   expect(before.scrollTop).toBeGreaterThan(0);
 
-  await app.openAlbumFromGalleryAnchor(before.albumKey);
-  await expect(app.albumPage).toBeVisible();
-  await app.backButton.click();
-  await expect(app.albumPage).not.toBeVisible();
+  // Every run reports each restore that reaches the gallery while the album page hides it, whether the test passes
+  // or fails, so full CI runs keep hunting the trigger of the old 647-instead-of-700 restore.
+  await app.recordHiddenGalleryRestores();
+  try {
+    await app.openAlbumFromGalleryAnchor(before.albumKey);
+    await expect(app.albumPage).toBeVisible();
+    await app.backButton.click();
+    await expect(app.albumPage).not.toBeVisible();
 
-  const samples = await app.observeGalleryStability(before.albumKey, 2500);
-  expect(samples.length).toBeGreaterThan(30);
-  for (const sample of samples) {
-    expect(sample.scrollTop).toBeCloseTo(before.scrollTop, 0);
-    expect(sample.cardOffsetTop).not.toBeNull();
-    expect(sample.cardOffsetTop).toBeCloseTo(before.offsetTop, 0);
+    const samples = await app.observeGalleryStability(before.albumKey, 2500);
+    expect(samples.length).toBeGreaterThan(30);
+    for (const sample of samples) {
+      expect(sample.scrollTop).toBeCloseTo(before.scrollTop, 0);
+      expect(sample.cardOffsetTop).not.toBeNull();
+      expect(sample.cardOffsetTop).toBeCloseTo(before.offsetTop, 0);
+    }
+    await expect(app.galleryContextName).toHaveText('Aster Lane');
+
+    // The restored place leaves no shifted content: scrolled back to the top, the first artist starts at the edge.
+    await app.scrollRegion('gallery', -2000);
+    await expect.poll(() => app.readGalleryLeadingEdge()).toEqual({ scrollTop: 0, artist: 'Northlight', offsetTop: 0 });
+  } finally {
+    for (const record of await app.readHiddenGalleryRestores()) {
+      testInfo.annotations.push({ type: 'hidden-gallery-restore', description: JSON.stringify(record) });
+      console.log(`[hidden-gallery-restore] ${JSON.stringify(record)}`);
+    }
   }
 });
 
@@ -145,12 +160,13 @@ test('owner Settings drawer exposes real sections; subsections include Library a
   }
   await app.selectUtility('integrations');
   await app.selectSubsection('library');
-  await expect(app.subsectionButton).toContainText('Library');
+  // Owner-approved 2026-11-29: the section picker is the shared dropdown input, so its label is its value.
+  await expect(app.subsectionButton).toHaveValue('Library');
   await snapshot('27-library-settings');
   await app.selectSubsection('lastfm');
   const integration = new UtilityIntegrationsTab(page);
   await expect(integration.lastfmUsername).toBeVisible();
-  await expect(app.subsectionButton).toHaveText('Scrobbling');
+  await expect(app.subsectionButton).toHaveValue('Scrobbling');
   await snapshot('28-scrobbling-settings');
 });
 
@@ -184,7 +200,8 @@ test('Cover Look Up has one header, two candidates, pinned action and artwork co
   await app.openAlbumBody('Sixteen Horizons');
   await details.coverLookupButton.click();
   await expect(app.pageTitle).toHaveText('Cover Art Look Up');
-  await expect(app.coverCandidates).toHaveCount(2);
+  // Owner 2026-12-06 "Every file its own card" (af7b1e4cf): cover.jpg and the file it was copied from are separate cards.
+  await expect(app.coverCandidates).toHaveCount(3);
   const first = await app.coverCandidates.nth(0).boundingBox(), second = await app.coverCandidates.nth(1).boundingBox();
   expect(first.y).toBeCloseTo(second.y, 0);
   expect(second.x).toBeGreaterThan(first.x);
@@ -199,10 +216,17 @@ test('Cover Look Up has one header, two candidates, pinned action and artwork co
   await app.backButton.click();
   await details.coverLightboxButton.click();
   await expect(app.fullArtwork).toBeVisible();
-  await expect(app.fullArtworkNav.getByRole('button', { name: 'Next cover' })).toBeVisible();
-  const picture = await app.fullArtwork.boundingBox(), controls = await app.fullArtworkNav.boundingBox();
-  expect(controls.y).toBeGreaterThanOrEqual(picture.y + picture.height);
-  await snapshot('33-full-artwork-controls');
+  // Owner-approved 2026-11-30: on a phone the next cover is a swipe away; there are no Previous or Next buttons.
+  await expect(app.previousCoverButton).not.toBeVisible();
+  await expect(app.nextCoverButton).not.toBeVisible();
+  const firstCover = await app.fullArtwork.getAttribute('src');
+  expect(firstCover).toBeTruthy();
+  await app.swipeFullArtwork('left');
+  await expect(app.fullArtwork, 'a left swipe shows the next cover').not.toHaveAttribute('src', firstCover);
+  await expect(app.fullArtwork).toBeVisible();
+  await snapshot('33-full-artwork-next-cover');
+  await app.swipeFullArtwork('right');
+  await expect(app.fullArtwork, 'a right swipe brings the first cover back').toHaveAttribute('src', firstCover);
 });
 
 test('long related family stays narrow and All Artists follows the top scrolled artist', async ({ page, app, snapshot }) => {

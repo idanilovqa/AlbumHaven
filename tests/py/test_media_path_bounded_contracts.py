@@ -109,10 +109,11 @@ def test_loop_create_route_contract_resolves_only_the_posted_source_at_productio
     asgi_app, tmp_path, monkeypatch,
 ):
     """POST /loops/create resolves the posted source file against the library
-    roots (each a bounded set of probes) and reads its cache entry by path. The
-    saved-loop store, ffmpeg cut and duration probe are doubles; root settings,
-    path resolution and filesystem probes are real."""
+    roots (each a bounded set of probes) and reads its library entry by path, one keyed statement (design
+    slice 3: never the runtime mirror). The saved-loop store, the keyed entry read, ffmpeg cut and duration probe
+    are doubles; root settings, path resolution and filesystem probes are real."""
     from music_app.routes import api_wave_b_asgi_routes as loop_routes
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.saved_loops_postgres import SavedLoopsPostgresAdapter
 
     def statement(result):
@@ -130,15 +131,21 @@ def test_loop_create_route_contract_resolves_only_the_posted_source_at_productio
     monkeypatch.setattr(loop_routes, "probe_loop_source_duration", lambda path: 100)
     monkeypatch.setattr(loop_routes, "create_loop_file", lambda config, source, start, end, loop_id, **scope: tmp_path / f"{loop_id}.mp3")
     monkeypatch.setattr(loop_routes, "log_app_event", lambda *args, **kwargs: None)
+    read_paths: list[set[str]] = []
+
+    def entries_by_paths(_repository, paths):
+        read_paths.append(set(paths))
+        return {path: {"path": path, "artist": "Artist", "title": "Song", "album": "Album"} for path in paths}
+
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_track_file_entries_by_paths",
+                        statement(entries_by_paths))
 
     def run(album_count: int) -> OperationCounts:
         music_dir = tmp_path / f"library-{album_count}"
         _use_library(asgi_app, music_dir)
         track = _seed_library(music_dir, album_count)[0]
-        asgi_app.state.library_state["file_cache"] = {
-            str(path): {"path": str(path), "artist": "Artist", "title": path.stem, "album": "Album"}
-            for path in [track, *(music_dir / f"Artist {index:04d}" / "Album" / "01.mp3" for index in range(album_count))]
-        }
+        asgi_app.state.library_state["file_cache"] = {}  # empty: the scan runs in the worker
+        read_paths.clear()
 
         def create() -> int:
             status, _headers, body = run_asgi_request(asgi_app, "POST", "/loops/create", json_body={
@@ -147,14 +154,17 @@ def test_loop_create_route_contract_resolves_only_the_posted_source_at_productio
             assert status == 200, body
             return status
 
-        return _measure_request(monkeypatch, create)
+        counts = _measure_request(monkeypatch, create)
+        assert read_paths and all(paths == {str(track)} for paths in read_paths), "only the posted source is read"
+        return counts
 
     measure_scale_pair(
         interaction_id="py:routes/api_wave_b_asgi_routes.py#create_saved_loop",
         small=20,
         large=1_000,
         run=run,
-        budgets={"filesystem_enumerations": 0, "stat_calls": 4, "path_resolves": 1, "open_calls": 0, "media_parses": 0, "sql_statements": 5},
+        # sql_statements: the saved-loop store's 5 and the source's keyed entry read.
+        budgets={"filesystem_enumerations": 0, "stat_calls": 4, "path_resolves": 1, "open_calls": 0, "media_parses": 0, "sql_statements": 6},
         growth=("stat_calls", 0),
     )
 
@@ -277,14 +287,20 @@ def recovery_runtime(tmp_path, monkeypatch):
             state.failed.append((intent_id, str(error)))
 
     class SnapshotAdapter:
+        """Recovery loads only the journal's file entries, by key; the whole library snapshot is never read."""
+
         def load_snapshot(self, _root_identity):
-            return state.file_cache, None, {}, None, None
+            pytest.fail("tag edit recovery loaded the whole library snapshot")
+
+        def load_file_entries(self, paths):
+            return {path: dict(state.file_cache[path]) for path in paths if path in state.file_cache}
 
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", IntentRepository)
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: SnapshotAdapter())
+    # Recovery persists through the keyed structural tag-save path (case 56), one call for the journal's files.
     monkeypatch.setattr(
-        cache, "save_cache_updates_to_disk_for_config",
-        lambda _config, changed_entries, **_kwargs: state.persisted.append(set(changed_entries)),
+        cache, "persist_structural_tag_edit_for_config",
+        lambda _config, *, changed_paths, **_kwargs: state.persisted.append(set(changed_paths)),
     )
 
     def seed_inventory(track_count: int) -> None:
@@ -345,7 +361,6 @@ def test_claimed_tag_edit_recovery_contract_resolves_only_the_journal_paths_at_p
             recovery_runtime.runtime,
             recovery_runtime.repository(None),
             deepcopy(recovery_runtime.intent),
-            recovery_runtime.state.file_cache,
         ))
 
     measure_scale_pair(
@@ -455,5 +470,32 @@ def test_private_boundary_contract_resolves_restricted_artwork_from_the_root_sna
         large=1_000,
         run=run,
         budgets={"filesystem_enumerations": 0, "stat_calls": 3, "open_calls": 1, "sql_statements": 0},
+        growth=("stat_calls", 0),
+    )
+
+
+@pytest.mark.parametrize("interaction_id", [
+    "py:services/tag_edit_catch_up.py#_run",
+    "py:services/tag_edit_catch_up.py#_reconcile_intent",
+])
+def test_verified_save_catch_up_contract_resolves_only_the_journal_paths_at_production_track_count(
+    recovery_runtime, monkeypatch, interaction_id,
+):
+    """Owner's rule (2026-11-23): a verified save whose DB step failed is caught up by case 56's per-intent
+    reconciliation, run now. It reads only that intent's files, never the library (6.5: affected-set)."""
+    from music_app.services import tag_edit_catch_up
+
+    def run(track_count: int) -> OperationCounts:
+        return _measure_recovery(
+            monkeypatch, recovery_runtime, track_count,
+            lambda: tag_edit_catch_up._run(recovery_runtime.runtime.config, "intent-1", None),
+        )
+
+    measure_scale_pair(
+        interaction_id=interaction_id,
+        small=20,
+        large=160_000,
+        run=run,
+        budgets=_recovery_budgets(startup=True),
         growth=("stat_calls", 0),
     )

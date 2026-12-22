@@ -12,6 +12,7 @@ from dataclasses import asdict
 import hashlib
 import os
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +25,28 @@ from tests.py.bounded_interactions import OperationCounts, assert_plateau, measu
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
 _DATABASE_URL = "postgresql://album_haven_app@localhost/app"
+
+
+@pytest.fixture(autouse=True)
+def _postgres_connections_refused(monkeypatch):
+    """No contract here connects to Postgres, on its own thread or a queued one: every attempt fails the test."""
+    import psycopg
+
+    from music_app.services.cache import _CACHE_WRITE_EXECUTOR
+
+    attempts: list[str] = []
+
+    def refuse(*_args, **_kwargs):
+        attempts.append(threading.current_thread().name)
+        raise psycopg.OperationalError("bounded worker contracts never connect to Postgres")
+
+    monkeypatch.setattr(psycopg, "connect", refuse)
+    monkeypatch.setattr(psycopg.Connection, "connect", classmethod(lambda _cls, *args, **kwargs: refuse()))
+    yield
+    # Work the contract queued runs on the single cache-writer thread; settle it while the refusal holds.
+    for _ in range(2):
+        _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=30)
+    assert not attempts, f"Postgres connection attempted from threads {attempts}"
 
 
 class _RootSettingsStore:
@@ -319,9 +342,18 @@ def test_cover_job_contract_reads_only_the_job_album_folder_at_production_librar
 
 
 def test_missing_album_removal_contract_probes_only_the_album_files_at_production_library_size(music_dir, monkeypatch):
+    from music_app.services import scoped_relation_projection
     from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
 
     stale_tracks = 12
+    # The relation journal's publication is Postgres work on the removal's own connection. The doubled
+    # connection cannot run it, and a failed publication would be deferred with a logged traceback whose
+    # formatting stats source files: work the contract would wrongly charge to the removal.
+    published: list[tuple[str, ...]] = []
+    monkeypatch.setattr(
+        scoped_relation_projection, "publish_affected_relation_projection",
+        lambda _connection, *, album_keys, **_options: published.append(tuple(album_keys)) or {},
+    )
 
     def run(album_count: int) -> OperationCounts:
         library = music_dir / f"library-{album_count}"
@@ -354,6 +386,7 @@ def test_missing_album_removal_contract_probes_only_the_album_files_at_productio
         )
         counts, result = _counted(monkeypatch, lambda: service.confirm_removal("removed-album"))
         assert result == {"removed_album_key": "removed-album", "library_revision": 7}
+        assert published.pop() == ("removed-album",)
         return counts
 
     measure_scale_pair(
@@ -395,7 +428,6 @@ def test_background_hydration_contract_publishes_the_inventory_without_probing_f
     monkeypatch.setattr(state_module, "load_exception_overrides", lambda _config: {})
     monkeypatch.setattr(state_module, "resolve_media_host_history_scope", lambda _config: None)
     monkeypatch.setattr(state_module, "_HYDRATE_EXECUTOR", InlineExecutor())
-    monkeypatch.setattr(state_module, "_prewarm_root_browse_payload_for_state", lambda *_args: None)
     config = {
         "MUSIC_DIR": music_dir,
         "IMAGE_EXTENSIONS": {".jpg", ".png"},
@@ -431,4 +463,79 @@ def test_background_hydration_contract_publishes_the_inventory_without_probing_f
         run=run,
         budgets={"filesystem_enumerations": 0, "stat_calls": 3, "open_calls": 0, "media_parses": 0},
         growth=("stat_calls", 0),
+    )
+
+
+class _ProviderCacheTable:
+    """Stands in for `library.cover_provider_cache_entries` behind the prune: each lease is one
+    transaction, and the delete reads only expired rows, as the partial index on expires_at does."""
+
+    def __init__(self, live: int, expired: int, counts: OperationCounts):
+        self.rows = {f"live::{index}": 2_000.0 for index in range(live)}
+        self.rows.update({f"stale::{index}": 500.0 + index / expired for index in range(expired)})
+        self.counts = counts
+
+    def __call__(self, _url):
+        self.counts.pool_leases += 1
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, *_exc):
+        if exc_type is None:
+            self.counts.transactions += 1
+        return False
+
+    def execute(self, sql, params):
+        self.counts.sql_statements += 1
+        assert "where expires_at is not null and expires_at <= now()" in " ".join(sql.split()), sql
+        expired = sorted((expires, key) for key, expires in self.rows.items() if expires <= 1_000.0)
+        batch = [key for _expires, key in expired[:params[0]]]
+        for key in batch:
+            del self.rows[key]
+        self.counts.candidate_rows += len(batch)
+        self.counts.affected_rows += len(batch)
+        return SimpleNamespace(rowcount=len(batch))
+
+
+class _OnePass:
+    """The pruner's stop event: lets one interval pass run, then stops the loop."""
+
+    def __init__(self):
+        self._waits = 0
+
+    def wait(self, _timeout):
+        self._waits += 1
+        return self._waits > 1
+
+    def is_set(self):
+        return False
+
+
+def test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_grows():
+    """One prune pass over a table holding 1,200 expired answers deletes them in three transactions of
+    at most 500 rows, whether the table also holds 50 or 160,000 live answers."""
+    from music_app.services.cover_provider_cache import CoverProviderCachePruner
+
+    expired = 1_200
+
+    def run(live_rows: int) -> OperationCounts:
+        counts = OperationCounts()
+        table = _ProviderCacheTable(live_rows, expired, counts)
+        pruner = CoverProviderCachePruner({"ALBUM_HAVEN_APP_DATABASE_URL": _DATABASE_URL}, connect=table)
+        pruner._stop_requested = _OnePass()
+
+        pruner._prune_on_interval()
+
+        assert len(table.rows) == live_rows
+        return counts
+
+    measure_scale_pair(
+        interaction_id="py:services/cover_provider_cache.py#CoverProviderCachePruner._prune_on_interval",
+        small=50,
+        large=160_000,
+        run=run,
+        budgets={"sql_statements": 3, "pool_leases": 3, "transactions": 3, "affected_rows": 1_200, "candidate_rows": 1_200},
+        growth=("sql_statements", 0),
     )

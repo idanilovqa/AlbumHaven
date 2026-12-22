@@ -1,7 +1,9 @@
-"""The revocation command's input handling; its database writes are tested in test_android_artifacts.py."""
+"""The revocation command's input handling and batching; its writes against a real Postgres are tested
+in test_android_artifacts.py."""
 
 import io
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,6 +45,36 @@ def test_a_status_list_keeps_each_reason_and_an_empty_list_is_valid(tmp_path):
     assert revocations.read_status_list(str(path)) == {"a": "KEY_COMPROMISE", "b": ""}
     path.write_text('{"entries": {}}', encoding="utf-8")
     assert revocations.read_status_list(str(path)) == {}
+
+
+class _RecordingConnection:
+    def __init__(self):
+        self.statements = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, query, params=None):
+        self.statements.append((" ".join(query.split()), params))
+        return SimpleNamespace(rowcount=0)
+
+
+def test_import_reads_the_file_and_loads_its_rows_in_batches_then_marks_the_list_loaded(tmp_path):
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps({"entries": {format(serial, "X"): {"reason": "KEY_COMPROMISE"}
+                                            for serial in range(0x1000, 0x1000 + revocations.BATCH_SIZE + 1)}}),
+                    encoding="utf-8")
+    connection = _RecordingConnection()
+    assert revocations.main(["import", "--file", str(path)], environ=ENVIRON, connect=lambda _url: connection,
+                            stdout=io.StringIO()) == 0
+    inserts = [params for query, params in connection.statements
+               if query.startswith("insert into app.android_attestation_revocations ")]
+    assert [len(params[1]) for params in inserts] == [revocations.BATCH_SIZE, 1]
+    assert connection.statements[-1][0].startswith("insert into app.android_attestation_revocation_sources")
+    assert connection.statements[-1][1][0] == revocations.BATCH_SIZE + 1
 
 
 @pytest.mark.parametrize("argv", [["add", "--serial", "xyz"], ["remove", "--serial", ""]])

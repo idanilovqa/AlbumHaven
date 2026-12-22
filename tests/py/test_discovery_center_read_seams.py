@@ -560,10 +560,6 @@ def test_build_news_payload_promotes_discovery_center_to_main_content(config, lo
         "music_app.services.view_payloads.load_ignored_version_keys",
         lambda config: set(),
     )
-    monkeypatch.setattr(
-        "music_app.services.view_payloads.build_recent_listen_payloads",
-        lambda config, albums: {},
-    )
 
     payload = build_news_payload(
         tab="history",

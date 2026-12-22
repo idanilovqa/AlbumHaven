@@ -17,13 +17,20 @@ class GoldenPcmTraceTest {
     private val third = SyntheticTrack(tag = 3, frames = 3L * RATE + 5)
 
     private fun harness(vararg tracks: SyntheticTrack) =
-        PcmHarness(*tracks, chunkFrames = 4_093).also { it.sink.acceptFrames = 333 }
+        PcmHarness(*tracks).also {
+            // 4,093 frames of the fake codec, the server's chunk at an odd frame count.
+            it.server.encodedChunkBytes = 4_093 * FAKE_CODEC_FRAME_BYTES
+            it.sink.acceptFrames = 333
+        }
 
     private fun PcmHarness.assertCleanContract() {
         assertNull(failure())
         assertEquals(emptyList<String>(), server.violations)
         assertEquals(0, emitted<PcmEngineEvent.Underrun>().size)
-        assertTrue(server.maxOutstanding <= RATE)
+        // The server is credited bytes, a bounded window of them; frame credit stays local and within a second.
+        assertTrue(server.maxOutstanding <= PcmEngineConfig.ENCODED_MAX_OUTSTANDING_BYTES)
+        assertTrue(engine.inFlightFrames(PcmRole.CURRENT) <= RATE)
+        assertTrue(engine.inFlightFrames(PcmRole.CONTINUITY) <= RATE)
     }
 
     /** No stop, pause or flush reaches the sink between the first and last written sample. */
@@ -178,7 +185,8 @@ class GoldenPcmTraceTest {
             harness.emitted<PcmEngineEvent.Boundary>(),
         )
         // The loop decoder is asked for exactly the loop and is never promoted.
-        assertEquals(loopFrames, harness.sent<PcmClientControl.Credit>().filter { it.streamId == 2L }.sumOf { it.frames.toLong() })
+        // Its frame credit is met by its own decoder (the second opened), which decodes the priming and the loop, no more.
+        assertEquals(loopFrames, harness.decoders.opened[1].framesDecoded - ENCODED_SKIP_FRAMES)
         assertEquals(listOf(3L), harness.sent<PcmClientControl.Promote>().map { it.streamId })
         assertEquals(listOf(PcmClientControl.Close(1, 2, "loop-disabled")), harness.sent<PcmClientControl.Close>())
         harness.assertCleanContract()

@@ -50,6 +50,12 @@ def prepare_settings_playback_media(library_root: Path) -> dict[str, dict[str, o
     shutil.copy2(track, arrival)
     inventory[str(arrival)] = {**inventory[str(track)], "path": str(arrival),
         "album": "Boundary Arrival", "title": "Arrival Signal", "cover_path": None}
+    # INT-007 (owner, approved 11-10): "Mark as a version" is offered only beside a same-name album. An earlier
+    # pressing of Boundary Arrival with the same song gives the boundary card a genuine version to offer.
+    pressing = library_root / artist / "Boundary Arrival (2025)" / "01 - Arrival Signal.mp3"
+    pressing.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(track, pressing)
+    inventory[str(pressing)] = {**inventory[str(arrival)], "path": str(pressing), "year": 2025}
     return inventory
 
 
@@ -61,9 +67,17 @@ ANDROID_HANDOVER_TRACKS = (("Short Phone Signal", 40, 523), ("Long Phone Signal"
 
 
 def prepare_android_handover_media(library_root: Path) -> dict[str, dict[str, object]]:
-    """The album the emulator's real-server cases play, from the phone and from the web."""
-    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    """The album the emulator's real-server cases play, from the phone and from the web.
 
+    It has a cover, so the media card's artwork is checked like the owner's library (owner, Dec 6).
+    """
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from PIL import Image
+
+    album_dir = library_root / ANDROID_HANDOVER_ARTIST / ANDROID_HANDOVER_ALBUM
+    album_dir.mkdir(parents=True, exist_ok=True)
+    cover = album_dir / "cover.png"
+    Image.new("RGB", (64, 64), (200, 90, 40)).save(cover)
     inventory = {}
     for number, (title, seconds, frequency) in enumerate(ANDROID_HANDOVER_TRACKS, start=1):
         track = generate_playback_start_fixture_audio(
@@ -87,7 +101,7 @@ def prepare_android_handover_media(library_root: Path) -> dict[str, dict[str, ob
             "disc_number_raw": "1",
             "duration_seconds": seconds,
             "duration_display": f"{seconds // 60}:{seconds % 60:02d}",
-            "cover_path": None,
+            "cover_path": str(cover.resolve()),
             "library_root_id": "isolated-e2e-root",
             "library_root_category": "main_library",
             "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION,

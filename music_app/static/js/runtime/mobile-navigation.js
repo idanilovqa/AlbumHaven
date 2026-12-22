@@ -1,5 +1,7 @@
 /* Responsive shell navigation. Existing components retain their data and event owners. */
 const mobilePageState = { pages: [], originals: new Map(), restoring: false, cleaning: false, initialized: false, searchOpen: false };
+// The server's tab title, before any page renames the tab; restored whenever no page is open.
+const albumHavenBaseDocumentTitle = typeof document === 'undefined' ? '' : String(document.title || '');
 const mobileLiveGalleryParents = new WeakMap();
 const MOBILE_PAGE_KINDS = Object.freeze({ album: 'track-modal', utilities: 'utility-modal', 'cover-lookup': 'cover-lookup-modal', 'non-album': 'non-album-modal' });
 
@@ -9,10 +11,16 @@ function isMobileClient() {
       platform: window.navigator?.platform, maxTouchPoints: window.navigator?.maxTouchPoints }) === 'mobile';
 }
 function usesMobilePageLayout() { return Number(window.innerWidth) <= 900; }
-function mobilePageDescriptor(kind, album = null) {
+function currentClientProfile() { return window.AlbumHavenDevicePreferences?.profile() || (isMobileClient() ? 'mobile' : 'web_desktop'); }
+// Owner (11-08 evening): the Settings page opens with its section's title; a generic "Settings" first flashed.
+function mobileUtilityPageTitle() { return MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings'; }
+function mobilePageDescriptor(kind, album = null, options = {}) {
   const albumKey = album ? mobileHistoryAlbumKey(album) : '';
   const subtitle = album ? [kind === 'cover-lookup' ? album.name : '', album.album_artist || album.artist, album.year, album.total_duration_display].filter(Boolean).join(' · ') : '';
-  return { kind, albumKey, title: kind === 'utilities' ? 'Settings' : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Non-album tracks' : String(album?.name || 'Album'),
+  return { kind, albumKey, title: kind === 'utilities' ? mobileUtilityPageTitle() : kind === 'cover-lookup' ? 'Cover Art Look Up' : kind === 'non-album' ? 'Loose Tracks' : String(album?.name || 'Album'),
+    libraryWide: kind === 'non-album' && options.libraryWide === true,
+    collectionName: kind === 'non-album' ? String(options.collectionName || '').trim() : '',
+    navigationSource: kind === 'non-album' && options.navigationSource === 'library-tree' ? 'library-tree' : 'artist',
     subtitle, coverSrc: album && typeof albumHasDisplayCover === 'function' && albumHasDisplayCover(album) ? buildAlbumDisplayCoverUrl(album) : '', tab: kind === 'utilities' ? state.utility.activeTab : '' };
 }
 // An entry an earlier build wrote may name an album by its track paths: the one being loaded is rewritten
@@ -35,6 +43,7 @@ function forgetPathLikeAlbumKeys(url) {
 function syncMobilePageShell() {
   const mobile = usesMobilePageLayout();
   const active = mobile ? mobilePageState.pages.at(-1) : null;
+  if (!mobile || active) cancelMobileGalleryPinch();
   const main = document.getElementById('shell-main-surface');
   const header = document.getElementById('mobile-page-header');
   const outlet = document.getElementById('mobile-page-outlet');
@@ -43,20 +52,30 @@ function syncMobilePageShell() {
   header.hidden = !active;
   outlet.hidden = !active;
   outlet.dataset.mobilePageKind = active?.kind || '';
-  document.getElementById('mobile-back-button').hidden = !active;
+  header.dataset.galleryBarLayout = active ? 'mobile-primary' : '';
+  // A Loose Tracks page opened from the library navigation is a navigation destination: its header reopens the
+  // tree instead of Back.
+  const libraryTreePage = active?.kind === 'non-album' && active.navigationSource === 'library-tree';
+  document.getElementById('mobile-back-button').hidden = !active || libraryTreePage;
+  const pageLibraryButton = document.getElementById('mobile-page-library-button');
+  if (pageLibraryButton) pageLibraryButton.hidden = !libraryTreePage;
   document.getElementById('mobile-library-button').hidden = Boolean(active);
   for (const kind of mobilePageState.originals.keys()) {
     const element = document.getElementById(MOBILE_PAGE_KINDS[kind]);
     setMobilePagePresentation(kind, mobile);
     if (element) { element.hidden = mobile && kind !== active?.kind; element.inert = mobile && kind !== active?.kind; }
   }
+  const nonAlbumSurface = document.getElementById(MOBILE_PAGE_KINDS['non-album']);
+  if (nonAlbumSurface && typeof setNonAlbumPagePresentation === 'function') {
+    setNonAlbumPagePresentation(nonAlbumSurface, mobilePageState.pages.some((page) => page.kind === 'non-album'));
+  }
   if (active) {
     document.getElementById('mobile-page-title').textContent = active.title;
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;
     if (active.loopCount) { const count = document.createElement('span'); count.className = 'mobile-loop-count'; count.textContent = active.loopCount; summary.appendChild(count); }
-    document.title = `${active.title} — Album Haven`;
   }
+  syncAlbumHavenDocumentTitle();
   document.getElementById('mobile-settings-actions').hidden = active?.kind !== 'utilities';
   document.getElementById('mobile-settings-button').hidden = active?.kind !== 'utilities';
   syncMobileAlbumHeader();
@@ -93,10 +112,16 @@ function setMobilePagePresentation(kind, mobile) {
 function writeMobilePageHistory(mode = 'push') {
   const url = new URL(window.location.href);
   const active = mobilePageState.pages.at(-1);
-  ['mobile_page', 'mobile_album', 'utility_tab', 'loop_song', 'loop_filter', 'utility_detail'].forEach(key => url.searchParams.delete(key));
+  if (active?.kind === 'non-album' && active.libraryWide) {
+    url.pathname = '/loose-tracks';
+    // Library-wide Loose Tracks never belong to the Artist tree selection.
+    ['surface', 'artist', 'family_display'].forEach(key => url.searchParams.delete(key));
+  } else if (url.pathname === '/loose-tracks') url.pathname = '/';
+  ['mobile_page', 'mobile_album', 'utility_tab', 'loop_song', 'loop_filter', 'utility_detail', 'collection', 'loose_tracks'].forEach(key => url.searchParams.delete(key));
   if (active) {
-    url.searchParams.set('mobile_page', active.kind);
+    if (active.kind !== 'non-album' || !active.libraryWide) url.searchParams.set('mobile_page', active.kind);
     if (active.albumKey) url.searchParams.set('mobile_album', active.albumKey);
+    if (active.kind === 'non-album' && active.collectionName) url.searchParams.set('collection', active.collectionName);
     if (active.kind === 'utilities') {
       url.searchParams.set('utility_tab', active.tab || 'appearance');
       if (active.utilityDetail) url.searchParams.set('utility_detail', active.utilityDetail);
@@ -284,10 +309,11 @@ function restoreMobileGalleryParent(descriptor) {
   handleGalleryBootstrapPopState(options);
 }
 function presentMobilePage(descriptor) {
-  if (!usesMobilePageLayout() && !mobilePageState.pages.length) return false;
+  const historyOnly = descriptor.kind === 'non-album' && !usesMobilePageLayout();
+  if (!usesMobilePageLayout() && !mobilePageState.pages.length && !historyOnly) return false;
   const outlet = document.getElementById('mobile-page-outlet');
   const element = document.getElementById(MOBILE_PAGE_KINDS[descriptor.kind]);
-  if (!outlet || !element) return false;
+  if ((!outlet && !historyOnly) || !element) return false;
   const previous = mobilePageState.pages.find(page => page.kind === descriptor.kind);
   descriptor.parentPosition = resolveMobileParentPosition(descriptor, previous, window.history.state || {});
   descriptor.parentScrollPosition = resolveMobileParentScrollPosition(descriptor, previous, window.history.state || {},
@@ -318,18 +344,34 @@ function presentMobilePage(descriptor) {
       view: state.view, groups: state.view?.artist_groups, revision: state.status.inventory_mutation_revision,
     });
   }
-  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey) {
+  // The same page is updated in place. Loose Tracks pages share one surface; each collection is still its own route.
+  const keepActivePage = () => {
+    const routeChanged = active.kind === 'non-album'
+      && (Boolean(active.libraryWide) !== Boolean(descriptor.libraryWide)
+        || String(active.collectionName || '') !== String(descriptor.collectionName || ''));
     Object.assign(active, descriptor);
     syncMobilePageShell();
+    if (routeChanged && !mobilePageState.restoring) writeMobilePageHistory('push');
     return true;
-  }
-  delete outlet.dataset.pageInteracted;
-  if (!mobilePageState.originals.has(descriptor.kind)) {
+  };
+  // A history-only desktop page reaching phone width must still move its surface into the outlet.
+  const needsNonAlbumMobilePromotion = active?.kind === 'non-album'
+    && descriptor.kind === 'non-album'
+    && active.albumKey === descriptor.albumKey
+    && !historyOnly
+    && !mobilePageState.originals.has(descriptor.kind);
+  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey
+    && !needsNonAlbumMobilePromotion) return keepActivePage();
+  if (!historyOnly) delete outlet.dataset.pageInteracted;
+  if (!historyOnly && !mobilePageState.originals.has(descriptor.kind)) {
     const placeholder = document.createComment(`Original ${descriptor.kind} surface`);
     element.before(placeholder);
     const dialog = element.querySelector('[role="dialog"]') || element;
     mobilePageState.originals.set(descriptor.kind, { placeholder, dialog, role: dialog.getAttribute('role'),
       modal: dialog.getAttribute('aria-modal'), label: dialog.getAttribute('aria-label'), returnFocus: document.activeElement });
+  }
+  if (active?.kind === descriptor.kind && active.albumKey === descriptor.albumKey) {
+    return keepActivePage();
   }
   // A changed album reuses one component; older history entries retain its key for Back/Forward.
   const previousIndex = mobilePageState.pages.findIndex(page => page.kind === descriptor.kind);
@@ -345,7 +387,7 @@ function presentMobilePage(descriptor) {
   closeGalleryMainSurface?.(false);
   syncMobilePageShell();
   if (!mobilePageState.restoring) writeMobilePageHistory();
-  requestAnimationFrame(() => {
+  if (!historyOnly) requestAnimationFrame(() => {
     const inBody = document.getElementById('mobile-page-header')?.dataset.albumIdentityInBody === 'true';
     const title = document.getElementById(inBody ? 'mobile-album-identity-title' : 'mobile-page-title');
     if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
@@ -438,7 +480,11 @@ function restoreMobilePage(descriptor) {
   const byId = String(descriptor.albumKey || '').startsWith('id:');
   const album = descriptor.albumKey ? (getIndexedAlbum(descriptor.albumKey)
     || (byId ? null : { key: descriptor.albumKey, name: descriptor.title || 'Album', preview_only: true })) : null;
-  if (descriptor.kind === 'non-album') openNonAlbumModal();
+  if (descriptor.kind === 'non-album') openNonAlbumModal({
+    libraryWide: descriptor.libraryWide === true,
+    collectionName: descriptor.collectionName || '',
+    navigationSource: descriptor.navigationSource,
+  });
   else if (descriptor.kind === 'album' && album) openTrackModal(album);
   else if (descriptor.kind === 'utilities') {
     setUtilityActiveTab(mobileUtilityTabAllowed(descriptor.tab) ? descriptor.tab : 'appearance');
@@ -460,30 +506,84 @@ function restoreMobilePage(descriptor) {
     }
   } else if (descriptor.kind === 'cover-lookup' && album) void openCoverLookupModal(album);
 }
+
+function restoreMobilePageFromUrl() {
+  const url = new URL(window.location.href);
+  const looseTracksPath = url.pathname === '/loose-tracks';
+  const kind = url.searchParams.get('mobile_page') || (looseTracksPath ? 'non-album' : '');
+  if (!kind || (!usesMobilePageLayout() && kind !== 'non-album')) return;
+  mobilePageState.restoring = true;
+  try {
+    restoreMobilePage({
+      kind,
+      albumKey: url.searchParams.get('mobile_album') || '',
+      title: 'Album',
+      libraryWide: looseTracksPath || url.searchParams.get('loose_tracks') === 'library',
+      collectionName: url.searchParams.get('collection') || '',
+      navigationSource: looseTracksPath ? 'library-tree' : 'artist',
+      tab: url.searchParams.get('utility_tab'),
+      utilityDetail: url.searchParams.get('utility_detail') || '',
+      loopSongId: url.searchParams.get('loop_song') || '',
+      loopFilter: url.searchParams.get('loop_filter') || '',
+    });
+    // Opening the page moves the side bar to its tree (syncLibraryNavigationToMainPanel).
+  } finally {
+    mobilePageState.restoring = false;
+  }
+  // A directly loaded page has no guaranteed in-app previous entry.
+  const loopPage = getMobileLoopPage();
+  if (loopPage) {
+    loopPage.parentPosition = null;
+    loopPage.loopListPosition = null;
+  }
+  // Keep the restored page as a parent for any child opened after reload.
+  writeMobilePageHistory('replace');
+}
+
+// Whether a history entry's page is the page already shown. Loose Tracks pages have no album key: their scope and
+// collection tell them apart (audit 2026-11-18: Back between two collections kept the second one on screen).
+function isSameMobilePage(requested, current) {
+  if (requested.kind !== current.kind || requested.albumKey !== current.albumKey) return false;
+  if (requested.kind === 'utilities') {
+    return requested.tab === current.tab
+      && String(requested.utilityDetail || '') === String(current.utilityDetail || '')
+      && String(requested.loopSongId || '') === String(current.loopSongId || '');
+  }
+  if (requested.kind === 'non-album') {
+    return Boolean(requested.libraryWide) === Boolean(current.libraryWide)
+      && String(requested.collectionName || '') === String(current.collectionName || '');
+  }
+  return true;
+}
 function handleMobilePagePopState() {
   const requested = Array.isArray(window.history.state?.mobilePages) ? window.history.state.mobilePages : [];
   const hadPage = mobilePageState.pages.length > 0;
   if (!hadPage && !requested.length) return false;
   let common = 0;
   while (common < requested.length && common < mobilePageState.pages.length
-    && requested[common].kind === mobilePageState.pages[common].kind
-    && requested[common].albumKey === mobilePageState.pages[common].albumKey
-    && (requested[common].kind !== 'utilities'
-      || (requested[common].tab === mobilePageState.pages[common].tab
-        && String(requested[common].utilityDetail || '') === String(mobilePageState.pages[common].utilityDetail || '')
-        && String(requested[common].loopSongId || '') === String(mobilePageState.pages[common].loopSongId || '')))) common += 1;
+    && isSameMobilePage(requested[common], mobilePageState.pages[common])) common += 1;
   const parent = mobilePageState.pages[0];
   let focus;
-  while (mobilePageState.pages.length > common) focus = cleanupMobilePage(mobilePageState.pages.pop());
+  // Closing the old pages and opening the requested ones is one step for the side bar: it syncs once, after.
   mobilePageState.restoring = true;
-  try { requested.slice(common).forEach(restoreMobilePage); }
-  finally { mobilePageState.restoring = false; }
+  try {
+    while (mobilePageState.pages.length > common) focus = cleanupMobilePage(mobilePageState.pages.pop());
+    requested.slice(common).forEach(restoreMobilePage);
+  } finally { mobilePageState.restoring = false; }
+  if (typeof syncLibraryNavigationAfterPageChange === 'function') syncLibraryNavigationAfterPageChange();
   if (mobilePageState.pages.length < requested.length) writeMobilePageHistory('replace');
   syncMobilePageShell();
   // A background refresh may have replaced the gallery while its child was open.
   // Restore the retained parent URL through the normal gallery request owner.
   if (!requested.length) restoreMobileGalleryParent(parent);
   if (!requested.length && focus?.isConnected) requestAnimationFrame(() => focus.blur());
+  // A Loose Tracks entry names its search as well: a step to the same page under another search (one cleared on the
+  // page, say) shows that search, in the field and in the list (owner HISTORY-01, 2026-12-05).
+  const top = requested.at(-1);
+  if (top?.kind === 'non-album' && top.libraryWide && typeof parseCurrentBrowserUrlState === 'function'
+    && String(parseCurrentBrowserUrlState().query || '').trim() !== String(state.view?.query || '').trim()) {
+    handleGalleryBootstrapPopState();
+  }
   return true;
 }
 function syncMobileUtilityContext() {
@@ -501,7 +601,7 @@ function syncMobileUtilityContext() {
   const group = resolveMobileLoopSongGroup(descriptor, state.utility.loops || []);
   const song = group?.representativeLoop || group?.loops[0];
   descriptor.title = song ? song.title || song.name || 'Saved loops'
-    : MOBILE_UTILITY_SECTIONS[state.utility.activeTab]?.label || 'Settings';
+    : mobileUtilityPageTitle();
   descriptor.subtitle = song ? [song.artist || 'Unknown artist', song.album, song.year].filter(Boolean).join(' • ') : '';
   descriptor.loopCount = song ? `${group.loops.length} saved loop${group.loops.length === 1 ? '' : 's'}` : '';
   if (descriptor.tab === 'loops') descriptor.loopFilter = String(state.utility.loopsSearchQuery || '');
@@ -590,13 +690,18 @@ function syncMobileGalleryControls() {
   document.documentElement.style.setProperty('--mobile-gallery-columns', String(columns));
 
 }
+function prepareMobileGalleryNavigation() {
+  if (!mobilePageState.pages.length) return false;
+  while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
+  syncMobilePageShell();
+  return true;
+}
 function prepareMobileGallerySearch(onConfirmed, skipAppearanceGuard = false) {
   if (!mobilePageState.pages.length) return true;
   if (!skipAppearanceGuard && mobilePageState.pages.some(page => page.kind === 'utilities')
     && typeof confirmBackgroundAppearanceLeave === 'function'
     && !confirmBackgroundAppearanceLeave(onConfirmed)) return false;
-  while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
-  syncMobilePageShell();
+  prepareMobileGalleryNavigation();
   // Keep the page behind the new search entry available through browser Back.
   writeMobilePageHistory();
   return true;
@@ -622,6 +727,7 @@ function handleMobileSearchOutsideClick(event) {
   setMobileSearchOpen(false);
 }
 function setMobileSearchOpen(open) {
+  const expanding = Boolean(open) && !mobilePageState.searchOpen;
   mobilePageState.searchSuggestionsReady = false;
   if (typeof closeRecentSearchPopover === 'function') closeRecentSearchPopover();
   if (open) {
@@ -641,7 +747,13 @@ function setMobileSearchOpen(open) {
     input.setAttribute('aria-hidden', String(!open));
   }
   syncMobileSearchQueryIndicator();
-  if (open) input?.focus();
+  if (open) {
+    input?.focus();
+    if (input && expanding && usesMobilePageLayout()) placeMobileSearchCaretAtEnd(input);
+  }
+}
+function placeMobileSearchCaretAtEnd(input) {
+  input.setSelectionRange(input.value.length, input.value.length);
 }
 function handleMobileSearchSubmit() {
   if (!usesMobilePageLayout()) return false;
@@ -672,6 +784,12 @@ function promoteVisibleMobileDialogs() {
       setUtilityActiveTab('appearance');
       void loadActiveUtilityTab();
     }
+    // Loose Tracks keeps its own header (count, scope, collection): repainting it presents its page and keeps
+    // the route a desktop page already has (CHAT-11, 11-16).
+    if (kind === 'non-album' && typeof repaintNonAlbumPage === 'function') {
+      repaintNonAlbumPage();
+      continue;
+    }
     const album = kind === 'album' ? getCurrentTrackModalAlbum()
       : kind === 'cover-lookup' ? state.coverLookup.modal.album : null;
     presentMobilePage(mobilePageDescriptor(kind, album));
@@ -679,9 +797,58 @@ function promoteVisibleMobileDialogs() {
   }
 }
 
+// Owner 2026-11-17: the browser tab names what is on screen and follows every navigation: the open page
+// (Cover Look Up, Album Details, Settings, a collection), else the gallery's artist or search, else the app.
+function currentAlbumHavenPageTitle() {
+  const active = usesMobilePageLayout() ? mobilePageState.pages.at(-1) : null;
+  if (active) return active.title;
+  const open = id => document.getElementById(id)?.hidden === false;
+  if (open('cover-lookup-modal')) return 'Cover Art Look Up';
+  if (open('track-modal')) {
+    const album = typeof getCurrentTrackModalAlbum === 'function' ? getCurrentTrackModalAlbum() : null;
+    return String(album?.display_name || album?.name || 'Album');
+  }
+  if (open('utility-modal')) return 'Settings';
+  if (open('non-album-modal')) return String(state.ui?.nonAlbumCollectionName || '').trim() || 'Loose Tracks';
+  const query = String(state.view?.query || '').trim();
+  if (query) return `Search: ${query}`;
+  return String(state.view?.selected_artist || '').trim();
+}
+
+function syncAlbumHavenDocumentTitle() {
+  if (typeof document === 'undefined') return;
+  const title = currentAlbumHavenPageTitle();
+  const next = title ? `${title} — Album Haven` : albumHavenBaseDocumentTitle;
+  if (next && document.title !== next) document.title = next;
+}
+
+// Desktop pages open and close by toggling `hidden`; one observer keeps the tab title in step with all of them.
+function installAlbumHavenDocumentTitleSync() {
+  if (typeof MutationObserver !== 'function') return;
+  const observer = new MutationObserver(() => syncAlbumHavenDocumentTitle());
+  ['cover-lookup-modal', 'track-modal', 'utility-modal', 'non-album-modal'].forEach((id) => {
+    const element = document.getElementById(id);
+    if (element) observer.observe(element, { attributes: true, attributeFilter: ['hidden'] });
+  });
+  syncAlbumHavenDocumentTitle();
+}
+
+// The settings sync notice, or '' while settings are saved or saving. Reconnecting is named only for the
+// device offline, the server only when it cannot be reached; a slow or failing server retries by itself
+// (owner, 2026-12-06). Owner (2026-12-05): a setting saved while online shows no notice.
+function preferenceSyncNotice(detail) {
+  if (!['unsaved', 'unavailable'].includes(detail?.state)) return '';
+  if (detail.offline) return 'Settings have not synced. You’re offline, they will retry when you reconnect.';
+  if (detail.serverUnavailable) return 'Settings have not synced. Can’t reach the server, they will retry when it answers.';
+  return detail.state === 'unavailable'
+    ? 'Settings could not be loaded. Changes you make are still saved.'
+    : 'Settings have not synced yet. They will retry shortly.';
+}
+
 function initMobileNavigation() {
   if (mobilePageState.initialized || !document.getElementById('mobile-navigation')) return;
   mobilePageState.initialized = true;
+  installAlbumHavenDocumentTitleSync();
   const form = document.getElementById('search-form');
   const submit = form?.querySelector('[data-search-submit]');
   if (submit) { submit.id = 'mobile-search-button'; submit.setAttribute('aria-controls', 'search-input'); }
@@ -689,7 +856,7 @@ function initMobileNavigation() {
   form?.before(placeholder);
   const syncLayout = () => {
     const mobile = usesMobilePageLayout();
-    document.documentElement.dataset.clientProfile = window.AlbumHavenDevicePreferences?.profile() || (isMobileClient() ? 'mobile' : 'web_desktop');
+    document.documentElement.dataset.clientProfile = currentClientProfile();
     if (form) {
       if (mobile) document.querySelector('.app-bar-brand')?.after(form);
       else {
@@ -722,12 +889,26 @@ function initMobileNavigation() {
   window.addEventListener('resize', scheduleMobileAlbumThumbnail, { passive: true });
   syncLayout();
   initMobileGalleryPinch();
+  if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
   const searchResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
     const active = galleryMainSurfaceController?.current?.();
     if (active?.key === 'search-suggestions') positionSearchSuggestionsSurface(active.surface);
   }) : null;
   if (form) searchResize?.observe(form);
-  window.matchMedia('(max-width: 900px)').addEventListener('change', () => {
+  // A search leaves the field open with its query but unfocused. The tap that focuses it again leaves the
+  // caret after the query wherever the finger lands; a tap on the focused field places it under the finger.
+  const searchInput = document.getElementById('search-input');
+  let searchFocusingTap = false;
+  searchInput?.addEventListener('pointerdown', () => {
+    searchFocusingTap = usesMobilePageLayout() && document.activeElement !== searchInput;
+  });
+  // The browser places the caret under the finger before the click; the click runs after it.
+  searchInput?.addEventListener('click', () => {
+    if (!searchFocusingTap) return;
+    searchFocusingTap = false;
+    placeMobileSearchCaretAtEnd(searchInput);
+  });
+  const applyLayoutProfileChange = () => {
     if (galleryMainSurfaceController?.current?.()?.surface?.matches?.('.artist-info-overlay')) closeGalleryMainSurface(false);
     const saved = window.AlbumHavenDevicePreferences?.read('galleryDisplayPreferences', null);
     if (saved) {
@@ -742,17 +923,30 @@ function initMobileNavigation() {
     restorePlayerAppearance();
     updatePlayerUi();
     if (typeof renderMobileHome === 'function') renderMobileHome();
-  });
+  };
+  window.matchMedia('(max-width: 900px)').addEventListener('change', applyLayoutProfileChange);
+  // The profile also depends on touch input and the user agent, which Chrome's device toolbar can switch
+  // after the width has already crossed 900px; re-apply whenever a resize leaves the shown profile stale.
+  let layoutProfileFrame = 0;
+  window.addEventListener('resize', () => {
+    if (layoutProfileFrame) return;
+    layoutProfileFrame = requestAnimationFrame(() => {
+      layoutProfileFrame = 0;
+      if (currentClientProfile() !== document.documentElement.dataset.clientProfile) applyLayoutProfileChange();
+    });
+  }, { passive: true });
   document.addEventListener('click', handleMobileSearchOutsideClick, true);
   document.addEventListener('click', (event) => {
     if (handleMobileSettingsClick(event)) return;
     if (event.target.closest?.('[data-mobile-back]')) navigateMobileBack();
 
   });
-  // Enforce presentation restrictions at all delegated mobile action entry points.
+  // Enforce the phone layout's presentation restrictions at all delegated action entry points. They apply
+  // only while the phone layout is shown (mobile-layout.css): a desktop or wide-tablet window, mobile
+  // client or not, shows the desktop layout, where these actions stay usable.
   document.addEventListener('click', (event) => {
-    if (!isMobileClient()) return;
-    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], [data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop]')) {
+    if (!usesMobilePageLayout()) return;
+    if (event.target.closest?.('[data-open-track-modal-duplicate-folder], [data-open-problematic-album-folder], [data-open-non-album-tag-editor], [data-open-tag-editor], [data-edit-tags], [data-edit-album-tags], [data-edit-track-tags], .is-mobile-page :is([data-revert-version-exception], [data-revert-problem-ignore], [data-delete-saved-loop])')) {
       event.preventDefault(); event.stopImmediatePropagation();
     }
   }, true);
@@ -780,24 +974,11 @@ function initMobileNavigation() {
   document.addEventListener('album-haven:preferences-sync', (event) => {
     let status = document.getElementById('mobile-preference-status');
     if (!status) { status = document.createElement('p'); status.id = 'mobile-preference-status'; status.className = 'mobile-preference-status'; status.setAttribute('role', 'status'); document.body.appendChild(status); }
-    status.hidden = !['unsaved', 'unavailable'].includes(event.detail.state);
-    status.textContent = 'Settings have not synced. They will retry when you reconnect.';
+    status.textContent = preferenceSyncNotice(event.detail);
+    status.hidden = !status.textContent;
   });
-  const url = new URL(window.location.href);
-  forgetPathLikeAlbumKeys(url);
-  if (usesMobilePageLayout() && url.searchParams.has('mobile_page')) {
-    mobilePageState.restoring = true;
-    try { restoreMobilePage({ kind: url.searchParams.get('mobile_page'), albumKey: url.searchParams.get('mobile_album') || '', title: 'Album', tab: url.searchParams.get('utility_tab'), utilityDetail: url.searchParams.get('utility_detail') || '', loopSongId: url.searchParams.get('loop_song') || '', loopFilter: url.searchParams.get('loop_filter') || '' }); }
-    finally { mobilePageState.restoring = false; }
-    // A directly loaded page has no guaranteed in-app previous entry.
-    const loopPage = getMobileLoopPage();
-    if (loopPage) {
-      loopPage.parentPosition = null;
-      loopPage.loopListPosition = null;
-    }
-    // Keep the restored page as a parent for any child opened after reload.
-    writeMobilePageHistory('replace');
-  }
+  forgetPathLikeAlbumKeys(new URL(window.location.href));
+  restoreMobilePageFromUrl();
 }
 
 
@@ -848,8 +1029,8 @@ function syncMobileUtilityNavigation() {
   const choices = mobileUtilitySubsections();
   const trigger = document.getElementById('mobile-settings-section-button');
   const menu = document.getElementById('mobile-settings-subsection-menu');
-  trigger.hidden = !choices.length && state.utility.activeTab !== 'rules';
-  trigger.querySelector('[data-mobile-subsection-label]').textContent = choices.find(item => item.selected)?.label || (state.utility.activeTab === 'rules' ? 'Rules' : 'Sections');
+  (trigger.closest('.ui-dropdown-control') || trigger).hidden = !choices.length && state.utility.activeTab !== 'rules';
+  trigger.value = choices.find(item => item.selected)?.label || (state.utility.activeTab === 'rules' ? 'Rules' : 'Sections');
   const menuSignature = JSON.stringify(choices);
   if (menu.dataset.renderKey !== menuSignature) {
     menu.innerHTML = choices.map(item => `<button class="gallery-menu-action" type="button" data-mobile-subsection="${escapeHtml(item.key)}" aria-pressed="${item.selected}">${escapeHtml(item.label)}</button>`).join('');
@@ -894,19 +1075,32 @@ function syncMobileAlbumHeader() {
   const header = document.getElementById('mobile-page-header');
   const context = header?.querySelector('.gallery-bar__context');
   const thumbnail = document.getElementById('mobile-page-cover');
-  if (!header || !context || !thumbnail) return;
+  const collectionAdd = document.getElementById('mobile-page-collection-artwork');
+  if (!header || !context || !thumbnail || !collectionAdd) return;
   const active = mobilePageState.pages.at(-1);
   const outlet = document.getElementById('mobile-page-outlet');
   const cover = document.getElementById('track-modal-cover');
   const identity = document.querySelector('#track-modal .mobile-album-identity');
   const albumPage = active?.kind === 'album' && usesMobilePageLayout();
+  const collectionPage = active?.kind === 'non-album'
+    && Boolean(active.collectionName)
+    && usesMobilePageLayout();
+  const collectionArtwork = collectionPage
+    ? state.ui?.customCollectionArtworkByName?.[active.collectionName] || null
+    : null;
+  const collectionCoverSrc = String(collectionArtwork?.image_url || '').trim();
+  const collectionBodyCover = collectionPage
+    ? document.querySelector('.custom-collection-detail__art:not([hidden])')
+    : null;
   const hasInlineIdentity = albumPage && identity && !identity.hidden;
   const presentation = resolveMobileAlbumHeaderState({
-    albumPage,
+    albumPage: albumPage || Boolean(collectionPage && collectionCoverSrc),
     hasInlineIdentity,
-    hasCover: Boolean(active?.coverSrc),
+    hasCover: albumPage ? Boolean(active?.coverSrc) : Boolean(collectionCoverSrc),
     viewportTop: outlet?.getBoundingClientRect().top,
-    coverBottom: albumPage ? cover?.getBoundingClientRect().bottom : undefined,
+    coverBottom: albumPage
+      ? cover?.getBoundingClientRect().bottom
+      : collectionBodyCover?.getBoundingClientRect().bottom,
     identityBottom: hasInlineIdentity ? identity.getBoundingClientRect().bottom : undefined,
   });
   header.dataset.inlineAlbumLayout = String(Boolean(hasInlineIdentity));
@@ -929,9 +1123,19 @@ function syncMobileAlbumHeader() {
     if (deferToHeader) identity.setAttribute('aria-hidden', 'true');
     else identity.removeAttribute('aria-hidden');
   }
+  const thumbnailSrc = albumPage ? active.coverSrc : collectionCoverSrc;
   thumbnail.hidden = !presentation.showCover;
-  if (presentation.showCover && thumbnail.getAttribute('src') !== active.coverSrc) thumbnail.src = active.coverSrc;
-  if (active?.kind !== 'album') thumbnail.removeAttribute('src');
+  if (presentation.showCover && thumbnail.getAttribute('src') !== thumbnailSrc) thumbnail.src = thumbnailSrc;
+  if (!albumPage && !collectionCoverSrc) thumbnail.removeAttribute('src');
+  const showCollectionAdd = Boolean(collectionPage && !collectionCoverSrc);
+  collectionAdd.hidden = !showCollectionAdd;
+  if (showCollectionAdd && collectionAdd.dataset.collectionName !== active.collectionName) {
+    collectionAdd.dataset.collectionName = active.collectionName;
+    collectionAdd.innerHTML = buildCustomCollectionArtworkMarkup(active.collectionName);
+  } else if (!showCollectionAdd) {
+    collectionAdd.replaceChildren();
+    delete collectionAdd.dataset.collectionName;
+  }
 }
 
 let mobileAlbumThumbnailFrame = 0;
@@ -943,11 +1147,15 @@ function scheduleMobileAlbumThumbnail() {
   });
 }
 
+// Retires the whole page stack synchronously, so nothing a page started (album details reloads,
+// Problematic Files paging) outlives it.
 function returnMobilePagesToGallery() {
+  if (mobilePageState.cleaning || !mobilePageState.pages.length) return false;
   while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
   syncMobilePageShell();
   writeMobilePageHistory('replace');
   syncMobileHome();
+  return true;
 }
 if (typeof window !== 'undefined') window.AlbumHavenReturnToGallery = returnMobilePagesToGallery;
 
@@ -979,48 +1187,90 @@ function resolvePinchColumns(columns, scale) {
     : -Math.floor(Math.log(1 / scale) / Math.log(1.28) + 1e-9);
   return Math.max(1, Math.min(3, start - steps));
 }
-function setMobileGalleryColumns(columns) {
+function resolvePinchDensity(columns, scale) {
+  const start = [1, 2, 3].includes(columns) ? columns : 3;
+  if (!Number.isFinite(scale) || scale <= 0) return start;
+  const travel = Math.log(scale) / Math.log(1.28);
+  const magnitude = Math.abs(travel);
+  // Half a cell at the first threshold, then one cell per threshold. The
+  // release resolver above remains the authority for the persisted choice.
+  const continuous = magnitude <= 1 ? magnitude / 2 : magnitude - 0.5;
+  return Math.max(1, Math.min(3, start - Math.sign(travel) * continuous));
+}
+function setMobileGalleryColumns(columns, options = {}) {
   if (![1, 2, 3].includes(columns) || !usesMobilePageLayout()) return false;
   if (window.AlbumHavenDevicePreferences?.read('mobileGridColumns', 3) === columns) return false;
-  const anchor = typeof virtualGrid !== 'undefined' ? virtualGrid?.captureScrollAnchor?.() : null;
+  const anchor = options.anchor || (typeof virtualGrid !== 'undefined' ? virtualGrid?.captureScrollAnchor?.() : null);
   window.AlbumHavenDevicePreferences?.write('mobileGridColumns', columns);
   syncMobileGalleryControls();
   if (typeof virtualGrid !== 'undefined' && virtualGrid) virtualGrid.lastKey = '';
-  renderArtistGroups({ preserveScroll: true });
+  renderArtistGroups({ preserveScroll: true, semanticScrollAnchor: anchor });
   if (anchor) virtualGrid.restoreScrollAnchor(anchor);
   return true;
 }
+let mobileGalleryPinchCancel = null;
+function cancelMobileGalleryPinch() { mobileGalleryPinchCancel?.(); }
 function initMobileGalleryPinch() {
   const gallery = document.getElementById('albums-scroll');
   if (!gallery || gallery.dataset.pinchBound === 'true') return;
   gallery.dataset.pinchBound = 'true';
   let gesture = null, suppressClickUntil = 0;
   const distance = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+  const eligible = () => usesMobilePageLayout() && !mobilePageState.pages.length
+    && ['cards', 'covers'].includes(ensureGalleryMainState().view);
+  const finish = (cancelled = false) => {
+    const completed = gesture;
+    if (!completed) return;
+    gesture = null;
+    suppressClickUntil = Date.now() + 450;
+    const columns = cancelled ? completed.columns : completed.targetColumns;
+    const anchor = virtualGrid.finishPinchPreview(columns, { cancelled });
+    if (!cancelled && columns !== completed.columns) setMobileGalleryColumns(columns, { anchor });
+  };
+  mobileGalleryPinchCancel = () => finish(true);
   gallery.addEventListener('touchstart', event => {
-    if (!usesMobilePageLayout() || ensureGalleryMainState().view === 'list') return;
-    if (event.touches.length !== 2) { gesture = null; return; }
+    if (!eligible() || event.touches.length > 2) { finish(true); return; }
+    if (gesture) {
+      if (gesture.partiallyReleased || event.touches.length !== 2
+        || Array.from(event.touches).some(touch => !gesture.identifiers.includes(touch.identifier))) finish(true);
+      return;
+    }
+    if (event.touches.length !== 2) return;
     const span = distance(event.touches);
     if (span < 24) return;
-    gesture = { targetColumns: null, distance: span, columns: window.AlbumHavenDevicePreferences?.read('mobileGridColumns', 3) || 3 };
+    const saved = window.AlbumHavenDevicePreferences?.read('mobileGridColumns', 3);
+    const columns = [1, 2, 3].includes(saved) ? saved : 3;
+    if (typeof virtualGrid === 'undefined' || !virtualGrid.beginPinchPreview({
+      clientX: (event.touches[0].clientX + event.touches[1].clientX) / 2,
+      clientY: (event.touches[0].clientY + event.touches[1].clientY) / 2,
+      columns,
+    })) return;
+    gesture = { targetColumns: columns, distance: span, columns,
+      identifiers: Array.from(event.touches, touch => touch.identifier), partiallyReleased: false,
+      reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true };
     if (event.cancelable) event.preventDefault();
     closeGalleryMainSurface(false);
   }, { passive: false });
   gallery.addEventListener('touchmove', event => {
+    if (!eligible() || event.touches.length > 2) { finish(true); return; }
     if (!gesture || event.touches.length !== 2) return;
     if (event.cancelable) event.preventDefault();
     suppressClickUntil = Date.now() + 450;
-    gesture.targetColumns = resolvePinchColumns(gesture.columns, distance(event.touches) / gesture.distance);
+    const scale = distance(event.touches) / gesture.distance;
+    gesture.targetColumns = resolvePinchColumns(gesture.columns, scale);
+    if (!gesture.reducedMotion) virtualGrid.updatePinchPreview(resolvePinchDensity(gesture.columns, scale));
   }, { passive: false });
   // Keep the touched DOM mounted until both fingers lift. Replacing it mid-gesture
   // cancels native touch delivery and can strand the gallery at an intermediate scale.
-  const finish = event => {
-    const completed = gesture;
-    if (completed) suppressClickUntil = Date.now() + 450;
-    gesture = null;
-    if (event.type === 'touchend' && completed?.targetColumns) setMobileGalleryColumns(completed.targetColumns);
-  };
-  gallery.addEventListener('touchend', finish, { passive: true });
-  gallery.addEventListener('touchcancel', finish, { passive: true });
+  gallery.addEventListener('touchend', event => {
+    if (!event.touches.length) finish(!eligible());
+    else if (gesture) gesture.partiallyReleased = true;
+  }, { passive: true });
+  gallery.addEventListener('touchcancel', () => finish(true), { passive: true });
+  window.addEventListener('resize', () => finish(true));
+  window.addEventListener('blur', () => finish(true));
+  window.addEventListener('pagehide', () => finish(true));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) finish(true); });
   gallery.addEventListener('click', event => {
     if (Date.now() < suppressClickUntil) { event.preventDefault(); event.stopImmediatePropagation(); }
   }, true);
@@ -1060,3 +1310,21 @@ function syncMobileUtilityDetail() {
   if (!modal) return;
   modal.dataset.mobileUtilityView = page?.utilityDetail ? 'detail' : 'list';
 }
+
+// INT-023 (owner): a bottom sheet closed by X, the backdrop or a drag slides back down with the same motion it
+// opened with. Returns true while the exit runs; `done` then finishes the close (once, unless reopened).
+const BOTTOM_SHEET_EXIT_MS = 260;
+function runBottomSheetExit(sheet, done, { backdrop = null } = {}) {
+  if (!sheet?.classList || sheet.classList.contains('is-sheet-closing')) return Boolean(sheet?.classList?.contains('is-sheet-closing'));
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return false;
+  sheet.classList.add('is-sheet-closing');
+  backdrop?.classList?.add('is-sheet-closing');
+  window.setTimeout(() => {
+    if (!sheet.classList.contains('is-sheet-closing')) return; // reopened meanwhile
+    sheet.classList.remove('is-sheet-closing');
+    backdrop?.classList?.remove('is-sheet-closing');
+    done();
+  }, BOTTOM_SHEET_EXIT_MS);
+  return true;
+}
+function cancelBottomSheetExit(sheet) { sheet?.classList?.remove('is-sheet-closing'); }

@@ -462,13 +462,27 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         for path in MIGRATIONS_DIR.iterdir()
         if path.is_file() and path.suffix.lower() == ".sql"
     )
-    migration_numbers = [int(name[:4]) for name in migration_names]
+    migration_numbers = [
+        int(name[:4])
+        for name in migration_names
+        if name != "0117b_define_fold_search_accents.sql"
+    ]
 
-    assert all(re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", name) for name in migration_names)
+    # 0117b is the immutable compatibility bridge required before applied migration 0118.
+    assert all(
+        re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", name)
+        or name == "0117b_define_fold_search_accents.sql"
+        for name in migration_names
+    )
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-80:] == [
+    assert migration_names[-169:] == [
+        "0041_create_local_album_cover_candidate_snapshots.sql",
+        "0042_track_distinct_cover_improvement_alerts.sql",
+        "0043_create_local_track_waveform_peaks.sql",
+        "0044_create_tag_edit_intents.sql",
+        "0045_add_non_album_candidate_index.sql",
         "0046_add_local_auth_lifecycle.sql",
         "0047_add_auth_preauth_tokens.sql",
         "0048_add_password_reset_transactions.sql",
@@ -531,7 +545,25 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0105_add_playback_claim_handoffs.sql",
         "0106_create_android_artifact_access.sql",
         "0107_add_android_device_key_signer.sql",
+        "0108_add_scoped_relation_projection.sql",
+        "0109_add_incremental_gallery_membership.sql",
+        "0110_journal_gallery_metadata_changes.sql",
+        "0111_add_relation_projection_compatibility.sql",
         "0112_add_problematic_file_path_projection.sql",
+        "0113_create_local_album_additional_artworks.sql",
+        "0114_album_details_art_quality_alert.sql",
+        "0115_aggregate_gallery_membership_per_artist.sql",
+        "0116_add_problematic_text_corrections.sql",
+        "0117_create_problematic_files_snapshots.sql",
+        "0117b_define_fold_search_accents.sql",
+        "0118_fold_accents_in_duplicate_identity.sql",
+        "0119_create_cover_mutation_revisions.sql",
+        "0120_create_deleted_loose_track_removal_function.sql",
+        "0121_create_non_album_track_snapshots.sql",
+        "0122_preserve_cover_notification_order.sql",
+        "0123_index_cover_notification_track_sets.sql",
+        "0124_index_accent_insensitive_artist_search.sql",
+        "0125_add_local_cover_inventory.sql",
         "0171_create_musicbrainz_artist_enrichment.sql",
         "0172_add_musicbrainz_artist_discogs_link.sql",
         "0173_recheck_musicbrainz_matches_from_stored_artist_mbids.sql",
@@ -540,16 +572,339 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0176_create_album_disc_ratings.sql",
         "0177_create_local_album_artist_identities.sql",
         "0178_add_musicbrainz_associated_artists.sql",
+        "0179_add_ordered_cover_metadata_constraint.sql",
+        "0180_add_confirmed_copy_retirement.sql",
+        "0181_add_cue_virtual_tracks.sql",
+        "0182_create_custom_collection_artwork.sql",
+        "0183_add_custom_collection_name_index.sql",
+        "0184_allow_empty_ordered_cover_selection.sql",
+        "0185_add_local_cover_provenance.sql",
+        "0186_keep_tag_saves_scoped.sql",
+        "0187_index_physical_album_root.sql",
+        "0188_create_problematic_files_index.sql",
+        "0189_create_library_change_events.sql",
         "0200_create_cover_references.sql",
         "0201_backfill_cover_references.sql",
         "0202_create_playback_last_played.sql",
         "0203_create_track_references.sql",
         "0204_backfill_track_references.sql",
         "0210_create_schema_migration_attestations.sql",
+        "0266_mark_problematic_albums_named_by_rule_keys.sql",
+        "0267_trust_relation_publication_marker.sql",
+        "0268_create_album_duplicate_results.sql",
+        "0269_index_stray_decision_lookups.sql",
+        "0290_index_user_cover_choices.sql",
+        "0292_index_local_cover_inventory_roots.sql",
         "0293_create_cover_provider_cache.sql",
+        "0294_mark_loose_groups_for_problematic_index.sql",
+        "0295_keep_loose_track_rows.sql",
+        "0298_create_ignored_repair_intents.sql",
         "0299_create_android_attestation_revocations.sql",
+        "0300_key_loose_track_rows_by_artist.sql",
+        "0301_create_remote_cover_previews.sql",
         "0308_create_mp3_stream_maps.sql",
+        "0309_create_cover_lookup_pasted_images.sql",
+        "0310_key_problematic_items_by_track_path.sql",
+        "0311_index_album_cover_min_edge.sql",
+        "0312_retire_library_relation_views_copy.sql",
+        "0313_index_remote_cover_previews_by_age.sql",
+        "0314_index_auto_removal_touch_lookups.sql",
+        "0315_revoke_unused_copy_retirement.sql",
+        "0316_journal_library_root_activity_by_album.sql",
+        "0317_keep_problematic_track_paths_index_without_pending_list.sql",
+        "0318_index_loose_track_rows_for_search.sql",
+        "0319_index_album_cover_paths.sql",
+        "0320_create_exception_override_intents.sql",
+        "0321_mark_track_file_updates_per_statement.sql",
+        "0322_order_user_cover_saves.sql",
+        "0323_key_gallery_membership_patch_lookups.sql",
+        "0340_add_cover_provider_cache_expiry.sql",
+        "0341_index_relation_alias_names_by_folded_identity.sql",
+        "0343_create_change_journal_checkpoints.sql",
+        "0344_create_gallery_membership_change_log.sql",
+        "0345_fold_accents_in_copy_retirement.sql",
+        "0347_publish_artist_search_projection_diffs.sql",
+        "0348_add_schema_migration_attestation_retirements.sql",
+        "0349_analyze_gallery_membership_after_full_seed.sql",
+        "0350_index_lost_text_credit_candidates.sql",
+        "0351_add_local_cover_provenance_album_url.sql",
+        "0355_index_track_artist_duplicate_identity.sql",
+        "0356_copy_retirement_across_album_artists.sql",
+        "0357_mark_albums_on_artist_family_link_changes.sql",
+        "0358_add_local_track_file_identity.sql",
+        "0359_create_media_write_reservations.sql",
+        "0360_create_library_double_index_records.sql",
+        "0361_page_loose_track_rows.sql",
+        "0362_create_local_folder_file_counts.sql",
+        "0363_create_local_cover_signature_backfill.sql",
+        "0364_create_local_track_decoded_lengths.sql",
+        "0365_index_artistless_album_titles.sql",
+        "0366_create_library_folder_checks.sql",
+        "0367_create_background_jobs.sql",
+        "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
+        "0375_store_ordered_additional_album_artworks.sql",
+        "0376_list_cue_sheets_without_album_in_problematic_files.sql",
+        "0382_note_change_pending_once_per_transaction.sql",
+        "0383_index_background_jobs_by_key.sql",
+        "0416_count_gallery_publications.sql",
     ]
+
+
+def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():
+    """The keyed duplicate read's cross-artist lookup (owner, 2026-12-06) by track artist, title and year."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0355_index_track_artist_duplicate_identity.sql").read_text(encoding="utf-8"))
+    album_artist_index = _normalized_sql(
+        (MIGRATIONS_DIR / "0093_add_duplicate_identity_lookup_index.sql").read_text(encoding="utf-8")
+    ).split("create index if not exists local_track_files_active_duplicate_identity_idx", 1)[1]
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_active_track_artist_duplicate_identity_idx"
+        + album_artist_index.replace("duplicate_identity_text(scan_file_album_artist)",
+                                     "duplicate_identity_text(scan_file_artist)").rstrip()
+    )
+
+
+def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed():
+    """0349 (U6.3d): a full seed analyzes the membership tables so later keyed patches plan by key; a keyed patch
+    never analyzes. The body is otherwise 0186's and keeps 0323's enable_seqscan = off."""
+    def function(sql):
+        return _normalized_sql(sql[sql.index("create or replace function library.patch_gallery_membership("):]
+                               .split("$$;")[0])
+
+    source = (MIGRATIONS_DIR / "0349_analyze_gallery_membership_after_full_seed.sql").read_text(encoding="utf-8")
+    replaced = function(source)
+    previous = function((MIGRATIONS_DIR / "0186_keep_tag_saves_scoped.sql").read_text(encoding="utf-8"))
+    analyze = ("analyze library.gallery_membership_headers, library.gallery_membership_entries, "
+               "library.gallery_membership_artists;")
+    seed_branch = ("if affected_album_keys is null then "
+                   "perform library.bridge_gallery_membership(target_library_id,target_scope_key); ")
+
+    assert "security definer set search_path = pg_catalog set enable_seqscan = off as $$" in replaced
+    # The only analysis in the function is the full seed's, after it bridged the scope.
+    assert replaced.count("analyze ") == 1 and seed_branch + analyze + " end if; return true; end;" in replaced
+    assert replaced.replace(analyze + " ", "").replace(" set enable_seqscan = off", "") == previous
+    # The migration analyzes once, outside the function; it changes no rows or privileges.
+    tail = _normalized_sql(source.split("$$;")[-1]).strip()
+    assert tail == analyze
+    for forbidden in ("grant ", "revoke ", "alter function", "insert into library", "update library.", "drop "):
+        assert forbidden not in _normalized_sql(source.split("create or replace function")[0] + " " + tail)
+
+
+def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():
+    sql = (MIGRATIONS_DIR / "0343_create_change_journal_checkpoints.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.change_journal_checkpoints" in normalized
+    assert "primary key (library_id, volume_key)" in normalized
+    assert "create table if not exists app.library_watch_recovery_settings" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.change_journal_checkpoints to album_haven_app" in normalized
+    # Positions only: no paths, names or library data.
+    assert "path" not in normalized.replace("private_path", "")
+
+
+def test_library_folder_check_migration_keeps_one_bounded_row_per_library():
+    """0366: the background folder check's requests, cursor and progress; root ids only, never library data."""
+    sql = (MIGRATIONS_DIR / "0366_create_library_folder_checks.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split()).lower()
+
+    assert "create table if not exists library.library_folder_checks" in normalized
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in normalized
+    assert "grant select, insert, update, delete on library.library_folder_checks to album_haven_app" in normalized
+    for forbidden in ("insert into library", "update library.", "drop ", "jsonb"):
+        assert forbidden not in normalized
+
+
+def test_problematic_track_paths_index_migration_only_drops_its_pending_list():
+    """Loose Tracks looks up each path through 0310's GIN index; a pending list made every lookup scan it."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0317_keep_problematic_track_paths_index_without_pending_list.sql")
+                          .read_text(encoding="utf-8")).strip()
+    assert sql == (
+        "alter index library.problematic_index_items_track_paths_idx set (fastupdate = off); "
+        "select gin_clean_pending_list('library.problematic_index_items_track_paths_idx'::regclass);"
+    )
+
+
+def test_album_cover_path_migration_adds_only_the_cover_path_index():
+    """The inventory publish finds the albums whose cover it hashed by exact path, never by a table sweep."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0319_index_album_cover_paths.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_albums_cover_path_idx "
+        "on library.local_albums (library_id, cover_path) where cover_path is not null;"
+    )
+
+
+def test_lost_text_candidate_migration_adds_only_the_partial_index_the_startup_repair_reads():
+    """The startup credit repair finds "??" credits through this index, never by a table sweep."""
+    from music_app.services.scan_cache_persistence import _load_file_entries_sql
+
+    sql = _normalized_sql((MIGRATIONS_DIR / "0350_index_lost_text_credit_candidates.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists local_track_files_lost_text_candidate_idx "
+        "on library.local_track_files (id) "
+        "where scan_cache_stale is false and scan_file_text_mojibake_candidate is true;"
+    )
+    # The reader's filter states the index predicate, so the planner can use it.
+    assert _normalized_sql(_load_file_entries_sql(lost_text_candidates=True)).count(
+        "library.local_track_files.scan_cache_stale is false "
+        "and library.local_track_files.scan_file_text_mojibake_candidate is true"
+    ) == 1
+
+
+def test_remote_cover_preview_age_migration_adds_only_the_updated_at_index():
+    """M8: stored previews are deleted by age through this index, never by a table sweep."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0313_index_remote_cover_previews_by_age.sql").read_text(encoding="utf-8"))
+
+    assert sql.strip() == (
+        "create index if not exists remote_cover_previews_updated_at_idx "
+        "on library.remote_cover_previews (updated_at);"
+    )
+
+
+def test_auto_removal_touch_index_migration_only_adds_the_keyed_lookup_indexes():
+    """PR #159 review H3: each user-data reference of a deleted New Arrivals file is an index lookup."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0314_index_auto_removal_touch_lookups.sql").read_text(encoding="utf-8"))
+
+    for index, target in (
+        ("track_preferences_track_key_idx", "app.track_preferences (track_key)"),
+        ("listen_history_track_key_idx", "integration.listen_history (track_key)"),
+        ("pending_scrobbles_track_key_idx", "integration.pending_scrobbles (track_key)"),
+        ("lastfm_loved_tracks_track_key_idx", "integration.lastfm_loved_tracks (track_key)"),
+        ("saved_loop_orders_track_id_idx", "app.saved_loop_orders (track_id)"),
+        ("tag_edit_intents_changes_path_idx", "library.tag_edit_intents using gin (changes jsonb_path_ops)"),
+    ):
+        assert f"create index if not exists {index} on {target};" in sql
+    assert sql.count("create index if not exists") == 6
+    for forbidden in ("concurrently", "create table", "alter table", "insert into", "update ", "delete from", "drop "):
+        assert forbidden not in sql
+
+
+def test_unused_copy_retirement_migration_only_revokes_the_app_role_and_leaves_0180_unchanged():
+    """PR #159 review M9: 0180 is applied and immutable; the uncalled SECURITY DEFINER delete loses its grant."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0315_revoke_unused_copy_retirement.sql").read_text(encoding="utf-8"))
+    applied = _normalized_sql((MIGRATIONS_DIR / "0180_add_confirmed_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert ("revoke execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "from album_haven_app;") in sql
+    assert "grant " not in sql and "drop " not in sql and "create " not in sql
+    assert "grant execute on function library.retire_confirmed_duplicate_copy_files" in applied
+
+
+def test_copy_retirement_grant_returns_with_the_accent_fold_for_its_one_caller():
+    """0345: the follow-on's confirmed duplicate-copy deletion calls 0180's function, so the grant 0315 revoked
+    comes back only with release identity folded by 0118's duplicate_identity_text, never plain lower()."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert sql.count("library.duplicate_identity_text(") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    assert ("grant execute on function library.retire_confirmed_duplicate_copy_files(bigint, jsonb, jsonb) "
+            "to album_haven_app;") in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+    callers = sorted(path.name for path in Path(__file__).resolve().parents[2].joinpath("music_app").rglob("*.py")
+                     if "retire_confirmed_duplicate_copy_files" in path.read_text(encoding="utf-8"))
+    assert callers == ["duplicate_copy_retirement.py"]
+
+
+def test_copy_retirement_accepts_the_duplicate_rules_cross_artist_copies_and_nothing_else():
+    """0356 (owner, 2026-12-07): "Delete this copy" works across album artists the duplicate rule joins: one
+    folded title, and every two album artists one's single track artist or linked in the Artist Family."""
+    source = (MIGRATIONS_DIR / "0356_copy_retirement_across_album_artists.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+    previous = _normalized_sql((MIGRATIONS_DIR / "0345_fold_accents_in_copy_retirement.sql").read_text(encoding="utf-8"))
+
+    assert source.startswith("-- depends on: 0345_fold_accents_in_copy_retirement.sql")
+    assert "create or replace function library.retire_confirmed_duplicate_copy_files(" in sql
+    assert "count(distinct release_title) = 1" in sql
+    assert "count(distinct (release_artist, release_title)) = 1" in previous
+    assert "count(distinct (release_artist, release_title))" not in sql
+    for kept in ("pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'))",
+                 "for update of files, tracks, albums, roots", "and roots.is_active",
+                 "files.scan_cache_stale is false", "where validated.ready and matched.selected"):
+        assert kept in sql and kept in previous
+    for store in ("library.local_artist_family_links_current links", "library.local_artist_family_links links"):
+        assert store in sql
+    assert sql.count("links.source_family <> 'folder_derived_runtime'") == 2
+    assert "lower(" not in sql
+    assert "security definer" in sql and "set search_path = pg_catalog, library" in sql
+    for forbidden in ("insert into", "update library.", "drop ", "create table", "alter table"):
+        assert forbidden not in sql
+
+
+def test_artist_family_link_changes_mark_both_artists_title_matches_by_key_and_skip_unchanged_or_legacy_links():
+    """0357 (owner rule 2026-11-19): a family link change marks, in the Problematic Files journal, the albums its
+    two artists share a folded title for (the family arm's candidates), never either artist's whole discography
+    (FTC-TAGS-026P: a save that relinked a 60-album artist marked all 60). One keyed statement per side;
+    metadata-only rewrites and legacy folder-derived links mark nothing."""
+    source = (MIGRATIONS_DIR / "0357_mark_albums_on_artist_family_link_changes.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+
+    assert source.startswith("-- depends on: 0294_mark_loose_groups_for_problematic_index.sql")
+    for table in ("library.local_artist_family_links", "library.local_artist_family_links_current"):
+        assert f"after insert or update or delete on {table} for each row" in sql
+    for side in ("old", "new"):
+        assert f"perform library.mark_problematic_album_dirty({side}.library_id, titled.id)" in sql
+    assert sql.count("window same_title as (partition by library.duplicate_identity_text(albums.title))") == 2
+    assert sql.count("min(albums.artist_id) over same_title <> max(albums.artist_id) over same_title as shared") == 2
+    assert sql.count("where titled.shared") == 2
+    assert sql.count("source_family <> 'folder_derived_runtime'") == 2
+    assert "albums.artist_id = any(array[old.artist_id, old.related_artist_id])" in sql
+    assert "albums.artist_id = any(array[new.artist_id, new.related_artist_id])" in sql
+    assert "is not distinct from (new.library_id, new.artist_id, new.related_artist_id, new.source_family)" in sql
+    assert "security definer" in sql and "set search_path = pg_catalog" in sql
+    for forbidden in ("insert into", "update library.", "delete from", "create table", "alter table"):
+        assert forbidden not in sql
+
+
+def test_user_cover_choice_migration_adds_three_checked_partial_indexes_and_documents_its_restore_order():
+    source = (MIGRATIONS_DIR / "0290_index_user_cover_choices.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+
+    assert sql.count("create index if not exists") == 3
+    for name in (
+        "local_albums_user_cover_path_idx", "local_albums_user_cover_source_idx",
+        "local_album_additional_artworks_local_path_idx",
+    ):
+        assert f"create index if not exists {name} " in sql
+        assert f"'{name}'," in sql, f"{name} is checked against its definition"
+    assert sql.count("where metadata ->> 'cover_selection_origin' = 'user';") == 2
+    assert "where source_kind = 'local';" in sql
+    assert "indisvalid and indisready and indislive" in sql
+    assert "raise exception" in sql
+    # A plain pg_restore builds these before it grants schema use: the file says how to restore instead.
+    assert "--section=pre-data" in source and "--section=data --section=post-data" in source
+    for forbidden in ("concurrently", "create table", "alter table", "insert into", "update library", "delete from", "drop "):
+        assert forbidden not in sql
+
+
+def test_local_cover_inventory_root_index_migration_adds_exactly_two_checked_c_collated_indexes():
+    source = (MIGRATIONS_DIR / "0292_index_local_cover_inventory_roots.sql").read_text(encoding="utf-8")
+    sql = _normalized_sql(source)
+
+    assert source.startswith("-- depends on: 0125_add_local_cover_inventory.sql")
+    assert sql.count("create index") == 4, "two builds and the two definitions they are checked against"
+    assert (
+        "create index if not exists local_cover_inventories_root_path_c_idx "
+        'on library.local_cover_inventories (library_id, (root_path collate "c"));'
+    ) in sql
+    assert (
+        "create index if not exists local_cover_inventory_contexts_root_path_c_idx "
+        'on library.local_cover_inventory_contexts (library_id, (root_path collate "c")) '
+        "where root_path is not null;"
+    ) in sql
+    assert 'root_path collate "C"' in source, 'the "C" collation name is case-sensitive'
+    assert "indisvalid and indisready and indislive" in sql
+    assert "pg_get_indexdef(indexrelid)" in sql
+    assert "raise exception" in sql
+    for forbidden in (
+        "concurrently", "create function", "create or replace", "using gin", "create table", "alter table",
+        "grant ", "insert into", "update library", "delete from", "drop ",
+    ):
+        assert forbidden not in sql
 
 
 def test_playback_last_played_migration_is_one_keyed_record_per_account_and_library():
@@ -3371,6 +3726,76 @@ def test_missing_album_candidate_index_matches_generated_stale_predicate():
     assert "update " not in sql and "delete " not in sql
     assert "grant " not in sql
 
+
+def test_relation_compatibility_migration_is_additive_and_has_no_backfill():
+    sql = _normalized_sql((Path(__file__).parents[2] / 'migrations' / 'postgres' / '0111_add_relation_projection_compatibility.sql').read_text(encoding='utf-8'))
+    assert 'create table library.local_relation_compatibility_entries' in sql
+    assert 'like library.local_relation_projection_entries including all' in sql
+    assert 'create table library.local_relation_compatibility_state' in sql
+    assert "legacy_semantics = 'legacy-v11-broad-aliases'" in sql
+    assert "current_semantics = 'current-v11-explicit-collaboration'" in sql
+    assert 'last_publication_xid xid8 not null' in sql
+    assert 'revoke all on function library.local_relation_compatibility_views(bigint) from public' in sql
+    import re
+    ddl = re.sub(r'create(?: or replace)? function.*?\$\$;', '', sql, flags=re.S)
+    assert 'create view library.local_artist_search_projection_current' in sql
+    assert 'create table library.local_artist_search_projection_current_entries' in sql
+    assert 'insert into' not in ddl
+    assert 'update library.' not in ddl
+    assert 'delete from' not in ddl
+    assert 'drop table' not in sql
+
+
+def test_cover_mutation_revisions_migration_starts_empty_and_leaves_the_library_row_alone():
+    # Owner UI-14: the counter's own table keeps cover saves from rewriting the library row.
+    sql = _normalized_sql((Path(__file__).parents[2] / "migrations" / "postgres" / "0119_create_cover_mutation_revisions.sql").read_text(encoding="utf-8"))
+    assert "create table if not exists library.cover_mutation_revisions" in sql
+    assert "update library.libraries" not in sql
+    assert "insert into" not in sql, "rows start when the first cover is saved; nothing is copied or inferred"
+    assert "grant delete" not in sql and "select, insert, update on library.cover_mutation_revisions to album_haven_app" in sql
+
+
+def test_non_album_track_snapshot_migration_is_empty_and_library_scoped():
+    sql = _normalized_sql(
+        (
+            Path(__file__).parents[2]
+            / "migrations"
+            / "postgres"
+            / "0121_create_non_album_track_snapshots.sql"
+        ).read_text(encoding="utf-8")
+    )
+
+    assert "create table if not exists library.non_album_track_snapshots" in sql
+    assert "library_id bigint primary key references library.libraries(id) on delete cascade" in sql
+    assert "payload jsonb not null" in sql
+    assert "insert into" not in sql
+    assert "update library." not in sql
+    assert "select, insert, update, delete on library.non_album_track_snapshots" in sql
+
+
+def test_loose_track_removal_function_rechecks_deleted_files_and_root_health():
+    # Owner 2026-11-08: only untouched files that were truly deleted leave no trace.
+    sql = _normalized_sql((Path(__file__).parents[2] / "migrations" / "postgres" / "0120_create_deleted_loose_track_removal_function.sql").read_text(encoding="utf-8"))
+    assert "create or replace function library.remove_deleted_loose_track(target_track_id bigint)" in sql
+    assert "security definer" in sql and "set search_path = pg_catalog" in sql
+    assert "library.local_tracks.album_id is null" in sql, "albums go through confirm_missing_album_removal"
+    assert "missing_reason is distinct from 'deleted'" in sql, "an unreachable file never removes a track"
+    assert "root_unhealthy" in sql and "pg_advisory_xact_lock" in sql
+    assert "revoke all on function library.remove_deleted_loose_track(bigint) from public" in sql
+    assert "grant execute on function library.remove_deleted_loose_track(bigint) to album_haven_app" in sql
+
+
+def test_text_corrections_migration_never_rewrites_local_track_files():
+    # local_track_files is large on real libraries: no column, default or
+    # backfill on it, only a side table that a write trigger keeps current.
+    sql = _normalized_sql((Path(__file__).parents[2] / "migrations" / "postgres" / "0116_add_problematic_text_corrections.sql").read_text(encoding="utf-8"))
+    assert "alter table library.local_track_files" not in sql
+    assert "generated always" not in sql
+    assert "update library.local_track_files" not in sql
+    assert "from library.local_track_files" not in sql
+    assert "create table if not exists library.local_track_file_text_corrections" in sql
+    assert "after insert or update of metadata on library.local_track_files" in sql
+
 SCHEMA_MIGRATION_ATTESTATIONS_MIGRATION = (
     MIGRATIONS_DIR / "0210_create_schema_migration_attestations.sql"
 )
@@ -3406,3 +3831,401 @@ def test_schema_migration_attestations_are_append_only_and_owner_written():
                       "insert into ops.schema_migrations", "truncate ops.schema_migrations"):
         assert statement not in sql
 
+
+# Decision D5 (approved 2026-12-04): a migration that adds a jsonb column, or writes into
+# library.libraries.metadata, names the entity one value belongs to in a comment on that statement,
+# `-- jsonb-bound: per album`, so no column grows into a whole-library document.
+# One-time grandfather cut-off, not a list of call sites: migrations are never edited after a shared
+# apply, so every file numbered at or below this is exempt. 0293 is the highest number on main below
+# the numbers then reserved for open pull requests and in-flight work (0294 through 0340); those must
+# comply when they merge. Main's 0299 and 0308 sit inside that range and are checked. Never raise it.
+JSONB_BOUND_GRANDFATHERED_THROUGH = 293
+# Above the cut-off, only migrations applied on a shared database or merged to main before the lint
+# existed are skipped,
+# by exact file name. The file may only shrink: adding a name also means widening the pinned set.
+JSONB_BOUND_FROZEN_EXCEPTIONS_FILE = Path(__file__).with_name("jsonb_bound_frozen_exceptions.txt")
+JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED = frozenset(
+    {
+        "0295_keep_loose_track_rows.sql",
+        "0298_create_ignored_repair_intents.sql",
+        "0320_create_exception_override_intents.sql",
+    }
+)
+
+_JSONB_BOUND_COMMENT = re.compile(r"--\s*jsonb-bound\s*:(?P<value>.*)", re.IGNORECASE)
+# A bound names one entity: "per <unit>", and no unit word may mean the whole library.
+_WHOLE_LIBRARY_WORDS = frozenset(
+    {"library", "libraries", "all", "whole", "entire", "every", "everything", "global"}
+)
+_DOLLAR_QUOTE = re.compile(r"\$(?:[A-Za-z_]\w*)?\$")
+_ESCAPE_STRING_PREFIX = re.compile(r"(?<!\w)[eE]'")  # E'...' takes backslash escapes
+_JSONB_TYPE = r"(?:pg_catalog\s*\.\s*)?jsonb\b"  # \b also matches jsonb[], never jsonb_set
+_NOT_A_COLUMN = r"(?!(?:constraint|primary|unique|check|foreign|exclude|like)\b)"
+_CREATE_TABLE = re.compile(
+    r"\bcreate\s+(?:(?:global|local)\s+)?(?P<temporary>(?:temp|temporary)\s+)?(?:unlogged\s+)?"
+    r"table\s+(?:if\s+not\s+exists\s+)?[\w.]+\s*\("
+)
+_JSONB_COLUMN_DEFINITION = re.compile(rf"\s*{_NOT_A_COLUMN}\w+\s+{_JSONB_TYPE}")
+_ALTER_TABLE = re.compile(r"\balter\s+table\b[^;]*")
+_ALTER_ADDS_JSONB = re.compile(
+    rf"\badd\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?{_NOT_A_COLUMN}\w+\s+{_JSONB_TYPE}"
+    rf"|\balter\s+(?:column\s+)?\w+\s+(?:set\s+data\s+)?type\s+{_JSONB_TYPE}"
+)
+_LIBRARIES_TABLE = r"(?:library\s*\.\s*)?libraries\b"
+_UPDATE_LIBRARIES = re.compile(
+    rf"\bupdate\s+(?:only\s+)?{_LIBRARIES_TABLE}(?:\s+(?:as\s+)?(?!set\b)\w+)?\s+set\b"
+    r"(?P<assignments>(?:(?!\b(?:where|from|returning)\b)[^;])*)"
+)
+_INSERT_LIBRARIES = re.compile(
+    rf"\binsert\s+into\s+{_LIBRARIES_TABLE}(?:\s+as\s+\w+)?\s*\((?P<columns>[^)]*)\)"
+)
+
+
+def _sql_statements(sql: str) -> list[tuple[str, list[str]]]:
+    """Split SQL into top-level statements as (lowercase code, line comments).
+
+    Comments and string literals are blanked out of the code. Dollar-quoted bodies stay code, so
+    DO blocks and function bodies are linted, and a top-level statement ends only outside them.
+    A statement's comments include the comment lines directly above it.
+    """
+    statements: list[tuple[str, list[str]]] = []
+    code: list[str] = []
+    comments: list[str] = []
+    open_dollar_tags: list[str] = []
+    index = 0
+    while index < len(sql):
+        if sql.startswith("--", index):
+            end = sql.find("\n", index)
+            end = len(sql) if end < 0 else end
+            comments.append(sql[index:end])
+            code.append(" ")
+            index = end
+        elif sql.startswith("/*", index):
+            depth, index = 1, index + 2
+            while index < len(sql) and depth:
+                if sql.startswith("/*", index):
+                    depth, index = depth + 1, index + 2
+                elif sql.startswith("*/", index):
+                    depth, index = depth - 1, index + 2
+                else:
+                    index += 1
+            code.append(" ")
+        elif sql[index] in "'\"":
+            quote = sql[index]
+            backslash_escapes = index > 0 and _ESCAPE_STRING_PREFIX.match(sql, index - 1) is not None
+            end = index + 1
+            while end < len(sql):
+                if backslash_escapes and sql[end] == "\\":
+                    end += 2
+                elif sql[end] == quote and sql[end + 1 : end + 2] == quote:
+                    end += 2
+                elif sql[end] == quote:
+                    break
+                else:
+                    end += 1
+            # A quoted identifier keeps its name; a string literal is not code.
+            code.append(f" {sql[index + 1:end]} " if quote == '"' else " ")
+            index = end + 1
+        elif (dollar := _DOLLAR_QUOTE.match(sql, index)) is not None:
+            if open_dollar_tags and open_dollar_tags[-1] == dollar.group(0):
+                open_dollar_tags.pop()
+            else:
+                open_dollar_tags.append(dollar.group(0))
+            code.append(" ")
+            index = dollar.end()
+        elif sql[index] == ";" and not open_dollar_tags:
+            statements.append(("".join(code).lower(), comments))
+            code, comments = [], []
+            index += 1
+        else:
+            code.append(sql[index])
+            index += 1
+    if "".join(code).strip():
+        statements.append(("".join(code).lower(), comments))
+    return statements
+
+
+def _split_top_level(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for position, character in enumerate(text):
+        depth += {"(": 1, ")": -1}.get(character, 0)
+        if character == "," and depth == 0:
+            parts.append(text[start:position])
+            start = position + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _parenthesized(text: str, open_index: int) -> str:
+    depth = 0
+    for position in range(open_index, len(text)):
+        depth += {"(": 1, ")": -1}.get(text[position], 0)
+        if depth == 0:
+            return text[open_index + 1 : position]
+    return text[open_index + 1 :]
+
+
+def _unbounded_jsonb_writes(code: str) -> list[str]:
+    """What in one statement needs a jsonb bound: a persistent jsonb column, or a write into
+    library.libraries.metadata. A jsonb variable, parameter, return type or cast is none of these."""
+    found = [
+        "a jsonb table column"
+        for table in _CREATE_TABLE.finditer(code)
+        if not table.group("temporary")
+        and any(
+            _JSONB_COLUMN_DEFINITION.match(element)
+            for element in _split_top_level(_parenthesized(code, table.end() - 1))
+        )
+    ]
+    found += [
+        "an added jsonb column"
+        for alter in _ALTER_TABLE.finditer(code)
+        if _ALTER_ADDS_JSONB.search(alter.group(0))
+    ]
+    found += [
+        "a library.libraries.metadata write"
+        for update in _UPDATE_LIBRARIES.finditer(code)
+        if any(
+            re.search(r"\bmetadata\b", assignment.split("=", 1)[0])
+            for assignment in _split_top_level(update.group("assignments"))
+        )
+    ]
+    found += [
+        "a library.libraries.metadata write"
+        for insert in _INSERT_LIBRARIES.finditer(code)
+        if re.search(r"\bmetadata\b", insert.group("columns"))
+    ]
+    return found
+
+
+def _is_per_entity_bound(value: str) -> bool:
+    words = re.sub(r"[^a-z0-9]+", " ", value.lower()).split()
+    return len(words) >= 2 and words[0] == "per" and not _WHOLE_LIBRARY_WORDS.intersection(words)
+
+
+def jsonb_bound_violations(sql: str) -> list[str]:
+    violations = []
+    for code, comments in _sql_statements(sql):
+        writes = _unbounded_jsonb_writes(code)
+        if not writes:
+            continue
+        statement = " ".join(code.split())[:100]
+        bounds = [
+            match.group("value").strip()
+            for comment in comments
+            if (match := _JSONB_BOUND_COMMENT.match(comment)) is not None
+        ]
+        if not bounds:
+            violations.append(f"{writes[0]} without a '-- jsonb-bound: per <entity>' comment: {statement}")
+        violations += [
+            f"jsonb-bound {bound!r} is not one per-entity unit: {statement}"
+            for bound in bounds
+            if not _is_per_entity_bound(bound)
+        ]
+    return violations
+
+
+def _jsonb_bound_frozen_exceptions() -> dict[str, str]:
+    """File name -> reason, one per non-comment line of the frozen exceptions file."""
+    entries = {}
+    for line in JSONB_BOUND_FROZEN_EXCEPTIONS_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            name, _, reason = line.strip().partition(" ")
+            entries[name] = reason.strip()
+    return entries
+
+
+def test_jsonb_bound_frozen_exceptions_only_shrink_and_each_has_a_reason():
+    exceptions = _jsonb_bound_frozen_exceptions()
+
+    assert set(exceptions) <= JSONB_BOUND_FROZEN_EXCEPTIONS_ALLOWED
+    for name, reason in exceptions.items():
+        assert re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", name), name
+        assert int(name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH, name
+        assert reason, name
+
+
+def test_migrations_after_the_cutoff_bound_each_jsonb_column_and_library_metadata_write():
+    frozen = _jsonb_bound_frozen_exceptions()
+    checked = [
+        path
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if int(path.name[:4]) > JSONB_BOUND_GRANDFATHERED_THROUGH and path.name not in frozen
+    ]
+    failures = {
+        path.name: violations
+        for path in checked
+        if (violations := jsonb_bound_violations(path.read_text(encoding="utf-8")))
+    }
+
+    assert checked
+    assert failures == {}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "create table if not exists library.album_notes (\n"
+            "  album_id uuid primary key,\n  metadata jsonb not null default '{}'::jsonb\n);",
+            id="new-jsonb-column-without-comment",
+        ),
+        pytest.param(
+            "-- jsonb-bound: library\n"
+            "create table library.album_notes (album_id uuid primary key, metadata jsonb);",
+            id="bound-to-library",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per library-wide snapshot\n"
+            "alter table library.albums add column if not exists snapshot jsonb;",
+            id="bound-to-library-wide-unit",
+        ),
+        pytest.param(
+            "-- jsonb-bound: whole library\n"
+            "ALTER TABLE library.albums\n  ADD COLUMN snapshot JSONB;",
+            id="bound-to-whole-library",
+        ),
+        pytest.param(
+            "update library.libraries\nset metadata = jsonb_set(metadata, '{watch}', '{}'::jsonb)\n"
+            "where library_id = 1;",
+            id="library-metadata-jsonb-set",
+        ),
+        pytest.param(
+            "update libraries l set name = 'x', metadata = metadata || '{}'::jsonb;",
+            id="library-metadata-concatenation-with-alias",
+        ),
+        pytest.param(
+            "insert into library.libraries (library_id, metadata) values (1, '{}'::jsonb);",
+            id="library-metadata-insert",
+        ),
+        pytest.param(
+            "do $$ begin\n  if true then\n    alter table library.albums add column tags jsonb[];\n"
+            "  end if;\nend $$;",
+            id="array-column-added-inside-do-block",
+        ),
+        pytest.param(
+            "create function library.touch() returns void language plpgsql as $body$\n"
+            "begin\n  update library.libraries set metadata = '{}'::jsonb;\nend;\n$body$;",
+            id="library-metadata-write-inside-function",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per album\ncreate table library.album_notes (album_id uuid, a jsonb);\n"
+            "create table library.album_extras (album_id uuid, b jsonb);",
+            id="comment-covers-only-its-own-statement",
+        ),
+        pytest.param(
+            "alter table library.albums alter column snapshot type jsonb using snapshot::jsonb;",
+            id="column-retyped-to-jsonb",
+        ),
+    ],
+)
+def test_jsonb_bound_lint_flags_seeded_unbounded_jsonb(sql):
+    assert jsonb_bound_violations(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(
+            "-- One note per album.\n-- jsonb-bound: per album\n"
+            "create table if not exists library.album_notes (\n"
+            "  album_id uuid primary key,\n  metadata jsonb not null,\n"
+            "  constraint album_notes_metadata_check check (jsonb_typeof(metadata) = 'object')\n);",
+            id="commented-per-album-column",
+        ),
+        pytest.param(
+            "create or replace function library.summarize(p_input jsonb) returns jsonb\n"
+            "language plpgsql as $$\ndeclare\n  v_summary jsonb := '{}'::jsonb;\n"
+            "  v_items jsonb[];\nbegin\n  create temporary table scratch (payload jsonb) on commit drop;\n"
+            "  return jsonb_set(v_summary, '{n}', to_jsonb(1));\nend;\n$$;",
+            id="function-body-with-jsonb-variables",
+        ),
+        pytest.param(
+            "-- a jsonb column, metadata jsonb, in a comment\n/* create table t (m jsonb); */\n"
+            "select 'alter table t add column m jsonb' as text;\n"
+            "update library.libraries set name = metadata ->> 'name' where metadata ? 'name';",
+            id="jsonb-only-in-comments-strings-and-reads",
+        ),
+        pytest.param(
+            "-- jsonb-bound: per provider answer\n"
+            "alter table library.cover_provider_cache_entries add column payload_v2 jsonb;",
+            id="commented-per-provider-answer-column",
+        ),
+    ],
+)
+def test_jsonb_bound_lint_passes_bounded_or_non_column_jsonb(sql):
+    assert jsonb_bound_violations(sql) == []
+
+
+@pytest.mark.parametrize(
+    ("bound", "accepted"),
+    [
+        ("per album", True),
+        ("per provider answer", True),
+        ("Per Album Track", True),
+        ("library", False),
+        ("per library", False),
+        ("per library root", False),
+        ("whole library", False),
+        ("per whole library", False),
+        ("library-wide", False),
+        ("per library-wide index", False),
+        ("all albums", False),
+        ("per all albums", False),
+        ("per entire catalog", False),
+        ("per every album", False),
+        ("global", False),
+        ("album", False),
+        ("per", False),
+        ("", False),
+    ],
+)
+def test_jsonb_bound_is_one_per_entity_unit(bound, accepted):
+    assert _is_per_entity_bound(bound) is accepted
+
+
+def test_attestation_retirements_are_append_only_and_written_by_a_later_reconciliation():
+    """0348: a later reconciliation retires or re-attests history instead of rewriting it."""
+    sql = _normalized_sql((MIGRATIONS_DIR / "0348_add_schema_migration_attestation_retirements.sql")
+                          .read_text(encoding="utf-8"))
+
+    assert "create table if not exists ops.schema_migration_attestation_retirements" in sql
+    # One retirement per attestation, only for a reason the release migrator re-checks.
+    assert "attestation_id bigint primary key," in sql
+    # No foreign key: its FOR KEY SHARE check needs the UPDATE privilege 0210 revoked.
+    assert "references ops.schema_migration_attestations" not in sql
+    assert "check (reason in ('repository-file-arrived', 'reattested'))" in sql
+    # A renumbered migration is accepted only by naming the ledger row that holds its bytes.
+    assert "add column if not exists applied_as text" in sql
+    assert "(disposition = 'applied-under-former-name') = (applied_as is not null)" in sql
+    # A re-attestation by a later reconciliation is its own row; the migrator accepts one active match.
+    assert (
+        "(migration_name, repository_checksum, ledger_checksum, reconciliation_migration_name) "
+        "nulls not distinct" in sql
+    )
+    assert "before update or delete on ops.schema_migration_attestation_retirements for each row" in sql
+    assert "before truncate on ops.schema_migration_attestation_retirements for each statement" in sql
+    assert "revoke update, delete, truncate on table ops.schema_migration_attestation_retirements from current_user" in sql
+    assert "revoke all on table ops.schema_migration_attestation_retirements from album_haven_app" in sql
+    assert "grant select on table ops.schema_migration_attestation_retirements to album_haven_readonly" in sql
+    # Rows are written per database by the reconciliation tooling; nothing existing is rewritten.
+    for statement in ("insert into ops.schema_migration_", "update ops.schema_migration", "delete from ops.",
+                      "truncate ops.", "insert into ops.schema_migrations"):
+        assert statement not in sql
+
+
+def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_time():
+    """Owner rule (2026-12-08): raw audio is never sent; a file without a header length is measured once."""
+    source = (MIGRATIONS_DIR / "0364_create_local_track_decoded_lengths.sql").read_text(encoding="utf-8")
+    assert source.startswith("-- depends on: 0043_create_local_track_waveform_peaks.sql\n")
+    sql = _normalized_sql(source)
+    assert (
+        "track_file_id bigint primary key references library.local_track_files(id) on delete cascade" in sql
+    )
+    for column in ("file_size_bytes bigint not null", "modified_at_ns bigint not null",
+                   "sample_rate integer not null", "frame_count bigint not null"):
+        assert column in sql
+    assert "grant select, insert, update on library.local_track_decoded_lengths to album_haven_app" in sql
+    assert "grant select on library.local_track_decoded_lengths to album_haven_readonly" in sql
+    assert "grant delete" not in sql
+    assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"

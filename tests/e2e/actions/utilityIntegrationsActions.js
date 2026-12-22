@@ -12,19 +12,19 @@ export class UtilityIntegrationsActions {
       if (typeof state === 'undefined' || state.utility?.activeTab !== 'integrations') return false;
       if (state.utility?.integrationsLoading) return false;
       return Boolean(document.querySelector(selectors.listItemSelector))
-        && Boolean(document.querySelector(selectors.ruleTitleSelector));
+        && Boolean(document.querySelector(selectors.detailTitleSelector));
     }, {
       timeout: options.timeout || 60000,
     }, {
       listItemSelector: this.utilityIntegrationsTab.listItemSelector,
-      ruleTitleSelector: this.utilityIntegrationsTab.mainBody.ruleTitleSelector,
+      detailTitleSelector: this.utilityIntegrationsTab.detailTitleSelector,
     });
   }
 
   async readSummary() {
     return {
       itemCount: await this.utilityIntegrationsTab.listItems.count(),
-      detailTitle: String(await this.utilityIntegrationsTab.mainBody.ruleTitle.textContent() || '').trim(),
+      detailTitle: String(await this.utilityIntegrationsTab.detailTitle.textContent() || '').trim(),
       hasLastfmForm: await this.utilityIntegrationsTab.lastfmForm.count() > 0,
       libraryRootInputCount: await this.utilityIntegrationsTab.libraryRootInputs.count(),
     };

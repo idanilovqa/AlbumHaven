@@ -13,7 +13,7 @@ function loadTrackTable() {
     ButtonComponent: require(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js')),
   };
   vm.createContext(context);
-  for (const filename of ['compact-data-table.js', 'album-track-table.js']) {
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -22,12 +22,104 @@ function loadTrackTable() {
   return context;
 }
 
+function createSelectionHarness(context) {
+  const listeners = new Map();
+  const documentListeners = new Map();
+  const scrollListeners = new Map();
+  const timers = new Map();
+  let nextTimer = 1;
+  context.scheduleBrowserTimeout = (callback, delay) => {
+    const id = nextTimer++;
+    timers.set(id, { callback, delay });
+    return id;
+  };
+  context.clearBrowserTimeout = (id) => timers.delete(id);
+  const classList = () => {
+    const values = new Set();
+    return {
+      add: value => values.add(value),
+      remove: value => values.delete(value),
+      contains: value => values.has(value),
+    };
+  };
+  const rows = ['one', 'two', 'three', 'four'].map((path) => ({
+    dataset: { trackRowPath: path },
+    classList: classList(),
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    removeAttribute(name) { delete this.attributes[name]; },
+    closest(selector) {
+      return selector === '[data-track-row-path]' ? this : null;
+    },
+  }));
+  const scrollTarget = {
+    scrollTop: 0,
+    scrollLeft: 0,
+    addEventListener(type, handler) { scrollListeners.set(type, handler); },
+    removeEventListener(type) { scrollListeners.delete(type); },
+  };
+  context.document = {
+    addEventListener(type, handler) { documentListeners.set(type, handler); },
+    removeEventListener(type) { documentListeners.delete(type); },
+  };
+  let queryCount = 0;
+  const root = {
+    addEventListener(type, handler) { listeners.set(type, handler); },
+    removeEventListener(type) { listeners.delete(type); },
+    querySelectorAll() { queryCount += 1; return rows; },
+    closest() { return scrollTarget; },
+  };
+  const dispatch = (type, row, overrides = {}) => listeners.get(type)?.({
+    target: row,
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    preventDefault() {},
+    stopImmediatePropagation() {},
+    ...overrides,
+  });
+  const dispatchDocument = (type, overrides = {}) => documentListeners.get(type)?.({
+    target: { closest: () => null },
+    pointerId: 1,
+    pointerType: 'mouse',
+    button: 0,
+    buttons: 0,
+    clientX: 0,
+    clientY: 0,
+    ...overrides,
+  });
+  const runTimers = (delay) => {
+    [...timers].forEach(([id, timer]) => {
+      if (timer.delay !== delay) return;
+      timers.delete(id);
+      timer.callback();
+    });
+  };
+  return {
+    root, rows, scrollTarget, scrollListeners, listeners, documentListeners,
+    dispatch, dispatchDocument, runTimers, queryCount: () => queryCount,
+  };
+}
+
 test('a play button carries the track reference the server gave, so a press can name the song by it', () => {
   const context = loadTrackTable();
 
   assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac', trackId: 'TrackReference00000001' }),
     / data-track-id="TrackReference00000001" /);
   assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'one.flac' }), / data-track-id="" /);
+});
+
+test('a play button carries the rate the scan read, so a press opens its stream at it the first time', () => {
+  const context = loadTrackTable();
+
+  assert.match(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3', sampleRate: 44_100 }),
+    / data-track-sample-rate="44100"/);
+  assert.doesNotMatch(context.buildAlbumTrackPlayButtonHtml({ path: 'sea.mp3' }), /data-track-sample-rate/);
 });
 
 test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered shared SVGs', () => {
@@ -43,7 +135,7 @@ test('AlbumTrackTable changes only the inner Play and Pause glyphs to centered s
   assert.match(playing, /aria-hidden="true" focusable="false"/);
   const buttonCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(buttonCss, /\.ui-icon\s*\{[^}]*width:\s*1em[^}]*height:\s*1em[^}]*display:\s*block/s);
-  assert.match(buttonCss, /\.ui-icon--play,[\s\S]*\.ui-icon--pause\s*\{[^}]*fill:\s*currentColor[^}]*stroke:\s*none/s);
+  assert.match(buttonCss, /\.ui-icon--play,[\s\S]*\.ui-icon--pause[^{]*\{[^}]*fill:\s*currentColor[^}]*stroke:\s*none/s);
 });
 
 test('AlbumTrackTable composes CompactDataTable compact rows and preserves playback hooks', () => {
@@ -70,6 +162,67 @@ test('AlbumTrackTable composes CompactDataTable compact rows and preserves playb
   assert.match(html, /class="album-track-table__total"/);
 });
 
+test('AlbumTrackTable renders shared loading rows with the real table geometry', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ discLabel: 'Loading', loadingRows: 4 }],
+    showPath: true,
+    collapsibleGroups: true,
+    ariaLabel: 'Loading loose tracks',
+  });
+
+  assert.match(html, /aria-busy="true"/);
+  assert.equal((html.match(/album-track-table__row--skeleton/g) || []).length, 4);
+  assert.match(html, /album-track-table__skeleton--heading/);
+  assert.match(html, /data-cdt-column="path"/);
+  assert.doesNotMatch(html, />Loading<\/summary>/);
+});
+
+test('A disc with a subtitle is a CD, rendered with the normal disc heading', () => {
+  // Owner 2026-11-15: CD names (e.g. Alien's two soundtrack discs) display as CDs, like main; named sections are different.
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [
+      { discNumber: 1, discLabel: 'CD 1 • The Complete Original Score', tracks: [{ path: 'one.flac', title: 'One' }] },
+      { discNumber: 2, discLabel: 'CD 2 • The Original 1979 Soundtrack Album', tracks: [{ path: 'two.flac', title: 'Two' }] },
+    ],
+  });
+  assert.doesNotMatch(html, /album-track-table__disc--named/);
+  assert.match(html, /album-track-table__disc-heading">CD 1 • The Complete Original Score<\/h4>/);
+  assert.match(html, /album-track-table__disc-heading">CD 2 • The Original 1979 Soundtrack Album<\/h4>/);
+});
+
+test('AlbumTrackTable uses an opaque member identity without inventing another table', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{
+      media_ref: 'opaque-resume-token',
+      playback_ref: 'opaque-playback-ref',
+      playback_ref_expires_at: '2099-01-01T00:00:00Z',
+      title: 'Path-free song',
+    }] }],
+  });
+
+  assert.match(html, /data-track-row-path="opaque-resume-token"/);
+  assert.match(html, /data-media-ref="opaque-resume-token"/);
+  assert.match(html, /data-playback-ref="opaque-playback-ref"/);
+  assert.match(html, /data-playback-ref-expires-at="2099-01-01T00:00:00Z"/);
+  assert.match(html, /data-src="\/track\?ref=opaque-resume-token"/);
+  assert.doesNotMatch(html, /data-cdt-column="path"/);
+});
+
+test('AlbumTrackTable carries opaque CUE identity through the shared play button', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{ cue_segment_ref: 'cue:logical-track', title: 'Logical CUE track' }] }],
+  });
+
+  assert.match(html, /data-track-row-path="cue:logical-track"/);
+  assert.match(html, /data-cue-segment-ref="cue:logical-track"/);
+  assert.match(html, /data-src="\/track\?cue=cue%3Alogical-track"/);
+  assert.doesNotMatch(html, /data-cdt-column="path"/);
+});
+
 test('AlbumTrackTable reserves a headerless problem column immediately before Length', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
@@ -82,7 +235,8 @@ test('AlbumTrackTable reserves a headerless problem column immediately before Le
     }],
   });
 
-  assert.match(html, /--cdt-columns: 36px minmax\(0, 1fr\) 20px minmax\(54px, auto\)/);
+  assert.match(html, /--cdt-columns: var\(--album-track-table-columns\)/);
+  assert.match(html, /<div class="album-track-table" data-track-problem-column /);
   assert.doesNotMatch(html, /data-cdt-column="play"/);
   assert.match(html, /data-cdt-column="title"[^>]*>Track<\/div><div data-cdt-column="problem" data-cdt-action aria-hidden="true"><\/div><div role="columnheader" data-cdt-column="duration"/);
   assert.match(html, /data-cdt-column="title"[^>]*><span[^>]*>Problem Track<\/span><\/div><div role="cell" data-cdt-column="problem" data-cdt-action><button class="track-problem-link"/);
@@ -90,7 +244,41 @@ test('AlbumTrackTable reserves a headerless problem column immediately before Le
   assert.match(html, /data-cdt-row-key="clean\.flac"[\s\S]*data-cdt-column="problem" data-cdt-action><\/div><div role="cell" data-cdt-column="duration"/);
 });
 
-test('AlbumTrackTable Loose Tracks variant inserts File path before the existing problem slot', () => {
+test('AlbumTrackTable names the track problem on the Problematic Files icon', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{
+      discNumber: 1,
+      tracks: [{
+        path: 'problem.flac', title: 'Problem Track', trackNumber: 1, duration: '4:05',
+        isProblematic: true, problemReasons: ['Year mismatch', 'Missing album artist'],
+      }],
+    }],
+  });
+
+  // The hover names the problems; the accessible name stays the stable action name.
+  const title = 'Year mismatch, Missing album artist. Open this track in Problematic Files';
+  assert.match(html, new RegExp(`class="track-problem-link"[^>]*title="${title}"[^>]*aria-label="Open this track in Problematic Files"`));
+});
+
+test('AlbumTrackTable links a track with an outside copy to the Problematic Files entry of that copy', () => {
+  // Owner (2026-11-24): the album's own track shows the icon, and it leads to the copy's entry.
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{
+      discNumber: 1,
+      tracks: [{
+        path: 'Album/01.flac', title: 'Copied Song', trackNumber: 1, duration: '3:00',
+        isProblematic: true, problemReasons: ['Duplicate track outside album folder'],
+        problemTrackPath: 'Copied songs/1-01.flac',
+      }],
+    }],
+  });
+
+  assert.match(html, /class="track-problem-link"[^>]*data-track-path="Copied songs\/1-01\.flac"/);
+});
+
+test('AlbumTrackTable Loose Tracks variant inserts File path and drops the unused problem slot', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
     showPath: true,
@@ -110,17 +298,206 @@ test('AlbumTrackTable Loose Tracks variant inserts File path before the existing
     totalLength: '4:05',
   });
 
-  assert.match(html, /--cdt-columns: 36px minmax\(180px, 1fr\) minmax\(220px, \.9fr\) 20px minmax\(54px, auto\)/);
+  assert.match(html, /<div class="album-track-table" data-track-path-column data-playing-animation/);
+  assert.doesNotMatch(html, /data-cdt-column="problem"/, 'no listed track is problematic, so its space goes to other columns');
   assert.match(html, /aria-label="Loose tracks — Non-album rarity"/);
   assert.match(html, /album-track-table__disc-heading[^>]*>Non-album rarity<\/h4>/);
-  assert.match(html, /data-cdt-column="number"[^>]*>#<[\s\S]*data-cdt-column="title"[^>]*>Track<[\s\S]*data-cdt-column="path"[^>]*>File path<[\s\S]*data-cdt-column="problem"[^>]*aria-hidden="true"[\s\S]*data-cdt-column="duration"[^>]*>Length/);
-  assert.match(html, /class="album-track-table__secondary">Guest Artist<\/span>/);
+  assert.match(html, /data-cdt-column="number"[^>]*>#<[\s\S]*data-cdt-column="title"[^>]*>Track<[\s\S]*data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length/);
+  assert.match(html, /class="album-track-table__secondary" title="Guest Artist"><span>Guest Artist<\/span>/);
   assert.match(html, /data-cdt-column="path"[^>]*><span class="album-track-table__path" title="Artist\/Rare\.flac">Artist\/Rare\.flac<\/span>/);
-  assert.match(html, /data-cdt-column="problem" data-cdt-action><\/div><div role="cell" data-cdt-column="duration"/);
-  assert.match(html, /class="album-track-table__total"><div class="album-track-table__aggregate-total">Total Length: 4:05<\/div><\/div>/);
+  assert.match(html, /data-cdt-column="path"[^>]*><span class="album-track-table__path"[^<]*<\/span><\/div><div role="cell" data-cdt-column="duration"/);
+  assert.ok(html.includes('<div class="album-track-table__total"><div class="album-track-table__aggregate-total">Total Length: 4:05</div></div>'), 'one Total Length summary closes the loose-track table');
 });
 
-test('AlbumTrackTable splits a main disc and bonus disc into separate tables without a CD 1 label', () => {
+test('AlbumTrackTable composes caller-owned optional columns and a narrow title supplement', () => {
+  const context = loadTrackTable();
+  const html = context.buildAlbumTrackTableHtml({
+    groups: [{ tracks: [{ path: 'track.flac', title: 'Track', rating: 4, plays: 23 }] }],
+    optionalColumns: [
+      {
+        key: 'rating', label: 'Rating', width: '72px', visibility: 'desktop',
+        cell: track => `<span class="test-rating">${track.rating}/5</span>`,
+      },
+      {
+        key: 'plays', label: 'Plays', width: '48px',
+        cell: track => `<span class="test-plays">${track.plays}</span>`,
+      },
+    ],
+    mobile: 'grouped',
+    mobileColumns: '36px minmax(0, 1fr) 48px minmax(54px, auto)',
+    mobileTitleSupplement: track => `<span class="test-mobile-meta">${track.rating}/5</span>`,
+  });
+
+  assert.match(html, /--cdt-columns: 36px minmax\(0, 1fr\) 72px 48px minmax\(54px, auto\)/, 'no listed track is problematic, so no Problem slot');
+  assert.match(html, /--cdt-mobile-columns: 36px minmax\(0, 1fr\) 48px minmax\(54px, auto\)/);
+  assert.match(html, /data-cdt-mobile="grouped"/);
+  assert.match(html, /data-cdt-column="rating" data-cdt-visibility="desktop"/);
+  assert.match(html, /class="test-rating">4\/5/);
+  assert.match(html, /class="test-plays">23/);
+  assert.match(html, /album-track-table__mobile-meta[^>]*><span class="test-mobile-meta">4\/5/);
+});
+
+test('TrackSelectionController supports desktop range drag and additive taps', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[2], { clientY: 40 });
+  harness.dispatch('pointerup', harness.rows[2], { clientY: 40 });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three']);
+
+  harness.dispatch('pointerdown', harness.rows[3], { ctrlKey: true });
+  harness.dispatch('pointerup', harness.rows[3], { ctrlKey: true });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+  assert.deepEqual(changes.at(-1), ['one', 'two', 'three', 'four']);
+  let doubleClickPrevented = false;
+  let doubleClickStopped = false;
+  harness.dispatch('dblclick', harness.rows[1], {
+    preventDefault: () => { doubleClickPrevented = true; },
+    stopImmediatePropagation: () => { doubleClickStopped = true; },
+  });
+  assert.equal(doubleClickPrevented, true);
+  assert.equal(doubleClickStopped, true);
+  for (const row of harness.rows) {
+    assert.equal(row.classList.contains('album-track-table__row--selected'), true);
+    assert.equal(row.attributes['aria-selected'], 'true');
+  }
+});
+
+test('TrackSelectionController caches rows, suppresses native drag selection, and clears in one action', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  let pointerDownPrevented = 0;
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { preventDefault: () => { pointerDownPrevented += 1; } });
+  harness.dispatch('pointermove', harness.rows[3], { clientY: 60 });
+  harness.dispatch('pointerup', harness.rows[3], { clientY: 60 });
+
+  assert.equal(pointerDownPrevented, 1);
+  assert.equal(harness.queryCount(), 1, 'drag selection must not rescan rendered rows');
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+  controller.clear();
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+  assert.equal(harness.queryCount(), 1, 'clear must reuse the cached row index');
+});
+
+test('TrackSelectionController ends drag when the pointer is released outside the table', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { buttons: 1 });
+  harness.dispatch('pointermove', harness.rows[1], { buttons: 1, clientY: 20 });
+  harness.dispatchDocument('pointerup');
+  harness.dispatch('pointermove', harness.rows[3], { buttons: 0, clientY: 60 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two']);
+  assert.equal(controller.gesture, null);
+  assert.equal(harness.queryCount(), 1, 'outside release must not rescan rendered rows');
+});
+
+test('TrackSelectionController stops a stale drag when pointer movement reports no pressed button', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root);
+
+  harness.dispatch('pointerdown', harness.rows[0], { buttons: 1 });
+  harness.dispatch('pointermove', harness.rows[1], { buttons: 1, clientY: 20 });
+  harness.dispatch('pointermove', harness.rows[2], { buttons: 0, clientY: 40 });
+  harness.dispatch('pointermove', harness.rows[3], { buttons: 0, clientY: 60 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two']);
+  assert.equal(controller.gesture, null);
+  assert.equal(harness.queryCount(), 1, 'buttonless recovery must not rescan rendered rows');
+});
+
+test('TrackSelectionController deselects an already-selected drag range without rescanning every row', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const counts = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+    onCountChange: count => counts.push(count),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[2], { clientY: 40 });
+  harness.dispatch('pointerup', harness.rows[2], { clientY: 40 });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three']);
+
+  let pathReads = 0;
+  const pathForRow = controller.pathForRow.bind(controller);
+  controller.pathForRow = row => { pathReads += 1; return pathForRow(row); };
+  harness.dispatch('pointerdown', harness.rows[0]);
+  harness.dispatch('pointermove', harness.rows[1], { clientY: 20 });
+  assert.equal(changes.length, 1, 'pointer movement must not rebuild the selected-path result');
+  harness.dispatch('pointerup', harness.rows[1], { clientY: 20 });
+
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['three']);
+  assert.deepEqual(changes.at(-1), ['three']);
+  assert.equal(counts.at(-1), 1);
+  assert.ok(pathReads <= 3, `drag update read ${pathReads} row paths instead of using the cached index`);
+  assert.equal(harness.queryCount(), 1);
+});
+
+test('TrackSelectionController requires a stationary 550 ms touch hold and cleans up', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const changes = [];
+  const controller = new context.TrackSelectionController(harness.root, {
+    onChange: paths => changes.push([...paths]),
+  });
+
+  harness.dispatch('pointerdown', harness.rows[0], { pointerType: 'touch' });
+  harness.scrollTarget.scrollTop = 12;
+  harness.scrollListeners.get('scroll')();
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+
+  harness.scrollTarget.scrollTop = 0;
+  harness.dispatch('pointerdown', harness.rows[0], { pointerType: 'touch' });
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one']);
+
+  harness.dispatch('pointermove', harness.rows[2], {
+    pointerType: 'touch', clientX: 0, clientY: 40,
+  });
+  harness.dispatch('pointerup', harness.rows[2], {
+    pointerType: 'touch', clientX: 0, clientY: 40,
+  });
+  assert.deepEqual(
+    Array.from(controller.getSelectedPaths()),
+    ['one', 'two', 'three'],
+    'dragging after the hold extends the touch selection range',
+  );
+
+  harness.dispatch('pointerdown', harness.rows[3], { pointerType: 'touch' });
+  harness.dispatch('pointerup', harness.rows[3], { pointerType: 'touch' });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+
+  harness.dispatch('pointerdown', harness.rows[1], { pointerType: 'touch' });
+  harness.dispatch('pointercancel', harness.rows[1], { pointerType: 'touch' });
+  harness.runTimers(550);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['one', 'two', 'three', 'four']);
+
+  controller.destroy();
+  assert.deepEqual(changes.at(-1), []);
+  assert.equal(harness.listeners.size, 0);
+  assert.equal(harness.documentListeners.size, 0);
+  assert.equal(harness.scrollListeners.size, 0);
+  for (const row of harness.rows) {
+    assert.equal(row.classList.contains('album-track-table__row--selected'), false);
+    assert.equal(row.attributes['aria-selected'], undefined);
+  }
+});
+
+test('AlbumTrackTable splits a main disc and bonus disc into separate tables and heads both', () => {
   const context = loadTrackTable();
   const html = context.buildAlbumTrackTableHtml({
     groups: [
@@ -131,35 +508,54 @@ test('AlbumTrackTable splits a main disc and bonus disc into separate tables wit
   });
   assert.equal((html.match(/class="compact-data-table"/g) || []).length, 2);
   assert.equal((html.match(/class="compact-data-table-header"/g) || []).length, 1);
-  assert.doesNotMatch(html, /album-track-table__disc-heading[^>]*>CD 1/);
-  assert.match(html, /<section class="album-track-table__disc">[\s\S]*One[\s\S]*<\/section><section class="album-track-table__disc">[\s\S]*album-track-table__disc-heading[^>]*>Bonus Disc<\/h4>[\s\S]*Two[\s\S]*<\/section>/);
+  assert.match(html, /<section class="album-track-table__disc"><h4 class="album-track-table__disc-heading">CD 1<\/h4>[\s\S]*One[\s\S]*<\/section><section class="album-track-table__disc">[\s\S]*album-track-table__disc-heading[^>]*>Bonus Disc<\/h4>[\s\S]*Two[\s\S]*<\/section>/);
   assert.match(html, /data-cdt-headers="visible"[\s\S]*data-cdt-headers="absent"/);
   assert.match(html, /album-track-table__row--search-match/);
 });
 
-test('AlbumTrackTable retains aggregate and explicit main and bonus duration summaries in its shared frame', () => {
+test('AlbumTrackTable shows a matched title whole and escaped, without marks', () => {
+  const html = loadTrackTable().buildAlbumTrackTableHtml({
+    groups: [{ tracks: [
+      { path: 'one', title: 'Alas de Sal', trackNumber: 1, isSearchMatch: true, titleHighlightRanges: [[8, 11]] },
+      { path: 'two', title: '<Spark>', trackNumber: 2 },
+    ] }],
+  });
+  assert.match(html, /album-track-table__title">Alas de Sal/);
+  assert.match(html, /album-track-table__title">&lt;Spark&gt;/);
+});
+
+test('AlbumTrackTable closes the main discs with their total and ends bonus discs with bonus and album totals', () => {
   const html = loadTrackTable().buildAlbumTrackTableHtml({
     groups: [
-      { discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: [{ path: 'main', title: 'Main' }] },
-      { discNumber: 2, discLabel: 'Bonus Disc', isBonus: true, tracks: [{ path: 'bonus', title: 'Bonus' }] },
+      { discNumber: 1, discLabel: 'CD 1', isBonus: false, tracks: [{ path: 'main-1', title: 'Main 1' }] },
+      { discNumber: 2, discLabel: 'CD 2', isBonus: false, tracks: [{ path: 'main-2', title: 'Main 2' }] },
+      { discNumber: 3, discLabel: 'Bonus Disc', isBonus: true, tracks: [{ path: 'bonus', title: 'Bonus' }] },
     ],
     totalLength: '25m 30s', mainLength: '3:00', bonusLength: '22:30',
   });
-  assert.match(html, /class="album-track-table__aggregate-total">Total Length: 25m 30s<\/div>/);
-  assert.match(html, /class="album-track-table__main-total">Total Main Album Length: 3:00<\/div>/);
-  assert.match(html, /class="album-track-table__bonus-total">Bonus Disc Length: 22:30<\/div>/);
-  assert.equal((html.match(/class="album-track-table__total"/g) || []).length, 1);
-  assert.doesNotMatch(html, /album-track-table__disc-heading[^>]*>CD 1/);
+  const main = html.indexOf('Total Main Album Length');
+  const bonusHeading = html.indexOf('>Bonus Disc</h4>');
+  const bonus = html.indexOf('Bonus Disc Length');
+  const total = html.indexOf('>Total Length:');
+  assert.ok(html.indexOf('Main 2') < main && main < bonusHeading, 'the main total follows the last main disc (Testimony: after disc 2)');
+  assert.ok(bonusHeading < bonus && bonus < total, 'the bonus length precedes the album Total Length');
+  assert.ok(html.includes('class="album-track-table__main-total">Total Main Album Length: 3:00</div>'));
+  assert.ok(html.includes('class="album-track-table__bonus-total">Bonus Disc Length: 22:30</div>'));
+  assert.ok(html.includes('class="album-track-table__aggregate-total">Total Length: 25m 30s</div>'));
+  assert.equal((html.match(/class="album-track-table__total"/g) || []).length, 2);
+  assert.match(html, /<section class="album-track-table__disc">[\s\S]*Main 2[\s\S]*<\/section><section class="album-track-table__disc"><div class="album-track-table__total">[\s\S]*album-track-table__main-total[\s\S]*<\/section><section class="album-track-table__disc"><h4/);
   assert.equal((html.match(/class="compact-data-table-header"/g) || []).length, 1);
 });
 
-test('AlbumTrackTable escapes named duration summaries and omits absent summaries', () => {
-  const context = loadTrackTable();
-  const html = context.buildAlbumTrackTableHtml({ totalLength: '25m', bonusLength: '<img src=x>' });
-  assert.match(html, /Bonus Disc Length: &lt;img src=x&gt;/);
-  assert.doesNotMatch(html, /album-track-table__main-total/);
-  const ordinary = context.buildAlbumTrackTableHtml({ totalLength: '18m' });
-  assert.doesNotMatch(ordinary, /album-track-table__(?:main|bonus)-total/);
+test('AlbumTrackTable names the bonus length after a numbered bonus CD', () => {
+  const html = loadTrackTable().buildAlbumTrackTableHtml({
+    groups: [
+      { discNumber: 1, isBonus: false, tracks: [{ path: 'main', title: 'Main' }] },
+      { discNumber: 3, discLabel: 'CD 3', isBonus: true, tracks: [{ path: 'bonus', title: 'Bonus' }] },
+    ],
+    totalLength: '50m', mainLength: '40:00', bonusLength: '10:00',
+  });
+  assert.match(html, /album-track-table__bonus-total">CD 3 Length: 10:00</);
 });
 
 test('AlbumTrackTable labels every main disc outside its separately framed table', () => {
@@ -189,14 +585,19 @@ test('playing spectra share the exact row outline path at opposite offsets and f
   assert.match(css, /conic-gradient\(/);
   assert.match(css, /0\.5turn/);
   assert.match(css, /mask:[^;]*linear-gradient/s);
-  assert.match(css, /border-radius:\s*inherit/);
-  assert.match(css, /animation-duration:\s*var\(--album-track-playing-period/);
+  assert.match(css, /animation:\s*album-track-perimeter-spectrum var\(--album-track-playing-period\) linear infinite/);
+  // The spectrum turns by transform (compositor), never by an animated custom property (main thread).
+  assert.match(css, /@keyframes album-track-perimeter-spectrum \{ from \{ rotate: 0turn; \} to \{ rotate: 1turn; \} \}/);
+  assert.doesNotMatch(css, /@property --album-track-spectrum/);
   assert.match(css, /\.album-track-table__row--playing\s*\{[^}]*outline:/s);
-  assert.match(css, /\.album-track-table__row--playing::before/);
-  assert.match(css, /\.album-track-table__row--playing::after/);
+  assert.match(css, /\.album-track-table__spectrum::before/);
+  assert.match(css, /\.album-track-table__spectrum::after/);
   assert.match(css, /--album-track-spectrum-offset:\s*0\.5turn/);
   assert.match(css, /\.album-track-table__total\s*\{[^}]*border-left:\s*0[^}]*border-top:\s*0/s);
   assert.match(css, /linear-gradient\(to left/);
+  // Stacked totals: square upper corner, and each bottom line longer than the one above.
+  assert.match(css, /__disc:has\(\+ \.album-track-table__total\) > \.album-track-table__total \{ min-width: min\(44%, 320px\); border-radius: 0; \}/);
+  assert.match(css, /__disc:has\(\+ \.album-track-table__total\) \+ \.album-track-table__total \{ min-width: min\(64%, 460px\); \}/);
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
@@ -207,8 +608,10 @@ test('collapsing any loose-track section also collapses the aggregate length', (
   );
   assert.match(
     css,
-    /\.album-track-table:has\(\.album-track-table__disc--collapsible:not\(\[open\]\)\) \.album-track-table__total\s*\{[^}]*display:\s*none/s,
+    /\.album-track-table--collapsed-disc \.album-track-table__total\s*\{[^}]*display:\s*none/s,
   );
+  // INT-034: a :has() over [open] restyled all ~5k Loose Tracks rows per toggle.
+  assert.doesNotMatch(css, /:has\([^)]*\[open\]/);
 });
 
 test('the final table right outline fades into the footer without a corner glow layer', () => {
@@ -218,7 +621,7 @@ test('the final table right outline fades into the footer without a corner glow 
   );
   assert.match(
     css,
-    /\.album-track-table__frame:has\(\.album-track-table__total\)[^{]*\.album-track-table__disc:last-of-type \.compact-data-table\s*\{[^}]*border-bottom-right-radius:\s*0/s,
+    /\.album-track-table__frame:has\(\.album-track-table__total\)[^{]*\.album-track-table__disc:is\(:last-of-type, :has\(> \.album-track-table__total\)\) \.compact-data-table\s*\{[^}]*border-bottom-right-radius:\s*0/s,
   );
   assert.match(css, /\.album-track-table__total\s*\{[^}]*margin:\s*-1px 0 0 auto/s);
   assert.match(css, /\.album-track-table__total::before\s*\{[^}]*border-right:\s*1px solid color-mix\(in srgb, var\(--album-track-accent\) 75%, transparent\)/s);
@@ -227,7 +630,7 @@ test('the final table right outline fades into the footer without a corner glow 
   assert.doesNotMatch(css.match(/\.album-track-table__total\s*\{[^}]*\}/s)[0], /mask-image:/);
   assert.match(
     css,
-    /\.album-track-table__frame:has\(\.album-track-table__total\)[^{]*\.album-track-table__disc:last-of-type \.compact-data-table::after\s*\{[^}]*position:\s*absolute[^}]*right:\s*-1px[^}]*bottom:\s*-1px[^}]*width:\s*1px[^}]*background:\s*linear-gradient\(to bottom,\s*transparent[\s\S]*var\(--album-track-accent\) 75%/s,
+    /\.album-track-table__frame:has\(\.album-track-table__total\)[^{]*\.album-track-table__disc:is\(:last-of-type, :has\(> \.album-track-table__total\)\) \.compact-data-table::after\s*\{[^}]*position:\s*absolute[^}]*right:\s*-1px[^}]*bottom:\s*-1px[^}]*width:\s*1px[^}]*background:\s*linear-gradient\(to bottom,\s*transparent[\s\S]*var\(--album-track-accent\) 75%/s,
   );
   assert.doesNotMatch(css, /\.album-track-table__total::after/);
 });
@@ -240,7 +643,7 @@ test('AlbumTrackTable uses theme text tokens, plain durations, and a subtly diss
   assert.match(css, /\.album-track-table \.compact-data-table(?:,[^{]+)?\s*\{[^}]*color:\s*var\(--appearance-ink,\s*var\(--text\)\)/s);
   assert.match(css, /\.album-track-table \[role="columnheader"\][^}]*color:\s*var\(--appearance-muted,\s*var\(--muted\)\)/s);
   assert.match(css, /\.album-track-table \.track-duration\s*\{[^}]*margin-left:\s*0[^}]*color:\s*var\(--appearance-ink,\s*var\(--text\)\)/s);
-  assert.match(css, /album-track-table__row--animated::after\s*\{[^}]*opacity:\s*\.84/s);
+  assert.match(css, /\.album-track-table__spectrum::after\s*\{[^}]*opacity:\s*\.84/s);
 });
 
 test('a paused current track keeps a dim, still highlight and its play button', () => {
@@ -253,19 +656,27 @@ test('a paused current track keeps a dim, still highlight and its play button', 
   assert.match(paused[1], /outline:\s*1px solid color-mix\(in srgb, var\(--album-track-accent\) 50%/);
   assert.match(paused[1], /background:\s*color-mix\(in srgb, var\(--album-track-accent\) 8%/);
   assert.doesNotMatch(paused[1], /animation|box-shadow/, 'only the playing row glows and moves');
-  assert.match(css, /:is\([^)]*\.album-track-table__row--current\) \.album-track-table__play \{ opacity: 1; \}/);
+  assert.match(css, /:is\(.*\.album-track-table__row--current\) \.album-track-table__play \{ opacity: 1; \}/);
 });
 
 test('play activation is transient and live playback refresh can own the component state classes', () => {
   const context = loadTrackTable();
   assert.equal(typeof context.triggerAlbumTrackPlayActivation, 'function');
-  const source = fs.readFileSync(
-    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'),
-    'utf8',
-  );
-  assert.match(source, /album-track-table__row--current/);
-  assert.match(source, /album-track-table__row--playing/);
-  assert.match(source, /album-track-table__row--animated/);
+  const classes = new Set(['album-track-table__row']);
+  const row = {
+    dataset: {},
+    classList: { toggle: (name, active) => (active ? classes.add(name) : classes.delete(name)) },
+    getAttribute: () => 'song.flac',
+    querySelector: () => null,
+  };
+  const page = { querySelectorAll: selector => (selector.includes('[data-track-row-path="song.flac"]') ? [row] : []) };
+  context.syncAlbumTrackTablePlayback(page, { trackPath: 'song.flac', playing: true, currentTime: '0:01 / 3:00' });
+  assert.deepEqual([...classes].sort(), [
+    'album-track-table__row', 'album-track-table__row--animated', 'album-track-table__row--current',
+    'album-track-table__row--playing', 'is-current', 'is-playing',
+  ]);
+  context.syncAlbumTrackTablePlayback(page, { trackPath: 'song.flac', playing: true, currentTime: '0:02 / 3:00', animated: false });
+  assert.equal(classes.has('album-track-table__row--animated'), false);
 });
 
 test('per-track Play hover uses the main player Play color without affecting disabled controls', () => {
@@ -321,6 +732,92 @@ test('row double-click clears its word highlight and starts playback without tog
   assert.equal(cleared,2);
 });
 
+test('AlbumTrackTable column priority keeps #, Track and Length on narrow tables and yields File path first', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  assert.match(css, /\.album-track-table\s*\{\s*container-type:\s*inline-size/);
+  const narrow = css.slice(css.indexOf('@container (max-width: 520px)'));
+  assert.match(narrow, /\[data-cdt-column="path"\]\s*\{\s*display:\s*none/);
+  assert.match(narrow, /--album-track-table-columns:\s*36px minmax\(0, 1fr\) minmax\(54px, auto\)/);
+  assert.match(narrow, /\[data-track-problem-column\][^{]*\{\s*--album-track-table-columns:\s*36px minmax\(0, 1fr\) 20px minmax\(54px, auto\)/);
+});
+
+test('AlbumTrackTable gives each disc its own length and one Total Length when a later disc is named (Kultivator)', () => {
+  const html = loadTrackTable().buildAlbumTrackTableHtml({
+    groups: [
+      { discNumber: 1, discLabel: 'CD 1', isBonus: false, lengthDisplay: '48:10', tracks: [{ path: 'd1', title: 'Höga Hästar' }] },
+      { discNumber: 2, discLabel: 'CD 2 • Waiting Paths', discSubtitle: 'Waiting Paths', isBonus: false, lengthDisplay: '17:05', tracks: [{ path: 'd2', title: 'Waiting Paths' }] },
+    ],
+    perDiscLengths: true, totalLength: '1h 5m', mainLength: '1:05:15',
+  });
+  const first = html.indexOf('CD 1 Length: 48:10');
+  const secondHeading = html.indexOf('>CD 2 • Waiting Paths</h4>');
+  const second = html.indexOf('CD 2 • Waiting Paths Length: 17:05');
+  const total = html.indexOf('>Total Length: 1h 5m');
+  assert.ok(html.indexOf('Höga Hästar') < first && first < secondHeading, 'disc 1 closes with its own length');
+  assert.ok(secondHeading < second && second < total, 'disc 2 closes with its own length before the album total');
+  assert.doesNotMatch(html, /Total Main Album Length/);
+  assert.equal((html.match(/class="album-track-table__total"/g) || []).length, 3);
+});
+
+test('Loose Tracks credit motion reads every row before writing and pans only visible rows', () => {
+  const log = [];
+  const rows = Array.from({ length: 4 }, (_, index) => {
+    const classes = new Set();
+    const properties = new Map();
+    const text = { get scrollWidth() { log.push(`read-text-${index}`); return 300; } };
+    return {
+      index,
+      properties,
+      firstElementChild: text,
+      style: {
+        setProperty(name, value) { log.push(`write-${index}`); properties.set(name, value); },
+        removeProperty(name) { log.push(`write-${index}`); properties.delete(name); },
+      },
+      get clientWidth() { log.push(`read-row-${index}`); return 100; },
+      classList: {
+        toggle(name, force) { log.push(`write-${index}`); if (force) classes.add(name); else classes.delete(name); },
+        remove(name) { classes.delete(name); },
+        contains: (name) => classes.has(name),
+      },
+    };
+  });
+  let frameCallback = null;
+  let intersect = null;
+  const context = {
+    window: { matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) },
+    document: {},
+    requestAnimationFrame: (callback) => { frameCallback = callback; return 1; },
+    cancelAnimationFrame() {},
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class {
+      constructor(callback) { intersect = callback; }
+      observe() {}
+      disconnect() {}
+    },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'running-line.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-track-table.js'), 'utf8'), context);
+  context.syncAlbumTrackCreditMotion({ querySelectorAll: () => rows });
+  intersect([{ target: rows[0], isIntersecting: true }, { target: rows[2], isIntersecting: true }]);
+  log.length = 0;
+  frameCallback();
+
+  const firstWrite = log.findIndex((entry) => entry.startsWith('write-'));
+  const lastRead = log.map((entry) => entry.startsWith('read-')).lastIndexOf(true);
+  assert.ok(firstWrite > lastRead, `layout reads interleaved with class writes: ${log.join(', ')}`);
+  assert.deepEqual(rows.map((row) => row.classList.contains('is-credit-overflowing')), [true, false, true, false]);
+  assert.ok(!log.includes('read-row-1') && !log.includes('read-row-3'), 'off-screen rows must not be measured');
+  // The pan's keyframes and duration read these: without them the credit never moves.
+  // 200 px of overflow at 12 px/s moving over 70% of the pass.
+  assert.deepEqual(rows.map((row) => Object.fromEntries(row.properties)), [
+    { '--running-line-distance': '200px', '--running-line-duration': '23810ms' },
+    {},
+    { '--running-line-distance': '200px', '--running-line-duration': '23810ms' },
+    {},
+  ]);
+});
+
 function loadTrackTableWithRating() {
   const context = loadTrackTable();
   vm.runInContext(
@@ -370,4 +867,304 @@ test('AlbumTrackTable shows a later disc rating on its heading only when both ar
     const html = render(discRating, albumRating, options);
     assert.doesNotMatch(html, /album-track-table__disc-rating/, `no disc rating for ${discRating}/${albumRating}/${JSON.stringify(options)}`);
   }
+});
+
+function createProgressiveHarness(context) {
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = (callback) => frames.push(callback);
+  const bodies = new Map();
+  const container = {
+    innerHTML: '',
+    querySelector(selector) {
+      if (!bodies.has(selector)) bodies.set(selector, { appended: [], insertAdjacentHTML(_where, html) { this.appended.push(html); } });
+      return bodies.get(selector);
+    },
+  };
+  const runFrames = () => { while (frames.length) frames.shift()(); };
+  return { frames, bodies, container, runFrames };
+}
+
+const rowCount = html => (String(html).match(/data-cdt-row-key=/g) || []).length;
+
+test('large track tables paint a first screen of rows, then append the rest in per-frame batches', () => {
+  // Owner CHAT-39: 815 Loose Tracks rendered at once froze the page for 5.4-5.8 s on a phone-speed CPU.
+  const context = loadTrackTable();
+  const { frames, bodies, container, runFrames } = createProgressiveHarness(context);
+  const track = (n) => ({ path: `/music/${n}.flac`, title: `Song ${n}`, duration: '3:00' });
+  const groups = [
+    { discLabel: 'Interviews', tracks: Array.from({ length: 50 }, (_, i) => track(i + 1)) },
+    { discLabel: 'Other', tracks: Array.from({ length: 100 }, (_, i) => track(i + 51)) },
+  ];
+  const batches = [];
+
+  context.renderAlbumTrackTableProgressively(container, { groups, idPrefix: 'loose-track-table', forceGroupLabels: true }, {
+    initialRows: 60, batchRows: 40, onBatch: ({ complete }) => batches.push([rowCount(bodies.get('#loose-track-table-tracks-2 .compact-data-table-body').appended.join('')), complete]),
+  });
+
+  assert.equal(rowCount(container.innerHTML), 60, 'the first paint holds only the first screen of rows');
+  assert.match(container.innerHTML, /Song 60</);
+  assert.doesNotMatch(container.innerHTML, /Song 61</);
+  assert.equal(frames.length, 1, 'the remainder waits for the next frame');
+  runFrames();
+  const appended = bodies.get('#loose-track-table-tracks-2 .compact-data-table-body').appended;
+  assert.deepEqual(appended.map(rowCount), [40, 40, 10]);
+  assert.deepEqual(batches, [[40, false], [80, false], [90, true]], 'only the last batch reports completion');
+  assert.match(appended[0], /album-track-table__number">11</, 'appended rows keep their position in the group');
+  assert.match(appended[2], /Song 150</);
+  assert.equal(bodies.has('#loose-track-table-tracks-1 .compact-data-table-body'), false, 'complete groups are not touched');
+});
+
+test('a newer render into the same container cancels the pending batches of the previous one', () => {
+  const context = loadTrackTable();
+  const { bodies, container, runFrames } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 30 }, (_, i) => ({ path: `/m/${i}.flac`, title: `T${i}` }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'first' }, { initialRows: 10, batchRows: 10 });
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks: tracks.slice(0, 5) }], idPrefix: 'second' }, { initialRows: 10 });
+  runFrames();
+  assert.equal(bodies.has('#first-tracks-1 .compact-data-table-body'), false);
+  assert.equal(rowCount(container.innerHTML), 5);
+});
+
+test('small track tables render completely in one pass', () => {
+  const context = loadTrackTable();
+  const { frames, container } = createProgressiveHarness(context);
+  const tracks = Array.from({ length: 12 }, (_, i) => ({ path: `/m/${i}.flac`, title: `T${i}` }));
+  context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }] }, { initialRows: 60 });
+  assert.equal(rowCount(container.innerHTML), 12);
+  assert.equal(frames.length, 0);
+});
+
+test('the shared track table owns the Album Details type scale on every surface', () => {
+  // Owner FIX-TABLE-01: a Custom Collection table rendered at 16px because only Album Details' list set 0.8rem.
+  const css = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'),
+    'utf8',
+  );
+  const rule = css.match(/^\.album-track-table\s*\{([^}]*)\}/m)?.[1] || '';
+  assert.match(rule, /font-size:\s*0\.8rem/);
+  assert.match(rule, /line-height:\s*1\.3/);
+});
+
+test('no track table marks part of its text for a search (owner 2026-11-22)', () => {
+  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
+  const table = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'album-track-table.js'), 'utf8');
+  assert.doesNotMatch(css, /search-match-highlight/);
+  assert.doesNotMatch(table, /titleHighlightRanges|buildHighlightedTextHtml/);
+});
+
+test('cover badges, their captions and the searching tree read as the owner asked (owner 2026-11-22)', () => {
+  const read = (...parts) => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const badge = read('css', 'runtime', 'cover-lookup-modal.css')
+    .match(/^\.cover-source-badge__mark,\n\.cover-source-badge__mark :is\(svg, img\) \{([^}]*)\}/m);
+  assert.match(badge[1], /width: 18px;\s*height: 18px/);
+  assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'/);
+  // Centred over the tree's column: its start follows the mode rail, 0 while the rail is hidden (owner 2026-12-07).
+  assert.match(read('css', 'app-chrome.css'), /is-search-loading \.library-navigation-body::after \{\s*content: 'Searching…'; position: absolute; inset: 0 0 0 var\(--library-tree-column-start\);/);
+  assert.match(read('css', 'app-chrome.css'), /is-library-mode-rail-hidden \.library-navigation-body \{[^}]*grid-template-columns: 0 minmax\(0, 1fr\); gap: 0; --library-tree-column-start: 0px;/);
+  const appearance = read('js', 'appearance-backgrounds.js');
+  assert.match(appearance, /'Loaded from Deezer'/);
+  assert.match(appearance, /'Local cover downloaded from Deezer'/);
+  const icon = read('js', 'runtime', 'cover-lookup-modal-and-drawer.js').match(/icon: '\/static\/images\/icons\/(deezer-[^']+)'/)[1];
+  assert.equal(icon, 'deezer-icon-color-144.png');
+  assert.ok(fs.existsSync(path.join(repoRoot, 'music_app', 'static', 'images', 'icons', icon)));
+});
+
+test('TrackSelectionController selects a mouse-held row without movement (owner 2026-11-21)', () => {
+  const context = loadTrackTable();
+  const harness = createSelectionHarness(context);
+  const controller = new context.TrackSelectionController(harness.root, {});
+
+  harness.dispatch('pointerdown', harness.rows[1]);
+  harness.runTimers(549);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), [], 'a short press is still a click');
+  harness.dispatch('pointerup', harness.rows[1]);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), []);
+
+  harness.dispatch('pointerdown', harness.rows[1]);
+  harness.runTimers(550);
+  harness.dispatch('pointerup', harness.rows[1]);
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['two'], 'holding still selects the row');
+
+  harness.dispatch('pointerdown', harness.rows[3], { shiftKey: true });
+  harness.runTimers(550);
+  harness.dispatch('pointerup', harness.rows[3], { shiftKey: true });
+  assert.deepEqual(Array.from(controller.getSelectedPaths()), ['two', 'three', 'four'], 'shift still selects a range');
+});
+
+test('every track table marks a matching row, never its letters (owner 2026-11-22)', () => {
+  const read = name => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name), 'utf8');
+  const albumDetails = read('tag-editor-and-optimistic-updates.js');
+  const highlightPass = albumDetails.slice(albumDetails.indexOf('function refreshAlbumTrackSearchHighlights'),
+    albumDetails.indexOf('function buildTrackListHtml'));
+  assert.match(highlightPass, /row\.classList\.add\('album-track-table__row--search-match'\)/);
+  assert.doesNotMatch(highlightPass, /buildHighlightedTextHtml/);
+  const trackList = albumDetails.slice(albumDetails.indexOf('function buildTrackListHtml'));
+  assert.match(trackList, /isSearchMatch: discMatchesSearch \|\| rowMatchesSearch\(displayTitle, secondaryArtist\)/);
+  assert.match(highlightPass, /track\?\.secondary_artist/, 'the server is asked about the shown artist too');
+  assert.match(highlightPass, /album-track-table__secondary/, 'a row on screen is tinted by its shown artist too');
+  assert.doesNotMatch(trackList.slice(0, trackList.indexOf('isSearchMatch')), /titleHighlightRanges/);
+  assert.match(read('modal-and-overlay-helpers.js'), /isSearchMatch/, 'Loose Tracks and collections tint the row too');
+});
+
+test('AlbumTrackTable shows _ when a track has no number, never its row position (owner, 11-17 and 11-24)', () => {
+  const context = loadTrackTable();
+  const numbered = context.buildAlbumTrackTableRow({ path: 'a.mp3', title: 'A', trackNumber: 7 }, 0);
+  for (const absent of ['', '  ', null, undefined]) {
+    const unnumbered = context.buildAlbumTrackTableRow({ path: 'b.mp3', title: 'B', trackNumber: absent }, 6);
+    assert.match(unnumbered.cells.number.content, /album-track-table__number">_</);
+  }
+  const rawUnnumbered = context.buildAlbumTrackTableRow({ path: 'c.mp3', title: 'C', track_number: '' }, 6);
+  assert.match(rawUnnumbered.cells.number.content, /album-track-table__number">_</);
+  assert.match(numbered.cells.number.content, /album-track-table__number">7</);
+});
+
+test('bounded interaction: re-rendering a track table keeps two credit observers and one motion listener at any row count', async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const rerenders = async (rowCount) => {
+    const counter = createInteractionCounter();
+    const observerClass = () => class {
+      constructor() { counter.count('observers'); }
+      observe() {}
+      disconnect() { counter.count('observers', -1); }
+    };
+    const context = {
+      window: {
+        matchMedia: () => ({
+          matches: false,
+          addEventListener() { counter.count('listeners'); },
+          removeEventListener() { counter.count('listeners', -1); },
+        }),
+      },
+      document: {},
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame() {},
+      ResizeObserver: observerClass(),
+      IntersectionObserver: observerClass(),
+    };
+    vm.createContext(context);
+    for (const filename of ['running-line.js', 'player-track-source.js', 'album-track-table.js']) {
+      vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'), context);
+    }
+    const rows = Array.from({ length: rowCount }, () => ({
+      firstElementChild: { scrollWidth: 300 },
+      clientWidth: 100,
+      classList: { toggle() {}, remove() {} },
+      style: { removeProperty() {} },
+    }));
+    const root = { querySelectorAll: () => rows };
+    return counter.measure(() => {
+      // Every re-render of the same table first disposes the observers and listener of the last one.
+      for (let render = 0; render < 3; render += 1) context.syncAlbumTrackCreditMotion(root);
+    });
+  };
+  await measureScalePair({
+    id: 'js:runtime/album-track-table.js#syncAlbumTrackCreditMotion',
+    small: 20,
+    large: 2000,
+    run: rerenders,
+    budgets: { observers: 2, listeners: 1 },
+    growth: { metric: 'observers', largeMinusSmallMax: 0 },
+  });
+});
+
+// Loose Tracks can hold thousands of rows; a drag or a stale-drag recovery works only on the rows it crosses.
+test('bounded interaction: a ten-row drag selection and its buttonless recovery touch only the crossed rows at any row count', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const drag = async (rowCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const listeners = new Map();
+    context.scheduleBrowserTimeout = () => { counter.count('timers'); return 1; };
+    context.clearBrowserTimeout = () => {};
+    context.document = { addEventListener() {}, removeEventListener() {} };
+    const rows = Array.from({ length: rowCount }, (_, index) => ({
+      dataset: { trackRowPath: `/loose/${index}.flac` },
+      classList: { add: () => counter.count('domMutations'), remove: () => counter.count('domMutations') },
+      setAttribute: () => counter.count('domMutations'),
+      removeAttribute: () => counter.count('domMutations'),
+      closest(selector) { return selector === '[data-track-row-path]' ? this : null; },
+    }));
+    const scrollTarget = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      addEventListener(type, handler) { listeners.set(`scroll-target:${type}`, handler); },
+      removeEventListener() {},
+    };
+    const root = {
+      addEventListener(type, handler) { listeners.set(type, handler); },
+      removeEventListener() {},
+      querySelectorAll: () => { counter.count('domQueries'); return rows; },
+      closest: () => scrollTarget,
+    };
+    const controller = new context.TrackSelectionController(root, {
+      onChange: (paths) => { counter.count('outputEmissions'); counter.count('itemsVisited', paths.length); },
+      onCountChange: () => counter.count('outputEmissions'),
+    });
+    controller.pathList = countedCollection(controller.pathList, counter);
+    // Near the end of the table, so every crossed row exists at the small cardinality too.
+    const start = rowCount - 15;
+    const event = (row, overrides = {}) => ({
+      target: rows[row], pointerId: 1, pointerType: 'mouse', button: 0, buttons: 1, clientX: 0, clientY: row,
+      preventDefault() {}, stopImmediatePropagation() {}, ...overrides,
+    });
+    const counts = await counter.measure(() => {
+      listeners.get('pointerdown')(event(start));
+      for (let row = start + 1; row <= start + 10; row += 1) {
+        listeners.get('pointermove')(event(row));
+        scrollTarget.scrollTop += 1;
+        listeners.get('scroll-target:scroll')();
+      }
+      // The pointer was released outside the window: the next move reports no pressed button.
+      listeners.get('pointermove')(event(start + 11, { buttons: 0 }));
+    });
+    assert.equal(controller.gesture, null, 'the buttonless move ends the drag');
+    assert.equal(controller.getSelectedPaths().length, 11, 'the drag selected its start row and the ten rows it crossed');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#TrackSelectionController.constructor',
+    small: 20,
+    large: 5000,
+    run: drag,
+    budgets: { itemsVisited: 22, domMutations: 22, domQueries: 0, outputEmissions: 11, timers: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
+});
+
+test('bounded interaction: each progressive track-table frame appends one batch of rows at any table size', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const firstAppendedFrame = async (trackCount) => {
+    const context = loadTrackTable();
+    const counter = createInteractionCounter();
+    const frames = [];
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frames.push(callback); return frames.length; };
+    const body = {
+      insertAdjacentHTML(_where, html) { counter.count('domMutations'); counter.count('markupBytes', html.length); },
+    };
+    const container = {
+      innerHTML: '',
+      querySelector: () => { counter.count('domQueries'); return body; },
+    };
+    const tracks = countedCollection(
+      Array.from({ length: trackCount }, (_, index) => ({ path: `/loose/${index}.flac`, title: `Song ${index}`, duration: '3:00' })),
+      counter,
+    );
+    context.renderAlbumTrackTableProgressively(container, { groups: [{ tracks }], idPrefix: 'loose-track-table' }, {
+      onBatch: () => counter.count('outputEmissions'),
+    });
+    assert.equal(frames.length, 1, 'the rows after the first screen wait for the next frame');
+    const counts = await counter.measure(() => frames.shift()());
+    assert.equal(frames.length, 1, 'the frame schedules the next batch');
+    return counts;
+  };
+  const { small, large } = await measureScalePair({
+    id: 'js:runtime/album-track-table.js#appendBatch',
+    small: 100,
+    large: 5000,
+    run: firstAppendedFrame,
+    budgets: { itemsVisited: 48, domQueries: 1, domMutations: 1, markupBytes: 64000, animationFrames: 1, outputEmissions: 1 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+  assert.deepEqual(large, small);
 });

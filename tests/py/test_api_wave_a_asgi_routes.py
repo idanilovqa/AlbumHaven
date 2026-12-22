@@ -36,8 +36,15 @@ def app(tmp_path, monkeypatch):
         def __init__(self, config):
             self.config = config
 
-        def intent_lease(self):
+        received_statuses = {}
+        # No catch-up is queued for a failed save in these route tests.
+        prepared_intent_id = ""
+
+        def intent_lease(self, request_id=""):
             return self
+
+        def request_status(self, request_id):
+            return self.received_statuses.get(request_id)
 
         def release(self):
             pass
@@ -134,8 +141,8 @@ def test_suggested_tag_apply_revalidates_scoped_target_and_physical_tags_before_
             assert paths == {track_path}
             return {} if scenario == 'foreign' else {track_path: entry}
 
-        def _load_relation_alias_maps(self):
-            return {'alias_to_canonical': {}}
+        def alias_to_canonical_for_names(self, _names):
+            return {}
 
         def build_problematic_file_detail_payload(self, album_key):
             assert album_key == 'album-alpha'
@@ -200,8 +207,8 @@ def test_suggested_tag_apply_hydrates_verified_proposal_without_mutating_shared_
             assert paths == {track_path}
             return {track_path: entry}
 
-        def _load_relation_alias_maps(self):
-            return {"alias_to_canonical": {}}
+        def alias_to_canonical_for_names(self, _names):
+            return {}
 
         def build_problematic_file_detail_payload(self, album_key):
             assert album_key == "album-alpha"
@@ -299,7 +306,6 @@ def test_asgi_wave_a_routes_register_natively(asgi_app):
     route_paths = _collect_route_paths(asgi_app)
     for route_path in (
         "/library-settings",
-        "/library-settings/import-album-ratings",
         "/utilities/rules",
         "/utilities/rules/version-exceptions/revert",
         "/utilities/rules/problem-ignores",
@@ -387,146 +393,15 @@ def test_asgi_library_settings_read_uses_asgi_config_without_flask_bridge(app, a
             "library.settings.manage": True,
             "library.filesystem.browse": True,
             "library.paths.read": True,
+            "library.files.edit_tags": True,
         },
         "settings": {
             "main_library_roots": [{"path": str(app.config["MUSIC_DIR"])}],
             "new_arrivals_roots": [],
             "hoard_roots": [],
         },
+        "held_roots": [],
     }
-
-
-def test_asgi_library_settings_import_album_ratings_delegates_without_starting_scan(
-    asgi_app,
-    monkeypatch,
-):
-    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
-
-    calls: list[dict[str, object]] = []
-
-    class FakePostgresAlbumRatingsService:
-        def __init__(self, config):
-            calls.append({"config": config})
-
-        def import_missing_tag_ratings(self):
-            calls[-1]["imported"] = True
-            return {"created": 2, "authority_skipped": 3, "failed": 1}
-
-    def fail_scan(*_args, **_kwargs):
-        raise AssertionError("an explicit rating import must not start a library scan")
-
-    monkeypatch.setattr(
-        asgi_routes,
-        "PostgresAlbumRatingsService",
-        FakePostgresAlbumRatingsService,
-        raising=False,
-    )
-    monkeypatch.setattr(asgi_routes, "start_background_refresh_for_state", fail_scan)
-
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/library-settings/import-album-ratings",
-    )
-
-    assert status == 200
-    assert _decode_json(body) == {
-        "ok": True,
-        "created": 2,
-        "authority_skipped": 3,
-        "failed": 1,
-    }
-    assert calls == [{"config": asgi_app.state.config, "imported": True}]
-
-
-def test_asgi_library_settings_import_album_ratings_offloads_postgres_work(
-    asgi_app,
-    monkeypatch,
-):
-    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
-
-    services = []
-    threadpool_calls = []
-
-    class FakePostgresAlbumRatingsService:
-        def __init__(self, config):
-            assert config is asgi_app.state.config
-            services.append(self)
-
-        def import_missing_tag_ratings(self):
-            return {"created": 2, "authority_skipped": 3, "failed": 1}
-
-    async def fake_run_in_threadpool(function, *args, **kwargs):
-        threadpool_calls.append((function, args, kwargs))
-        return await run_in_threadpool(function, *args, **kwargs)
-
-    monkeypatch.setattr(
-        asgi_routes,
-        "PostgresAlbumRatingsService",
-        FakePostgresAlbumRatingsService,
-    )
-    monkeypatch.setattr(
-        asgi_routes,
-        "run_in_threadpool",
-        fake_run_in_threadpool,
-        raising=False,
-    )
-
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/library-settings/import-album-ratings",
-    )
-
-    assert status == 200
-    assert _decode_json(body) == {
-        "ok": True,
-        "created": 2,
-        "authority_skipped": 3,
-        "failed": 1,
-    }
-    assert len(services) == 1
-    assert len(threadpool_calls) == 1
-    function, args, kwargs = threadpool_calls[0]
-    assert function.__self__ is services[0]
-    assert function.__func__ is FakePostgresAlbumRatingsService.import_missing_tag_ratings
-    assert args == ()
-    assert kwargs == {}
-
-
-def test_asgi_library_settings_import_album_ratings_reports_service_failures(
-    asgi_app,
-    monkeypatch,
-):
-    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
-
-    class FailingPostgresAlbumRatingsService:
-        def __init__(self, config):
-            assert config is asgi_app.state.config
-
-        def import_missing_tag_ratings(self):
-            raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr(
-        asgi_routes,
-        "PostgresAlbumRatingsService",
-        FailingPostgresAlbumRatingsService,
-        raising=False,
-    )
-
-    status, _headers, body = _run_asgi_request(
-        asgi_app,
-        "POST",
-        "/library-settings/import-album-ratings",
-    )
-
-    assert status == 500
-    response = _decode_json(body)
-    assert response == {
-        "ok": False,
-        "error": "Failed to import album ratings.",
-    }
-    assert "database unavailable" not in response["error"]
 
 
 def test_asgi_library_settings_write_uses_asgi_state_without_bridge_context(app, asgi_app, monkeypatch):
@@ -740,7 +615,8 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
     assert post_payload["refresh_started"] is True
     assert post_payload["status"]["scan_in_progress"] is True
     assert post_payload["status"]["scan_mode"] == "library_settings_update"
-    assert asgi_app.state.library_state["pending_cover_refresh_after_scan"] is True
+    # Case 65 (6.5): the save's scan looks up covers only for the albums it adds, never the whole library.
+    assert not asgi_app.state.library_state.get("pending_cover_refresh_after_scan")
     assert refresh_calls == [
         {
             "library_state": asgi_app.state.library_state,
@@ -757,8 +633,10 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
             "library.settings.manage": True,
             "library.filesystem.browse": True,
             "library.paths.read": True,
+            "library.files.edit_tags": True,
         },
         "settings": saved_settings,
+        "held_roots": [],
     }
     with ledger["connect"]() as connection:
         persisted = connection.execute(
@@ -782,6 +660,66 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
     assert roots[0]["is_active"] is True
     assert roots[0]["metadata"]["root_id"] == "main-1"
     assert other_settings == []
+
+
+def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_for_changed_roots(
+    app, asgi_app, monkeypatch, ledger,
+):
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.current_actor import ActorState, CurrentActor, LibraryRelationship
+    from music_app.services.library_roots import save_library_root_settings
+
+    owner = ledger["own"]
+    app.config.update(ledger["config"])
+    app.config["PERSISTENCE_BACKENDS"] = {"library_roots": "postgres"}
+    asgi_app.state.config = app.config
+    actor = CurrentActor(
+        state=ActorState.ACTIVE, account_id=owner["account_id"], session_id=1,
+        username_display="fixture-library-owner", is_bootstrap_owner=True,
+        current_library_id=owner["library_id"],
+        library_relationships=(LibraryRelationship(owner["library_id"], "owner", True),),
+    )
+    asgi_app.state.current_actor_resolver = SimpleNamespace(resolve=lambda _token: actor)
+    asgi_app.state.media_host_library_id = owner["library_id"]
+    asgi_app.state.replace_library_watch_roots = lambda _roots: None
+    root_path = str(Path(app.config["MUSIC_DIR"]).resolve())
+    main_root = {"id": "main-1", "path": root_path, "layout_mode": "artist"}
+    save_library_root_settings(
+        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags"},
+        library_id=owner["library_id"], media_host_library_id=owner["library_id"],
+    )
+    refresh_calls = []
+    monkeypatch.setattr(
+        asgi_routes, "start_background_refresh_for_state",
+        lambda _state, _config, _logger, **kwargs: refresh_calls.append(kwargs),
+    )
+
+    # A client that does not send the corrections mode (an older build, or a save of the roots only).
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/library-settings", json_body={"settings": {"main_library_roots": [main_root]}},
+    )
+    _get_status, _get_headers, get_body = _run_asgi_request(asgi_app, "GET", "/library-settings")
+
+    payload = _decode_json(body)
+    assert (status, payload["ok"]) == (200, True)
+    assert payload["settings"]["metadata_corrections"] == "write_tags"
+    assert _decode_json(get_body)["settings"]["metadata_corrections"] == "write_tags"
+    with ledger["connect"]() as connection:
+        persisted = connection.execute(
+            "select settings_payload from library.library_root_settings where library_id=%s", (owner["library_id"],),
+        ).fetchone()
+    assert persisted["settings_payload"]["metadata_corrections"] == "write_tags"
+    # The roots are the ones already scanned, so the save starts no scan.
+    assert (payload["refresh_started"], payload["refresh_queued"]) == (False, False)
+    assert refresh_calls == []
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/library-settings",
+        json_body={"settings": {"main_library_roots": [main_root], "metadata_corrections": "display_only"}},
+    )
+    payload = _decode_json(body)
+    assert payload["settings"]["metadata_corrections"] == "display_only", "an explicit choice is still saved"
+    assert payload["refresh_started"] is False and refresh_calls == [], "a mode change reads no file again"
 
 
 @pytest.mark.parametrize("concurrent_save", [False, True])
@@ -809,8 +747,12 @@ def test_library_settings_watcher_replacement_keeps_loop_responsive_and_saves_se
 
     def workflow(config, settings, **kwargs):
         return save_library_settings_and_start_refresh(
-            config, settings, save_root_settings=save_roots, **kwargs,
+            config, settings, save_root_settings=save_roots,
+            load_root_settings=lambda _config, **_scope: {},
+            load_root_identity=lambda _config: ",".join(saved), **kwargs,
         )
+
+    monkeypatch.setattr(routes, "queue_root_change_scan_for_state", lambda *_args: True, raising=False)
 
     def start_refresh(library_state, *_args, **_kwargs):
         library_state["scan_in_progress"] = True
@@ -855,9 +797,11 @@ def test_library_settings_watcher_replacement_keeps_loop_responsive_and_saves_se
         timer.join(timeout=2.0)
         assert not timer.is_alive()
 
-    assert [result[0] for result in results] == ([200, 409] if concurrent_save else [200])
-    assert saved == ["first"]
-    assert replacements == ["first"]
+    # A save during the scan the first one started is saved too, never refused.
+    expected = ["first", "second"] if concurrent_save else ["first"]
+    assert [result[0] for result in results] == [200] * len(expected)
+    assert saved == expected
+    assert replacements == expected
     assert asgi_app.state.library_state["scan_in_progress"] is True
 
 
@@ -886,6 +830,13 @@ def test_asgi_library_settings_post_rejects_overlapping_roots(app, asgi_app, mon
 
     monkeypatch.setattr("music_app.services.library_roots_postgres.psycopg", FakeLibraryRootsPsycopg())
     monkeypatch.setattr(library_roots_module, "PostgresLibraryRootSettingsStore", FakeLibraryRootSettingsStore)
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services.library_settings import save_library_settings_and_start_refresh
+
+    # Nothing is stored yet; the real save validates the roots.
+    monkeypatch.setattr(routes, "save_library_settings_and_start_refresh", lambda config, settings, **kwargs: (
+        save_library_settings_and_start_refresh(config, settings, load_root_settings=lambda _config, **_scope: {}, **kwargs)
+    ))
 
     status, _headers, body = _run_asgi_request(
         asgi_app,
@@ -916,21 +867,32 @@ def test_asgi_library_settings_post_rejects_overlapping_roots(app, asgi_app, mon
     assert "cannot overlap or nest" in payload["error"]
 
 
-def test_asgi_library_settings_write_returns_scan_blocked_without_bridge_context(
-    app, asgi_app, monkeypatch
+@pytest.mark.parametrize("roots_changed", [True, False])
+def test_asgi_library_settings_write_during_a_scan_saves_and_queues_without_bridge_context(
+    app, asgi_app, monkeypatch, roots_changed,
 ):
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.library_settings import save_library_settings_and_start_refresh
 
-    class FailingAppContext:
-        def __enter__(self):
-            raise AssertionError("scan-blocked POST /library-settings must not enter Flask app_context")
+    saved = []
+    queued = []
 
-        def __exit__(self, exc_type, exc, traceback):
-            return False
+    def workflow(config, settings, **kwargs):
+        return save_library_settings_and_start_refresh(
+            config, settings, **kwargs,
+            save_root_settings=lambda _config, payload, **_scope: saved.append(payload) or payload,
+            # The stored roots: the ones being saved, unless this save changes them.
+            load_root_settings=lambda _config, **_scope: {} if roots_changed else dict(settings),
+            load_root_identity=lambda _config: "roots-after",
+        )
 
-    def fail_flask_app(_request):
-        raise AssertionError("scan-blocked POST /library-settings must not read through _flask_app")
-
+    monkeypatch.setattr(asgi_routes, "save_library_settings_and_start_refresh", workflow)
+    monkeypatch.setattr(
+        asgi_routes, "queue_root_change_scan_for_state",
+        lambda _state, _config, _logger, identity: queued.append(identity) or True,
+        raising=False,
+    )
+    asgi_app.state.replace_library_watch_roots = lambda _roots: None
     asgi_app.state.library_state["scan_in_progress"] = True
     assert not hasattr(asgi_routes, "_flask_app")
 
@@ -947,11 +909,12 @@ def test_asgi_library_settings_write_returns_scan_blocked_without_bridge_context
         },
     )
 
-    assert status == 409
-    assert _decode_json(body) == {
-        "ok": False,
-        "error": "Wait for the current library scan to finish before saving library settings.",
-    }
+    assert status == 200
+    payload = _decode_json(body)
+    assert payload["ok"] is True
+    assert (payload["refresh_started"], payload["refresh_queued"]) == (False, roots_changed)
+    assert len(saved) == 1
+    assert queued == (["roots-after"] if roots_changed else [])
 
 
 def test_asgi_rules_routes_preserve_payloads_mutations_and_background_cold_start_hydration(app, asgi_app, monkeypatch):
@@ -1306,6 +1269,10 @@ def test_asgi_mark_album_version_uses_asgi_state_aliases_and_logging_without_fla
     monkeypatch.setattr(state_service, "state", fail_flask_global_lookup, raising=False)
     monkeypatch.setattr(asgi_routes, "load_manual_version_links", fake_load_manual_version_links)
     monkeypatch.setattr(asgi_routes, "save_manual_version_links", fake_save_manual_version_links)
+    ignored_versions = {"child", "unrelated-album"}
+    saved_ignored: list[list[str]] = []
+    monkeypatch.setattr(asgi_routes, "load_ignored_version_keys", lambda config: set(ignored_versions))
+    monkeypatch.setattr(asgi_routes, "save_ignored_version_keys", lambda config, keys: saved_ignored.append(sorted(keys)))
     monkeypatch.setattr(asgi_routes, "log_app_event", fake_log_app_event)
 
     status, _headers, body = _run_asgi_request(
@@ -1316,7 +1283,11 @@ def test_asgi_mark_album_version_uses_asgi_state_aliases_and_logging_without_fla
     )
 
     assert status == 200
-    assert _decode_json(body) == {"ok": True, "manual_version_links": {"child": "parent"}}
+    assert _decode_json(body) == {
+        "ok": True, "manual_version_links": {"child": "parent"}, "ignored_version_keys": ["unrelated-album"],
+    }
+    # Owner (11-09): marking an album as a version removes its Separate release exception from Settings > Rules.
+    assert saved_ignored == [["unrelated-album"]]
     assert saved_links == [{"child": "parent"}]
     assert log_calls == [
         {
@@ -1402,6 +1373,10 @@ def test_asgi_mark_album_version_answers_pending_until_background_hydration_publ
     )
     monkeypatch.setattr(asgi_routes, "load_manual_version_links", fake_load_manual_version_links)
     monkeypatch.setattr(asgi_routes, "save_manual_version_links", fake_save_manual_version_links)
+    ignored_versions = {"child", "unrelated-album"}
+    saved_ignored: list[list[str]] = []
+    monkeypatch.setattr(asgi_routes, "load_ignored_version_keys", lambda config: set(ignored_versions))
+    monkeypatch.setattr(asgi_routes, "save_ignored_version_keys", lambda config, keys: saved_ignored.append(sorted(keys)))
     monkeypatch.setattr(asgi_routes, "log_app_event", lambda *args, **kwargs: None)
 
     pending_status, _pending_headers, pending_body = _run_asgi_request(
@@ -1426,7 +1401,11 @@ def test_asgi_mark_album_version_answers_pending_until_background_hydration_publ
     )
 
     assert status == 200
-    assert _decode_json(body) == {"ok": True, "manual_version_links": {"child": "parent"}}
+    assert _decode_json(body) == {
+        "ok": True, "manual_version_links": {"child": "parent"}, "ignored_version_keys": ["unrelated-album"],
+    }
+    # Owner (11-09): marking an album as a version removes its Separate release exception from Settings > Rules.
+    assert saved_ignored == [["unrelated-album"]]
     assert hydrate_calls == [
         {
             "library_state": asgi_library_state,
@@ -1569,6 +1548,10 @@ def test_asgi_mark_album_version_uses_selected_postgres_manual_versions_without_
     monkeypatch.setattr("music_app.services.rule_state_postgres.psycopg", FakeRuleStatePsycopg())
     monkeypatch.setattr(manual_versions_module, "RuleStatePostgresAdapter", FakeManualVersionsAdapter)
     assert not hasattr(asgi_routes, "_flask_app")
+    ignored_versions = {"child", "unrelated-album"}
+    saved_ignored: list[list[str]] = []
+    monkeypatch.setattr(asgi_routes, "load_ignored_version_keys", lambda config: set(ignored_versions))
+    monkeypatch.setattr(asgi_routes, "save_ignored_version_keys", lambda config, keys: saved_ignored.append(sorted(keys)))
     monkeypatch.setattr(asgi_routes, "log_app_event", lambda *args, **kwargs: None)
 
     status, _headers, body = _run_asgi_request(
@@ -1585,7 +1568,9 @@ def test_asgi_mark_album_version_uses_selected_postgres_manual_versions_without_
             "child": "parent",
             "postgres-existing": "postgres-parent",
         },
+        "ignored_version_keys": ["unrelated-album"],
     }
+    assert saved_ignored == [["unrelated-album"]]
     assert manual_links == {"child": "parent", "postgres-existing": "postgres-parent"}
     assert json.loads(manual_versions_json_path.read_text(encoding="utf-8")) == {
         "manual_version_links": {"file-era-child": "file-era-parent"}
@@ -1954,6 +1939,7 @@ def test_asgi_create_problem_ignores_returns_full_compact_ack_without_broad_proj
         return SimpleNamespace(
             applied_items=[canonical_item],
             removed_legacy_row_keys=[],
+            status="applied",
         )
 
     monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FakeRepository)
@@ -1985,6 +1971,7 @@ def test_asgi_create_problem_ignores_returns_full_compact_ack_without_broad_proj
         "ok": True,
         "applied_items": [canonical_item],
         "removed_legacy_row_keys": [],
+        "status": "applied",
     }
     assert "rules" not in payload
     assert "updated_albums" not in payload
@@ -2018,7 +2005,7 @@ def test_asgi_create_problem_ignores_passes_mixed_album_and_file_batch_to_one_mu
     def fake_create(_config, payload, *, resolve_items):
         del resolve_items
         calls.append(list(payload["items"]))
-        return SimpleNamespace(applied_items=[], removed_legacy_row_keys=[])
+        return SimpleNamespace(applied_items=[], removed_legacy_row_keys=[], status="pending")
 
     monkeypatch.setattr(asgi_routes, "create_problem_exclusions", fake_create, raising=False)
 
@@ -2034,6 +2021,7 @@ def test_asgi_create_problem_ignores_passes_mixed_album_and_file_batch_to_one_mu
         "ok": True,
         "applied_items": [],
         "removed_legacy_row_keys": [],
+        "status": "pending",
     }
     assert calls == [items]
 
@@ -2128,7 +2116,7 @@ def test_asgi_revert_problem_ignore_uses_targeted_delete_and_compact_ack(
 
     def fake_revert(config, raw_row_key):
         calls.append((config, raw_row_key))
-        return row_key
+        return row_key, "applied"
 
     monkeypatch.setattr(asgi_routes, "revert_problem_exclusion", fake_revert, raising=False)
     monkeypatch.setattr(
@@ -2155,7 +2143,7 @@ def test_asgi_revert_problem_ignore_uses_targeted_delete_and_compact_ack(
 
     payload = _decode_json(body)
     assert status == 200
-    assert payload == {"ok": True, "reverted_row_key": row_key}
+    assert payload == {"ok": True, "reverted_row_key": row_key, "status": "applied"}
     assert "rules" not in payload
     assert "updated_albums" not in payload
     assert "updated_problematic_album" not in payload
@@ -2350,6 +2338,7 @@ def test_asgi_revert_problem_ignore_uses_selected_postgres_targeted_delete(
 
         def delete_ignored_repair_keys(self, values):
             saved_ignored_repairs.append(set(values))
+            return "applied"
 
     class FakePostgresBrowseRepository:
         def __init__(self, config):
@@ -2380,6 +2369,7 @@ def test_asgi_revert_problem_ignore_uses_selected_postgres_targeted_delete(
     assert payload == {
         "ok": True,
         "reverted_row_key": "postgres-remove::year",
+        "status": "applied",
     }
     assert saved_ignored_repairs == [{"postgres-remove::year"}]
     assert json.loads(ignored_json_path.read_text(encoding="utf-8")) == {
@@ -2417,6 +2407,7 @@ def test_asgi_revert_problem_ignore_uses_targeted_postgres_when_mutation_seam_de
 
         def delete_ignored_repair_keys(self, values):
             deleted_ignored_repairs.append(set(values))
+            return "applied"
 
     class FakePostgresBrowseRepository:
         def __init__(self, _config):
@@ -2447,6 +2438,7 @@ def test_asgi_revert_problem_ignore_uses_targeted_postgres_when_mutation_seam_de
     assert payload == {
         "ok": True,
         "reverted_row_key": "postgres-remove::year",
+        "status": "applied",
     }
     assert deleted_ignored_repairs == [{"postgres-remove::year"}]
     assert json.loads(ignored_json_path.read_text(encoding="utf-8")) == {
@@ -2926,6 +2918,29 @@ def test_asgi_repair_album_rejects_ignored_payload_when_mutation_seam_is_selecte
     }
 
 
+def _keyed_repair_repository(track_path, keyed_reads):
+    """Design slice 3: a selected-row repair reads the repaired files' entries and their aliases by key, never the
+    runtime mirror (empty once a worker runs the scan), and builds no album fragments."""
+
+    class KeyedPostgresBrowseRepository:
+        def __init__(self, _config):
+            pass
+
+        def build_track_file_entries_by_paths(self, paths):
+            keyed_reads.append(("files", set(paths)))
+            return {track_path: {"path": track_path, "title": "Mojibake Title", "album": "Album",
+                                 "album_artist": "Artist"}}
+
+        def alias_to_canonical_for_names(self, names):
+            keyed_reads.append(("aliases", set(names)))
+            return {}
+
+        def __getattr__(self, name):
+            raise AssertionError(f"selected-row repairs read by key only, not {name}")
+
+    return KeyedPostgresBrowseRepository
+
+
 def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragments_with_postgres_browse(
     app, asgi_app, monkeypatch
 ):
@@ -2938,20 +2953,10 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
         "library_browse": "postgres",
         "separate_releases": "postgres",
     }
-    app.library_state["file_cache"] = {
-        track_path: {
-            "path": track_path,
-            "title": "Mojibake Title",
-            "album": "Album",
-            "album_artist": "Artist",
-        }
-    }
-    app.library_state["relation_views"] = {"alias_to_canonical": {}}
+    app.library_state["file_cache"] = {}  # empty: the scan runs in the worker
+    app.library_state["relation_views"] = {}
     app.library_state["separate_release_keys"] = set()
-
-    class FailingPostgresBrowseRepository:
-        def __init__(self, _config):
-            raise AssertionError("selected-row repairs must not instantiate Postgres projection")
+    keyed_reads: list[tuple[str, set[str]]] = []
 
     applied_repairs: list[tuple[str, dict[str, str]]] = []
     ignored_saves: list[set[str]] = []
@@ -2977,7 +2982,8 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
             "selected Postgres media-write repair responses must not use legacy file-cache album fragments"
         )
 
-    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FailingPostgresBrowseRepository, raising=False)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", _keyed_repair_repository(track_path, keyed_reads),
+                        raising=False)
     monkeypatch.setattr(asgi_routes, "build_text_repairs_for_entry", fake_build_text_repairs)
     monkeypatch.setattr(asgi_routes, "_build_artist_alias_repairs_for_entry", lambda _entry, _aliases: {})
     monkeypatch.setattr(asgi_routes, "_build_disc_marker_repairs_for_entry", lambda _entry: {})
@@ -3021,6 +3027,8 @@ def test_asgi_repair_album_selected_rows_require_refresh_without_legacy_fragment
     assert ignored_saves == []
     assert separate_saves == [{"existing-release", "selected-row-release"}]
     assert queued_tasks and queued_tasks[0]["updated_file_cache"][track_path]["title"] == "Fixed Title"
+    assert keyed_reads == [("files", {track_path}), ("aliases", {"Artist"})]
+    assert app.library_state["separate_release_keys"] == {"existing-release", "selected-row-release"}
 
 
 def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refresh_without_legacy_fragments(
@@ -3036,20 +3044,10 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
         "library_browse": "postgres",
         "separate_releases": "postgres",
     }
-    app.library_state["file_cache"] = {
-        track_path: {
-            "path": track_path,
-            "title": "Mojibake Title",
-            "album": "Album",
-            "album_artist": "Artist",
-        }
-    }
-    app.library_state["relation_views"] = {"alias_to_canonical": {}}
+    app.library_state["file_cache"] = {}  # empty: the scan runs in the worker
+    app.library_state["relation_views"] = {}
     app.library_state["separate_release_keys"] = set()
-
-    class FailingPostgresBrowseRepository:
-        def __init__(self, _config):
-            raise AssertionError("selected media-write repair save tasks must not instantiate Postgres fragments")
+    keyed_reads: list[tuple[str, set[str]]] = []
 
     def fake_build_text_repairs(entry):
         assert entry["path"] == track_path
@@ -3080,7 +3078,8 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
             ),
         )
 
-    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FailingPostgresBrowseRepository, raising=False)
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", _keyed_repair_repository(track_path, keyed_reads),
+                        raising=False)
     monkeypatch.setattr(asgi_routes, "build_text_repairs_for_entry", fake_build_text_repairs)
     monkeypatch.setattr(asgi_routes, "_build_artist_alias_repairs_for_entry", lambda _entry, _aliases: {})
     monkeypatch.setattr(asgi_routes, "_build_disc_marker_repairs_for_entry", lambda _entry: {})
@@ -3129,6 +3128,7 @@ def test_asgi_repair_album_selected_postgres_save_task_completion_requires_refre
     assert save_payload["updated_albums"] == []
     assert save_payload["updated_problematic_album"] is None
     assert save_payload["requires_view_refresh"] is True
+    assert keyed_reads == [("files", {track_path}), ("aliases", {"Artist"})]
 
 
 def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
@@ -3147,7 +3147,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
         track_path: {
             "path": track_path,
             "title": "Exception Only",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3185,7 +3185,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
                 track_path: {
                     "path": track_path,
                     "title": "Exception Only",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3216,6 +3216,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3229,6 +3235,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_album_fragments(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert payload["updated_album"] == {"key": "postgres-updated-album", "source": "postgres"}
@@ -3288,7 +3295,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
                 track_path: {
                     "path": track_path,
                     "title": "Persisted Inventory",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3303,7 +3310,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
                         {
                             "path": track_path,
                             "title": "Persisted Inventory",
-                            "album": "Album",
+                            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                             "album_artist": "Artist",
                         }
                     ],
@@ -3329,6 +3336,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3342,6 +3355,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_inventory_when_run
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["ok"] is True
     assert payload["changed_count"] == 1
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
@@ -3370,7 +3384,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
         track_path: {
             "path": track_path,
             "title": "File Exception Seam",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3405,7 +3419,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
                 track_path: {
                     "path": track_path,
                     "title": "File Exception Seam",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -3433,6 +3447,12 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3446,6 +3466,7 @@ def test_asgi_edit_tags_exception_only_uses_selected_postgres_fragments_when_exc
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "postgres-updated-album", "source": "postgres"}]
     assert saved_overrides == [{track_path: "Single-only track"}]
     assert seen_album_paths == [{track_path}]
@@ -3471,7 +3492,7 @@ def test_asgi_edit_tags_mixed_media_write_requires_refresh_without_legacy_fragme
         track_path: {
             "path": track_path,
             "title": "Old Title",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3545,6 +3566,12 @@ def test_asgi_edit_tags_mixed_media_write_requires_refresh_without_legacy_fragme
     monkeypatch.setattr(asgi_routes, "_apply_repairs_worker", fake_media_worker)
     monkeypatch.setattr(asgi_routes, "_update_cache_entry_after_repairs", fake_update_cache_entry_after_repairs)
     monkeypatch.setattr(asgi_routes, "_build_affected_album_dicts", fail_legacy_album_builder)
+    # The structural validation reads the database; this route test owns the route, not that read.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     monkeypatch.setattr(asgi_routes, "load_separate_release_keys", lambda _config: set())
     monkeypatch.setattr(asgi_routes, "append_log_history", lambda *args, **kwargs: None)
     monkeypatch.setattr(asgi_routes, "log_app_event", lambda *args, **kwargs: None)
@@ -3553,6 +3580,12 @@ def test_asgi_edit_tags_mixed_media_write_requires_refresh_without_legacy_fragme
         asgi_routes,
         "_bridge_queue_finalize_save_task",
         capture_completed_save_task,
+    )
+    # A structural edit finalizes through the selected Postgres queue, not the bridge.
+    monkeypatch.setattr(
+        asgi_routes,
+        "_asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder",
+        lambda _request: capture_completed_save_task,
     )
 
     status, _headers, body = _run_asgi_request(
@@ -3580,9 +3613,11 @@ def test_asgi_edit_tags_mixed_media_write_requires_refresh_without_legacy_fragme
     assert media_jobs == [(track_path, {"title": "New Title"})]
     assert saved_overrides == [{track_path: "Non-album rarity"}]
     assert queued_tasks
-    assert queued_tasks[0]["find_albums_by_track_paths"]({track_path}) == []
-    assert queued_tasks[0]["find_problematic_album_by_track_paths"]({track_path}) is None
-    assert "title" in queued_tasks[0]["structural_edit_fields"]
+    # The structural finalizer reads the inventory, so it is handed no legacy album finder at all.
+    assert "find_albums_by_track_paths" not in queued_tasks[0]
+    assert "find_problematic_album_by_track_paths" not in queued_tasks[0]
+    assert "title" in queued_tasks[0]["changed_field_names"]
+    assert validated == [{track_path}]
 
 
 def test_asgi_edit_tags_selected_postgres_targeted_inventory_save_task_completion_requires_refresh_without_legacy_fragments(
@@ -3648,6 +3683,12 @@ def test_asgi_edit_tags_selected_postgres_targeted_inventory_save_task_completio
     monkeypatch.setattr(asgi_routes, "_apply_repairs_worker", fake_media_worker)
     monkeypatch.setattr(asgi_routes, "_update_cache_entry_after_repairs", fake_update_cache_entry_after_repairs)
     monkeypatch.setattr(asgi_routes, "_build_affected_album_dicts", lambda *_args, **_kwargs: [])
+    # The structural validation reads the database; this route test owns the route, not that read.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     monkeypatch.setattr(asgi_routes, "_find_albums_by_track_paths", fake_find_albums_by_track_paths)
     monkeypatch.setattr(
         asgi_routes,
@@ -3710,6 +3751,7 @@ def test_asgi_edit_tags_selected_postgres_targeted_inventory_save_task_completio
     assert save_payload["updated_albums"] == []
     assert save_payload["updated_problematic_album"] is None
     assert save_payload["requires_view_refresh"] is True
+    assert validated == [{track_path}]
 
 
 def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments(
@@ -3728,7 +3770,7 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
         track_path: {
             "path": track_path,
             "title": "Unsupported Field",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -3774,6 +3816,12 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda task_type: f"task-{task_type}")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -3792,6 +3840,7 @@ def test_asgi_edit_tags_unsupported_fields_do_not_qualify_for_postgres_fragments
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert payload["updated_albums"] == [{"key": "legacy-unsupported-field-album", "source": "file_cache"}]
     assert saved_overrides == [{track_path: "Non-album rarity"}]
     assert legacy_calls == [True]
@@ -4011,7 +4060,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
         track_path: {
             "path": track_path,
             "title": "Save Task",
-            "album": "Album",
+            "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
             "album_artist": "Artist",
             "exception_type": "",
         }
@@ -4044,7 +4093,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
                 track_path: {
                     "path": track_path,
                     "title": "Save Task",
-                    "album": "Album",
+                    "album": "",  # Owner rule (2026-11-29): only a track without an Album tag takes an exception alone.
                     "album_artist": "Artist",
                     "exception_type": "",
                 }
@@ -4093,6 +4142,12 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-edit-tags-postgres")
     monkeypatch.setattr(asgi_routes, "queue_finalize_save_task", immediate_queue_finalize_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     edit_status, _edit_headers, edit_body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4112,6 +4167,7 @@ def test_asgi_edit_tags_exception_only_save_task_uses_selected_postgres_album_fi
     edit_payload = _decode_json(edit_body)
     save_payload = _decode_json(save_body)
     assert edit_status == 200
+    assert validated == [{track_path}]
     assert edit_payload["save_task_id"] == "task-edit-tags-postgres"
     assert save_status == 200
     assert save_payload["ok"] is True
@@ -4158,6 +4214,107 @@ def test_problematic_files_origin_keeps_targeted_problem_refresh(monkeypatch):
     callback(task_id="problematic-origin")
 
     assert "find_problematic_album_by_track_paths" not in captured
+
+
+def test_problematic_files_origin_media_write_answers_with_its_album_entry(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    track_paths = {"C:/Music/Artist/Album/01 - One.flac", "C:/Music/Artist/Album/02 - Two.flac"}
+    read_paths: list[set[str]] = []
+    entries = {"saved": {"key": "artist::album::year::1999", "problem_reasons": ["Missing cover"]}}
+
+    class KeyedRepository:
+        def __init__(self, config):
+            assert config == {"database": "isolated"}
+
+        def build_problematic_album_payload_by_track_paths(self, paths):
+            read_paths.append(set(paths))
+            if entries["saved"] is RuntimeError:
+                raise RuntimeError("read failed")
+            return entries["saved"]
+
+    monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", KeyedRepository)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config={"database": "isolated"}, logger=None)))
+    origin = {"problematic_files_origin": True, "updates": {path: {"year": "1999"} for path in track_paths}}
+    completed = asgi_routes._selected_postgres_media_write_response(
+        {"ok": True, "save_task_id": "task", "save_task_status": "completed", "updated_problematic_album": None},
+    )
+
+    def answer(payload, value):
+        return asyncio.run(asgi_routes._with_problematic_files_origin_album(request, payload, value))
+
+    # The entry is read by the album's files once the save completed, never by a whole-list read.
+    assert answer(origin, completed)["updated_problematic_album"] == entries["saved"]
+    assert read_paths == [track_paths]
+    entries["saved"] = None
+    assert answer(origin, completed)["updated_problematic_album"] is None, "no problem left"
+    assert answer(origin, completed)["requires_view_refresh"] is True
+
+    # Saves started elsewhere, and saves still finishing, read nothing.
+    read_paths.clear()
+    assert answer({**origin, "problematic_files_origin": False}, completed) == completed
+    finishing = ({"ok": True, "save_task_id": "task", "save_task_status": "finishing"}, 202)
+    assert answer(origin, finishing) == finishing
+    assert read_paths == []
+
+    # A failed read leaves the entry unknown; the save itself stands.
+    entries["saved"] = RuntimeError
+    failed = answer(origin, completed)
+    assert failed["ok"] is True
+    assert "updated_problematic_album" not in failed
+
+    # One track leaving the album (its Album cleared): the entry is the album its other files still make up.
+    entries["saved"] = {"key": "artist::album::year::1999", "problem_reasons": ["Incomplete track order"]}
+    read_paths.clear()
+    leaving, staying = sorted(track_paths)
+    one_left = {**origin, "album": {"track_paths": sorted(track_paths)}, "updates": {leaving: {"album": ""}}}
+    assert answer(one_left, completed)["updated_problematic_album"] == entries["saved"]
+    # Every file edited: the entry follows the edited files.
+    every_file = {**origin, "album": {"track_paths": sorted(track_paths)}}
+    answer(every_file, completed)
+    assert read_paths == [{staying}, track_paths]
+
+
+def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds(monkeypatch):
+    """Owner (2026-11-29, "Fold immediately"): FTC-TAGS-039's saved copy folds at once on completion."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    track_paths = ["C:/Music/Artist/Copy/01.mp3", "C:/Music/Artist/Copy/02.mp3"]
+    fold = {"album_key": "artist::copy", "track_paths": track_paths, "folds_into_key": "artist::twin",
+            "folds_into": ["C:/Music/Artist/Twin/01.mp3"]}
+    reads: list[list[str]] = []
+    answers = {"value": {"ok": True, "inventory_mutation_revision": 4, "albums": [fold]}}
+
+    def decide(config, updates):
+        assert config == {"database": "isolated"}
+        reads.append(sorted(updates))
+        if answers["value"] is RuntimeError:
+            raise RuntimeError("read failed")
+        return answers["value"]
+
+    monkeypatch.setattr(asgi_routes, "decide_committed_folds", decide)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config={"database": "isolated"}, logger=None)))
+    asked = {"updates": {path: {"album": "Twin Copy"} for path in track_paths}}
+    completed = {"ok": True, "save_task_id": "task", "save_task_status": "completed"}
+
+    def answer(payload, value):
+        return asyncio.run(asgi_routes._with_committed_folds(request, payload, value))
+
+    # The folds are read by the save's own files, once it completed.
+    assert answer(asked, completed)["folds"] == {"albums": [fold]}
+    assert reads == [sorted(track_paths)]
+
+    # A save still finishing reads nothing.
+    reads.clear()
+    finishing = ({"ok": True, "save_task_id": "task", "save_task_status": "finishing"}, 202)
+    assert answer(asked, finishing) == finishing
+    assert reads == []
+
+    # No fold, or a failed read, leaves the answer as it was; the save itself stands.
+    answers["value"] = {"ok": True, "albums": []}
+    assert answer(asked, completed) == completed
+    answers["value"] = RuntimeError
+    assert answer(asked, completed) == completed
 
 
 def test_postgres_exception_edit_state_hydrates_requested_paths_without_replacing_full_runtime_cache(
@@ -4286,6 +4443,12 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
     monkeypatch.setattr(asgi_routes, "create_save_task", lambda _kind: "task-clear-override")
     monkeypatch.setattr(asgi_routes, "_bridge_queue_finalize_save_task", _complete_mocked_edit_tags_save_task)
 
+    # An exception edit is validated against ordered cover selections first; that check reads the database.
+    validated: list[set[str]] = []
+    monkeypatch.setattr(
+        asgi_routes, "validate_structural_tag_edit_for_config",
+        lambda _config, **options: validated.append(set(options["changed_paths"])),
+    )
     status, _headers, body = _run_asgi_request(
         asgi_app,
         "POST",
@@ -4299,6 +4462,7 @@ def test_asgi_edit_tags_clears_persisted_override_when_runtime_cache_is_stale(
 
     payload = _decode_json(body)
     assert status == 200
+    assert validated == [{track_path}]
     assert changed_files(payload) == [{"path": track_reference(track_path), "fields": ["exception_type"]}]
     assert hydrated_paths and all(paths == {track_path} for paths in hydrated_paths)
     assert saved_overrides == [{track_path: ""}]
@@ -4330,7 +4494,11 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
         def __init__(self, _config):
             pass
 
-        def build_track_file_entries_by_paths(self, _track_paths):
+        def build_track_file_entries_by_paths(self, _track_paths, *, missing=False):
+            if missing:
+                # The library never held the missing path: no row marked missing either (2026-12-08).
+                missing_reads.append(set(_track_paths))
+                return {}
             return {
                 resolved_path: {
                     "path": resolved_path,
@@ -4342,6 +4510,12 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
         def build_album_payloads_by_track_paths(self, _track_paths):
             return [{"key": "artist-album", "tracks": [{"path": resolved_path, "album": "Album", "exception_type": ""}]}]
 
+        def wait_for_inventory_publication(self, *, timeout_seconds):
+            waits.append(timeout_seconds)
+            return True
+
+    waits: list[float] = []
+    missing_reads: list[set[str]] = []
     saved_overrides: list[dict[str, str]] = []
     monkeypatch.setattr(exception_overrides_module, "RuleStatePostgresAdapter", FakeExceptionOverridesAdapter)
     monkeypatch.setattr(asgi_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
@@ -4358,7 +4532,7 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
         "/utilities/edit-tags",
         json_body={
             "confirmed": True,
-            "album": {"tracks": [{"path": resolved_path}, {"path": missing_path}]},
+            "album": {"tracks": [{"path": resolved_path}, {"path": missing_path, "title": "Missing Track"}]},
             "updates": {
                 resolved_path: {"exception_type": "Non-album rarity"},
                 missing_path: {"exception_type": "Non-album rarity"},
@@ -4367,9 +4541,14 @@ def test_asgi_edit_tags_rejects_mixed_resolved_and_missing_postgres_paths_withou
     )
 
     payload = _decode_json(body)
-    assert 400 <= status < 500
+    # Edits always save (6.5, 11-23, row B4): one wait for an in-flight publication, then the missing
+    # track is named by its title, never by its local path.
+    assert status == 409
     assert payload["ok"] is False
-    assert missing_path in payload["error"]
+    assert len(waits) == 1
+    assert missing_reads == [{missing_path}], "Only the unresolved request path is looked up among missing rows."
+    assert "Missing Track" in payload["error"]
+    assert missing_path not in payload["error"]
     assert saved_overrides == []
 
 
@@ -4603,6 +4782,9 @@ def test_asgi_edit_tags_completed_warning_returns_committed_values_and_destinati
 
     def fake_handle_edit_tags_request(**kwargs):
         assert kwargs["reservation_wait_ms"] >= 0
+        # The route times what precedes the pipeline, so a slow save can never hide outside every phase.
+        assert set(kwargs["request_phases_ms"]) == {"history_scope", "payload_read", "request_preparation"}
+        assert all(elapsed_ms >= 0 for elapsed_ms in kwargs["request_phases_ms"].values())
         task_id = create_save_task("edit-tags")
         timing_recorder = EditTagTimingRecorder(task_id)
         timing_recorder.record("postgres_commit", 4.25)
@@ -4776,7 +4958,7 @@ def test_selected_postgres_media_compensation_is_path_scoped_and_restores_except
     monkeypatch.setattr(
         asgi_routes,
         "_apply_repairs_worker",
-        lambda path, repairs: applied_repairs.append((path, dict(repairs))),
+        lambda path, repairs: applied_repairs.append((path, dict(repairs))) or (path, True, list(repairs)),
     )
     monkeypatch.setattr(
         asgi_routes,
@@ -5259,10 +5441,10 @@ def test_waiting_structural_edit_does_not_block_unrelated_async_request(
             )
         )
         for _attempt in range(100):
-            if save_tasks_module._STRUCTURAL_TAG_EDIT_RESERVATIONS._waiting:
+            if save_tasks_module._media_writes()._waiting:
                 break
             await asyncio.sleep(0.01)
-        assert save_tasks_module._STRUCTURAL_TAG_EDIT_RESERVATIONS._waiting
+        assert save_tasks_module._media_writes()._waiting
         assert waiting_handler_entered.is_set() is False
         unrelated_request = asyncio.create_task(
             _run_asgi_request_async(
@@ -5354,6 +5536,70 @@ def test_non_album_media_edit_reserves_source_album_and_track_path(
     assert _decode_json(body)["ok"] is True
     assert acquired == [expected_keys]
     assert releases == ["released"]
+
+
+@pytest.mark.parametrize("missing_tracks", [False, True])
+def test_postgres_media_edit_reads_the_tags_it_compares_only_once_it_holds_its_albums(
+    asgi_app,
+    monkeypatch,
+    missing_tracks,
+):
+    # Owner report (2026-11-24): a save sent while another save of the same tracks was still
+    # running compared against the tags read before that save finished, called the change
+    # already saved, and answered success without writing it.
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+
+    track_path = "C:/Music/Artist/Album/song.mp3"
+    events: list[str] = []
+
+    class Lease:
+        def release(self):
+            events.append("released")
+
+    async def acquire(_resource_keys):
+        events.append("reserved")
+        return Lease()
+
+    def load_edit_state(_request, _payload):
+        events.append("read tags")
+        if missing_tracks:
+            raise asgi_routes.EditTagsTracksNotInLibrary("song")
+        return {"file_cache": {track_path: {"path": track_path, "album_artist": "Artist"}}}
+
+    def handle(**kwargs):
+        events.append("compared")
+        assert kwargs["get_state"]()["file_cache"][track_path]["album_artist"] == "Artist"
+        kwargs["structural_tag_edit_reservation"].release()
+        return {"ok": True, "changed_files": [], "changed_count": 0}
+
+    monkeypatch.setattr(asgi_routes, "acquire_structural_tag_edit_reservation_async", acquire)
+    monkeypatch.setattr(asgi_routes, "_is_selected_postgres_library_browse_request", lambda _request: True)
+    monkeypatch.setattr(asgi_routes, "_postgres_exception_only_edit_state", load_edit_state)
+    monkeypatch.setattr(asgi_routes, "handle_edit_tags_request", handle)
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/edit-tags",
+        json_body={
+            "confirmed": True,
+            "album": {
+                "key": "artist::album",
+                "name": "Album",
+                "album_artist": "Artist",
+                "tracks": [{"path": track_path}],
+            },
+            "updates": {track_path: {"album_artist": "Artist 2"}},
+        },
+    )
+
+    if missing_tracks:
+        assert status == 409
+        assert _decode_json(body)["code"] == "tracks_not_in_library"
+        assert events == ["reserved", "read tags", "released"]
+    else:
+        assert status == 200
+        assert events == ["reserved", "read tags", "compared", "released"]
 
 
 def test_media_edit_reservation_includes_destination_album_identity_changes():
@@ -5788,12 +6034,615 @@ def test_edit_tag_reservation_releases_intent_and_structural_owners_even_on_fail
     reservation = asgi_routes._EditTagsReservation(
         SimpleNamespace(release=fail_release),
         SimpleNamespace(
-            _resource_keys=resource_keys,
+            resource_keys=resource_keys,
             release=lambda: releases.append("structural"),
         ),
     )
-    assert reservation._resource_keys == resource_keys
+    assert reservation.resource_keys == resource_keys
     with pytest.raises(RuntimeError, match="session lost"):
         reservation.release()
     reservation.release()
     assert releases == ["intent", "structural"]
+
+
+def test_collection_tag_edit_resolves_opaque_track_refs_before_existing_workflow(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(
+            config={"database": "app"},
+            auth_policy_config={"hmac": {"secret": "x" * 32, "key_version": 1}},
+        )),
+    )
+    album = {
+        "tag_editor_collection": True,
+        "tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}],
+    }
+    updates = {"opaque-resume-token": {"custom_collection_name": "Night"}}
+    calls = []
+
+    class FakePlaybackReferences:
+        def __init__(self, config):
+            calls.append(("config", config))
+
+        def resolve_resume_library_paths(self, resolved_actor, refs):
+            calls.append(("resolve", resolved_actor, refs))
+            return {"opaque-resume-token": r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(
+        routes,
+        "PlaybackReferenceService",
+        FakePlaybackReferences,
+        raising=False,
+    )
+
+    resolved_album, resolved_updates = routes._resolve_collection_tag_edit_refs(
+        request, album, updates,
+    )
+
+    assert calls == [
+        ("config", {
+            "database": "app",
+            "hmac": {"secret": "x" * 32, "key_version": 1},
+        }),
+        ("resolve", actor, ["opaque-resume-token"]),
+    ]
+    assert resolved_album == {
+        "tag_editor_collection": True,
+        "tracks": [{
+            "path": r"C:\Music\Artist\Loose\song.flac",
+            "title": "Song",
+        }],
+    }
+    assert resolved_updates == {
+        r"C:\Music\Artist\Loose\song.flac": {"custom_collection_name": "Night"},
+    }
+
+
+def test_collection_tag_edit_resolves_more_than_one_reference_batch(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    refs = [f"opaque-{index}" for index in range(101)]
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    album = {
+        "tag_editor_collection": True,
+        "tracks": [{"media_ref": ref} for ref in refs],
+    }
+    batches = []
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, batch):
+            assert len(batch) <= 100
+            batches.append(list(batch))
+            return {ref: f"path-{ref}" for ref in batch}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    resolved_album, _updates = routes._resolve_collection_tag_edit_refs(
+        request, album, {refs[-1]: {"custom_collection_name": "Night"}},
+    )
+
+    assert [len(batch) for batch in batches] == [100, 1]
+    assert resolved_album["tracks"][-1]["path"] == "path-opaque-100"
+
+
+def test_collection_tag_edit_rejects_raw_update_identity_when_album_uses_opaque_refs(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            return {refs[0]: r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._resolve_collection_tag_edit_refs(
+            request,
+            {
+                "tag_editor_collection": True,
+                "tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}],
+            },
+            {r"C:\Music\forged.flac": {"custom_collection_name": "Night"}},
+        )
+
+    assert exc_info.value.status_code == 403
+
+
+def test_collection_tag_edit_rejects_mixed_raw_album_identity(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    monkeypatch.setattr(
+        routes,
+        "PlaybackReferenceService",
+        lambda _config: pytest.fail("mixed identities must fail before resolution"),
+    )
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._resolve_collection_tag_edit_refs(
+            request,
+            {
+                "tracks": [
+                    {"media_ref": "opaque-resume-token", "path": "opaque-resume-token"},
+                    {"path": r"C:\Music\forged.flac"},
+                ],
+            },
+            {"opaque-resume-token": {"title": "Corrected"}},
+        )
+
+    assert exc_info.value.status_code == 403
+
+
+def test_edit_tags_payload_helper_returns_plain_error_contract_for_opaque_ref_failure(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace()),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+    monkeypatch.setattr(
+        routes,
+        "_resolve_collection_tag_edit_refs",
+        lambda *_args: (_ for _ in ()).throw(routes.PlaybackContractError(403)),
+    )
+
+    result = asyncio.run(routes.run_edit_tags_payload(
+        request,
+        {"confirmed": True, "album": {"tracks": [{"media_ref": "opaque"}]}, "updates": {"opaque": {"title": "Fixed"}}},
+        history_scope=None,
+    ))
+
+    assert result == ({"ok": False, "error": "Invalid or unavailable playback request."}, 403)
+
+
+def test_collection_tag_edit_resolves_media_ref_when_client_omits_collection_marker(
+    monkeypatch,
+):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    actor = SimpleNamespace(account_id=8, current_library_id=23)
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=actor),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, auth_policy_config={})),
+    )
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            return {refs[0]: r"C:\Music\Artist\Loose\song.flac"}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+
+    resolved_album, resolved_updates = routes._resolve_collection_tag_edit_refs(
+        request,
+        {"tracks": [{"media_ref": "opaque-resume-token", "title": "Song"}]},
+        {"opaque-resume-token": {"custom_collection_name": "Night"}},
+    )
+
+    assert resolved_album["tracks"] == [{
+        "path": r"C:\Music\Artist\Loose\song.flac",
+        "title": "Song",
+    }]
+    assert resolved_updates == {
+        r"C:\Music\Artist\Loose\song.flac": {"custom_collection_name": "Night"},
+    }
+
+
+def test_collection_tag_edit_member_result_uses_opaque_refs_and_omits_album_paths():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_project_collection_tag_edit_result")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    projected = routes._project_collection_tag_edit_result(
+        {
+            "ok": True,
+            "changed_files": [raw_path],
+            "committed_values": {raw_path: {"custom_collection_name": "Night"}},
+            "skipped_files": [raw_path],
+            "updated_album": {
+                "cover_path": r"C:\Music\Artist\cover.jpg",
+                "tracks": [{"path": raw_path, "display_path": r"Artist\Loose\song.flac"}],
+            },
+            "updated_albums": [{"tracks": [{"path": raw_path}]}],
+            "updated_problematic_album": {"tracks": [{"path": raw_path}]},
+            "changed_count": 1,
+            "requires_view_refresh": True,
+        },
+        {raw_path: "opaque-resume-token"},
+    )
+
+    assert projected == {
+        "ok": True,
+        "changed_files": ["opaque-resume-token"],
+        "committed_values": {
+            "opaque-resume-token": {"custom_collection_name": "Night"},
+        },
+        "skipped_files": ["opaque-resume-token"],
+        "changed_count": 1,
+        "requires_view_refresh": True,
+    }
+    assert raw_path not in repr(projected)
+
+
+def test_collection_tag_edit_member_error_replaces_resolved_path():
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_project_collection_tag_edit_result")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    projected = routes._project_collection_tag_edit_result(
+        ({"ok": False, "error": f"Unable to edit {raw_path}."}, 400),
+        {raw_path: "opaque-resume-token"},
+    )
+
+    assert projected == (
+        {"ok": False, "error": "Unable to edit opaque-resume-token."},
+        400,
+    )
+    assert raw_path not in repr(projected)
+
+
+def test_member_save_task_poll_is_scoped_and_path_free(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_save_task_result_for_request")
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace(
+            account_id=8,
+            current_library_id=23,
+        )),
+    )
+    monkeypatch.setattr(
+        routes,
+        "save_task_result",
+        lambda task_id: {
+            "id": task_id,
+            "status": "completed",
+            "changed_files": [raw_path],
+            "committed_values": {raw_path: {"title": "Corrected"}},
+            "updated_album": {"tracks": [{"path": raw_path}]},
+        },
+    )
+    monkeypatch.setattr(
+        routes,
+        "save_task_projection_context",
+        lambda _task_id: {
+            "account_id": 8,
+            "library_id": 23,
+            "path_refs": {raw_path: "opaque-resume-token"},
+        },
+        raising=False,
+    )
+
+    projected = routes._save_task_result_for_request(request, "task-1")
+
+    assert projected == {
+        "id": "task-1",
+        "status": "completed",
+        "changed_files": ["opaque-resume-token"],
+        "committed_values": {"opaque-resume-token": {"title": "Corrected"}},
+    }
+    assert raw_path not in repr(projected)
+
+
+def test_member_save_task_poll_rejects_another_actor(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    assert hasattr(routes, "_save_task_result_for_request")
+    request = SimpleNamespace(
+        state=SimpleNamespace(current_actor=SimpleNamespace(
+            account_id=9,
+            current_library_id=23,
+        )),
+    )
+    monkeypatch.setattr(routes, "save_task_result", lambda _task_id: {"status": "pending"})
+    monkeypatch.setattr(
+        routes,
+        "save_task_projection_context",
+        lambda _task_id: {
+            "account_id": 8,
+            "library_id": 23,
+            "path_refs": {r"C:\Music\song.flac": "opaque-resume-token"},
+        },
+        raising=False,
+    )
+
+    with pytest.raises(routes.PlaybackContractError) as exc_info:
+        routes._save_task_result_for_request(request, "task-1")
+
+    assert exc_info.value.status_code == 403
+
+
+def test_save_task_route_wraps_playback_contract_error_as_json_response(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    monkeypatch.setattr(
+        routes,
+        "_save_task_result_for_request",
+        lambda *_args: (_ for _ in ()).throw(routes.PlaybackContractError(403)),
+    )
+
+    response = asyncio.run(routes.utilities_save_task(SimpleNamespace(), "task-1"))
+
+    assert response.status_code == 403
+    assert json.loads(response.body) == {"ok": False, "error": "Invalid or unavailable playback request."}
+
+
+def test_opaque_edit_task_route_binds_scoped_path_free_poll(asgi_app, monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services.save_tasks import (
+        create_save_task,
+        save_task_projection_context,
+        update_save_task,
+    )
+
+    raw_path = r"C:\Music\Artist\Loose\song.flac"
+    media_ref = "opaque-resume-token"
+
+    class FakePlaybackReferences:
+        def __init__(self, _config):
+            pass
+
+        def resolve_resume_library_paths(self, _actor, refs):
+            assert refs == [media_ref]
+            return {media_ref: raw_path}
+
+    def fake_handle_edit_tags_request(**kwargs):
+        assert kwargs["album"]["tracks"][0]["path"] == raw_path
+        assert kwargs["updates"] == {raw_path: {"title": "Corrected"}}
+        task_id = create_save_task("edit-tags")
+        update_save_task(
+            task_id,
+            status="completed",
+            changed_files=[raw_path],
+            committed_values={raw_path: {"title": "Corrected"}},
+            updated_album={"tracks": [{"path": raw_path}]},
+        )
+        kwargs["structural_tag_edit_reservation"].release()
+        return {"ok": True, "save_task_id": task_id}
+
+    monkeypatch.setattr(routes, "PlaybackReferenceService", FakePlaybackReferences)
+    monkeypatch.setattr(routes, "handle_edit_tags_request", fake_handle_edit_tags_request)
+    monkeypatch.setattr(
+        routes,
+        "select_runtime_persistence_adapter",
+        lambda seam_id, _config: SimpleNamespace(
+            seam_id=seam_id,
+            effective_backend="file",
+        ),
+    )
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app,
+        "POST",
+        "/utilities/edit-tags",
+        json_body={
+            "confirmed": True,
+            "album": {"tracks": [{"media_ref": media_ref, "title": "Song"}]},
+            "updates": {media_ref: {"title": "Corrected"}},
+        },
+    )
+    immediate = _decode_json(body)
+
+    assert status == 200
+    assert raw_path not in repr(immediate)
+    task_id = immediate["save_task_id"]
+    assert save_task_projection_context(task_id) == {
+        "account_id": 1,
+        "library_id": 1,
+        "path_refs": {raw_path: media_ref},
+    }
+
+    poll_status, _poll_headers, poll_body = _run_asgi_request(
+        asgi_app,
+        "GET",
+        f"/utilities/save-task/{task_id}",
+    )
+    poll = _decode_json(poll_body)
+
+    assert poll_status == 200
+    assert poll["changed_files"] == [media_ref]
+    assert poll["committed_values"] == {media_ref: {"title": "Corrected"}}
+    assert "updated_album" not in poll
+    assert raw_path not in repr(poll)
+_RESENT_SAVE_ID = "8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b"
+
+
+class _SaveJournal:
+    """Intent journal stand-in that knows which page saves the server received."""
+
+    statuses = {_RESENT_SAVE_ID: "completed"}
+
+    def __init__(self, _config):
+        pass
+
+    batches = []
+
+    def request_status(self, request_id):
+        return self.statuses.get(request_id)
+
+    def request_statuses(self, request_ids):
+        self.batches.append(list(request_ids))
+        return {request_id: self.statuses.get(request_id) for request_id in request_ids}
+
+    def intent_lease(self, request_id=""):
+        raise AssertionError("a save the server already received must not start again")
+
+
+def test_a_resent_save_the_server_already_received_is_refused_before_any_work(monkeypatch):
+    """Owner (2026-11-17): a save with no answer is sent again with the same id; it must never apply twice."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    asgi_app = _make_asgi_app()
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", _SaveJournal)
+    monkeypatch.setattr(routes, "handle_edit_tags_request",
+                        lambda **_kwargs: pytest.fail("the edit pipeline must not run for a resent save"))
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True, "client_request_id": _RESENT_SAVE_ID,
+        "album": {"key": "album-alpha", "name": "Album", "album_artist": "Artist",
+                  "tracks": [{"path": "C:/Music/Artist/Album/01.mp3"}]},
+        "updates": {"C:/Music/Artist/Album/01.mp3": {"title": "New"}},
+    })
+    assert status == 409
+    assert _decode_json(body) == {"ok": False, "code": "duplicate_request", "intent_status": "completed",
+                                  "error": "This save was already received."}
+
+
+def _resent_save(path, saved_at_ms):
+    return {
+        # An id the journal never received.
+        "confirmed": True, "client_request_id": "5d0c1a2b-3c4d-4e5f-9a0b-1c2d3e4f5a6b", "resend": True,
+        "client_saved_at": saved_at_ms,
+        "album": {"key": "album-alpha", "name": "Album", "album_artist": "Artist", "tracks": [{"path": str(path)}]},
+        "updates": {str(path): {"title": "Older title"}},
+    }
+
+
+def test_a_late_resend_never_overwrites_files_changed_after_the_page_made_it(monkeypatch, tmp_path):
+    """A save the server never received is sent again later; a newer save of the same files may have landed
+    meanwhile, and the older values must not be written over it."""
+    import os
+    import time
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    track = tmp_path / "Artist" / "Album" / "01.mp3"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"generated-test-track")
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config["_library_root_paths_snapshot"] = (tmp_path.resolve(),)
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", _SaveJournal)
+    monkeypatch.setattr(routes, "handle_edit_tags_request",
+                        lambda **_kwargs: pytest.fail("an older save must not be written over a newer change"))
+    saved_at_ms = (time.time() - 600) * 1000  # the page made it ten minutes ago; the file changed since
+
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags", json_body=_resent_save(track, saved_at_ms))
+
+    assert status == 409
+    assert _decode_json(body) == {"ok": False, "code": "superseded",
+                                  "error": "These files changed after this edit was made, so it was not saved over them."}
+    assert track.read_bytes() == b"generated-test-track"
+
+    # Unchanged since the page made it (allowing for a page clock a minute ahead): the resend goes ahead.
+    os.utime(track, (saved_at_ms / 1000 - 61, saved_at_ms / 1000 - 61))
+    assert routes._resend_is_superseded(asgi_app.state.config, {str(track): {}}, saved_at_ms) is False
+    # A resend that cannot say when it was made could be older than anything.
+    assert routes._resend_is_superseded(asgi_app.state.config, {str(track): {}}, None) is True
+
+
+def test_one_status_request_answers_every_waiting_save(monkeypatch):
+    """6.5 (11-22): a retry pass asks about all its waiting saves in one request, read in one call."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    unknown = "0b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b"
+    asgi_app = _make_asgi_app()
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", _SaveJournal)
+    monkeypatch.setattr(_SaveJournal, "batches", [])
+    status, _, body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags/requests/status", json_body={
+        "ids": [_RESENT_SAVE_ID, unknown.upper(), "not-a-save-id"],
+    })
+    assert status == 200
+    assert _decode_json(body) == {
+        "ok": True,
+        "requests": {
+            _RESENT_SAVE_ID: {"found": True, "status": "completed"},
+            unknown.upper(): {"found": False, "status": None},
+        },
+        "invalid": ["not-a-save-id"],
+    }
+    assert _SaveJournal.batches == [[_RESENT_SAVE_ID, unknown]]
+
+
+@pytest.mark.parametrize("body", [{}, {"ids": "x"}, {"ids": [str(index) for index in range(501)]}])
+def test_status_request_refuses_a_missing_or_oversized_id_list(monkeypatch, body):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    asgi_app = _make_asgi_app()
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", _SaveJournal)
+    monkeypatch.setattr(_SaveJournal, "batches", [])
+    status, _, _body = _run_asgi_request(asgi_app, "POST", "/utilities/edit-tags/requests/status", json_body=body)
+    assert status == 400
+    assert _SaveJournal.batches == []
+
+
+@pytest.mark.parametrize("unsaved", [[], ["C:/Music/Artist/Album/02.mp3"]], ids=["whole", "partial"])
+@pytest.mark.parametrize("path", ["bridge", "structural"])
+def test_every_finalize_path_drops_a_partial_saves_unsaved_files_when_it_finishes_the_record(
+    monkeypatch, path, unsaved,
+):
+    """EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): the step that finishes the record (in the save's commit, on
+    its own, or after a put-back or a failed put-back) drops the unsaved files, so the record never lists them
+    even when the save's own narrowing write failed. A save that kept every file passes nothing."""
+    from types import SimpleNamespace
+
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    calls = []
+
+    class Journal:
+        def __init__(self, _config):
+            pass
+
+        def complete_in_transaction(self, connection, intent_id, **kwargs):
+            calls.append(("commit", intent_id, kwargs))
+
+        def complete(self, intent_id, **kwargs):
+            calls.append(("complete", intent_id, kwargs))
+
+        def mark_terminal(self, intent_id, **kwargs):
+            calls.append(("terminal", intent_id, kwargs))
+
+        def mark_recovery_failed(self, intent_id, error, **kwargs):
+            calls.append(("failed", intent_id, kwargs))
+
+    captured = {}
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", Journal)
+    monkeypatch.setattr(routes, "queue_finalize_save_task", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(routes, "queue_finalize_structural_tag_edit_save_task",
+                        lambda **kwargs: captured.update(kwargs))
+    options = {"config": {"DATA_DIR": "unused"}, "logger": None, "tag_edit_intent_id": "intent-1",
+               "exception_updates": {"C:/Music/Artist/Album/01.mp3": ""},
+               **({"tag_edit_unsaved_paths": unsaved} if unsaved else {})}
+    if path == "bridge":
+        routes._bridge_queue_finalize_save_task(get_state=lambda: None, **options)
+    else:
+        request = SimpleNamespace(state=SimpleNamespace(history_scope=None))
+        routes._asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder(request)(**options)
+
+    assert "tag_edit_unsaved_paths" not in captured
+    captured["before_persistence_commit"](object())
+    captured["record_scoped_persistence_failure"](True, RuntimeError("put back"))
+    captured["record_scoped_persistence_failure"](False, RuntimeError("not put back"))
+    if path == "bridge":
+        captured["complete_scoped_persistence"]()
+    narrowing = {"unsaved_paths": unsaved} if unsaved else {}
+    assert [(step, intent_id, {key: kwargs[key] for key in ("unsaved_paths",) if key in kwargs})
+            for step, intent_id, kwargs in calls] == [
+        ("commit", "intent-1", narrowing), ("terminal", "intent-1", narrowing), ("failed", "intent-1", narrowing),
+        *([("complete", "intent-1", narrowing)] if path == "bridge" else []),
+    ]

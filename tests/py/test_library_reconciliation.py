@@ -349,7 +349,7 @@ def test_native_windows_overflow_blocks_destruction_until_manual_recovery(
         pytest.skip("Exercises the installed Windows Watchdog native backend")
     from watchdog.observers import read_directory_changes, winapi
 
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
     from music_app.services.library_event_coordinator import LibraryEventCoordinator
     from music_app.services.library_watch import (
         LibraryEventKind, LibraryWatchService, WatchdogLibraryEventSource,
@@ -687,7 +687,7 @@ def test_linux_default_watcher_stays_idle_through_manual_recovery(
 
     import watchdog.observers
 
-    from music_app import _recover_library_watch_after_manual_scan
+    from music_app.services.library_watch_host import recover_library_watch_after_manual_scan as _recover_library_watch_after_manual_scan
     from music_app.services.library_watch import (
         LibraryEvent, LibraryEventKind, LibraryWatchService, WatchdogLibraryEventSource,
     )
@@ -879,11 +879,13 @@ def test_scan_observed_roots_preserve_filesystem_case_identity(monkeypatch, case
     "Library directory entry inspection failed",
     "Library candidate file stat failed",
 ])
-def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
+def test_scan_marks_files_under_an_unreadable_folder_unreachable_not_deleted(
     monkeypatch,
     tmp_path: Path,
     failure_action,
 ):
+    # Owner 2026-11-08: a read error no longer withholds the whole root; files under the
+    # folder the walk could not read are marked missing as unreachable, the rest publish.
     from music_app.services import state
 
     readable = tmp_path / "readable"
@@ -906,7 +908,6 @@ def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
             path=unreadable / "restricted-child",
             error=PermissionError("access denied"),
         )
-        assert publication_state["observed_library_root_ids"] == {"readable-root"}
         return {}, 42.0
 
     monkeypatch.setattr(state, "scan_library_file_cache", fake_scan)
@@ -922,33 +923,38 @@ def test_scan_does_not_publish_missing_inventory_for_root_with_traversal_error(
         publication_state=publication_state,
     )
 
-    assert publication_state["observed_library_root_ids"] == {"readable-root"}
+    assert publication_state["observed_library_root_ids"] == {"readable-root", "unreadable-root"}
+    assert publication_state["unreachable_library_paths"] == {str(unreadable / "restricted-child")}
+    assert publication_state["scan_incomplete_root_ids"] == {"unreadable-root"}
 
 
 def test_stale_publication_is_limited_to_observed_roots_and_preserves_first_timestamp():
     from music_app.services import scan_cache_persistence
 
-    sql = " ".join(scan_cache_persistence._mark_stale_track_files_sql().casefold().split())
+    candidates = " ".join(scan_cache_persistence._scan_missing_candidates_sql().casefold().split())
+    update = " ".join(scan_cache_persistence._mark_missing_track_files_sql().casefold().split())
 
-    assert "library.library_roots" in sql
-    assert "metadata ->> 'root_id'" in sql
-    assert "observed_root_ids" in sql
-    assert "scan_cache_stale is false" in sql
-    assert "stale_marked_at" in sql
+    assert "library.library_roots" in candidates
+    assert "metadata ->> 'root_id'" in candidates
+    assert "observed_root_ids" in candidates
+    # An already-missing file is rewritten only when its reason changed.
+    assert "scan_cache_stale is false" in update
+    assert "is distinct from reasons.missing_reason" in update
+    assert "stale_marked_at" in update
 
 
 def test_stale_publication_does_not_reference_update_target_from_join_on_clause():
     from music_app.services import scan_cache_persistence
 
-    sql = " ".join(scan_cache_persistence._mark_stale_track_files_sql().casefold().split())
+    sql = " ".join(scan_cache_persistence._mark_missing_track_files_sql().casefold().split())
 
+    # Roots are joined while choosing candidates; the update itself joins only the reasons.
     update_clause = sql.split("update library.local_track_files", 1)[1]
     from_clause, where_clause = update_clause.split(" where ", 1)
-    assert "library.local_track_files.library_root_id" not in from_clause
-    assert (
-        "library.library_roots.id = library.local_track_files.library_root_id"
-        in where_clause
-    )
+    assert from_clause.strip().endswith("from reasons")
+    assert "library.local_track_files.id = reasons.id" in where_clause
+    candidates = " ".join(scan_cache_persistence._scan_missing_candidates_sql().casefold().split())
+    assert "on library.library_roots.id = library.local_track_files.library_root_id" in candidates
 
 
 def test_active_track_file_upsert_clears_prior_stale_timestamp():
@@ -1041,3 +1047,131 @@ def test_derived_cover_storage_case_matches_native_path_semantics(tmp_path, even
         roots=[{"id": "main", "path": str(root)}], publish=events.append, clock=lambda: 1.0,
     )
     assert len(events) == (0 if Path("A") == Path("a") else 1)
+
+
+def test_watch_service_restarts_a_dead_source_in_place_unless_stopped_on_purpose():
+    from music_app.services.library_reconciliation import LibraryWatchService
+
+    class Source:
+        def __init__(self):
+            self.is_alive = False
+            self.calls = []
+
+        def start(self, publish):
+            self.calls.append("start")
+            self.is_alive = True
+
+        def stop(self, *, timeout):
+            self.calls.append("stop")
+            self.is_alive = False
+
+        def replace_roots(self, roots):
+            pass
+
+    source = Source()
+    service = LibraryWatchService(source, lambda event: None)
+    assert service.wants_running is False
+    assert service.restart() is False
+
+    service.start()
+    source.is_alive = False  # the thread died
+    assert service.is_alive is False
+    assert service.restart() is True
+    assert source.calls == ["start", "stop", "start"]
+    assert service.is_alive is True
+    assert service.supports_live_events is True
+
+    service.stop()
+    assert service.wants_running is False
+    assert service.restart() is False
+
+
+def test_one_unreadable_library_root_never_stops_the_other_roots_being_watched(monkeypatch, tmp_path: Path):
+    """Sandbox1, 2026-12-07: a disk answering WinError 1117 ("I/O device error") for one library root made
+    the watcher's start resolve that root on disk, abort the whole source and stop the app. The unreadable
+    root alone is reported unavailable (the supervisor's catch-up brings it back); every other root is watched,
+    and attributing a watch to its root never asks the filesystem."""
+    from music_app.services.library_watch import LibraryEventKind, WatchdogLibraryEventSource
+
+    healthy, failing = tmp_path / "healthy", tmp_path / "failing"
+    healthy.mkdir()
+    failing.mkdir()
+    device_error = OSError(22, "The request could not be performed because of an I/O device error")
+    device_error.winerror = 1117
+    original_is_dir = Path.is_dir
+
+    def is_dir(self):
+        if self == failing:
+            raise device_error
+        return original_is_dir(self)
+
+    def resolve(self, strict=False):
+        raise AssertionError(f"the watcher asked the filesystem to resolve {self}")
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+    class Emitter:
+        def __init__(self, path, observer):
+            self.watch, self._observer = SimpleNamespace(path=path), observer
+
+        def run(self):
+            return None
+
+        def is_alive(self):
+            return self._observer.alive
+
+    class Observer:
+        def __init__(self):
+            self.emitters, self.alive = [], False
+
+        def schedule(self, _handler, root, *, recursive):
+            self.emitters.append(Emitter(root, self))
+
+        def start(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def stop(self):
+            self.alive = False
+
+        def join(self, timeout):
+            return None
+
+    observer = Observer()
+    events = []
+    source = WatchdogLibraryEventSource(
+        [{"id": "healthy", "path": str(healthy)}, {"id": "failing", "path": str(failing)}],
+        observer_factory=lambda: observer, clock=lambda: 5.0,
+    )
+
+    source.start(events.append)
+
+    assert [emitter.watch.path for emitter in observer.emitters] == [str(healthy)]
+    assert source.is_alive
+    assert [(event.kind, event.root_id) for event in events] == [(LibraryEventKind.ROOT_UNAVAILABLE, "failing")]
+    source.stop(timeout=1.0)
+
+
+def test_a_watcher_that_fails_to_start_leaves_the_app_serving_for_the_supervisor_to_restart():
+    """The supervisor restarts a dead watcher with back-off; a first start that fails is logged and left to it,
+    never ends the app's startup."""
+    from music_app.services.library_watch import LibraryWatchService
+
+    class FailingSource:
+        supports_live_events = True
+        is_alive = False
+
+        def start(self, _publish):
+            raise OSError("The request could not be performed because of an I/O device error")
+
+        def stop(self, *, timeout):
+            return None
+
+    service = LibraryWatchService(FailingSource(), lambda _event: None)
+
+    assert service.start() is False
+    assert service.wants_running is True
+    assert service.is_alive is False

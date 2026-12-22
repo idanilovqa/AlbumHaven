@@ -26,6 +26,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const scanTotal = Number(data.scan_total || 0);
     const scanProcessed = Number(data.scan_processed || 0);
     const hasScanProgress = scanTotal > 0 || scanProcessed > 0 || Boolean(data.scan_current_path || data.scan_current_file);
+    const standaloneRelationRefresh = scanPhase === 'finalizing' && !data.relations_in_progress;
+    if (standaloneRelationRefresh) parts.push('Refreshing artist relationships');
     if (scanPhase === 'discovering') {
       parts.push('Discovering music files');
       parts.push(`Found so far: ${scanTotal}`);
@@ -47,7 +49,7 @@ function buildStatusIndicatorTitleParts(data = {}) {
       if (data.scan_current_path || data.scan_current_file) {
         parts.push(`Current file: ${data.scan_current_path || data.scan_current_file}`);
       }
-    } else {
+    } else if (!standaloneRelationRefresh) {
       parts.push('Preparing library scan');
       parts.push('Discovering music files before progress is available');
     }
@@ -57,6 +59,14 @@ function buildStatusIndicatorTitleParts(data = {}) {
       progressText.value = `${Number(data.relations_processed || 0)} / ${Number(data.relations_total || 0)}`;
     }
     parts.push(`${data.relations_phase}: ${Number(data.relations_processed || 0)} / ${Number(data.relations_total || 0)} (${data.relations_source})`);
+  }
+  if (data.folder_check_in_progress) {
+    const checked = Number(data.folder_check_processed || 0);
+    const total = Number(data.folder_check_total || 0);
+    if (!progressText.value && total > 0) progressText.value = `${checked} / ${total}`;
+    parts.push(total > 0
+      ? `Checking library folders for missed changes: ${checked} / ${total}`
+      : 'Checking library folders for missed changes');
   }
   if (data.covers_in_progress && data.covers_phase === 'preparing') {
     parts.push('Preparing cover search');
@@ -70,6 +80,12 @@ function buildStatusIndicatorTitleParts(data = {}) {
     if (data.covers_current_folder || data.covers_current_folder_name) {
       parts.push(`Current album folder: ${data.covers_current_folder || data.covers_current_folder_name}`);
     }
+  }
+  // The one-time cover picture signature backfill (migration 0363), counted in album folders.
+  const signatures = data.cover_signature_backfill;
+  if (signatures && Number(signatures.total) > 0) {
+    const total = Number(signatures.total);
+    parts.push(`Reading cover pictures: ${Math.min(Number(signatures.done || 0), total)} / ${total} folders`);
   }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)
     ? data.watcher_health.problems
@@ -91,7 +107,8 @@ function buildStatusIndicatorTitleParts(data = {}) {
 
 function resolveStatusIndicatorTone(data = {}) {
   if (data?.watcher_health?.state === 'warning') return 'warning';
-  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress) {
+  if (data.scan_in_progress || data.relations_in_progress || data.covers_in_progress
+    || data.folder_check_in_progress) {
     return 'busy';
   }
   return 'done';

@@ -6,6 +6,110 @@ function waitForUtilityTabPaint() {
 }
 
 async function handleUtilityBootstrapClick(event) {
+  const chooseCollectionArtwork = event.target.closest('[data-choose-custom-collection-artwork]');
+  if (chooseCollectionArtwork) {
+    event.preventDefault();
+    chooseCollectionArtwork.closest('.album-artbox')
+      ?.querySelector('[data-custom-collection-artwork-input]')
+      ?.click();
+    return;
+  }
+  const editCollectionArtwork = event.target.closest('[data-edit-custom-collection-artwork]');
+  if (editCollectionArtwork) {
+    event.preventDefault();
+    void openCustomCollectionCoverLookup(
+      editCollectionArtwork.getAttribute('data-edit-custom-collection-artwork'),
+    );
+    return;
+  }
+  if (event.target.closest('[data-delete-custom-collection-artwork]')) {
+    event.preventDefault();
+    openCoverLookupDeleteConfirm('custom-collection');
+    return;
+  }
+  if (
+    String(state.coverLookup?.modal?.collectionName || '').trim()
+    && event.target.closest('[data-confirm-cover-lookup-delete="1"]')
+  ) {
+    event.preventDefault();
+    void deleteCustomCollectionArtwork()
+      .then(() => closeCoverLookupDeleteConfirm())
+      .catch((error) => showRepairAlert(error.message || 'Unable to delete collection artwork.'));
+    return;
+  }
+  const tagEditorView = event.target.closest('#tag-editor-view-tabs [data-in-page-tab]');
+  if (tagEditorView) {
+    event.preventDefault();
+    setTagEditorView(tagEditorView.getAttribute('data-in-page-tab'));
+    return;
+  }
+  const cueAlertToggle = event.target.closest('[data-toggle-tag-editor-cue-alert="1"]');
+  if (cueAlertToggle && state.tagEditor) {
+    event.preventDefault();
+    state.tagEditor.cueAlertExpanded = cueAlertToggle.getAttribute('aria-expanded') !== 'true';
+    renderTagEditor({ preserveTrackList: true });
+    return;
+  }
+  const applyCueCorrection = event.target.closest('[data-apply-cue-correction="1"]');
+  if (applyCueCorrection) {
+    event.preventDefault();
+    applyCueCorrection.disabled = true;
+    void applyCueStructureDraft().catch((error) => {
+      if (!state.tagEditor) return;
+      state.tagEditor.cueError = error.message;
+      renderTagEditor({ preserveTrackList: true });
+    });
+    return;
+  }
+  const applyCueMetadata = event.target.closest('[data-apply-cue-metadata="1"]');
+  if (applyCueMetadata) {
+    event.preventDefault();
+    applyCueMetadata.disabled = true;
+    void applyCueMetadataDrafts().catch((error) => {
+      if (!state.tagEditor) return;
+      state.tagEditor.cueError = error.message;
+      renderTagEditor({ preserveTrackList: true });
+    });
+    return;
+  }
+  const restoreCueSource = event.target.closest('[data-restore-cue-source="1"]');
+  if (restoreCueSource) {
+    event.preventDefault();
+    const tagEditor = state.tagEditor;
+    const identity = getTagEditorFocusedPath();
+    restoreCueSource.disabled = true;
+    void restoreCueCorrection('source', identity)
+      .then(() => loadCueEditorState(tagEditor))
+      .catch((error) => {
+        if (!state.tagEditor) return;
+        state.tagEditor.cueError = error.message;
+        renderTagEditor({ preserveTrackList: true });
+      });
+    return;
+  }
+  const restoreCue = event.target.closest('[data-restore-cue-correction="1"]');
+  if (restoreCue) {
+    event.preventDefault();
+    const tagEditor = state.tagEditor;
+    const kind = tagEditor.activeView === 'cue' ? 'boundary' : 'metadata';
+    const identity = getTagEditorFocusedPath();
+    void restoreCueCorrection(kind, identity)
+      .then(() => loadCueEditorState(tagEditor))
+      .then(() => {
+        if (kind !== 'metadata') return;
+        tagEditor.values = Object.fromEntries(tagEditor.tracks.map(track => [
+          getTagEditorTrackIdentity(track),
+          getTrackTagInitialValues(track, tagEditor.album),
+        ]));
+        renderTagEditor();
+      })
+      .catch((error) => {
+        if (!state.tagEditor) return;
+        state.tagEditor.cueError = error.message;
+        renderTagEditor({ preserveTrackList: true });
+      });
+    return;
+  }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -14,16 +118,39 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  const openTagEditorFolderButton = event.target.closest('[data-open-tag-editor-folder]');
+  if (openTagEditorFolderButton) {
+    event.preventDefault();
+    if (openTagEditorFolderButton.disabled) return;
+    const trackPath = openTagEditorFolderButton.getAttribute('data-open-tag-editor-folder') || '';
+    void openAlbumInExplorer({ name: '', tracks: [{ path: trackPath }] });
+    return;
+  }
+
   const exceptionOption = event.target.closest('[data-tag-editor-exception-option]');
   if (exceptionOption) {
     event.preventDefault();
-    selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+    void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
     return;
   }
   const exceptionInput = event.target.closest('#tag-editor-form [data-tag-field="exception_type"]');
-  if (exceptionInput) openTagEditorExceptionMenu();
+  if (exceptionInput) toggleTagEditorExceptionMenu(exceptionInput);
   else if (!event.target.closest('[data-tag-editor-exception-anchor]')) closeTagEditorExceptionMenu();
 
+  const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
+  if (keepMissingAlbumButton) {
+    event.preventDefault();
+    void keepMissingAlbum(getSelectedProblematicAlbum());
+    return;
+  }
+  const rescanMissingAlbumButton = event.target.closest('#utility-modal [data-rescan-missing-album="1"]');
+  if (rescanMissingAlbumButton) {
+    event.preventDefault();
+    if (!rescanMissingAlbumButton.disabled) {
+      void rescanMissingAlbum(getSelectedProblematicAlbum(), rescanMissingAlbumButton);
+    }
+    return;
+  }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();
@@ -56,12 +183,12 @@ async function handleUtilityBootstrapClick(event) {
     });
   }
 
-  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu, .utility-problem-filter-chips') && state.utility.problemDropdownOpen) {
+  if (!event.target.closest('.utility-problem-filter-button, .utility-problem-filter-menu') && state.utility.problemDropdownOpen) {
     state.utility.problemDropdownOpen = false;
     renderProblemFilterControls(getUtilityModalElements());
   }
   if (
-    !event.target.closest('#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal')
+    !event.target.closest('#cover-lookup-drawer, [data-toggle-cover-lookup-drawer="1"], #cover-lookup-modal, #cover-lookup-delete-confirm-modal, #image-lightbox, #track-modal, #tag-editor-modal, #tag-edit-confirm-modal, #app-form-modal')
     && state.coverLookup.drawerOpen
   ) {
     state.coverLookup.drawerOpen = false;
@@ -169,10 +296,14 @@ async function handleUtilityBootstrapClick(event) {
       state.utility.selectedProblemFilters = nextSelectedFilters;
       state.utility.deferProblematicAutoSelection = true;
       reconcileProblematicSelectionForFilters(nextSelectedFilters);
-      state.utility.problemDropdownOpen = false;
+      scheduleProblematicServerSearch();
+      state.utility.problemDropdownOpen = true;
       state.utility.showRepairedDisplay = true;
       renderUtilityModalContent();
-      if (event.detail === 0) getUtilityModalElements().problemFilterButton?.focus();
+      if (event.detail === 0) {
+        Array.from(getUtilityModalElements().problemFilterMenu?.querySelectorAll?.('[data-problem-filter-value]') || [])
+          .find((option) => option.getAttribute('data-problem-filter-value') === value)?.focus();
+      }
     }
     return;
   }
@@ -185,6 +316,7 @@ async function handleUtilityBootstrapClick(event) {
     state.utility.selectedProblemFilters = nextSelectedFilters;
     state.utility.deferProblematicAutoSelection = true;
     reconcileProblematicSelectionForFilters(nextSelectedFilters);
+    scheduleProblematicServerSearch();
     state.utility.problemDropdownOpen = false;
     state.utility.showRepairedDisplay = true;
     renderUtilityModalContent();
@@ -501,6 +633,12 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-problematic-album-details="1"]')) {
+    event.preventDefault();
+    openTrackModal(getSelectedProblematicAlbum(), { foreground: true });
+    return;
+  }
+
   const tagEditorOpenButton = event.target.closest('[data-open-tag-editor="1"]');
   if (tagEditorOpenButton) {
     event.preventDefault();
@@ -529,6 +667,17 @@ async function handleUtilityBootstrapClick(event) {
       getSelectedProblematicAlbum(),
       moveProblematicAlbumButton.getAttribute('data-move-problematic-album') || '',
     );
+    return;
+  }
+
+  const deleteDuplicateCopyButton = event.target.closest('[data-delete-duplicate-copy]');
+  if (deleteDuplicateCopyButton) {
+    event.preventDefault();
+    event.stopPropagation();
+    const album = getSelectedProblematicAlbum();
+    const copyRef = deleteDuplicateCopyButton.getAttribute('data-copy-ref') || '';
+    const copy = (album?.duplicate_copy_review || []).find(item => String(item?.copy_ref || '') === copyRef);
+    if (copy) void performDuplicateCopyRemoval(album, copy);
     return;
   }
 
@@ -720,7 +869,7 @@ async function handleUtilityBootstrapClick(event) {
   const trackModalCoverLookupButton = event.target.closest('[data-open-track-modal-cover-lookup="1"]');
   if (trackModalCoverLookupButton) {
     event.preventDefault();
-    const album = await resolveHydratedTrackModalActionAlbum(trackModalCoverLookupButton);
+    const album = resolveTrackModalActionAlbum(trackModalCoverLookupButton);
     if (album) openCoverLookupModal(album);
     return;
   }
@@ -741,17 +890,13 @@ async function handleUtilityBootstrapClick(event) {
   const toggleCoverLookupDrawerButton = event.target.closest('[data-toggle-cover-lookup-drawer="1"]');
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
-    state.coverLookup.drawerOpen = !state.coverLookup.drawerOpen;
-    ensureCoverLookupPolling();
-    loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
-    renderCoverLookupDrawer();
+    toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
     return;
   }
 
   if (event.target.closest('[data-close-cover-lookup-drawer="1"]')) {
     event.preventDefault();
-    state.coverLookup.drawerOpen = false;
-    renderCoverLookupDrawer();
+    closeCoverLookupDrawer();
     return;
   }
 
@@ -796,7 +941,10 @@ async function handleUtilityBootstrapClick(event) {
       state.coverLookup.drawerScrollTop = Number(
         document.getElementById?.('cover-lookup-drawer-body')?.scrollTop || 0,
       );
-      openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true });
+      const finishOpening = showCoverLookupTaskOpening(openCoverLookupTaskButton);
+      Promise.resolve(openCoverLookupModal(task.album_payload, { taskId, mobileSheet: true, onVisible: finishOpening }))
+        .catch((error) => console.error('[AlbumHaven][CoverLookup] Opening failed.', error))
+        .finally(finishOpening);
     }
     return;
   }
@@ -820,7 +968,17 @@ async function handleUtilityBootstrapClick(event) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
-    }).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
+    }).then(async (response) => {
+      if (response.status !== 409) return;
+      const answer = await response.json().catch(() => null);
+      if (answer?.code !== 'cover_lookup_task_finished' || !answer.task) return;
+      // The search ended before the cancel reached it: the row shows how it ended, not "Canceling...".
+      state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => (
+        String(task?.id || '') === String(taskId) ? { ...task, ...answer.task } : task
+      ));
+      renderCoverLookupDrawer();
+      showToast('This search had already finished.', 'info', 2800);
+    }).catch(() => {}).finally(() => loadCoverLookupTasks({ toast: false, mergeFirstPage: true }));
     return;
   }
 
@@ -838,7 +996,7 @@ async function handleUtilityBootstrapClick(event) {
 
   if (event.target.closest('[data-dismiss-cover-lookup-notice="1"]')) {
     event.preventDefault();
-    state.coverLookup.modal.failureNotice = '';
+    dismissCoverLookupInterruptionNotice();
     renderCoverLookupModal();
     return;
   }
@@ -909,6 +1067,12 @@ async function handleUtilityBootstrapClick(event) {
   }
 
   const selectLocalCoverButton = event.target.closest('[data-select-local-cover]');
+  const heldCoverSelection = event.target.closest('[data-cover-selection-key]');
+  if (heldCoverSelection && consumeCoverLookupHeldSelectionClick(heldCoverSelection)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   if (selectLocalCoverButton && !event.target.closest('[data-delete-local-cover]')) {
     event.preventDefault();
     const sourcePath = selectLocalCoverButton.getAttribute('data-select-local-cover') || '';
@@ -948,14 +1112,6 @@ async function handleUtilityBootstrapClick(event) {
     event.preventDefault();
     const candidateId = selectRemoteCoverButton.getAttribute('data-select-remote-cover') || '';
     selectRemoteCoverFromLookup(candidateId);
-    return;
-  }
-  const currentReleaseButton = event.target.closest('[data-cover-lookup-current-release]');
-  if (currentReleaseButton) {
-    event.preventDefault();
-    void chooseCoverLookupCurrentRelease(
-      currentReleaseButton.getAttribute('data-cover-lookup-current-release') || '',
-    );
     return;
   }
 
@@ -1024,6 +1180,11 @@ function handleUtilityBootstrapInput(event) {
   if (handleLibrarySettingsInput(event)) {
     return;
   }
+  const cueInput = event.target.closest('#tag-editor-form [data-cue-field]');
+  if (cueInput) {
+    updateCueStructureDraft(cueInput.getAttribute('data-cue-field'), cueInput.value);
+    return;
+  }
   const autoNumberStartInput = event.target.closest('#tag-editor-auto-number-start');
   if (autoNumberStartInput) {
     state.tagEditor.autoNumberStartValue = String(autoNumberStartInput.value || '');
@@ -1035,6 +1196,12 @@ function handleUtilityBootstrapInput(event) {
   if (!field) return;
   const selectedPaths = getSelectedTagEditorPaths(state.tagEditor.tracks || []);
   if (!selectedPaths.length) return;
+  // The Album the tracks had before this edit, restored when the exception rule's confirm is declined.
+  if (field === 'album' && !state.tagEditor.albumBeforeEdit) {
+    state.tagEditor.albumBeforeEdit = Object.fromEntries(selectedPaths.map((path) => (
+      [path, String(state.tagEditor.values[path]?.album ?? '')]
+    )));
+  }
   selectedPaths.forEach((path) => {
     state.tagEditor.values[path] = {
       ...(state.tagEditor.values[path] || {}),
@@ -1180,6 +1347,23 @@ function bindCoverLookupFileInput(coverLookupFiles) {
 }
 
 function handleUtilityBootstrapChange(event) {
+  const cueInput = event.target.closest('#tag-editor-form [data-cue-field]');
+  if (cueInput) {
+    updateCueStructureDraft(cueInput.getAttribute('data-cue-field'), cueInput.value, { commit: true });
+    return;
+  }
+  const collectionArtworkInput = event.target.closest('[data-custom-collection-artwork-input]');
+  if (collectionArtworkInput) {
+    const file = collectionArtworkInput.files?.[0];
+    if (file) {
+      void saveCustomCollectionArtworkFile(
+        collectionArtworkInput.getAttribute('data-custom-collection-artwork-input'),
+        file,
+      ).catch((error) => showRepairAlert(error.message || 'Unable to save collection artwork.'))
+        .finally(() => { collectionArtworkInput.value = ''; });
+    }
+    return;
+  }
   if (typeof handleMusicBrainzArtistProblemEvent === 'function' && handleMusicBrainzArtistProblemEvent(event)) return;
   const coverLookupFiles = event.target.closest('[data-cover-lookup-file-input]');
   if (coverLookupFiles) {
@@ -1187,6 +1371,11 @@ function handleUtilityBootstrapChange(event) {
     return;
   }
   if (handleLibrarySettingsChange(event)) {
+    return;
+  }
+  const albumInput = event.target.closest('#tag-editor-form input[data-tag-field="album"]');
+  if (albumInput && typeof confirmTagEditorAlbumChange === 'function') {
+    void confirmTagEditorAlbumChange(albumInput);
     return;
   }
   const input = event.target.closest('#tag-editor-form select[data-tag-field]');
@@ -1227,7 +1416,29 @@ function coverLookupSelectionChanged(before, after) {
     || before.text !== after.text;
 }
 
+// MAC-CARET-01 (owner): Chrome on macOS puts the caret at the start (or end) of a value for a click above (or
+// below) the text line, and a tag field's edge strip is outside that line though the pointer is already a caret.
+// Such a click gets the caret the same column on the line would get.
+function placeTagFieldCaretFromEdgeClick(event) {
+  const input = event.target;
+  if (event.button !== 0 || event.detail > 1 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
+  if (!input?.matches?.('#tag-editor-form input[type="text"]:not([readonly]):not(:disabled)')) return false;
+  const box = input.getBoundingClientRect();
+  const style = getComputedStyle(input);
+  const lineTop = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+  const lineBottom = box.bottom - parseFloat(style.borderBottomWidth) - parseFloat(style.paddingBottom);
+  // clientY is a whole pixel while the browser hit-tests the exact point, so keep one pixel clear of each line edge.
+  if (event.clientY >= lineTop + 1 && event.clientY < lineBottom - 1) return false;
+  const position = document.caretPositionFromPoint?.(event.clientX, (lineTop + lineBottom) / 2);
+  if (position?.offsetNode !== input) return false;
+  event.preventDefault();
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(position.offset, position.offset);
+  return true;
+}
+
 function handleUtilityBootstrapMouseDown(event) {
+  if (placeTagFieldCaretFromEdgeClick(event)) return;
   const suggestion = event.target.closest('[data-problem-suggestion-id]');
   if (suggestion && event.button === 0 && !suggestion.disabled) {
     event.preventDefault();
@@ -1301,12 +1512,19 @@ function handleUtilityBootstrapMouseDown(event) {
   if (!trackButton || event.button !== 0) return;
   event.preventDefault();
   const path = trackButton.getAttribute('data-tag-editor-track') || '';
+  const plain = !event.shiftKey && !event.ctrlKey && !event.metaKey;
+  // The stored selection is already validated; re-deriving it would walk every track on each press.
+  const selectedPaths = Array.isArray(state.tagEditor.selectedPaths) ? state.tagEditor.selectedPaths.slice() : [];
+  // Owner 2026-11-16, as in the shared track table: a drag that starts on a selected track deselects
+  // the tracks it passes; a click without a drag still selects only that track (resolved on mouseup).
+  const removing = plain && selectedPaths.length > 1 && selectedPaths.includes(path);
+  state.tagEditor.dragSelecting = plain;
+  state.tagEditor.dragAnchorPath = plain ? path : '';
+  state.tagEditor.dragBasePaths = removing ? selectedPaths : null;
+  state.tagEditor.dragMoved = false;
+  state.tagEditor.dragHoverPath = plain ? path : '';
+  if (removing) return;
   selectTagEditorTrack(path, event);
-  if (!event.shiftKey && !event.ctrlKey && !event.metaKey) {
-    state.tagEditor.dragSelecting = true;
-    state.tagEditor.dragAnchorPath = path;
-    state.tagEditor.dragHoverPath = path;
-  }
   renderTagEditor({ preserveTrackList: true });
   syncTagEditorAutoNumberControls();
 }
@@ -1321,6 +1539,7 @@ function handleUtilityBootstrapKeyDown(event) {
   ) {
     return false;
   }
+  if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');
   if (exceptionInput || exceptionOption) {
@@ -1332,7 +1551,12 @@ function handleUtilityBootstrapKeyDown(event) {
     }
     if (event.key === 'Enter' && exceptionOption) {
       event.preventDefault();
-      selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      void selectTagEditorExceptionOption(exceptionOption.getAttribute('data-tag-editor-exception-option'));
+      return true;
+    }
+    if (exceptionInput && ['Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      toggleTagEditorExceptionMenu(exceptionInput);
       return true;
     }
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -1489,13 +1713,18 @@ function handleUtilityBootstrapMouseOver(event) {
   const trackButton = event.target.closest('[data-tag-editor-track]');
   if (!trackButton) return false;
   const path = trackButton.getAttribute('data-tag-editor-track') || '';
+  state.tagEditor.dragMoved ||= path !== state.tagEditor.dragAnchorPath;
   // Moves within the hovered track change nothing; a new track changes only
   // the rows entering or leaving the dragged range.
   if (path === state.tagEditor.dragHoverPath) return true;
   state.tagEditor.dragHoverPath = path;
   const previousPaths = new Set(state.tagEditor.selectedPaths || []);
   const rangePaths = getTagEditorRangePaths(state.tagEditor.dragAnchorPath, path);
-  setTagEditorSelectedPaths(rangePaths, state.tagEditor.dragAnchorPath);
+  const basePaths = state.tagEditor.dragBasePaths;
+  setTagEditorSelectedPaths(
+    basePaths ? basePaths.filter((selectedPath) => !rangePaths.includes(selectedPath)) : rangePaths,
+    state.tagEditor.dragAnchorPath,
+  );
   const selectedPaths = new Set(state.tagEditor.selectedPaths);
   const changedSelectionPaths = [
     ...[...previousPaths].filter(item => !selectedPaths.has(item)),
@@ -1562,9 +1791,19 @@ function handleUtilityBootstrapMouseUp(event) {
       state.utility.problemExclusionClearOnClick = false;
     }, 0);
   }
+  const pressedSelectedPath = state.tagEditor.dragBasePaths && !state.tagEditor.dragMoved
+    ? state.tagEditor.dragAnchorPath
+    : '';
   state.tagEditor.dragSelecting = false;
   state.tagEditor.dragAnchorPath = '';
   state.tagEditor.dragHoverPath = '';
+  state.tagEditor.dragBasePaths = null;
+  state.tagEditor.dragMoved = false;
+  if (pressedSelectedPath) {
+    selectTagEditorTrack(pressedSelectedPath);
+    renderTagEditor({ preserveTrackList: true });
+    syncTagEditorAutoNumberControls();
+  }
 }
 
 function toggleUtilityLoopGroupCollapse(groupKey) {

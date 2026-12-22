@@ -131,6 +131,21 @@ function collectProblemIgnoreItems(rule) {
   return Array.from(byKey.values());
 }
 
+// The Rules payload lists problem exclusions in Python sorted() order of their row keys: code point
+// order, not a locale collation. Comparing code points (not UTF-16 units) keeps astral characters
+// where the server puts them.
+function compareProblemIgnoreRowKeys(left, right) {
+  const leftKey = String(left?.row_key || '').trim();
+  const rightKey = String(right?.row_key || '').trim();
+  for (let index = 0; index < leftKey.length && index < rightKey.length;) {
+    const leftPoint = leftKey.codePointAt(index);
+    const rightPoint = rightKey.codePointAt(index);
+    if (leftPoint !== rightPoint) return leftPoint < rightPoint ? -1 : 1;
+    index += leftPoint > 0xffff ? 2 : 1;
+  }
+  return leftKey.length - rightKey.length;
+}
+
 function replaceProblemIgnoreRule(rules, items) {
   const sourceRules = Array.isArray(rules) ? rules : [];
   const existingIndex = sourceRules.findIndex((rule) => rule?.key === 'problem-ignores');
@@ -139,7 +154,7 @@ function replaceProblemIgnoreRule(rules, items) {
     (Array.isArray(items) ? items : [])
       .map((item) => [String(item?.row_key || '').trim(), item])
       .filter(([rowKey]) => rowKey),
-  ).values());
+  ).values()).sort(compareProblemIgnoreRowKeys);
   const nextRule = {
     ...(existing || {
       key: 'problem-ignores',
@@ -251,18 +266,7 @@ function restoreProblematicAlbumSnapshot(operation) {
   const album = operation?.snapshot?.album;
   if (!album) return;
   const albumKey = String(album.key || '');
-  const items = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles.slice()
-    : [];
-  const currentIndex = items.findIndex((item) => String(item?.key || '') === albumKey);
-  if (currentIndex >= 0) items.splice(currentIndex, 1);
-  const insertionIndex = Math.min(
-    Math.max(Number(operation.snapshot.albumIndex || 0), 0),
-    items.length,
-  );
-  items.splice(insertionIndex, 0, cloneProblemExclusionValue(album));
-
-  let projectedAlbum = items[insertionIndex];
+  let projectedAlbum = cloneProblemExclusionValue(album);
   const journal = getProblemExclusionMutationJournal();
   const acknowledgedSuccessors = (journal.acknowledgedCreates || [])
     .filter((candidate) => (
@@ -284,9 +288,20 @@ function restoreProblematicAlbumSnapshot(operation) {
         candidate.items,
       ).updatedAlbum;
     });
-  if (projectedAlbum) items[insertionIndex] = projectedAlbum;
-  else items.splice(insertionIndex, 1);
-  state.utility.problematicFiles = items;
+  // Back everywhere it was listed: the loaded pages, the search or filter results, or both.
+  const { albumIndex = -1, searchIndex = -1 } = operation.snapshot;
+  const placements = [
+    ['problematicFiles', searchIndex < 0 ? Math.max(albumIndex, 0) : albumIndex],
+    ['problematicServerSearchItems', searchIndex],
+  ];
+  for (const [owner, index] of placements) {
+    if (index < 0) continue;
+    const items = (Array.isArray(state.utility[owner]) ? state.utility[owner] : [])
+      .filter((item) => String(item?.key || '') !== albumKey);
+    if (projectedAlbum) items.splice(Math.min(index, items.length), 0, projectedAlbum);
+    state.utility[owner] = items;
+  }
+  rememberProblematicServerSearchAnswer();
   state.utility.selectedProblematicKey = projectedAlbum
     ? String(operation.snapshot.selectedProblematicKey || '')
     : '';
@@ -360,16 +375,20 @@ function buildProblemExclusionItemFromAlbum(album, rowKey) {
 
 function applyOptimisticProblemExclusionCard(album, updatedAlbum) {
   const albumKey = String(album?.key || '');
-  const current = Array.isArray(state.utility.problematicFiles)
-    ? state.utility.problematicFiles
-    : [];
-  const index = current.findIndex((item) => String(item?.key || '') === albumKey);
-  if (index < 0) return;
-  state.utility.problematicFiles = updatedAlbum
-    ? current.map((item, itemIndex) => (itemIndex === index ? updatedAlbum : item))
-    : current.filter((_item, itemIndex) => itemIndex !== index);
+  // The card is listed by the loaded pages, the search or filter results (BUGFIX-14), or both.
+  let listed = false;
+  for (const owner of ['problematicFiles', 'problematicServerSearchItems']) {
+    const current = Array.isArray(state.utility[owner]) ? state.utility[owner] : [];
+    if (!current.some((item) => String(item?.key || '') === albumKey)) continue;
+    listed = true;
+    state.utility[owner] = updatedAlbum
+      ? current.map((item) => (String(item?.key || '') === albumKey ? updatedAlbum : item))
+      : current.filter((item) => String(item?.key || '') !== albumKey);
+  }
+  if (!listed) return;
+  rememberProblematicServerSearchAnswer();
   if (!updatedAlbum && String(state.utility.selectedProblematicKey || '') === albumKey) {
-    state.utility.selectedProblematicKey = '';
+    clearProblematicSelection();
   }
   state.utility.problemExclusionSelections = {};
   state.utility.pendingRepairAction = '';
@@ -432,6 +451,9 @@ async function queueProblemExclusionCreate({ album, items }) {
   const albumIndex = (state.utility.problematicFiles || []).findIndex((item) => (
     String(item?.key || '') === String(album?.key || '')
   ));
+  const searchIndex = (state.utility.problematicServerSearchItems || []).findIndex((item) => (
+    String(item?.key || '') === String(album?.key || '')
+  ));
   const projection = projectProblemExclusionFromAlbum(album, selectedItems);
   const operation = beginProblemExclusionMutation({
     kind: 'create',
@@ -439,12 +461,17 @@ async function queueProblemExclusionCreate({ album, items }) {
     snapshot: {
       album,
       albumIndex,
+      searchIndex,
       selectedProblematicKey: state.utility.selectedProblematicKey,
       ruleItems: collectProblemIgnoreItems(currentRule)
         .filter((item) => selectedKeys.has(String(item?.row_key || ''))),
     },
   });
   applyOptimisticProblemExclusionCard(album, projection.updatedAlbum);
+  // Until a read shows the server applied it, its answer stands over reads of the album (FTC-UTIL-PROBLEMS-001).
+  const albumKey = String(album?.key || '');
+  const answer = projection.updatedAlbum || null;
+  rememberSettledProblematicSave(albumKey, getAlbumTrackPaths(album), answer, { hold: 'request' });
   state.utility.rules = mergePendingProblemExclusionRules(currentRules);
   renderUtilityModalContent();
   closeRepairConfirmModal();
@@ -464,11 +491,17 @@ async function queueProblemExclusionCreate({ album, items }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.ok) throw new Error(data.error || 'Problem exclusion failed');
+      // Kept as an intent, it is applied later; stored now, a read from here on shows the album pending until
+      // it is evaluated.
+      updateOwnProblemExclusionAnswer(albumKey, answer, (save) => ({
+        ...save, hold: data.status === 'pending' ? 'intent' : null,
+      }));
       settleProblemExclusionMutation(operation, data.applied_items || []);
       renderUtilityModalContent();
     } catch (error) {
       console.error('[AlbumHaven][Utilities] Failed to save problem exclusion.', error);
       await waitForProblematicUtilityRenderFrame();
+      updateOwnProblemExclusionAnswer(albumKey, answer, () => null);
       rollbackProblemExclusionMutation(operation);
       renderUtilityModalContent();
       showToast('Failed to save problem exclusion', 'error', 3200);
@@ -476,8 +509,21 @@ async function queueProblemExclusionCreate({ album, items }) {
   });
 }
 
+// The kept answer of this album's exclusion, if a later change has not replaced it: `change` returns the new
+// entry, or null to drop it.
+function updateOwnProblemExclusionAnswer(albumKey, answer, change) {
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).flatMap((save) => (
+    save.originalKey === albumKey && save.answer === answer ? [change(save)].filter(Boolean) : [save]
+  ));
+}
+
 async function queueProblemExclusionRevert(item) {
   const ruleItem = cloneProblemExclusionValue(item || {});
+  // A reverted exclusion's album comes back with its next read, pending row included.
+  const revertedPath = String(ruleItem.path || '');
+  state.utility.problematicSettledSaves = (state.utility.problematicSettledSaves || []).filter((save) => (
+    save.originalKey !== String(ruleItem.album_key || '') && !(revertedPath && save.originalPaths?.has?.(revertedPath))
+  ));
   const operation = beginProblemExclusionMutation({
     kind: 'revert',
     items: [ruleItem],

@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
   '/playback/session/now-playing',
@@ -294,8 +295,14 @@ export class TrackModalActions {
   }
 
   async waitForInteractiveSummary(options = {}) {
-    await this.waitForReady(options);
-    const summary = await this.readSummary();
+    let summary;
+    await expect.poll(async () => {
+      const snapshot = await this.trackModal.readExactAlbumDetailsSnapshot({ includeSummary: true });
+      summary = snapshot.summary;
+      return snapshot.visible && !snapshot.loading
+        && summary.trackRows > 0 && summary.playButtons > 0 && Boolean(summary.title)
+        && (!options.expectedTitle || summary.title === options.expectedTitle);
+    }, { timeout: options.timeout || 60000 }).toBe(true);
     expect(summary.trackRows).toBeGreaterThan(0);
     expect(summary.playButtons).toBeGreaterThan(0);
     expect(summary.title).not.toEqual('');
@@ -376,6 +383,8 @@ export class TrackModalActions {
     sourceAlbum,
     tagEditorActions,
   }) {
+    // A failed step may leave the Tag Editor open over the gallery; it would block every click below.
+    await tagEditorActions.closeIfOpen();
     await this.closeIfOpen();
     if (!(await galleryActions.hasVisibleAlbum(destinationAlbum))) return false;
     await galleryActions.clickRevealedAlbumDetailsByAlbumName(destinationAlbum);
@@ -409,6 +418,20 @@ export class TrackModalActions {
   async waitForDetailedCoverImageCheckpoint(options = {}) {
     await this.waitForCoverImageLoaded(options);
     return this.trackModal.readDetailedCoverImageCheckpoint();
+  }
+
+  async readTrackRowGeometryAt(index) {
+    return this.trackModal.albumTrackTable.readRowGeometry(this.trackModal.trackRows.nth(index));
+  }
+
+  /** The table's "Total Length: 1h 2m 3s" (or "2:03") in seconds. */
+  async readTotalLengthSeconds() {
+    const text = String(await this.trackModal.albumTrackTable.total.textContent() || '');
+    expect(text).toMatch(/Total Length:/u);
+    const clock = text.match(/(\d+):(\d{2})\b/u);
+    if (clock) return Number(clock[1]) * 60 + Number(clock[2]);
+    const units = { h: 3600, m: 60, s: 1 };
+    return [...text.matchAll(/(\d+)\s*([hms])\b/gu)].reduce((sum, [, value, unit]) => sum + Number(value) * units[unit], 0);
   }
 
   async readTrackAt(index) {
@@ -457,12 +480,7 @@ export class TrackModalActions {
   }
 
   async readTrackCreditAt(index) {
-    const titleElement = this.trackModal.trackTitleAt(index);
-    const secondaryArtistElement = this.trackModal.secondaryArtistAt(index);
-    const fullTitle = String(await titleElement.textContent() || '').trim();
-    const secondaryArtist = await secondaryArtistElement.count()
-      ? String(await secondaryArtistElement.textContent() || '').trim()
-      : '';
+    const { fullTitle, secondaryArtist } = await this.trackModal.readTrackTitleTextsAt(index);
     const title = secondaryArtist && fullTitle.endsWith(secondaryArtist)
       ? fullTitle.slice(0, -secondaryArtist.length).trim()
       : fullTitle;
@@ -490,6 +508,18 @@ export class TrackModalActions {
     const trackRow = this.trackModal.trackRowByTitle(trackTitle);
     await expect(trackRow).toBeVisible();
     return String(await trackRow.getAttribute('data-track-row-path') || '');
+  }
+
+  // Hovers a track's "!" and returns what its tooltip says.
+  async readProblemLinkTooltip(trackTitle) {
+    const button = this.trackModal.problemButtonByTrackTitle(trackTitle);
+    await expect(button).toBeVisible();
+    await button.hover();
+    return String(await button.getAttribute('title') || '');
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(this.trackModal.editTagsButton, this.trackModal.editTagsIcon);
   }
 
   async openProblematicFilesForTrack(trackTitle) {
@@ -790,6 +820,26 @@ export class TrackModalActions {
     await expect(this.trackModal.lightboxNextButton).toBeEnabled({ timeout });
   }
 
+  // The full-size viewer's arrows: shown and usable, or hidden and disabled.
+  async expectCoverLightboxArrows({ previous, next }, options = {}) {
+    const timeout = options.timeout || 15000;
+    for (const [button, shown] of [[this.trackModal.lightboxPreviousButton, previous], [this.trackModal.lightboxNextButton, next]]) {
+      if (shown) {
+        await expect(button).toBeVisible({ timeout });
+        await expect(button).toBeEnabled({ timeout });
+      } else {
+        await expect(button).toBeHidden({ timeout });
+        await expect(button).toBeDisabled({ timeout });
+      }
+    }
+  }
+
+  async stepCoverLightbox(direction, options = {}) {
+    const button = direction < 0 ? this.trackModal.lightboxPreviousButton : this.trackModal.lightboxNextButton;
+    if (options.touch) await button.tap();
+    else await button.click();
+  }
+
   async expectCoverLightboxKeyboardFocusPresentation(options = {}) {
     const timeout = options.timeout || 15000;
     const controls = [
@@ -831,6 +881,11 @@ export class TrackModalActions {
     await this.trackModal.lightboxRetryButton.click();
   }
 
+  // The viewer loads a source off screen and swaps it in once decoded; read the picture only after the swap.
+  async waitForCoverLightboxSource(url, options = {}) {
+    await expect(this.trackModal.lightboxImage).toHaveJSProperty('src', url, { timeout: options.timeout || 15000 });
+  }
+
   async expectCoverLightboxRetryHidden(options = {}) {
     await expect(this.trackModal.lightboxRetryButton).toBeHidden({ timeout: options.timeout || 15000 });
   }
@@ -867,17 +922,20 @@ export class TrackModalActions {
     });
   }
 
+  /**
+   * One double tap on the settled cover: two touches sent back to back, with no actionability
+   * wait between them, so they land inside the app's double-tap interval.
+   */
   async doubleTapCoverLightboxAt(options = {}) {
-    const box = await this.trackModal.lightboxImage.boundingBox();
-    if (!box) throw new Error('Full-size cover art is not visible');
+    const box = await this.readCoverLightboxSettledBox();
     const xRatio = Number(options.xRatio ?? 0.5);
     const yRatio = Number(options.yRatio ?? 0.5);
-    const position = {
-      x: Math.max(1, Math.min(box.width - 1, box.width * xRatio)),
-      y: Math.max(1, Math.min(box.height - 1, box.height * yRatio)),
-    };
-    await this.trackModal.lightboxImage.tap({ position });
-    await this.trackModal.lightboxImage.tap({ position });
+    const point = [
+      box.x + Math.max(1, Math.min(box.width - 1, box.width * xRatio)),
+      box.y + Math.max(1, Math.min(box.height - 1, box.height * yRatio)),
+    ];
+    await this.touchCoverLightbox([[point], []]);
+    await this.touchCoverLightbox([[point], []]);
   }
 
   /** The full cover's shown box on screen: its rendered position and scale. */

@@ -13,18 +13,32 @@ function buildMissingAlbumMarkHtml() {
 
 function buildAlbumArtboxHtml(config = {}) {
   const requestedState = String(config.state || '').trim().toLowerCase();
-  const state = ['ready', 'loading', 'empty', 'missing', 'offline'].includes(requestedState)
+  const state = ['ready', 'loading', 'empty', 'missing', 'add', 'offline'].includes(requestedState)
     ? requestedState
     : 'empty';
+  // compact: a small decorative missing artbox repeated down a long list (notification cards). Its crossed disc
+  // is drawn by the stylesheet, so each one is one short element; className places it in its host's slot.
+  if (config.compact && (state === 'missing' || state === 'empty')) {
+    const className = String(config.className || '').trim();
+    return `<span class="album-artbox-compact${className ? ` ${escapeHtml(className)}` : ''}"></span>`;
+  }
   const label = String(config.label || 'Album artwork').trim();
   const coverHtml = String(config.coverHtml || '');
+  const emptyHtml = String(config.emptyHtml || '');
   const overlayHtml = String(config.overlayHtml || '');
   const actionHtml = String(config.actionHtml || '');
+  // "add" invites the user to fill an empty artbox; it is the artbox's own action, not a page control.
+  const addAttributes = Object.entries(config.addAttributes || {})
+    .filter(([name]) => /^data-[a-z0-9-]+$/.test(name))
+    .map(([name, value]) => ` ${name}="${escapeHtml(value)}"`)
+    .join('');
   // offline: the OfflineNotice cloud, for art the server could not be reached for.
   const content = state === 'offline'
     ? `<span class="album-artbox__offline-mark">${buildOfflineCloudHtml()}</span>`
+    : state === 'add'
+    ? `<button type="button" class="album-artbox__add"${addAttributes}><span class="album-artbox__add-plus" aria-hidden="true">+</span><span>${escapeHtml(config.addLabel || 'Add art')}</span></button>`
     : state === 'missing' || state === 'empty'
-    ? buildMissingAlbumMarkHtml()
+    ? (state === 'empty' && emptyHtml ? emptyHtml : buildMissingAlbumMarkHtml())
     : (coverHtml || (state === 'loading'
       ? '<span class="album-artbox__placeholder" role="status">Loading cover art...</span>'
       : '<span class="album-artbox__placeholder">No cover art</span>'));
@@ -34,8 +48,8 @@ function buildAlbumArtboxHtml(config = {}) {
 function buildUtilityAlbumArtbox(album, {
   label = 'Album artwork', interactive = false, source = '', deferPreview = false,
 } = {}) {
-  const preview = source || album?.cover_url || buildAlbumDisplayCoverUrl(album);
-  const fullSource = album?.cover_url || buildAlbumLightboxCoverUrl(album) || preview;
+  const preview = source || buildAlbumDisplayCoverUrl(album);
+  const fullSource = buildAlbumLightboxCoverUrl(album) || preview;
   const previewSourceAttributes = deferPreview
     ? `data-gallery-cover-src="${escapeHtml(preview)}" data-production-cover-src="${escapeHtml(preview)}"`
     : `src="${escapeHtml(preview)}"`;
@@ -50,9 +64,11 @@ function buildUtilityAlbumArtbox(album, {
 
 function handleUtilityAlbumArtboxError(image) {
   if (!image) return;
-  const fallback = String(image.getAttribute('data-remote-cover-url') || '').trim();
-  if (fallback && image.dataset.remoteCoverTried !== '1') {
+  const remoteUrl = String(image.getAttribute('data-remote-cover-url') || '').trim();
+  if (remoteUrl && image.dataset.remoteCoverTried !== '1') {
     image.dataset.remoteCoverTried = '1';
+    // Through the app's remote-image proxy: the page never requests a provider's host itself.
+    const fallback = buildRemoteCoverLookupImageUrl(remoteUrl);
     image.src = fallback;
     const trigger = image.closest('[data-open-lightbox]');
     trigger?.setAttribute('data-cover-src', fallback);

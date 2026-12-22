@@ -11,12 +11,14 @@ from copy import deepcopy
 import re
 from typing import Any
 
+# Every page render reads these; a pooled lease avoids opening a new Postgres connection per request.
 from music_app.services.postgres_connections import pooled_connection as _connect
 
 PROFILES = ("web_desktop", "mobile", "tv")
 _DEFAULTS = {
     "galleryDisplayPreferences": {"defaultGalleryDisplayMode": "cards", "defaultGalleryScalePercent": 100},
     "mobileGridColumns": 2,
+    "trackTableScalePercent": 100,
     "galleryPlaybackPreferences": {"albumTopsEndBehavior": "continue", "artistPagesEndBehavior": "stop"},
     "shellLayoutPreferences": {"contextualPaneWidthPx": 320, "infoDrawerWidthPx": 360, "artistTreeFolded": None},
     "combineSimilarArtists": {},
@@ -41,6 +43,29 @@ def default_preferences(profile: str) -> dict[str, object]:
         result["albumOpenMode"] = "page"
         result["playerAppearance"]["seekbarMode"] = "thin"
     return result
+
+
+_SOURCE_ORDER = ("main_library", "new_arrivals", "hoard")
+_MOBILE_USER_AGENT = re.compile(r"Android|iPhone|iPad|iPod", re.IGNORECASE)
+
+
+def request_client_profile(user_agent: object, client_surface_class: object) -> str:
+    """The profile a page request reads, as client-device-preferences.js classifies it before it knows the viewport."""
+    if client_surface_class == "tv":
+        return "tv"
+    if client_surface_class == "mobile" or _MOBILE_USER_AGENT.search(str(user_agent or "")):
+        return "mobile"
+    return "web_desktop"
+
+
+def saved_gallery_categories(layout_context: Mapping[str, object], profile: str) -> list[str]:
+    """The Sources selection the account saved for this profile; empty when it shows every source or none."""
+    profiles = layout_context.get("profiles")
+    saved = (profiles.get(profile) or {}).get("gallerySources") if isinstance(profiles, Mapping) else None
+    if not isinstance(saved, Mapping):
+        return []
+    active = [source for source in _SOURCE_ORDER if saved.get(source) is not False]
+    return active if 0 < len(active) < len(_SOURCE_ORDER) else []
 
 
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
@@ -74,6 +99,8 @@ def normalize_changes(value: object) -> dict[str, object]:
             }
         elif key == "mobileGridColumns":
             result[key] = _integer(candidate, 1, 3)
+        elif key == "trackTableScalePercent":
+            result[key] = _integer(candidate, 100, 160)
         elif key == "galleryPlaybackPreferences":
             item = _object(candidate, set(_DEFAULTS[key]))
             result[key] = {name: _choice(setting, ("stop", "continue")) for name, setting in item.items()}

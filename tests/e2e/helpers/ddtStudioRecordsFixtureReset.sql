@@ -525,6 +525,10 @@ updated_track_files as (
     private_path = selected_rows.private_path,
     file_size_bytes = selected_rows.file_size_bytes,
     modified_at = to_timestamp(selected_rows.modified_at_epoch),
+    -- The row now describes the restored copy, whose system identity is unknown here (migration 0358).
+    -- Keeping the original file's identity would make every save treat the copy as replaced on disk.
+    file_volume_id = null,
+    file_object_id = null,
     metadata = jsonb_set(
       coalesce(library.local_track_files.metadata, '{}'::jsonb),
       '{scan_cache}',
@@ -570,10 +574,9 @@ updated_library as (
       jsonb_set(
         coalesce(library.libraries.metadata, '{}'::jsonb),
         '{scan_cache}',
-        coalesce(library.libraries.metadata -> 'scan_cache', '{}'::jsonb)
-          - 'relation_projection'
-          - 'relation_views'
-          - 'relations_last_built',
+        -- Retain the proven baseline; normal reset writes journal the changes
+        -- that startup must publish before the next edit.
+        coalesce(library.libraries.metadata -> 'scan_cache', '{}'::jsonb),
         true
       ),
       '{inventory_mutation_revision}',

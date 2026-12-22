@@ -61,6 +61,21 @@ function loadHelper(overrides = {}, prependSource = '') {
   return { context, fetchCalls, beaconCalls };
 }
 
+test('CUE listen payload uses its authenticated reference and omits the source identity', () => {
+  const { context } = loadHelper();
+  const payload = context.buildNowPlayingPayload({
+    path: 'cue:logical-track',
+    cueSegmentRef: 'cue:logical-track',
+    playbackRef: 'cue-playback-ref',
+    title: 'Logical CUE track',
+    coverPath: 'private-cover-path',
+  });
+
+  assert.equal(payload.playbackRef, 'cue-playback-ref');
+  assert.equal('path' in payload, false);
+  assert.equal('cover_path' in payload, false);
+});
+
 test('audible measured frames qualify an open listen before pause or completion exactly once', async () => {
   const track = { path: 'signal.flac', title: 'Signal', artist: 'Artist' };
   const { context, fetchCalls } = loadHelper({
@@ -87,6 +102,35 @@ test('audible measured frames qualify an open listen before pause or completion 
   assert.equal(payload.measured_listened_seconds, 31);
   assert.equal(payload.max_measured_contiguous_seconds, 31);
   assert.equal(payload.finalized, false);
+});
+
+test('a CUE track listen saves under its playback reference, never its logical reference as a path', async () => {
+  // Sandbox1 2026-12-07: every CUE completion answered 400 ("could not be saved to your listening history"); the
+  // session kept only the track's path, the `cue:` reference, which names no indexed file.
+  const track = {
+    path: 'cue:logical-track',
+    cueSegmentRef: 'cue:logical-track',
+    playbackRef: 'cue-playback-ref',
+    title: 'Thin Low Sine',
+    artist: 'Album Haven Synthetic Test',
+  };
+  const { context, fetchCalls } = loadHelper({
+    crypto: require('node:crypto'),
+    getPlayerPlaybackSnapshot: () => ({ currentTime: 10, duration: 10 }),
+    canEmitPlaybackSessionSideEffects: () => true,
+  });
+  context.state.player.current = track;
+  context.startListenSession(track);
+  context.beginListenSegment(0);
+  const session = context.state.player.listenSession;
+  context.recordMeasuredStreamingFrames({ role: 'current', track }, { frames: 10 * 48000 }, 48000);
+  await context.finalizeListenSession('ended', { session, finishedFully: true, currentTime: 10, duration: 10 });
+
+  assert.deepEqual(fetchCalls.map(([url]) => url), ['/playback/session/complete']);
+  const completion = JSON.parse(fetchCalls[0][1].body);
+  assert.equal(completion.playbackRef, 'cue-playback-ref');
+  assert.equal('path' in completion, false);
+  assert.equal(completion.measured_listened_seconds, 10);
 });
 
 test('measured eligibility cannot borrow unrendered legacy segment time', () => {
@@ -502,6 +546,8 @@ async function run() {
       completionState: '',
       nowPlayingSent: false,
       nowPlayingPromise: null,
+      // Its first segment looked for a listen it continues.
+      continuationChecked: true,
     });
 
     assert.deepEqual(JSON.parse(JSON.stringify(context.buildNowPlayingPayload({
@@ -1185,4 +1231,49 @@ test('request capture: one listen posts each session write once on listen-sessio
     assert.deepEqual(requests.map(({ url }) => url), ['/playback/session/now-playing', '/playback/session/scrobble', '/playback/session/complete']);
     return { requests };
   }
+});
+
+// One device's local storage, shared by every page loaded on it.
+function deviceStorage() {
+  const values = new Map();
+  return {
+    values,
+    getLocalStorageItem: (key) => (values.has(key) ? values.get(key) : ''),
+    setLocalStorageItem: (key, value) => { values.set(key, String(value)); return true; },
+  };
+}
+
+/** The measured device id a page signed in as [account] uses on [storage]'s device. */
+function pageDeviceId(storage, account) {
+  const { context } = loadHelper({
+    crypto: require('node:crypto'),
+    getLocalStorageItem: storage.getLocalStorageItem,
+    setLocalStorageItem: storage.setLocalStorageItem,
+    pageAccountKey: () => account,
+  });
+  return context.getMeasuredPlaybackDeviceId();
+}
+
+test('each account has its own playback device id on a device, kept across reloads and account switches', () => {
+  const storage = deviceStorage();
+  const first = pageDeviceId(storage, 'account-a');
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(pageDeviceId(storage, 'account-a'), first, 'a reload keeps the id');
+  const second = pageDeviceId(storage, 'account-b');
+  assert.notEqual(second, first, 'another account on the device gets another id');
+  assert.equal(pageDeviceId(storage, 'account-a'), first, 'switching back gives the first id again');
+  assert.equal(pageDeviceId(storage, 'account-b'), second);
+  assert.deepEqual(JSON.parse(storage.values.get('album-haven-playback-device-id')), { 'account-a': first, 'account-b': second });
+});
+
+test('the device keeps ids for its 8 most recent accounts, and never reuses the id earlier versions shared', () => {
+  const storage = deviceStorage();
+  const shared = '11111111-1111-4111-8111-111111111111';
+  storage.values.set('album-haven-playback-device-id', shared);
+  assert.notEqual(pageDeviceId(storage, 'account-0'), shared);
+  const ids = Array.from({ length: 9 }, (_, index) => pageDeviceId(storage, `account-${index}`));
+  const kept = JSON.parse(storage.values.get('album-haven-playback-device-id'));
+  assert.deepEqual(Object.keys(kept), Array.from({ length: 8 }, (_, index) => `account-${index + 1}`));
+  assert.equal(kept['account-8'], ids[8]);
+  assert.notEqual(pageDeviceId(storage, 'account-0'), ids[0], 'the least recently used account was dropped');
 });

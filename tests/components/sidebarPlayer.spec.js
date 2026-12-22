@@ -46,7 +46,7 @@ async function mount(page, {
   }));
   await page.goto(url);
   // Keep application stylesheet order, including the persistent shell and late Appearance overrides.
-  for (const file of ['runtime/base-layout.css', 'runtime/non-album-and-player.css',
+  for (const file of ['runtime/base-layout.css', 'runtime/running-line.css', 'runtime/non-album-and-player.css',
     'runtime/shell-persistent-player.css', 'app-chrome.css', 'appearance-backgrounds.css',
     'button-component.css']) {
     await page.addStyleTag({ content: fs.readFileSync(path.join(root, 'music_app/static/css', file), 'utf8').replace(/^\uFEFF/, '') });
@@ -83,7 +83,7 @@ async function mount(page, {
     });
     await page.evaluate(() => { window.state.player.current.coverRef = 'component-artwork'; });
   }
-  for (const file of ['client-preferences-helpers.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
+  for (const file of ['client-preferences-helpers.js', 'running-line.js', 'compact-player-helpers.js', 'playback-control-cluster.js',
     'compact-player-controller.js', 'shell-navigation-drawer.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime', file) });
   }
@@ -96,7 +96,7 @@ async function mount(page, {
   }, forceCompact);
   if (forceCompact) {
     await expect(player(page)).toHaveAttribute('data-compact-presentation', 'docked');
-    await expect.poll(async () => Math.round((await player(page).boundingBox()).width)).toBe(240);
+    await expect.poll(async () => Math.round((await player(page).boundingBox()).width)).toBe(320);
   }
 }
 
@@ -399,7 +399,7 @@ for (const [speed, duration] of [['normal', 420], ['slow', 1400]]) {
         const sample = () => {
           const a = tree.getBoundingClientRect(), b = dock.getBoundingClientRect();
           expansionSamples.push({ tree: a.width, dock: b.width, left: a.left - b.left });
-          if (Math.abs(a.width - 240) < 0.1 || performance.now() - expansionStarted > 2500) resolve();
+          if (Math.abs(a.width - 320) < 0.1 || performance.now() - expansionStarted > 2500) resolve();
           else requestAnimationFrame(sample);
         };
         requestAnimationFrame(sample);
@@ -407,14 +407,14 @@ for (const [speed, duration] of [['normal', 420], ['slow', 1400]]) {
       return { samples, expansionSamples, durations };
     });
     expect(result.durations).toContain(duration);
-    const middle = result.samples.filter(frame => frame.tree > 65 && frame.tree < 239);
+    const middle = result.samples.filter(frame => frame.tree > 65 && frame.tree < 319);
     expect(middle.length).toBeGreaterThan(1);
     for (const frame of result.samples) { near(frame.tree, frame.dock); near(frame.left, 0); }
     near(result.samples.at(-1).tree, 64);
-    const expansionMiddle = result.expansionSamples.filter(frame => frame.tree > 65 && frame.tree < 239);
+    const expansionMiddle = result.expansionSamples.filter(frame => frame.tree > 65 && frame.tree < 319);
     expect(expansionMiddle.length).toBeGreaterThan(1);
     for (const frame of result.expansionSamples) { near(frame.tree, frame.dock); near(frame.left, 0); }
-    near(result.expansionSamples.at(-1).tree, 240);
+    near(result.expansionSamples.at(-1).tree, 320);
   });
 }
 
@@ -616,18 +616,18 @@ test('docked title and artist pan independently and recalculate after track and 
   await expect(title).toHaveClass(/is-overflowing/);
   await expect(artist).toHaveClass(/is-overflowing/);
   const motion = await Promise.all([title, artist].map(row => row.evaluate(element => ({
-    distance: parseFloat(getComputedStyle(element).getPropertyValue('--compact-player-row-pan-distance')),
+    distance: parseFloat(getComputedStyle(element).getPropertyValue('--running-line-distance')),
     animation: getComputedStyle(element.firstElementChild).animationName,
   }))));
   expect(motion[0].distance).toBeGreaterThan(0);
   expect(motion[1].distance).toBeGreaterThan(0);
   expect(motion[0].distance).not.toBe(motion[1].distance);
-  expect(motion.every(item => item.animation === 'compact-player-metadata-pan')).toBe(true);
+  expect(motion.every(item => item.animation === 'running-line-pan')).toBe(true);
   await expect(title).toHaveCSS('overflow', 'hidden');
   await expect(title).toHaveCSS('white-space', 'nowrap');
   const keyframes = await title.locator('[data-compact-player-title-text]').evaluate(element =>
     element.getAnimations()[0].effect.getKeyframes().map(frame => ({ offset: frame.offset, transform: frame.transform })));
-  expect(keyframes.map(frame => frame.offset)).toEqual([0, 0.16, 0.84, 1]);
+  expect(keyframes.map(frame => frame.offset)).toEqual([0, 0.15, 0.85, 1]);
   expect(keyframes[0].transform).toBe(keyframes[1].transform);
   expect(keyframes[2].transform).toBe(keyframes[3].transform);
 

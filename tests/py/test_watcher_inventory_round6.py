@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.golden_covers import write_golden_cover
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory
 
 
@@ -18,7 +19,10 @@ def test_targeted_release_year_matches_complete_surviving_members(watcher_repair
     fixture = watcher_repair_inventory
     first = {**fixture.entry("Owner/A/song.flac"), "year": 2000}
     other_root = 1 if mutation == "delete_first" else 0
-    other = {**fixture.entry("Owner/Z/song.flac", root=other_root), "year": 2001}
+    # refresh_other: one album whose files disagree on the year (since SMALL-11, 25b61c459, separate
+    # folders with different years are separate editions, so the member shares the first one's folder).
+    other_relative = "Owner/Z/song.flac" if mutation == "delete_first" else "Owner/A/other.flac"
+    other = {**fixture.entry(other_relative, root=other_root), "year": 2001}
     fixture.seed(first, other)
     if explicit_date:
         with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -64,6 +68,8 @@ def test_targeted_second_year_adopts_base_album_without_reversing_the_year_key(
     reissue = {**fixture.entry("Owner/Reissue/song.flac"), "year": 2002}
     fixture.seed(original)
     selected_cover = str(Path(original["path"]).with_name("selected-cover.jpg"))
+    # The chosen picture is there: a user choice whose file is gone shows as absent (owner, 2026-12-07).
+    write_golden_cover(Path(selected_cover), "front-copy.jpg")
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         original_album = connection.execute(
@@ -168,7 +174,8 @@ def test_album_only_edit_preserves_full_display_date_with_different_raw_year(wat
 @pytest.mark.parametrize("move", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 def test_subtree_reconciliation_reserves_persisted_descendants_before_publication(watcher_repair_inventory, move, stale):
-    from music_app.services.save_tasks import StructuralTagEditReservationManager, structural_tag_edit_resource_keys
+    from music_app.services.media_write_reservations import MediaWriteReservations
+    from music_app.services.save_tasks import structural_tag_edit_resource_keys
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
     fixture = watcher_repair_inventory
@@ -186,7 +193,7 @@ def test_subtree_reconciliation_reserves_persisted_descendants_before_publicatio
     destination.mkdir()
     Path(first["path"]).unlink()
     Path(nested["path"]).unlink()
-    manager = StructuralTagEditReservationManager()
+    manager = MediaWriteReservations(fixture.runtime_url)
     blocked_keys = structural_tag_edit_resource_keys(None, {first["path"], nested["path"]})
     editor = manager.acquire(blocked_keys)
     attempted = Event()

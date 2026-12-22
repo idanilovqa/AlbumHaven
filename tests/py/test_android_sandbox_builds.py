@@ -14,8 +14,10 @@ from music_app.services.android_sandbox_builds import (
     TOKEN_ENV,
     RebuildError,
     SandboxRebuilds,
+    MAX_INDEX_BYTES,
     index_entry,
     index_path,
+    read_build_manifest,
 )
 from music_app.services.current_actor import ActorState, CurrentActor
 from tests.py.test_android_artifacts import SESSION_A, SESSION_B, _app, _request
@@ -86,6 +88,25 @@ def test_a_rebuild_uses_only_what_the_index_records_for_that_sandbox(index):
     assert index_entry(index, 2) is None
     index.write_text("{broken", encoding="utf-8")
     assert index_entry(index, 2) is None
+
+
+def test_the_build_manifest_is_read_only_from_a_small_regular_file(index, tmp_path):
+    manifest = read_build_manifest(index)
+    assert manifest["channel"] == "sandbox"
+    assert read_build_manifest(tmp_path) is None
+    assert read_build_manifest(tmp_path / "missing.json") is None
+    index.write_text("[]", encoding="utf-8")
+    assert read_build_manifest(index) is None
+    index.write_bytes(b" " * MAX_INDEX_BYTES + b"{}")
+    assert read_build_manifest(index) is None
+    link = tmp_path / "link.json"
+    try:
+        link.symlink_to(index)
+    except OSError:
+        pytest.skip("symlinks need privileges on this host")
+    index.write_text(json.dumps(manifest), encoding="utf-8")
+    assert read_build_manifest(index) == manifest
+    assert read_build_manifest(link) is None
 
 
 def test_a_rebuild_dispatches_main_s_promotion_for_the_sandbox_s_own_commit(index):

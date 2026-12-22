@@ -11,6 +11,7 @@ import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-030P';
 const TRACK = 'Фонограммщик';
@@ -35,7 +36,7 @@ test.describe(`${CASE_ID} synthetic-large track-title search performance`, () =>
     trackModalActions,
     trackTitleSearchLocalReport,
   }) => {
-    test.setTimeout(180000);
+    test.setTimeout(performanceTestTimeout(180000));
     requirePostgresRuntimeEnv('the track-title search benchmark');
 
     await stepLogger.step('Open the production app and wait for root readiness', async () => {

@@ -56,19 +56,6 @@ function getProblematicAlbumDisplayValue(album, field, showConverted) {
   return '';
 }
 
-function getProblematicTrackDisplayTitle(album, row, showConverted) {
-  const convertedTrack = (Array.isArray(album?.tracks) ? album.tracks : [])
-    .find((track) => String(track.path || '') === String(row?.path || ''));
-  if (row?.field === 'title') {
-    return showConverted
-      ? (row.repaired || convertedTrack?.title || row.track_title || '')
-      : (row.original || row.track_title || convertedTrack?.title || '');
-  }
-  return showConverted
-    ? (convertedTrack?.title || row?.track_title || '')
-    : (row?.track_title || convertedTrack?.title || '');
-}
-
 function formatRepairFieldLabel(field) {
   const value = String(field || '');
   if (value === 'album_disc_marker') return 'Album + disc number';

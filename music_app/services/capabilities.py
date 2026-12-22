@@ -92,7 +92,7 @@ _OWNER_ADDITIONAL_ACTIONS = frozenset({
     "library.playlists.create", "library.playlists.manage",
     "library.playlists.items.manage", "library.playlists.cover.manage",
     "library.playlists.settings.manage", "library.playlists.access.manage",
-    "library.ratings.import", "library.refresh", "library.refresh.cancel",
+    "library.refresh", "library.refresh.cancel", "library.relations.retry",
     "library.refresh.read", "library.settings.read", "library.settings.manage",
     "library.tasks.read", "library.track_preferences.manage",
 })
@@ -164,9 +164,15 @@ def action_capabilities(action: str) -> frozenset[str]:
     return frozenset(names)
 
 
+TV_DENIED_COVER_ACTIONS = frozenset({
+    "library.covers.write", "library.covers.upload", "library.covers.link",
+    "library.covers.delete", "library.covers.fetch", "library.covers.fetch.cancel",
+})
+
+
 def client_allows_action(action: str, surface: str, *, administrator: bool) -> bool:
     """Availability and client limits narrow durable authority, including owners."""
-    if action.startswith("system.preview_storage."):
+    if action.startswith(("system.preview_storage.", "system.library_watch_recovery.")):
         return administrator and surface in {"private_web", "desktop"}
     capabilities = action_capabilities(action)
     if any(f"capability.{name}" in UNAVAILABLE_CAPABILITIES for name in capabilities):
@@ -175,7 +181,8 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
         return False
     if surface == "tv" and capabilities & {"practice", "admin"}:
         return False
-    if surface == "tv" and action in {"library.covers.upload", "library.covers.link"}:
+    # Owner 2026-11-17: covers are never edited on TV. Looking them up stays available.
+    if surface == "tv" and action in TV_DENIED_COVER_ACTIONS:
         return False
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:
         return False

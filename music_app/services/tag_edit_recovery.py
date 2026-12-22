@@ -31,6 +31,7 @@ def reconcile_tag_edit_intents(
             changes = _normalized_changes(intent.get("changes"))
             observed: dict[str, dict[str, str]] = {}
             field_states: list[str] = []
+            states_by_path: dict[str, set[str]] = {}
             for change in changes:
                 path = change["path"]
                 old_values = change["old_values"]
@@ -65,6 +66,7 @@ def reconcile_tag_edit_intents(
                         field_states.append("old")
                     else:
                         field_states.append("external")
+                    states_by_path.setdefault(path, set()).add(field_states[-1])
 
             if "external" in field_states:
                 resolution_status = "reconciled_external"
@@ -85,6 +87,18 @@ def reconcile_tag_edit_intents(
                 resolution_status = "completed"
                 resolved_values = _physical_values(changes, "requested_values")
                 exception_source = "requested_values"
+                last_error = None
+            elif _is_partial_save(changes, states_by_path):
+                # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): some files hold the edit and the others their old
+                # values, in an edit that keeps every track in its album: the save the owner accepts as partial.
+                resolution_status = "completed"
+                resolved_values = {
+                    change["path"]: _physical_values([change], (
+                        "requested_values" if states_by_path[change["path"]] == {"requested"} else "old_values"
+                    ))[change["path"]]
+                    for change in changes
+                }
+                exception_source = "old_values"
                 last_error = None
             else:
                 resolution_status = "rolled_back"
@@ -114,6 +128,16 @@ def reconcile_tag_edit_intents(
             mark_recovery_failed(intent_id, exc)
             summary["failed"] += 1
     return summary
+
+
+def _is_partial_save(changes: list[dict[str, object]], states_by_path: dict[str, set[str]]) -> bool:
+    """Each file wholly edited or wholly old, and no field that places a track in its album."""
+    from music_app.services.edit_workflows import ALBUM_IDENTITY_EDIT_FIELDS
+
+    return (
+        all(len(states) == 1 for states in states_by_path.values())
+        and not any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(change["requested_values"]) for change in changes)
+    )
 
 
 def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
@@ -177,14 +201,14 @@ def _app_owned_override(values: dict[str, object]) -> object:
 def reconcile_unfinished_tag_edit_intents_on_startup(runtime: object) -> dict[str, int]:
     """Recover only journals whose owning writer session has released its lease."""
     from music_app.services.library_roots import library_root_cache_identity
-    from music_app.services.scan_cache_persistence import select_scan_cache_adapter
     from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
     config = getattr(runtime, "config")
     repository = PostgresTagEditIntentRepository(config)
     root_identity = library_root_cache_identity(config)
     summary = {"completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 0}
-    file_cache = None
+    # No whole-projection readiness or preparation here (case 56): each edit is saved through the keyed
+    # tag-save path, which journals its albums for the relation owner.
     for candidate in repository.load_unfinished_intents(
         library_root_identity=root_identity
     ):
@@ -193,22 +217,15 @@ def reconcile_unfinished_tag_edit_intents_on_startup(runtime: object) -> dict[st
         ) as claimed:
             if claimed is None:
                 continue
-            if file_cache is None:
-                adapter = select_scan_cache_adapter(config)
-                file_cache, _last_scan, _relations, _relations_at, error = adapter.load_snapshot(root_identity)
-                if error:
-                    raise RuntimeError(f"Could not load Postgres inventory for tag edit recovery: {error}")
-            result = _reconcile_claimed_tag_edit_intent(runtime, repository, claimed, file_cache)
+            result = _reconcile_claimed_tag_edit_intent(runtime, repository, claimed)
             for key in summary:
                 summary[key] += result[key]
     return summary
 
 
-def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file_cache):
-    from music_app.services.cache import (
-        persist_structural_tag_edit_for_config,
-        save_cache_updates_to_disk_for_config,
-    )
+def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
+    from music_app.services.cache import persist_structural_tag_edit_for_config
+    from music_app.services.scan_cache_persistence import TARGETED_TAG_EDIT_FIELDS, select_scan_cache_adapter
     from music_app.services.library_roots import iter_library_root_paths, resolve_media_path_within_roots
     from music_app.services.metadata import (
         apply_text_repairs_to_file,
@@ -231,15 +248,52 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file
 
     resolved_recovery_paths: dict[str, Path] = {}
     recoverable_intents: list[dict[str, object]] = []
+    file_cache: dict[str, dict[str, object]] = {}
     preflight_failures = 0
+    # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partial save stopped before its record dropped the files it
+    # could not save. A recorded file that is missing from disk, inside the configured roots, held no edit: it
+    # leaves the record, and recovery completes the files that are there.
+    unsaved_paths: list[str] = []
+    try:
+        changes = _normalized_changes(claimed_intent.get("changes"))
+    except Exception:
+        changes = []
+    for change in changes:
+        raw_path = str(change["path"])
+        if (
+            resolve_media_path_within_roots(raw_path, root_paths, require_file=False, require_exists=False)
+            is not None
+            and resolve_media_path_within_roots(raw_path, root_paths) is None
+        ):
+            unsaved_paths.append(raw_path)
+    if unsaved_paths and len(unsaved_paths) == len(changes):
+        repository.mark_terminal(
+            str(claimed_intent.get("id") or "").strip(),
+            status="rolled_back",
+            last_error="Every file of this tag edit is missing.",
+            unsaved_paths=unsaved_paths,
+        )
+        return {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
+    # The record drops them in the statement that finishes it.
+    narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
+    if unsaved_paths:
+        claimed_intent = {
+            **claimed_intent,
+            "changes": [change for change in claimed_intent["changes"] if change["path"] not in unsaved_paths],
+        }
     for intent in [claimed_intent]:
         intent_id = str(intent.get("id") or "").strip()
         try:
             for change in _normalized_changes(intent.get("changes")):
                 raw_path = str(change["path"])
                 resolved_recovery_paths[raw_path] = resolve_recovery_path(raw_path)
+            file_cache = select_scan_cache_adapter(config).load_file_entries(
+                set(resolved_recovery_paths)
+            )
+            if any(path not in file_cache for path in resolved_recovery_paths):
+                raise RuntimeError("Postgres inventory is missing a selected tag edit recovery file.")
         except Exception as exc:
-            repository.mark_recovery_failed(intent_id, exc)
+            repository.mark_recovery_failed(intent_id, exc, **narrowing)
             preflight_failures += 1
             continue
         recoverable_intents.append(intent)
@@ -250,7 +304,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file
             intent_id,
             exc_info=(type(error), error, getattr(error, "__traceback__", None)),
         )
-        repository.mark_recovery_failed(intent_id, error)
+        repository.mark_recovery_failed(intent_id, error, **narrowing)
 
     def persist_resolution(
         *,
@@ -289,6 +343,15 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file
                 else:
                     resolved_entry["exception_type"] = override or None
                     resolved_entry["custom_collection_name"] = None
+            # Owner rule (2026-11-29): the file's non-empty Album tag makes the track that album's; an
+            # exception recorded beside it is cleared, so the two never coexist after recovery.
+            if _text(resolved_entry.get("album")) and _text(resolved_entry.get("exception_type")):
+                resolved_entry["exception_type"] = None
+                resolved_entry["custom_collection_name"] = None
+                exception_updates[path] = (
+                    {"exception_type": "", "custom_collection_name": ""}
+                    if isinstance(exception_updates.get(path), dict) else ""
+                )
             changed_entries[path] = resolved_entry
 
         repository_hook = lambda connection: repository.complete_in_transaction(
@@ -297,41 +360,23 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file
             exception_updates=exception_updates,
             status=status,
             last_error=last_error,
+            **narrowing,
         )
-        structural_field = _recovery_structural_field(
-            previous_entries={
-                str(change["path"]): dict(change["old_values"])
-                for change in recorded_changes
-            },
-            updated_entries={
-                str(change["path"]): dict(change["requested_values"])
-                for change in recorded_changes
-            },
-            recorded_fields={
-                field
-                for change in recorded_changes
-                for field in dict(change["requested_values"])
-                if field != "exception_type"
-            },
+        persist_structural_tag_edit_for_config(
+            config,
+            changed_paths=set(changed_entries),
+            previous_file_entries=file_cache,
+            updated_file_entries=changed_entries,
+            changed_field_names=(
+                {field for change in recorded_changes for field in change["requested_values"]}
+                | {field for path, entry in changed_entries.items() for field in TARGETED_TAG_EDIT_FIELDS
+                   if _text(file_cache[path].get(field)) != _text(entry.get(field))}
+            ),
+            before_commit=repository_hook,
+            # The live tag save's keyed path: after the commit, the journaled albums go to the relation
+            # owner (persist_structural_tag_edit queues it; it returns quietly while relations are not ready).
+            rebuild_relation_projection=False,
         )
-        if structural_field:
-            persist_structural_tag_edit_for_config(
-                config,
-                changed_paths=set(changed_entries),
-                previous_file_entries=file_cache,
-                updated_file_entries={**file_cache, **changed_entries},
-                changed_field_names={structural_field},
-                before_commit=repository_hook,
-                rebuild_relation_projection=True,
-            )
-        else:
-            save_cache_updates_to_disk_for_config(
-                config,
-                changed_entries,
-                baseline_file_cache=file_cache,
-                before_commit=repository_hook,
-            )
-        file_cache.update(changed_entries)
 
     summary = reconcile_tag_edit_intents(
         recoverable_intents,
@@ -355,20 +400,3 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, file
         summary["failed"],
     )
     return summary
-
-
-def _recovery_structural_field(
-    *,
-    previous_entries: Mapping[str, Mapping[str, object]],
-    updated_entries: Mapping[str, Mapping[str, object]],
-    recorded_fields: set[str] | None = None,
-) -> str:
-    changed_fields = set(recorded_fields) if recorded_fields is not None else {
-        field
-        for path, entry in updated_entries.items()
-        for field in entry
-        if field != "exception_type"
-        and _text(previous_entries.get(path, {}).get(field))
-        != _text(entry.get(field))
-    }
-    return next(iter(changed_fields)) if changed_fields in ({"album"}, {"year"}) else ""

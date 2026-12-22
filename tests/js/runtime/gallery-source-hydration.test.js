@@ -56,3 +56,48 @@ test('local view patches preserve loaded coverage and navigation replaces it', (
   runtime.applyViewPayload({ selected_artist: 'Other artist', visible_library_categories: ['main_library'] });
   assert.deepEqual(plain(runtime.state.view.loaded_library_categories), ['main_library']);
 });
+
+test('the address bar carries the Sources selection for Back, Forward and reload', () => {
+  const runtime = loadRuntime();
+  runtime.URL = URL;
+  const all = 'http://album-haven.test/albums?q=Roots&category=main_library&category=new_arrivals&category=hoard';
+  const hoardOff = runtime.createGalleryMainState({ sources: { main_library: true, new_arrivals: true, hoard: false } });
+  const next = runtime.gallerySourcesLocationHref(all, hoardOff);
+  assert.deepEqual(new URL(next).searchParams.getAll('category'), ['main_library', 'new_arrivals']);
+  assert.equal(new URL(next).searchParams.get('q'), 'Roots');
+  assert.equal(runtime.gallerySourcesLocationHref(next, hoardOff), null);
+});
+
+test('a chosen gallery view replaces the view the address names, so a reload keeps it', () => {
+  // galleryPinchPreview.spec.js: Cards chosen on an artist opened in Rows survive a reload.
+  const runtime = loadRuntime();
+  runtime.URL = URL;
+  const rows = 'http://album-haven.test/albums?artist=Northlight&gallery_display=list&category=main_library';
+  const cards = runtime.galleryDisplayLocationHref(rows, 'cards');
+  assert.equal(new URL(cards).searchParams.has('gallery_display'), false);
+  assert.equal(new URL(cards).searchParams.get('artist'), 'Northlight');
+  assert.equal(new URL(runtime.galleryDisplayLocationHref(rows, 'covers')).searchParams.get('gallery_display'), 'covers');
+  assert.equal(runtime.galleryDisplayLocationHref(rows, 'list'), null);
+  // An address naming no view reloads the saved choice; it is left alone.
+  assert.equal(runtime.galleryDisplayLocationHref('http://album-haven.test/albums?artist=Northlight', 'list'), null);
+});
+
+test('New Arrivals alone with no loaded album says No new arrivals., and nothing else does', () => {
+  const runtime = loadRuntime();
+  const state = (sources) => runtime.createGalleryMainState({ sources });
+  const arrivalsOnly = state({ main_library: false, new_arrivals: true, hoard: false });
+  const view = { loaded_library_categories: ['new_arrivals'] };
+  const message = (options) => runtime.galleryEmptySourcesMessage({ mainState: arrivalsOnly, view, albumCount: 0, ...options });
+  assert.equal(message({}), 'No new arrivals.');
+  assert.equal(message({ albumCount: 1 }), '');
+  assert.equal(message({ hydrationPending: true }), '');
+  assert.equal(message({ view: { ...view, query: 'Roots' } }), '');
+  assert.equal(message({ view: { ...view, selected_artist: 'Roots' } }), '');
+  assert.equal(message({ view: { loaded_library_categories: ['main_library'] } }), '');
+  assert.equal(runtime.galleryEmptySourcesMessage({
+    mainState: state({ main_library: true, new_arrivals: true, hoard: false }), view, albumCount: 0,
+  }), '');
+  assert.equal(runtime.galleryEmptySourcesMessage({
+    mainState: state({ main_library: false, new_arrivals: false, hoard: false }), view, albumCount: 0,
+  }), 'Select at least one of the sources to see the Library');
+});

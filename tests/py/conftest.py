@@ -1,4 +1,5 @@
 import ctypes
+import gc
 from ctypes import wintypes
 import ipaddress
 import json
@@ -17,6 +18,10 @@ from urllib.parse import urlparse
 import pytest
 
 from tests.e2e.support import localPostgresGuard
+from tests.py import slow_test_report, xdist_workers
+
+# Before anything reads them: an xdist worker's Postgres targets are its own.
+xdist_workers.apply_worker_environment()
 
 # Before any test or app module can connect: a local run reaches only a throwaway cluster it names.
 if not localPostgresGuard.is_github_actions():
@@ -35,6 +40,10 @@ _SAFE_PYTEST_ENV = {
     "LASTFM_SESSION_KEY": "",
     "LASTFM_USERNAME": "",
     "ALBUM_HAVEN_APP_DATABASE_URL": "",
+    # Its background backfill must not race other tests' database resets.
+    "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
+    # Its one-time walk of the library roots must not race other tests' database resets either.
+    "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
 }
 _LASTFM_SENSITIVE_ENV_KEYS = tuple(key for key in _SAFE_PYTEST_ENV if key.startswith("LASTFM_"))
 _SAFE_RUNTIME_CONFIG = {
@@ -62,6 +71,15 @@ _PYTEST_ROOT_REMOVAL_ATTEMPTS = 4
 
 for key, value in _SAFE_PYTEST_ENV.items():
     os.environ[key] = value
+
+
+def _refuse_postgres_connections_that_could_reach_a_real_server() -> None:
+    from tests.py.postgres_target_guard import install
+
+    install()
+
+
+_refuse_postgres_connections_that_could_reach_a_real_server()
 
 
 def _workspace_pytest_temp_root() -> Path:
@@ -94,7 +112,6 @@ def _activate_pytest_app_paths(base_temp: Path) -> Path:
     app_paths = {
         "MUSIC_DIR": music_dir,
         "MUSIC_APP_DATA_DIR": data_dir,
-        "MUSIC_COVER_CACHE_PATH": data_dir / "cover_search_cache.json",
     }
     for key, path in app_paths.items():
         os.environ[key] = str(path.resolve())
@@ -329,7 +346,17 @@ def _activate_pytest_session_temp(config: pytest.Config) -> Path:
     return session_temp
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    slow_test_report.begin(item.nodeid)
+    try:
+        yield
+    finally:
+        slow_test_report.end()
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    slow_test_report.start(os.dup(sys.stderr.fileno()))
     config.addinivalue_line(
         "markers",
         "lastfm_loopback_transport(provider_fixture): allow the named fixture-owned loopback Last.fm provider only",
@@ -337,6 +364,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
         "isolated_app_database(database_fixture): allow the named fixture-owned isolated Postgres database only",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_media_write_reservations: reserve media writes in the configured Postgres, not in this process",
     )
     explicit_basetemp = config.option.basetemp is not None
     generated_token = None
@@ -365,6 +396,18 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def pytest_collection_finish(session: pytest.Session) -> None:
+    # Each pytest process holds about 525,000 objects after collection (imports and the collected
+    # tests), and every full garbage collection rescanned them all. On a three-worker CI shard those
+    # passes paused a worker for up to 1.5 s, about 2.9 s within one 3 s window, inside tests with
+    # tight time budgets (test_automatic_http_request_uses_remaining_budget failed so in run
+    # 49631361673). Freezing them once moves them out of every later collection: on shard 8/8 the
+    # longest pause fell to 0.7 s and the time spent paused in tests by about two thirds
+    # (run 49664735671). Nothing collected later is frozen, so test data is still collected.
+    gc.collect()
+    gc.freeze()
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     from tests.py import pytest_shards
 
@@ -375,11 +418,15 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         index, count = pytest_shards.parse_shard(selection)
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    files = {item: item.path.relative_to(config.rootpath).as_posix() for item in items}
-    owners = pytest_shards.shard_owners(files.values(), pytest_shards.load_weights(), count)
-    deselected = [item for item in items if owners[files[item]] != index]
+    weights = pytest_shards.load_weights()
+    units = {item: pytest_shards.shard_unit(item.nodeid, weights) for item in items}
+    owners = pytest_shards.shard_owners(units.values(), weights, count)
+    deselected = [item for item in items if owners[units[item]] != index]
     config.hook.pytest_deselected(items=deselected)
-    items[:] = [item for item in items if owners[files[item]] == index]
+    items[:] = [item for item in items if owners[units[item]] == index]
+    workers = int(getattr(config, "workerinput", {}).get("workercount", 1))
+    order = pytest_shards.worker_order([units[item] for item in items], weights, workers)
+    items[:] = [items[position] for position in order]
 
 
 @pytest.hookimpl(trylast=True)
@@ -420,8 +467,19 @@ def _cleanup_generated_pytest_root(config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     _report_pytest_cleanup("phase-sessionfinish-start")
+    xdist_workers.merge_worker_evidence()
     _cleanup_generated_pytest_root(session.config)
     _report_pytest_cleanup("phase-sessionfinish-end")
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    """How the shared migrated baseline served this run: resets that only emptied rows, and replays by reason."""
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    resets = getattr(isolated_postgres, "BASELINE_RESETS", None)
+    if resets:
+        terminalreporter.write_line(
+            "isolated Postgres baseline resets: " + ", ".join(f"{name} {count}" for name, count in sorted(resets.items()))
+        )
 
 
 @pytest.hookimpl(trylast=True)
@@ -531,12 +589,115 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _restore_dropped_isolated_database_after_each_test():
+    """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline
+    behind, so no later test depends on the order tests run in. Defined first, it ends last."""
+    yield
+    isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
+    if isolated_postgres is not None:
+        isolated_postgres.restore_dropped_baselines()
+
+
+@pytest.fixture(autouse=True)
 def _close_asgi_request_loop_after_each_test():
     """A test's ASGI requests share one server-like loop; it ends with the test."""
     yield
     asgi_testing = sys.modules.get("tests.py.asgi_testing")
     if asgi_testing is not None:
         asgi_testing.close_server_loop()
+
+
+@pytest.fixture(autouse=True)
+def _settle_primary_cover_searches_after_each_test(monkeypatch: pytest.MonkeyPatch):
+    """A primary cover search returns on the first acceptable answer and leaves the slower providers'
+    searches running on the shared executor (cover_refresh_provider._PRIMARY_PROVIDER_EXECUTOR). A test's
+    leftover searches end with it, so their file work is never counted in a later test's bounded contract."""
+    provider = sys.modules.get("music_app.services.cover_refresh_provider")
+    if provider is None:
+        yield
+        return
+    executor = provider._PRIMARY_PROVIDER_EXECUTOR
+    submitted = []
+    submit = executor.submit
+
+    def tracked_submit(*args, **kwargs):
+        future = submit(*args, **kwargs)
+        submitted.append(future)
+        return future
+
+    monkeypatch.setattr(executor, "submit", tracked_submit)
+    yield
+    from concurrent.futures import wait
+
+    _done, still_running = wait(submitted, timeout=30)
+    if still_running:
+        raise AssertionError(f"{len(still_running)} primary cover search(es) outlived their test by 30 s")
+
+
+@pytest.fixture(autouse=True)
+def _close_connection_pools_after_each_test():
+    """A test's Postgres pools end with it. A warm pool keeps a minimum of connections, so its worker
+    threads would otherwise reconnect during a later test, even one that refuses every connection."""
+    yield
+    postgres_connections = sys.modules.get("music_app.services.postgres_connections")
+    if postgres_connections is not None:
+        postgres_connections.close_pools()
+
+
+_PREWARM_SETTLE_SECONDS = 30
+
+
+@pytest.fixture(autouse=True)
+def _settle_utility_prewarms_around_each_test(monkeypatch: pytest.MonkeyPatch):
+    """A request or write queues a utility prewarm (the loose-tracks drain) on one shared worker. A test
+    neither inherits an earlier test's prewarm nor leaves its own running: a leftover drain holds
+    loose_track_store._PREPARE_LOCK, so a later test's drain skips its work (PR #349, case 2)."""
+    from concurrent.futures import TimeoutError as FutureTimeout, wait
+
+    from music_app.services.library_browse_postgres import (
+        _UTILITY_PROJECTION_PREWARM_EXECUTOR as executor, _UTILITY_PROJECTION_PREWARM_INFLIGHT as inflight,
+    )
+
+    try:
+        # One worker runs the queue in order: this no-op ends after every job queued before the test.
+        executor.submit(lambda: None).result(timeout=_PREWARM_SETTLE_SECONDS)
+    except RuntimeError:
+        pass  # Shut down by an earlier test's app: it takes no new work.
+    except FutureTimeout:
+        raise AssertionError(
+            f"A utility prewarm queued before this test ({sorted(kind for _url, kind in inflight)}) still ran "
+            f"after {_PREWARM_SETTLE_SECONDS} s"
+        ) from None
+    submitted = {}
+    submit = executor.submit
+
+    def tracked_submit(fn, *args, **kwargs):
+        future = submit(fn, *args, **kwargs)
+        submitted[future] = f"{getattr(fn, '__name__', fn)}({args[0] if args else ''})"
+        return future
+
+    monkeypatch.setattr(executor, "submit", tracked_submit)
+    yield
+    # A job may queue its own replay before it ends, so wait until no tracked job is left running.
+    while still_running := [future for future in submitted if not future.done()]:
+        _done, late = wait(still_running, timeout=_PREWARM_SETTLE_SECONDS)
+        if late:
+            raise AssertionError(
+                f"Utility prewarm {sorted(submitted[future] for future in late)} outlived its test by "
+                f"{_PREWARM_SETTLE_SECONDS} s"
+            )
+
+
+@pytest.fixture(autouse=True)
+def _a_refused_start_fails_its_test(monkeypatch: pytest.MonkeyPatch):
+    """The startup gate still refuses. In process it fails that test, with the reason, where
+    the real exit would end the whole pytest run; subprocess tests cover the real exit."""
+    import music_app
+
+    def refused(_logger, refusal):
+        raise AssertionError(f"The app refused to start in process: {refusal}")
+
+    monkeypatch.setattr(music_app, "_exit_refusing", refused)
 
 
 @pytest.fixture(autouse=True)
@@ -739,3 +900,49 @@ def unreachable_postgres_pool(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(postgres_connections, "ConnectionPool", _UnreachablePool)
     yield
     postgres_connections.close_pools()
+
+
+@pytest.fixture(autouse=True)
+def in_process_media_write_reservations(request, monkeypatch):
+    """Media writes reserve in this process unless a test is marked `real_media_write_reservations`: most configs
+    name a placeholder database (design 2026-12-08, step 3). Each test gets its own queue."""
+    if request.node.get_closest_marker("real_media_write_reservations"):
+        return None
+    from music_app.services import save_tasks
+    from tests.py.media_write_reservation_fakes import InProcessMediaWriteReservations
+
+    reservations = InProcessMediaWriteReservations()
+    monkeypatch.setattr(save_tasks, "_media_writes", lambda: reservations)
+    return reservations
+
+
+@pytest.fixture
+def whole_alias_maps_bridge(monkeypatch):
+    """For unit fakes written before requests read aliases by key (owner, 12-04): such a fake hands a request the
+    whole alias maps, through ``_load_relation_alias_maps`` or by answering ``_relation_alias_maps_sql()``. Whole
+    maps answer every name a keyed read would. Live tests of the keyed reads do not use this."""
+    from music_app.services import library_browse_postgres as browse
+
+    def whole_from_sql(connection, query=""):
+        cursor = connection.execute(browse._relation_alias_maps_sql())
+        rows = [cursor.fetchone()] if callable(getattr(cursor, "fetchone", None)) else list(cursor.fetchall())
+        row = browse._row_mapping(rows[0]) if rows and rows[0] is not None else {}
+        return {
+            "alias_to_canonical": browse._row_json_mapping(row.get("alias_to_canonical")),
+            "canonical_to_aliases": browse._row_json_mapping(row.get("canonical_to_aliases")),
+        }
+
+    monkeypatch.setattr(browse, "load_keyed_alias_maps", whole_from_sql)
+    original_loader = browse.PostgresLibraryBrowseRepository._load_relation_alias_maps
+
+    def keyed(self, query="", *, connection=None):
+        # A fake that patches the repository's loader hands the maps through it; otherwise it answers the alias
+        # SQL on the request's own connection.
+        patched = "_load_relation_alias_maps" in vars(self) or (
+            browse.PostgresLibraryBrowseRepository._load_relation_alias_maps is not original_loader
+        )
+        if patched or connection is None:
+            return self._load_relation_alias_maps(connection=connection)
+        return whole_from_sql(connection)
+
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_load_keyed_alias_maps", keyed)

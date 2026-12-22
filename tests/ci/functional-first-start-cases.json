@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "note": "P9-CI-033. Functional cases that assert the first start, or playback caches built from nothing: what the fixture's first app start does (a start-up conversion, repair or first sign-in), or a waveform or MP3 frame map the started image's prepared playback caches would answer. They start on the unsettled ready golden image, each in an invocation of its own that is never merged; the image restore contains their writes. Every other default-shaped case starts on the started image, restarting cases included: a restart on a settled image writes nothing new. Reviewed list: add a case only with the first-start or cold-cache behavior it asserts.",
+  "cases": [
+    {
+      "case": "FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload",
+      "reason": "Reads the problem exclusions the first start converts from the fixture's legacy ignore rules (18 file-field rules become 1 album rule) before excluding over them."
+    },
+    {
+      "case": "FTC-PLAYER-024 the playing song draws its waveform while a prefetch build runs and keeps it through a seek",
+      "reason": "Asserts a waveform built from nothing while a prefetch build runs; the started image holds the shared albums' playback caches, the ready image none."
+    },
+    {
+      "case": "FTC-PLAYER-025 the first song played right after sign-in draws its own waveform about a second after it starts",
+      "reason": "Asserts the first song's waveform built from nothing after sign-in, within its budget; the started image holds the shared albums' playback caches, the ready image none."
+    }
+  ]
+}

@@ -31,6 +31,14 @@ let sameTabPlaybackClaim = takeSameTabPlaybackClaim();
 let pendingPlaybackOwnershipHandoff = takePlaybackOwnershipHandoffEnvelope();
 let playbackOwnershipRuntimeClaimToken = pendingPlaybackOwnershipHandoff.handoff
   ? createPlaybackOwnershipToken() : '';
+// The reload handoff this page took playback over by: its first listen names it when it continues the last page's.
+let continuedPlaybackHandoffId = pendingPlaybackOwnershipHandoff.handoff?.id || '';
+
+function takeContinuedPlaybackHandoffId() {
+  const id = continuedPlaybackHandoffId;
+  continuedPlaybackHandoffId = '';
+  return id;
+}
 
 function createPlaybackOwnershipToken() {
   if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') return '';
@@ -230,6 +238,11 @@ function losePlaybackOwnership(reason = 'ownership-lost', updateUi = true) {
   ownership.withoutServer = null;
   updatePlaybackSoundPermission();
   if (ownership.expiryTimer) clearTimeout(ownership.expiryTimer);
+  // Taken over, a press still waiting for its stream never starts it afterwards: its claim went with the
+  // press elsewhere (hosted FTC-PLAYBACK-TAKEOVER-006). A hand-over cancels it before it falls silent.
+  if (reason === 'ownership-takeover' && typeof cancelPendingPlayerSelection === 'function') {
+    cancelPendingPlayerSelection();
+  }
   ownership.lockStatus = 'locked';
   ownership.blockedReason = 'playback_unavailable';
   const offset = typeof getPlayerPlaybackSnapshot === 'function'
@@ -269,6 +282,9 @@ function playbackSoundPermission() {
   const ownership = getPlaybackOwnershipState();
   const claim = ownership.activeClaim;
   if (playingEngine()?.holdsOwnClaim) return { untilMs: 0, forMs: 0 };
+  // A song claimed while Play here elsewhere asked this tab to stop sounds only once that press is over: the
+  // press may already have taken it over (hosted FTC-PLAYBACK-TAKEOVER-006). What sounded when asked fades out.
+  if (ownership.askedToStop && claim?.grantedWhileAsked) return { untilMs: 0, forMs: 0 };
   if (ownership.withoutServer) return ownership.withoutServer.permission;
   if (!holdsPlaybackClaim() || !claim.soundUntilWallMs) return { untilMs: 0, forMs: 0 };
   return { untilMs: claim.soundUntilWallMs, forMs: Math.max(0, claim.soundDeadline - performance.now()) };
@@ -472,8 +488,14 @@ function startPlaybackOwnershipHeartbeat() {
   if (ownership.heartbeatTimer || ownership.recoveryPromise) return;
   let checkedAt = Number.NEGATIVE_INFINITY;
   let silentTicks = 0;
+  let askedTicks = 0;
   ownership.heartbeatTimer = setInterval(() => {
     if (ownership.recoveryPromise) return;
+    askedTicks = ownership.askedToStop ? askedTicks + 1 : 0;
+    if (askedTicks >= PLAYBACK_OWNERSHIP_SILENT_TICKS) {
+      askedTicks = 0;
+      void settlePlaybackHandover().catch(() => {});
+    }
     if (ownership.activeClaim && isPlaybackClaimRenewable()) {
       silentTicks = 0;
       void refreshPlaybackOwnershipClaim();
@@ -509,24 +531,57 @@ function recoverPlaybackOwnership(callback) {
 
 async function playbackOwnershipTrack(track, previous = null) {
   if (!track?.path) throw new Error('Playback track is unavailable.');
-  let playbackRef = previous?.path === track.path ? previous.track.playbackRef : null;
-  if (!playbackRef || Date.parse(previous?.referenceExpiresAt || '') <= Date.now()) {
-    const refs = await playbackOwnershipRequest('POST', '/playback/refs', { protocol: 1,
-      tracks: [{ clientKey: getPlaybackOwnershipTabId(), path: track.path }] });
+  const previousReferenceIsCurrent = previous?.path === track.path
+    && Date.parse(previous.referenceExpiresAt || '') > Date.now();
+  let playbackRef = previousReferenceIsCurrent ? previous.track.playbackRef : null;
+  let referenceExpiresAt = previousReferenceIsCurrent ? previous.referenceExpiresAt : '';
+  if (!playbackRef && track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now()) {
+    playbackRef = track.playbackRef;
+    referenceExpiresAt = track.playbackRefExpiresAt;
+  }
+  if (!playbackRef) {
+    const opaque = Boolean(track.mediaRef);
+    const cueSegmentRef = String(track.cueSegmentRef || track.cue_segment_ref || '');
+    const refs = await playbackOwnershipRequest('POST', opaque ? '/playback/refs/resume' : '/playback/refs', {
+      protocol: 1,
+      tracks: [{ clientKey: getPlaybackOwnershipTabId(),
+        ...(opaque ? { resumeToken: track.mediaRef }
+          : cueSegmentRef ? { cueSegmentRef } : { path: track.path }) }],
+    });
     if (refs.protocol !== 1 || refs.tracks?.length !== 1 || !refs.tracks[0].playbackRef) {
       throw new Error('Playback reference is unavailable.');
     }
     playbackRef = refs.tracks[0].playbackRef;
-    previous = { referenceExpiresAt: refs.expiresAt };
+    referenceExpiresAt = refs.expiresAt;
+    // Its stream opens at the rate the server named, not at a guess it would refuse.
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(track.path, refs.tracks[0].sampleRate);
+    }
     // The saved player names this song by its resume token (player-saved-tokens.js).
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(track.path, refs.tracks[0].resumeToken);
   }
-  return { path: track.path, referenceExpiresAt: previous.referenceExpiresAt,
+  return { path: track.path, referenceExpiresAt,
     track: { ...normalizePlaybackOwnershipTrack(track), artworkUrl: null, playbackRef } };
 }
 
+// References are short-lived and never saved, and a CUE track's `cue:` path is no file to stream:
+// a restored CUE track gets a segment reference before any stream opens for it. An engine that holds
+// its own claim (Android's) asks for its references itself.
+function cueTrackNeedsPlaybackRef(track) {
+  return Boolean(track?.cueSegmentRef) && !playingEngine()?.holdsOwnClaim
+    && !(track.playbackRef && Date.parse(track.playbackRefExpiresAt || '') > Date.now());
+}
+
+async function attachCuePlaybackRef(track) {
+  const prepared = await playbackOwnershipTrack(track, getPlaybackOwnershipState().activeClaim);
+  track.playbackRef = prepared.track.playbackRef;
+  track.playbackRefExpiresAt = prepared.referenceExpiresAt;
+}
+
 // A start is one request (the shortened wait): with no reference kept, the claim names the
-// song by its path and the same answer brings the reference.
+// song by its path and the same answer brings the reference. A CUE track's `cue:` path and an
+// opaque track's token name no file, so the claim names them by a reference: the one the track
+// carries, or one asked for first (the result is then a promise).
 function claimedPlaybackTrack(track, previous = null) {
   if (!track?.path) throw new Error('Playback track is unavailable.');
   const named = { ...normalizePlaybackOwnershipTrack(track), artworkUrl: null };
@@ -534,6 +589,7 @@ function claimedPlaybackTrack(track, previous = null) {
   if (playbackRef && Date.parse(previous.referenceExpiresAt || '') > Date.now()) {
     return { path: track.path, referenceExpiresAt: previous.referenceExpiresAt, track: { ...named, playbackRef } };
   }
+  if (track.cueSegmentRef || track.cue_segment_ref || track.mediaRef) return playbackOwnershipTrack(track, previous);
   return { path: track.path, track: { ...named, path: track.path } };
 }
 
@@ -594,10 +650,17 @@ function acceptPlaybackClaim(result, prepared) {
     const { path: _named, ...track } = prepared.track;
     claimed = { path: prepared.path, referenceExpiresAt: result.referenceExpiresAt,
       track: { ...track, playbackRef: result.playbackRef } };
+    if (typeof rememberStreamingReferenceRate === 'function') {
+      rememberStreamingReferenceRate(prepared.path, result.sampleRate);
+    }
+    // The saved player names this song by its resume token from now on (player-saved-tokens.js).
+    if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(prepared.path, result.resumeToken);
   }
   const claim = { ...claimed, claimToken: result.claimToken, leaseDeadline, scrobblingAvailable,
     soundDeadline: result.sentAt + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
-    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS };
+    soundUntilWallMs: result.sentWallMs + PLAYBACK_SOUND_WITHOUT_SERVER_MS,
+    // A plain claim granted while Play here elsewhere asked this tab is taken over with the press.
+    grantedWhileAsked: Boolean(ownership.askedToStop) && !result.confirmed };
   // A switch claims the pressed song while the one before still sounds: a handover names that one.
   if (ownership.activeClaim?.path && ownership.activeClaim.path !== claim.path) {
     ownership.previousClaim = ownership.activeClaim;
@@ -661,7 +724,7 @@ async function refreshPlaybackOwnershipClaim(track = null) {
     try {
       // While a switch is pending the claim is the pressed song's: the current one is the song it replaces.
       const claimed = track || state.player.selectedTrack || state.player.current;
-      const prepared = claimedPlaybackTrack(claimed, claim);
+      const prepared = await claimedPlaybackTrack(claimed, claim);
       if (version !== (ownership.requestVersion || 0)) return false;
       const result = await requestPlaybackClaim({ protocol: 1,
         clientId: getPlaybackOwnershipTabId(), clientSurface: 'private_web', claimToken: claim.claimToken,
@@ -729,7 +792,7 @@ async function claimPlaybackOwnership(track, options = {}) {
       const claim = ownership.activeClaim;
       try {
         if (isShellPlaybackUnavailable()) throw new Error('Playback is unavailable in this app.');
-        const prepared = claimedPlaybackTrack(track, claim || ownership.releasedClaim);
+        const prepared = await claimedPlaybackTrack(track, claim || ownership.releasedClaim);
         const inherited = !claim && !options.takeover && sameTabPlaybackClaim
           ? await renewSameTabPlaybackClaim(prepared, track)
           : null;
@@ -745,6 +808,7 @@ async function claimPlaybackOwnership(track, options = {}) {
           return false;
         }
         acceptPlaybackClaim(result, prepared);
+        state.player.unplayableTrackPath = '';
         return true;
       } catch (error) {
         if (version !== ownership.requestVersion) return false;
@@ -764,7 +828,10 @@ async function claimPlaybackOwnership(track, options = {}) {
         const stopped = losePlaybackOwnership();
         if (claim && error?.status !== 409) giveBackLostClaim(claim, stopped);
         await handlePlaybackOwnershipEvent();
-        if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
+        // The server found no file for this song (removed or unreadable): the player says so on the song.
+        if (error?.status === 404) {
+          if (typeof showUnplayablePlayerTrack === 'function') showUnplayablePlayerTrack(track);
+        } else if (options.showBlockedToast !== false) notifyBlockedPlaybackStart();
         return false;
       }
     }
@@ -894,6 +961,7 @@ function restorePlaybackOwnershipFromPageCache(playbackSnapshot = null) {
     ));
   }
   if (!state.player.current) return false;
+  continuedPlaybackHandoffId = handoff.id;
   const runtimeClientId = createPlaybackOwnershipTabId();
   const runtimeClaimToken = createPlaybackOwnershipToken();
   if (!runtimeClientId || !runtimeClaimToken) return false;
@@ -930,7 +998,7 @@ function playWithoutServer(version) {
     let prepared;
     let result;
     try {
-      prepared = claimedPlaybackTrack(playing, null);
+      prepared = await claimedPlaybackTrack(playing, null);
       result = await requestPlaybackClaim({ protocol: 1, clientId: getPlaybackOwnershipTabId(),
         clientSurface: 'private_web', claimToken: null, state: 'playing', track: prepared.track,
         ...positionField(playing) });
@@ -996,6 +1064,7 @@ function playbackToHandOver(starting) {
  */
 function answerPlaybackHandover(requestId) {
   const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = true;
   const answering = fallSilentAndAnswer(requestId);
   ownership.answering = answering;
   return answering;
@@ -1062,10 +1131,14 @@ async function fallSilentAndAnswer(requestId) {
  * claim. The server says so only once that press is decided, and the press always wins: a song this tab
  * claimed while asked was taken over with it.
  */
-async function settlePlaybackHandover() {
+async function settlePlaybackHandover(takenOver = null) {
   const ownership = getPlaybackOwnershipState();
   if (ownership.answering) await Promise.resolve(ownership.answering).catch(() => {});
+  // The server's word: a song claimed here while asked went to the taker with the press.
+  if (typeof takenOver === 'boolean') endAskedToStop(takenOver);
   const snapshot = await handlePlaybackOwnershipEvent();
+  // Without that word (lost with the socket), only a read of who plays now ends the wait.
+  if (snapshot && ownership.askedToStop) endAskedToStop(!snapshot.is_playing_here);
   const handedOver = ownership.handedOver;
   // No answer says nothing: the heartbeat asks again.
   if (!handedOver || !snapshot) return;
@@ -1083,6 +1156,20 @@ async function settlePlaybackHandover() {
   } else if (typeof togglePlayerPlayback === 'function') {
     togglePlayerPlayback({ focusTimelineOnResume: false });
   }
+}
+
+function endAskedToStop(takenOver) {
+  const ownership = getPlaybackOwnershipState();
+  ownership.askedToStop = false;
+  if (!ownership.activeClaim?.grantedWhileAsked) return;
+  if (takenOver) {
+    losePlaybackOwnership('ownership-takeover', false);
+    ownership.blockedReason = 'playing_in_another_tab';
+    if (typeof updatePlayerUi === 'function') updatePlayerUi();
+    return;
+  }
+  ownership.activeClaim.grantedWhileAsked = false;
+  updatePlaybackSoundPermission();
 }
 
 /**
@@ -1155,6 +1242,16 @@ async function takeOverAtConfirmedPlace() {
       if (!started) await discardPlaybackClaim(result);
     }
   }
+  // A press here still waiting for its own answer holds its loaded song silent until this tab is granted. This
+  // grant is the taken-over song's: that press goes no further, and its song is paused before the grant lets it
+  // sound. Hosted FTC-PLAYBACK-TAKEOVER-006: a switch pressed while playback moved away answered late under load,
+  // and the next Play here sounded that song from 0:00 instead of the paused one at its place.
+  if (typeof cancelPendingPlayerSelection === 'function') cancelPendingPlayerSelection();
+  if (typeof pauseStreamingPlayback === 'function') await Promise.resolve(pauseStreamingPlayback()).catch(() => {});
+  if (version !== ownership.requestVersion) {
+    await discardPlaybackClaim(result);
+    return false;
+  }
   // The reference is renewed with the first heartbeat: its expiry was never told here.
   acceptPlaybackClaim(result, { path: result.path, track: result.track,
     referenceExpiresAt: new Date(0).toISOString() });
@@ -1166,7 +1263,7 @@ async function takeOverAtConfirmedPlace() {
 function takenOverTrack({ path, track_id: trackId = '', file_format: fileFormat = '', track, position }) {
   const song = normalizePlaybackOwnershipTrack(track);
   return {
-    src: `/track?path=${encodeURIComponent(path)}`,
+    src: playerTrackSource({ path }),
     path,
     trackId,
     fileFormat,

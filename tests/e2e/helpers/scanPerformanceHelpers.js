@@ -10,7 +10,24 @@ export const SCAN_FIXTURE = Object.freeze({
   changedAlbumName: 'Album 001 Metadata Updated',
   cachedLastScanEpoch: 1609459200,
   cachedLastScanYearCandidates: Object.freeze(['2020', '2021']),
+  // scan-page: before start, albums 601-1000 lose their cover art and their files change (scanPerformanceApp.py).
+  scanPageCoverWorkAlbums: 400,
 });
+
+// Read-only: each post-scan cover refresh plan the managed scan app logged (its log copy, written by the runner).
+export function readCoverRefreshPlans(options = {}) {
+  const logPath = String(options.logPath || process.env.ALBUM_HAVEN_SCAN_APP_LOG_PATH || '').trim();
+  if (!logPath) throw new Error('ALBUM_HAVEN_SCAN_APP_LOG_PATH is required to read the scan app log.');
+  const source = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+  return [...source.matchAll(
+    /Cover refresh background job selection queued=(\d+)(?: remembered_misses=\d+)?(?: not_albums=\d+)? user_owned=(\d+) scan_generation=(\d+) file_cache_entries=(\d+)/gu,
+  )].map((match) => ({
+    queued: Number(match[1]),
+    userOwned: Number(match[2]),
+    scanGeneration: Number(match[3]),
+    fileCacheEntries: Number(match[4]),
+  }));
+}
 
 export function expectBackgroundBrowseContinuity(observation) {
   expect(observation).not.toBeNull();
@@ -154,23 +171,54 @@ async function readCurrentStatus(source) {
   return response.json();
 }
 
+function sleepWithRealTimer(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// One polling loop for every status waiter. `read` returns the newest
+// observation (or null); `match` returns the accepted value, or a falsy value
+// to keep waiting. The deadline is checked before each read, and the loop
+// sleeps only after an unmatched read. `now` and `sleep` default to the real
+// clock and timer; unit tests inject a virtual clock so the deadline counts
+// poll steps instead of scheduler time.
+export async function pollStatusUntil(read, match, {
+  timeoutMs,
+  pollMs,
+  now = () => Date.now(),
+  sleep = sleepWithRealTimer,
+  describeTimeout,
+}) {
+  const startedAt = now();
+  let lastObservation = null;
+  while ((now() - startedAt) <= timeoutMs) {
+    const observation = await read();
+    if (observation) lastObservation = observation;
+    const accepted = observation ? match(observation) : null;
+    if (accepted) return accepted;
+    await sleep(pollMs);
+  }
+  throw new Error(describeTimeout(lastObservation));
+}
+
 export async function waitForStatusDiscovery(statusSource, options = {}) {
   const timeoutMs = Number(options.timeoutMs || 60000);
   const pollMs = Number(options.pollMs || 50);
-  const startedAt = Date.now();
   let lastSample = null;
-
-  while ((Date.now() - startedAt) <= timeoutMs) {
-    const snapshot = await statusSource.snapshot();
-    const samples = Array.isArray(snapshot.samples) ? snapshot.samples : [];
-    if (samples.length) lastSample = samples[samples.length - 1];
-    const discovery = samples.find((sample) => sample.scanPhase === 'discovering');
-    if (discovery) return discovery;
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-
-  throw new Error(
-    `Timed out after ${timeoutMs} ms waiting for recorded scan discovery. Last sample: ${JSON.stringify(lastSample)}`,
+  return pollStatusUntil(
+    async () => {
+      const snapshot = await statusSource.snapshot();
+      const samples = Array.isArray(snapshot.samples) ? snapshot.samples : [];
+      if (samples.length) lastSample = samples[samples.length - 1];
+      return samples;
+    },
+    (samples) => samples.find((sample) => sample.scanPhase === 'discovering'),
+    {
+      timeoutMs,
+      pollMs,
+      now: options.now,
+      sleep: options.sleep,
+      describeTimeout: () => `Timed out after ${timeoutMs} ms waiting for recorded scan discovery. Last sample: ${JSON.stringify(lastSample)}`,
+    },
   );
 }
 
@@ -178,65 +226,53 @@ export async function waitForStatusIdle(statusSource, options = {}) {
   const timeoutMs = Number(options.timeoutMs || 120000);
   const pollMs = Number(options.pollMs || 250);
   const requireScanStart = options.requireScanStart === true;
-  const startedAt = Date.now();
-  let lastPayload = null;
   let scanStarted = options.scanStartObserved === true;
-
-  while ((Date.now() - startedAt) <= timeoutMs) {
-    const payload = await readCurrentStatus(statusSource);
-    if (payload) {
-      lastPayload = payload;
+  return pollStatusUntil(
+    () => readCurrentStatus(statusSource),
+    (payload) => {
       scanStarted = scanStarted || Boolean(payload.scan_in_progress);
       const statusIdle = !payload.scan_in_progress && !payload.relations_in_progress && !payload.covers_in_progress;
-      if (statusIdle && (!requireScanStart || scanStarted)) {
-        return payload;
-      }
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-
-  throw new Error(
-    `Timed out after ${timeoutMs} ms waiting for scan status to return idle. Last payload: ${JSON.stringify(lastPayload)}`,
+      return statusIdle && (!requireScanStart || scanStarted) ? payload : null;
+    },
+    {
+      timeoutMs,
+      pollMs,
+      now: options.now,
+      sleep: options.sleep,
+      describeTimeout: (lastPayload) => `Timed out after ${timeoutMs} ms waiting for scan status to return idle. Last payload: ${JSON.stringify(lastPayload)}`,
+    },
   );
 }
 
 export async function waitForStatusScanStart(statusSource, options = {}) {
   const timeoutMs = Number(options.timeoutMs || 30000);
   const pollMs = Number(options.pollMs || 50);
-  const startedAt = Date.now();
-  let lastPayload = null;
-
-  while ((Date.now() - startedAt) <= timeoutMs) {
-    const payload = await readCurrentStatus(statusSource);
-    if (payload) {
-      lastPayload = payload;
-      if (payload.scan_in_progress) return payload;
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-
-  throw new Error(
-    `Timed out after ${timeoutMs} ms waiting for production scan-start status. Last payload: ${JSON.stringify(lastPayload)}`,
+  return pollStatusUntil(
+    () => readCurrentStatus(statusSource),
+    (payload) => (payload.scan_in_progress ? payload : null),
+    {
+      timeoutMs,
+      pollMs,
+      now: options.now,
+      sleep: options.sleep,
+      describeTimeout: (lastPayload) => `Timed out after ${timeoutMs} ms waiting for production scan-start status. Last payload: ${JSON.stringify(lastPayload)}`,
+    },
   );
 }
 
 export async function waitForStatusCoverScan(statusSource, options = {}) {
   const timeoutMs = Number(options.timeoutMs || 120000);
   const pollMs = Number(options.pollMs || 50);
-  const startedAt = Date.now();
-  let lastPayload = null;
-
-  while ((Date.now() - startedAt) <= timeoutMs) {
-    const payload = await readCurrentStatus(statusSource);
-    if (payload) {
-      lastPayload = payload;
-      if (payload.covers_in_progress) return payload;
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-  }
-
-  throw new Error(
-    `Timed out after ${timeoutMs} ms waiting for production cover-scan status. Last payload: ${JSON.stringify(lastPayload)}`,
+  return pollStatusUntil(
+    () => readCurrentStatus(statusSource),
+    (payload) => (payload.covers_in_progress ? payload : null),
+    {
+      timeoutMs,
+      pollMs,
+      now: options.now,
+      sleep: options.sleep,
+      describeTimeout: (lastPayload) => `Timed out after ${timeoutMs} ms waiting for production cover-scan status. Last payload: ${JSON.stringify(lastPayload)}`,
+    },
   );
 }
 

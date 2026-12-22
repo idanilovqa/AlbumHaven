@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import gc
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from math import isfinite
 from threading import Lock
 from time import perf_counter
 
 
 _EDIT_TAG_PHASES = frozenset({
+    # Before the pipeline: the route's History scope and body reads, then the checks before the reservation.
+    "history_scope",
+    "payload_read",
+    "request_preparation",
     "reservation_wait",
     "intent_prepare",
     "media_writes",
@@ -23,6 +29,48 @@ _EDIT_TAG_PHASES = frozenset({
 _POOL_EVENTS = frozenset({"acquired", "released", "timeout"})
 _POOL_WORKLOADS = frozenset({"browse", "default"})
 _COUNT_LIMIT = 1_000_000
+
+
+# Garbage-collector pauses, for the save-timings diagnostics only (FTC-TAGS-031P: the first save after start was
+# slower in every stage, with one pure-Python stage 200x slower). [gen2 ms, gen2 passes, gen0/gen1 ms]. The hook
+# does two clock reads and one add per collection, allocates nothing per object and writes nothing; a collection
+# runs and stops on one thread and the collector is not re-entrant, so one start slot is enough.
+_GC_TOTALS: list[float] = [0.0, 0, 0.0]
+_GC_STARTED: list[float] = [0.0]
+_GC_PHASE_PREFIX = "gc."
+
+
+def _observe_gc_pause(phase: str, info: dict) -> None:
+    if phase == "start":
+        _GC_STARTED[0] = perf_counter()
+        return
+    elapsed_ms = (perf_counter() - _GC_STARTED[0]) * 1000
+    if info["generation"] == 2:
+        _GC_TOTALS[0] += elapsed_ms
+        _GC_TOTALS[1] += 1
+    else:
+        _GC_TOTALS[2] += elapsed_ms
+
+
+def register_gc_pause_observer() -> None:
+    """Idempotent: one hook for the process."""
+    if _observe_gc_pause not in gc.callbacks:
+        gc.callbacks.append(_observe_gc_pause)
+
+
+def gc_pause_totals() -> tuple[float, int, float]:
+    return _GC_TOTALS[0], int(_GC_TOTALS[1]), _GC_TOTALS[2]
+
+
+def _gc_pause_since(before: tuple[float, int, float]) -> dict[str, float | int]:
+    """The collections since ``before``, or nothing when none ran."""
+    gen2_ms, gen2_passes, gen01_ms = gc_pause_totals()
+    if gen2_passes == before[1] and gen01_ms == before[2]:
+        return {}
+    return {
+        "gen2": round(gen2_ms - before[0], 2), "gen2_passes": gen2_passes - before[1],
+        "gen0_1": round(gen01_ms - before[2], 2),
+    }
 
 
 def _bounded_nonnegative_float(value: object) -> float | None:
@@ -56,14 +104,22 @@ class EditTagTimingRecorder:
         self._pool_lease_timings_ms: dict[str, dict[str, float]] = {}
         self._pool_lease_counts: dict[str, dict[str, int]] = {}
         self._pool_available_observed_workloads: set[str] = set()
+        self._postgres_commit_stages_ms: dict[str, float] = {}
+        self._gc_pause_by_step: dict[str, dict[str, float | int]] = {}
+        register_gc_pause_observer()
+        self._gc_before = gc_pause_totals()
 
     @contextmanager
     def measure(self, phase: str) -> Iterator[None]:
         started_at = self._clock()
+        gc_before = gc_pause_totals()
         try:
             yield
         finally:
             self.record(phase, (self._clock() - started_at) * 1000)
+            if pause := _gc_pause_since(gc_before):
+                with self._lock:
+                    self._gc_pause_by_step[phase] = pause
 
     def record(self, phase: str, elapsed_ms: float) -> None:
         normalized_phase = str(phase or "").strip()
@@ -77,6 +133,20 @@ class EditTagTimingRecorder:
                 self._phase_timings_ms.get(normalized_phase, 0.0)
                 + normalized_elapsed
             )
+
+    def record_postgres_commit_stages(self, stages: Mapping[str, float]) -> None:
+        with self._lock:
+            for stage, elapsed_ms in stages.items():
+                if str(stage).startswith(_GC_PHASE_PREFIX):
+                    self._gc_pause_by_step[f"postgres_commit.{str(stage)[len(_GC_PHASE_PREFIX):]}"] = {
+                        "ms": round(float(elapsed_ms), 2),
+                    }
+                    continue
+                normalized = _bounded_nonnegative_float(elapsed_ms)
+                if normalized is not None:
+                    self._postgres_commit_stages_ms[str(stage)] = (
+                        self._postgres_commit_stages_ms.get(str(stage), 0.0) + normalized
+                    )
 
     def observe_pool_lease(
         self,
@@ -134,6 +204,16 @@ class EditTagTimingRecorder:
                     requests_waiting,
                 )
 
+    def gc_pause_report(self) -> dict[str, object]:
+        """The collections this save overlapped (process-wide, so another request's collection counts too),
+        and the phases and commit stages they fell in; empty when none ran."""
+        with self._lock:
+            by_step = dict(self._gc_pause_by_step)
+        report: dict[str, object] = dict(_gc_pause_since(self._gc_before))
+        if by_step:
+            report["steps"] = by_step
+        return report
+
     def snapshot(self) -> dict[str, object]:
         with self._lock:
             return {
@@ -141,6 +221,10 @@ class EditTagTimingRecorder:
                 "phase_timings_ms": {
                     phase: round(elapsed_ms, 2)
                     for phase, elapsed_ms in self._phase_timings_ms.items()
+                },
+                "postgres_commit_stages_ms": {
+                    stage: round(elapsed_ms, 2)
+                    for stage, elapsed_ms in self._postgres_commit_stages_ms.items()
                 },
                 "pool_lease_timings_ms": {
                     workload: {
@@ -154,3 +238,52 @@ class EditTagTimingRecorder:
                     for workload, counts in self._pool_lease_counts.items()
                 },
             }
+
+
+_PERSISTENCE_STAGES: ContextVar[dict[str, float] | None] = ContextVar(
+    "edit_tag_persistence_stages", default=None,
+)
+
+
+@contextmanager
+def collect_persistence_stages() -> Iterator[dict[str, float]]:
+    """Collect `persistence_stage` timings recorded on this thread."""
+    stages: dict[str, float] = {}
+    token = _PERSISTENCE_STAGES.set(stages)
+    try:
+        yield stages
+    finally:
+        _PERSISTENCE_STAGES.reset(token)
+
+
+@contextmanager
+def persistence_stage(name: str) -> Iterator[None]:
+    """Time one step of a tag save's Postgres transaction; free when unobserved."""
+    stages = _PERSISTENCE_STAGES.get()
+    if stages is None:
+        yield
+        return
+    started_at = perf_counter()
+    gc_before = gc_pause_totals()
+    try:
+        yield
+    finally:
+        stages[name] = stages.get(name, 0.0) + (perf_counter() - started_at) * 1000
+        if pause := _gc_pause_since(gc_before):
+            stages[_GC_PHASE_PREFIX + name] = pause["gen2"] + pause["gen0_1"]
+
+
+def persistence_lap():
+    """A lap timer over `persistence_stage`'s collector: each call records the time since the previous one
+    under its name. Free when unobserved (it returns a no-op)."""
+    stages = _PERSISTENCE_STAGES.get()
+    if stages is None:
+        return lambda _name: None
+    last = [perf_counter()]
+
+    def lap(name: str) -> None:
+        now = perf_counter()
+        stages[name] = stages.get(name, 0.0) + (now - last[0]) * 1000
+        last[0] = now
+
+    return lap

@@ -93,9 +93,11 @@ test(`${CASE_ID} loop creation expires through the shared production session con
   });
 
   await stepLogger.step('Remove the fixture-owned saved loop before the next independently schedulable case', async () => {
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('loops');
-    await utilityLoopsActions.waitForReady();
+    // Settings closed on the Loops tab, so this reopens it there.
+    await utilityLoopsActions.reopenAndWaitForReload(async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('loops');
+    });
     await utilityLoopsActions.selectGroupByTitle(selectedTrack.title);
     await utilityLoopsActions.openDeleteConfirmationByName(SAVED_LOOP_NAME);
     expect((await utilityLoopsActions.confirmDeleteByName(SAVED_LOOP_NAME)).requestCount).toBe(1);

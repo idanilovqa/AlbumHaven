@@ -5,7 +5,7 @@
 // Offline. Through the real UI, with the app's service worker allowed and the real server.
 import { expect, test } from '../support/baseFixtures.js';
 import {
-  albumNeverRequested, keptDataKeys, primeCopy, requestedAlbumKeys, scrollToArtistHeading, visibleAlbumNames, LIBRARY_PATH,
+  albumNeverRequested, goOnline, keptDataKeys, primeCopy, requestedAlbumKeys, scrollToArtistHeading, visibleAlbumNames, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 
 test.use({ serviceWorkers: 'allow' });
@@ -93,7 +93,7 @@ test('FTC-IAR-W20 after browsing online, an offline reload still opens every art
   await trackModalActions.close();
 
   // Back online the server answers again: data comes from it, not from the device.
-  await context.setOffline(false);
+  await goOnline(page, context);
   const served = page.waitForResponse(response => new URL(response.url()).pathname === '/album-details');
   await navigationPanelActions.selectSidebarArtistByName(last);
   await expect(galleryPage.galleryContextName).toHaveText(last);

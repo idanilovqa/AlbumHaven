@@ -44,10 +44,7 @@ def _dedicated_database_urls_or_skip(
     return setup_url, runtime_url
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
-        connection.execute("drop schema if exists app, integration, library, ops cascade")
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def test_live_cover_lookup_conflict_identity_repair_upgrades_legacy_index_and_persists_scoped_rows(

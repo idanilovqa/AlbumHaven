@@ -1,3 +1,27 @@
+// A card keeps its hover frame while a surface acting on its album is open: its context menu, or
+// Album Details or Edit Tags opened from it (owner, 2026-12-07). Each surface records its card's key;
+// the latest one still open frames that key, so one album is framed at a time. A card rendered
+// meanwhile is framed by its key; a change looks up only the framed cards and the new key's cards.
+const albumCardSurfaceKeys = new Map();
+
+function getSurfaceFramedAlbumCardKey() {
+  return Array.from(albumCardSurfaceKeys.values()).at(-1) || '';
+}
+
+function setAlbumCardSurface(surface, cardKey = '') {
+  const previous = getSurfaceFramedAlbumCardKey();
+  albumCardSurfaceKeys.delete(surface);
+  const key = String(cardKey || '').trim();
+  if (key) albumCardSurfaceKeys.set(surface, key);
+  const next = getSurfaceFramedAlbumCardKey();
+  if (next === previous || typeof document === 'undefined') return;
+  document.querySelectorAll('.album-card[data-album-surface-open]')
+    .forEach((card) => card.removeAttribute('data-album-surface-open'));
+  if (!next) return;
+  document.querySelectorAll(`.album-card[data-gallery-card-key="${next.replace(/["\\]/g, '\\$&')}"]`)
+    .forEach((card) => card.setAttribute('data-album-surface-open', ''));
+}
+
 function buildGalleryCardHtml(config = {}) {
   const displayMode = ['list', 'cards', 'covers'].includes(config.displayMode) ? config.displayMode : 'cards';
   const releaseYear = displayMode === 'covers' ? String(config.year ?? '').trim() : '';
@@ -7,7 +31,26 @@ function buildGalleryCardHtml(config = {}) {
   const sourceGradient = sourceCategories.length
     ? `conic-gradient(${sourceCategories.map((category, index) => `${sourceColors[category]} ${index * 100 / sourceCategories.length}% ${(index + 1) * 100 / sourceCategories.length}%`).join(', ')})`
     : 'none';
-  const sourceAction = (category, label, glyphHtml) => `<button class="ui-button ui-button--small gallery-source-action gallery-source-action--${category}" type="button" aria-label="${label}" ${openAttributes}>${glyphHtml}<span>${label}</span></button>`;
+  // The artbox trigger is the card's only Tab stop; these hover controls repeat its open action. Owner (round 12):
+  // they are the Album Details source badge, the shared SmallAlert, at its size and roundness on every layout.
+  const badgePresentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  const sourceAction = (category, label, glyphHtml) => buildSmallAlertHtml({
+    severity: category === 'duplicate' ? 'warning' : 'info',
+    tone: category,
+    message: label,
+    iconHtml: glyphHtml,
+    className: `gallery-source-action gallery-source-action--${category}`,
+    interactive: true,
+    presentation: badgePresentation,
+    attributes: {
+      'aria-label': label,
+      tabindex: '-1',
+      'data-open-tracklist': '1',
+      'data-album-key': config.albumKey || '',
+      'data-album-version-key': config.albumVersionKey || '',
+      'data-album': config.albumFallback || '',
+    },
+  });
   const sourceActions = [
     sourceCategories.includes('hoard') ? sourceAction('hoard', 'Hoard', buildLibrarySourceGlyphHtml('hoard')) : '',
     sourceCategories.includes('new_arrivals') ? sourceAction('new_arrivals', 'New Arrivals', buildLibrarySourceGlyphHtml('new_arrivals')) : '',
@@ -15,13 +58,14 @@ function buildGalleryCardHtml(config = {}) {
   const duplicateAction = config.hasDuplicateFiles
     ? sourceAction('duplicate', 'Duplicate files', '<svg viewBox="0 0 48 48" aria-hidden="true" focusable="false"><path d="M24 6 45 42H3Z"/><path d="M24 18v11m0 6v1"/></svg>')
     : '';
+  const surfaceOpen = config.identity && config.identity === getSurfaceFramedAlbumCardKey();
   return `
-    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}">
+    <section class="album-card" data-library-sources="${sourceCategories.join(' ')}" style="--library-source-gradient:${sourceGradient}" data-gallery-display="${displayMode}"${releaseYear ? ` data-gallery-release-year="${escapeHtml(releaseYear)}"` : ''} data-gallery-card-key="${escapeHtml(config.identity || '')}" data-gallery-card-render-key="${escapeHtml(config.renderKey || '')}"${surfaceOpen ? ' data-album-surface-open' : ''}>
       <button class="album-card__artbox-trigger album-open-trigger cover" type="button" ${openAttributes} aria-label="${escapeHtml(config.openLabel || `Open ${config.title || 'album'} tracklist`)}">
         ${String(config.artboxHtml || '')}
       </button>
-      ${duplicateAction ? `<div class="gallery-card__source-overlay">${duplicateAction}</div>` : ''}
-      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork">${sourceActions}</div>` : ''}
+      ${duplicateAction ? `<div class="gallery-card__source-overlay" data-badges-fixed>${duplicateAction}</div>` : ''}
+      ${sourceActions ? `<div class="gallery-card__source-actions gallery-card__source-actions--artwork" data-badges-fixed>${sourceActions}</div>` : ''}
       ${releaseYear ? `<span class="gallery-card__hover-year" aria-hidden="true">${escapeHtml(releaseYear)}</span>` : ''}
       ${displayMode === 'covers'
         ? `<span class="gallery-card__focus-title">${escapeHtml(config.title || '')}</span>`
@@ -29,7 +73,7 @@ function buildGalleryCardHtml(config = {}) {
             ...config,
             openAttributes,
             sourceActionsHtml: sourceActions
-            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details">${sourceActions}</div>`
+            ? `<div class="gallery-card__source-actions gallery-card__source-actions--details" data-badges-fixed>${sourceActions}</div>`
               : '',
           })}
     </section>
@@ -53,10 +97,9 @@ function syncGalleryCardMetadataMotion(root) {
         const text = rows.get(row);
         if (!text) continue;
         if (!row.isConnected) { observer.unobserve(row); observer.unobserve(text); rows.delete(row); texts.delete(text); continue; }
-        const motion = !reduced.matches ? resolveCompactPlayerMetadataRowMotion({ clientWidth: row.clientWidth, scrollWidth: text.scrollWidth }) : { overflowing: false, distance: 0, durationMs: 0 };
+        const motion = !reduced.matches ? resolveRunningLineMotion({ clientWidth: row.clientWidth, scrollWidth: text.scrollWidth }) : { overflowing: false, distance: 0, durationMs: 0 };
         row.classList.toggle('is-card-text-overflowing', motion.overflowing);
-        row.style.setProperty('--card-text-distance', `${motion.distance}px`);
-        row.style.setProperty('--card-text-duration', `${motion.durationMs}ms`);
+        applyRunningLineMotion(row, motion);
       }
       dirty.clear();
     };

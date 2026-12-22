@@ -62,14 +62,7 @@ def _dedicated_database_urls_or_skip(
     return setup_url, runtime_url
 
 
-def _drop_application_schemas(setup_url: str) -> None:
-    with isolatedPostgres._connect(setup_url) as connection:
-        isolatedPostgres._assert_connected_role(
-            connection, isolatedPostgres.SETUP_ROLE
-        )
-        connection.execute(
-            "drop schema if exists app, integration, library, ops cascade"
-        )
+_drop_application_schemas = isolatedPostgres.drop_application_schemas
 
 
 def _bootstrap_library_id(connection) -> int:
@@ -1401,14 +1394,79 @@ def test_runtime_semantic_album_reconciliation_scopes_to_target_identity(
                 ).fetchone()["album_id"]
             )
 
+        # The older row holds no track or user decision: the album holding the track keeps its id
+        # (owner, 2026-12-09).
         assert [int(row["id"]) for row in target_rows] == [
-            album_ids["scope::target"]
+            album_ids["scope::target::split"]
         ]
-        assert track_album_id == album_ids["scope::target"]
+        assert track_album_id == album_ids["scope::target::split"]
         assert [int(row["id"]) for row in unrelated_rows] == [
             album_ids["scope::unrelated"],
             album_ids["scope::unrelated::split"],
         ]
+
+        _drop_application_schemas(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            _drop_application_schemas(setup_url)
+
+
+def test_live_unmarking_a_separate_release_keeps_the_album_that_holds_the_tracks(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Owner, 2026-12-09 (ДДТ "Ремиксы"): a separate release keeps an older, empty row under its bare key
+    # while its album lives under "<release>::year::<year>". Un-marking the release merges the two; the album
+    # holding the tracks keeps its id instead of moving into the empty row.
+    from music_app.services.rule_state_postgres import RuleStatePostgresAdapter
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    cleanup_complete = False
+    release_key = "unmark artist::unmark album"
+    try:
+        _drop_application_schemas(setup_url)
+        isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = _bootstrap_library_id(connection)
+            artist_id = int(connection.execute(
+                """insert into library.local_artists (library_id, artist_key, name, metadata)
+                   values (%s, 'unmark artist', 'Unmark Artist', '{}') returning id""",
+                (library_id,),
+            ).fetchone()["id"])
+            connection.execute(
+                """insert into library.separate_releases (library_id, release_key, metadata)
+                   values (%s, %s, '{"source":"runtime_scan_cache"}')""",
+                (library_id, release_key),
+            )
+            empty_album_id, year_album_id = (
+                int(connection.execute(
+                    """insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)
+                       values (%s, %s, %s, 'Unmark Album', 2000, '{}') returning id""",
+                    (library_id, artist_id, album_key),
+                ).fetchone()["id"])
+                for album_key in (release_key, f"{release_key}::year::2000")
+            )
+            for position in (1, 2):
+                connection.execute(
+                    """insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, metadata)
+                       values (%s, %s, %s, %s, %s, '{}')""",
+                    (library_id, year_album_id, artist_id, f"unmark-track-{position}", f"Unmark Track {position}"),
+                )
+
+        RuleStatePostgresAdapter({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}).save_separate_release_keys(set())
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            album_ids = [int(row["id"]) for row in connection.execute(
+                "select id from library.local_albums where library_id = %s and title = 'Unmark Album' order by id",
+                (library_id,),
+            ).fetchall()]
+            track_album_ids = {int(row["album_id"]) for row in connection.execute(
+                "select album_id from library.local_tracks where library_id = %s and track_key like 'unmark-track-%%'",
+                (library_id,),
+            ).fetchall()}
+        assert empty_album_id < year_album_id
+        assert album_ids == [year_album_id]
+        assert track_album_ids == {year_album_id}
 
         _drop_application_schemas(setup_url)
         cleanup_complete = True
@@ -1780,6 +1838,9 @@ def test_full_snapshot_adopts_existing_unseparated_semantic_album_key(
                 "source_payload": {"assertion": "preserved"},
             }
         ]
+        # Migration 0122 stamps every cover task's notification order; the adoption keeps the task row.
+        for row in adopted["cover_rows"]:
+            assert row["metadata"].pop("notification_order_at")
         assert adopted["cover_rows"] == [
             {
                 "album_key": incoming_album_key,
@@ -1971,7 +2032,8 @@ def test_full_snapshot_track_number_edit_preserves_unrelated_raw_rating_metadata
             )
 
         assert persisted_control_number == 2
-        assert persisted_ratings == rating_values
+        # A file rating of 0 means "not rated"; the other raw values are kept as written.
+        assert persisted_ratings == {**rating_values, "Raw Rating Zero": None}
 
         _drop_application_schemas(setup_url)
         cleanup_complete = True

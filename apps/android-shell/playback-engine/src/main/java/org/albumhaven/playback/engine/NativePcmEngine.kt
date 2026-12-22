@@ -1,6 +1,7 @@
 package org.albumhaven.playback.engine
 
 import androidx.annotation.VisibleForTesting
+import java.io.IOException
 import kotlin.math.roundToLong
 import org.albumhaven.playback.decode.AudioCodec
 import org.albumhaven.playback.decode.DecodedAudio
@@ -121,7 +122,7 @@ class NativePcmEngine(
     lastGeneration: Long = 0,
     /** Milliseconds on a monotonic clock. */
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** Decodes encoded streams; without it every stream is server-decoded PCM. */
+    /** Decodes the streams; without it no stream can play (raw audio is never sent). */
     private val decoders: EncodedDecoders? = null,
     /** The codecs each open offers the server. */
     private val codecs: () -> Set<AudioCodec> = { emptySet() },
@@ -129,8 +130,13 @@ class NativePcmEngine(
     private val quality: () -> String? = { null },
     /** Recently played tracks; a cached track starts and follows with no server round trip. */
     private val cache: TrackCache? = null,
+    /** Where streams keep their bytes for seeks inside them and for the [cache]. */
+    private val keptBytes: KeptBytesStore? = cache,
     private val events: (PcmEngineEvent) -> Unit,
 ) {
+    /** The one buffer kept bytes are read back through on their way to a decoder. */
+    private val keptChunk = ByteArray(KEPT_READ_CHUNK_BYTES)
+
     init {
         require(sink.sampleRate == config.sampleRate) { "sink rate differs from the engine rate" }
     }
@@ -204,38 +210,71 @@ class NativePcmEngine(
         var decoderFinished = false
         var closed = false
 
+        /**
+         * Set while [pumpEncoded] runs for this stream. Per stream: a successor opened from the
+         * cache while the playing stream delivers audio must still ask its own decoder for audio,
+         * or the boundary waits for it forever (owner report, 2026-12-04).
+         */
+        var pumping = false
+
         /** The stream's map as the server sent it. */
         val initialSkipFrames = skipFrames
         val initialTotalFrames = remainingFrames
 
         /**
-         * The stream keeps its bytes as they arrive, so a seek into them decodes on the device by the
-         * server's seek [table], and a whole track (from its first frame) can be kept in the cache.
+         * The stream keeps its bytes on the device as they arrive, so a seek into them decodes on
+         * the device by the server's seek [table], and a whole track (from its first frame) can be
+         * kept in the cache. The heap holds none of them: they are read back a chunk at a time.
          */
-        var store: ByteStore? = null
+        var kept: KeptBytes? = null
         var table: SeekTable? = null
+
+        /** Set while [decoding] reads the kept bytes rather than the arriving ones. */
+        var reader: KeptReader? = null
 
         /** A seek decoding from the kept bytes until its first audio is ready to cut over to. */
         var localSeek: LocalSeek? = null
 
+        /** Encoded bytes received and not decoded yet, kept or in the decoder. */
+        val bufferedBytes: Long
+            get() = decoding.bufferedBytes + (reader?.let { checkNotNull(kept).size - it.position } ?: 0L)
+
         fun keepBytes() {
-            store = ByteStore()
+            kept = keptBytes?.receive()
         }
 
         fun write(bytes: ByteArray, offset: Int, length: Int) {
-            decoding.write(bytes, offset, length)
-            localSeek?.decoding?.write(bytes, offset, length)
-            val kept = store ?: return
-            if (kept.size + length > MAX_CACHED_TRACK_BYTES) {
-                store = null
-                return
+            keep(bytes, offset, length)
+            if (closed) return
+            reader?.fill() ?: decoding.write(bytes, offset, length)
+            if (closed) return
+            localSeek?.let { seek -> seek.reader?.fill() ?: seek.decoding.write(bytes, offset, length) }
+        }
+
+        /** Keeps arriving bytes; past the limit, or once the device takes no more, the stream stops keeping them. */
+        private fun keep(bytes: ByteArray, offset: Int, length: Int) {
+            val store = kept ?: return
+            if (store.size + length <= MAX_CACHED_TRACK_BYTES) {
+                try {
+                    return store.append(bytes, offset, length)
+                } catch (_: IOException) {
+                    // What was kept so far is still read back below.
+                }
             }
-            kept.append(bytes, offset, length)
+            // The decoders reading the kept bytes take the rest of them now, and the arriving bytes from here on.
+            reader?.fill(Long.MAX_VALUE)
+            reader = null
+            localSeek?.let { seek ->
+                seek.reader?.fill(Long.MAX_VALUE)
+                seek.reader = null
+            }
+            store.close()
+            kept = null
         }
 
         fun end() {
-            decoding.end()
-            localSeek?.decoding?.end()
+            reader?.fill() ?: decoding.end()
+            localSeek?.let { seek -> seek.reader?.fill() ?: seek.decoding.end() }
         }
 
         override fun decoded(audio: DecodedAudio) {
@@ -264,13 +303,62 @@ class NativePcmEngine(
             fail("decoder-failed", "The ${codec.wire} decoder failed: $message")
         }
 
-        fun close() {
-            if (closed) return
-            closed = true
-            decoding.close()
-            localSeek?.decoding?.close()
-            localSeek = null
+        /**
+         * Stops decoding. The kept bytes go too, unless [keepUnheard] and the stream is a successor
+         * whose bytes are kept in the cache once it is heard.
+         */
+        fun close(keepUnheard: Boolean = false) {
+            if (!closed) {
+                closed = true
+                decoding.close()
+                localSeek?.decoding?.close()
+                localSeek = null
+                reader = null
+            }
+            if (keepUnheard && keepWhenHeard) return
+            kept?.close()
+            kept = null
         }
+    }
+
+    /**
+     * [decoding] reads [encoded]'s kept bytes from [position] on, a little ahead of what it decoded,
+     * through the engine's one [keptChunk]; it ends after the last once the stream has every byte.
+     */
+    private inner class KeptReader(val encoded: EncodedStream, val decoding: EncodedDecoding, var position: Long) {
+        private var ended = false
+
+        /** Tops the decoder up to [ahead] buffered bytes. */
+        fun fill(ahead: Long = KEPT_READ_AHEAD_BYTES) {
+            val kept = encoded.kept ?: return
+            val room = maxOf(0L, ahead - decoding.bufferedBytes)
+            val until = if (room >= kept.size - position) kept.size else position + room
+            if (until > position) {
+                if (!copyKept(kept, position, until, decoding)) return
+                position = until
+            }
+            if (!ended && position == kept.size && encoded.serverEos != null) {
+                ended = true
+                decoding.end()
+            }
+        }
+    }
+
+    /** Writes the kept bytes from [from] until [until] to [decoding]; false when they could not be read and the engine failed. */
+    private fun copyKept(kept: KeptBytes, from: Long, until: Long, decoding: EncodedDecoding): Boolean {
+        var position = from
+        try {
+            while (position < until) {
+                val read = kept.read(position, keptChunk, 0, minOf(keptChunk.size.toLong(), until - position).toInt())
+                if (read <= 0) throw IOException("they end at byte $position of ${kept.size}")
+                decoding.write(keptChunk, 0, read)
+                position += read
+            }
+        } catch (error: IOException) {
+            fail("kept-audio-unreadable", "Audio kept on the device could not be read: ${error.message}")
+            return false
+        }
+        return true
     }
 
     /**
@@ -288,11 +376,11 @@ class NativePcmEngine(
         var finished = false
         var committed = false
 
+        /** Null once the stream stopped keeping its bytes: the decoder then takes the arriving ones. */
+        var reader: KeptReader? = KeptReader(encoded, decoding, window.byteOffset.toLong())
+
         init {
-            val store = checkNotNull(encoded.store)
-            if (window.prefixBytes > 0) decoding.write(store.bytes, 0, window.prefixBytes)
-            decoding.write(store.bytes, window.byteOffset, store.size - window.byteOffset)
-            if (encoded.serverEos != null) decoding.end()
+            if (copyKept(checkNotNull(encoded.kept), 0, window.prefixBytes.toLong(), decoding)) reader?.fill()
             decoding.request(config.frames(LOCAL_SEEK_READY_SECONDS) * 2)
         }
 
@@ -300,6 +388,7 @@ class NativePcmEngine(
 
         override fun decoded(audio: DecodedAudio) {
             if (committed) return encoded.decoded(audio)
+            reader?.fill()
             val skipped = minOf(skipFrames, audio.frames.toLong()).toInt()
             skipFrames -= skipped
             val kept = minOf((audio.frames - skipped).toLong(), remainingFrames).toInt()
@@ -316,11 +405,15 @@ class NativePcmEngine(
         override fun failed(message: String) = encoded.failed(message)
     }
 
-    private var pumpingEncoded = false
-
     private companion object {
-        /** A longer file is streamed every time rather than held in memory to be kept. */
+        /** A longer file is streamed every time rather than kept on the device. */
         const val MAX_CACHED_TRACK_BYTES = 64 * 1024 * 1024
+
+        /** Kept bytes go to a decoder in chunks of this size... */
+        const val KEPT_READ_CHUNK_BYTES = 64 * 1024
+
+        /** ...up to this much ahead of what it decoded; the device's own bytes wait on no network. */
+        const val KEPT_READ_AHEAD_BYTES = 1024L * 1024
 
         /** A seek inside kept bytes cuts over once this much of the new place is decoded. */
         const val LOCAL_SEEK_READY_SECONDS = 0.1
@@ -618,12 +711,12 @@ class NativePcmEngine(
     private fun seekWithinKeptBytes(stream: Stream, frame: Long): Boolean {
         val encoded = stream.encoded ?: return false
         if (loop != null || stream.eosReceived || encoded.closed) return false
-        val store = encoded.store ?: return false
+        val kept = encoded.kept ?: return false
         // A detached stream's end is its splice, not the song's: the bytes past it never arrived.
         val splice = resumeFrame
         val window = encoded.table?.lookup(
             encoded.initialSkipFrames, encoded.initialTotalFrames, stream.startFrame, frame,
-            receivedBytes = store.size, ended = encoded.serverEos != null && splice == null,
+            receivedBytes = kept.size.toInt(), ended = encoded.serverEos != null && splice == null,
         )?.let { found -> if (splice == null) found else found.copy(totalFrames = splice - frame) } ?: return false
         // The newest seek wins: an older one, local or on the server, is dropped.
         encoded.localSeek?.decoding?.close()
@@ -641,6 +734,7 @@ class NativePcmEngine(
         if (!seek.ready) return
         encoded.decoding.close()
         encoded.decoding = seek.decoding
+        encoded.reader = seek.reader
         encoded.skipFrames = seek.skipFrames
         encoded.remainingFrames = seek.remainingFrames
         encoded.decoded.clear()
@@ -775,32 +869,17 @@ class NativePcmEngine(
             staleMessages += 1
             return
         }
-        if (!stream.metadataAccepted) return fail("pcm-protocol-error", "PCM arrived before metadata")
-        val encoded = stream.encoded
-        when (frame) {
-            is AhpcPcmFrame -> {
-                if (encoded != null) return fail("pcm-protocol-error", "PCM arrived on an encoded stream")
-                if (frame.frameCount > stream.inFlightFrames) {
-                    return fail("pcm-protocol-error", "frame exceeds granted credit")
-                }
-                if (frame.frameCount > capacityFrames(stream.role) - ringFor(stream.role).bufferedFrames) {
-                    return fail("pcm-protocol-error", "frame exceeds inherited backing capacity")
-                }
-                stream.nextSequence += 1
-                acceptPcm(stream, frame.frameCount) { ring -> ring.appendLittleEndian(frame.bytes, frame.payloadOffset, frame.frameCount) }
-            }
-            is AhpcEncodedFrame -> {
-                if (encoded == null) return fail("pcm-protocol-error", "encoded audio arrived on a PCM stream")
-                if (frame.payloadLength > encoded.outstandingBytes) {
-                    return fail("pcm-protocol-error", "frame exceeds granted byte credit")
-                }
-                stream.nextSequence += 1
-                encoded.outstandingBytes -= frame.payloadLength
-                encoded.receivedBytes += frame.payloadLength
-                encoded.write(frame.bytes, frame.payloadOffset, frame.payloadLength)
-                refillEncodedBytes(stream)
-            }
+        if (!stream.metadataAccepted) return fail("pcm-protocol-error", "audio arrived before metadata")
+        // Accepted metadata always names a codec this client decodes.
+        val encoded = checkNotNull(stream.encoded)
+        if (frame.payloadLength > encoded.outstandingBytes) {
+            return fail("pcm-protocol-error", "frame exceeds granted byte credit")
         }
+        stream.nextSequence += 1
+        encoded.outstandingBytes -= frame.payloadLength
+        encoded.receivedBytes += frame.payloadLength
+        encoded.write(frame.bytes, frame.payloadOffset, frame.payloadLength)
+        refillEncodedBytes(stream)
     }
 
     /** Takes [frames] new frames of [stream], which [append] writes into its ring. */
@@ -826,8 +905,8 @@ class NativePcmEngine(
     private fun pumpEncoded(stream: Stream) {
         val encoded = stream.encoded ?: return
         // Delivering refills the credit, which pumps again; the loop below takes that credit.
-        if (pumpingEncoded) return
-        pumpingEncoded = true
+        if (encoded.pumping) return
+        encoded.pumping = true
         try {
             while (!failed && !encoded.closed && encoded.localCreditFrames > 0 && encoded.decodedFrames > 0) {
                 val head = encoded.decoded.first()
@@ -844,11 +923,13 @@ class NativePcmEngine(
                 acceptPcm(stream, frames) { ring -> ring.appendFloats(head, offset * PcmRing.CHANNELS, frames) }
             }
         } finally {
-            pumpingEncoded = false
+            encoded.pumping = false
         }
         if (failed || encoded.closed) return
         val wanted = if (encoded.remainingFrames > 0) encoded.localCreditFrames - encoded.decodedFrames else 0
         encoded.decoding.request(maxOf(0, wanted))
+        encoded.reader?.fill()
+        if (failed) return
         refillEncodedBytes(stream)
         finishEncodedWhenDrained(stream)
     }
@@ -859,7 +940,7 @@ class NativePcmEngine(
         if (failed || encoded.closed || encoded.serverEos != null) return
         // The stream being left must not compete with the audio the listener just asked for.
         if (stream === current && pendingSeek != null) return
-        var missing = encodedTargetBytes(stream, encoded) - encoded.decoding.bufferedBytes - encoded.outstandingBytes
+        var missing = encodedTargetBytes(stream, encoded) - encoded.bufferedBytes - encoded.outstandingBytes
         while (missing >= PcmEngineConfig.ENCODED_CREDIT_BYTES &&
             encoded.outstandingBytes + PcmEngineConfig.ENCODED_CREDIT_BYTES <= PcmEngineConfig.ENCODED_MAX_OUTSTANDING_BYTES
         ) {
@@ -870,7 +951,7 @@ class NativePcmEngine(
     }
 
     private fun encodedTargetBytes(stream: Stream, encoded: EncodedStream): Int {
-        val consumedBytes = encoded.receivedBytes - encoded.decoding.bufferedBytes
+        val consumedBytes = encoded.receivedBytes - encoded.bufferedBytes
         // Half a second of decoded audio measures the stream's own byte rate.
         val bytesPerSecond = if (encoded.decoderFrames >= config.sampleRate / 2 && consumedBytes > 0) {
             consumedBytes.toDouble() * config.sampleRate / encoded.decoderFrames
@@ -893,7 +974,7 @@ class NativePcmEngine(
         if (stream.eosReceived || encoded.decodedFrames > 0) return
         if (encoded.remainingFrames > 0 && !encoded.decoderFinished) return
         val authoritative = (eos.authoritativeTotalFrames ?: 0) - encoded.remainingFrames
-        encoded.close()
+        encoded.close(keepUnheard = true)
         acceptEos(stream, eos.copy(emittedFrames = encoded.deliveredFrames, authoritativeTotalFrames = authoritative))
     }
 
@@ -1218,6 +1299,8 @@ class NativePcmEngine(
         incoming.encoded?.takeIf { it.keepWhenHeard }?.let { encoded ->
             encoded.keepWhenHeard = false
             keepInCache(incoming, encoded)
+            // A successor that already decoded to its end let its bytes go once kept.
+            if (encoded.closed) encoded.close()
         }
         incoming.targetBufferFrames = capacityFrames(PcmRole.CURRENT)
         current = incoming
@@ -1261,22 +1344,20 @@ class NativePcmEngine(
         val valid = event.role == stream.role.wire &&
             event.sampleRate == config.sampleRate.toLong() &&
             event.channels == 2L &&
-            (event.codec == null || (codec != null && (event.skipFrames ?: -1) >= 0 && (event.totalFrames ?: -1) >= 0 &&
-                (event.initialCreditBytes ?: -1) >= 0)) &&
+            codec != null && (event.skipFrames ?: -1) >= 0 && (event.totalFrames ?: -1) >= 0 &&
+            (event.initialCreditBytes ?: -1) >= 0 &&
             (event.provisionalTotalFrames ?: -1) >= 0 &&
             event.requestedStartFrame == stream.startFrame &&
             (event.timelineStartFrame ?: -1) >= 0
-        if (!valid) return fail("metadata-protocol-error", "Invalid streaming metadata")
+        if (!valid || codec == null) return fail("metadata-protocol-error", "Invalid streaming metadata")
         stream.metadataAccepted = true
-        if (codec != null) {
-            val encoded = EncodedStream(
-                stream, codec, checkNotNull(event.skipFrames), checkNotNull(event.totalFrames),
-                checkNotNull(event.initialCreditBytes).toInt(),
-            )
-            stream.encoded = encoded
-            encoded.keepBytes()
-            refillEncodedBytes(stream)
-        }
+        val encoded = EncodedStream(
+            stream, codec, checkNotNull(event.skipFrames), checkNotNull(event.totalFrames),
+            checkNotNull(event.initialCreditBytes).toInt(),
+        )
+        stream.encoded = encoded
+        encoded.keepBytes()
+        refillEncodedBytes(stream)
         if (stream.kind == StreamKind.START) events(PcmEngineEvent.StartAccepted(stream.streamId))
         if (stream.kind == StreamKind.SEEK) {
             val remaining = checkNotNull(event.provisionalTotalFrames) - checkNotNull(event.timelineStartFrame)
@@ -1372,7 +1453,7 @@ class NativePcmEngine(
 
     private fun closeContinuity(reason: String) {
         val stream = continuity ?: return
-        stream.encoded?.close()
+        stream.encoded?.apply { keepWhenHeard = false }?.close()
         continuity = null
         continuityRing.clear()
         if (pendingSeek?.streamId == stream.streamId) pendingSeek = null
@@ -1383,33 +1464,34 @@ class NativePcmEngine(
     /** Keeps a whole encoded track on the device once every byte arrived. */
     private fun keepInCache(stream: Stream, encoded: EncodedStream) {
         if (stream.startFrame != 0L) return
-        val store = encoded.store ?: return
+        val kept = encoded.kept ?: return
         val key = stream.track.cacheKey ?: return
-        val bytes = store.copyOfRange(0, store.size)
-        cache?.store(key, CachedTrack(encoded.codec.wire, config.sampleRate, encoded.initialSkipFrames, encoded.initialTotalFrames, bytes, encoded.table))
+        cache?.store(key, CachedTrack(encoded.codec.wire, config.sampleRate, encoded.initialSkipFrames, encoded.initialTotalFrames, kept, encoded.table))
     }
 
     /**
      * Plays [stream] from the device's cache when it starts at the first frame and the track is
-     * kept at this rate: its whole file goes to the decoder at once and nothing is asked of the server.
+     * kept at this rate: the decoder reads its file a little ahead and nothing is asked of the server.
      */
     private fun openFromCache(stream: Stream): Boolean {
         val cache = cache ?: return false
         if (decoders == null || stream.startFrame != 0L || stream.kind == StreamKind.SEEK || stream.kind == StreamKind.LOOP) return false
         val key = stream.track.cacheKey ?: return false
         val cached = cache.load(key) ?: return false
-        val codec = AudioCodec.fromWire(cached.codec)?.takeIf(stream.offeredCodecs::contains) ?: return false
-        if (cached.sampleRate != config.sampleRate) return false
+        val codec = AudioCodec.fromWire(cached.codec)?.takeIf(stream.offeredCodecs::contains)
+        if (codec == null || cached.sampleRate != config.sampleRate) {
+            cached.bytes.close()
+            return false
+        }
         stream.local = true
         stream.metadataAccepted = true
         val encoded = EncodedStream(stream, codec, cached.skipFrames, cached.totalFrames, initialCreditBytes = 0)
         stream.encoded = encoded
-        encoded.receivedBytes = cached.bytes.size.toLong()
+        encoded.receivedBytes = cached.bytes.size
         encoded.table = cached.table
-        encoded.keepBytes()
-        encoded.write(cached.bytes, 0, cached.bytes.size)
-        encoded.end()
+        encoded.kept = cached.bytes
         encoded.serverEos = PcmServerEvent.Eos(stream.generation, stream.streamId, stream.role.wire, cached.totalFrames, cached.totalFrames)
+        encoded.reader = KeptReader(encoded, encoded.decoding, 0).also { it.fill() }
         if (stream.kind == StreamKind.START) events(PcmEngineEvent.StartAccepted(stream.streamId))
         grantInitialCredit(stream)
         return true
@@ -1488,17 +1570,12 @@ class NativePcmEngine(
             stream.inFlightFrames
         val serverAvailable = config.maxCreditFrames - stream.inFlightFrames
         val frames = minOf(requestedFrames, available, serverAvailable)
-        if (frames <= 0) return 0
+        // Frame credit is met from the stream's decoder; the server is credited bytes.
         val encoded = stream.encoded
-        if (encoded != null) {
-            // Frame credit for an encoded stream is met from its decoder, not asked of the server.
-            encoded.localCreditFrames += frames
-            stream.inFlightFrames += frames
-            pumpEncoded(stream)
-            return frames
-        }
-        if (!send(PcmClientControl.Credit(stream.generation, stream.streamId, frames))) return 0
+        if (frames <= 0 || encoded == null) return 0
+        encoded.localCreditFrames += frames
         stream.inFlightFrames += frames
+        pumpEncoded(stream)
         return frames
     }
 
@@ -1568,7 +1645,7 @@ class NativePcmEngine(
     }
 
     private fun resetPlayback() {
-        listOfNotNull(current, continuity).forEach { it.encoded?.close() }
+        listOfNotNull(current, continuity).forEach { stream -> stream.encoded?.apply { keepWhenHeard = false }?.close() }
         resetRetainedLoop()
         current = null
         continuity = null

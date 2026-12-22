@@ -3,6 +3,10 @@
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from music_app.services.library import _duplicate_album_identity_values
+
+
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
 
 @pytest.mark.parametrize(("requested_year", "requested_base"), [
@@ -13,6 +17,8 @@ from music_app.services import library_browse_postgres as browse
     ("1988", "foreign artist::foreign title"),
 ])
 def test_separate_release_summary_key_resolves_composite_persisted_credit(monkeypatch, requested_year, requested_base):
+    monkeypatch.setattr("music_app.services.library_browse_postgres._require_duplicate_identity_helpers",
+                        lambda _connection, _database_url: None)  # The fake has the identity helpers.
     base = "ддт::студийные записи"
     rows = []
     for identifier, artist, title, year in [
@@ -59,21 +65,51 @@ def test_separate_release_summary_key_resolves_composite_persisted_credit(monkey
 
         def execute(self, sql, params=None):
             sql = " ".join(sql.split())
+            if (
+                sql.upper().startswith("SET LOCAL ")
+                or "library.ignored_repair_intents" in sql
+            ):
+                # Planner settings (2aa35a1f7) and pending Ignore intents (deadlock part 3; none here)
+                # carry no inventory scope. The known-artist lookup rides on the keyed row read.
+                self.result = []
+                return self
+            if "album_keys" in (params or {}):
+                # The keyed candidate read stays scoped to the local library: another library with an
+                # identical identity is excluded.
+                assert "libraries.owner_account_id = owners.account_id" in sql
+                assert "owners.owner_key = 'local-bootstrap-owner'" in sql
+                own = [row for row in rows if row["library_id"] == 1]
+
+                def identity(row):
+                    return _duplicate_album_identity_values(
+                        row["artist_name"], row["album_title"], row["file_entry"]["year"])
+
+                wanted = {identity(row) for row in own if row["album_key"] in params["album_keys"]}
+                self.result = [{"album_id": album_id, "pg17_superset": False}
+                               for album_id in sorted({row["album_id"] for row in own if identity(row) in wanted})]
+                return self
             if "album_ids" in (params or {}):
                 selected.extend(params["album_ids"])
                 self.result = [row for row in rows if row["album_id"] in params["album_ids"]]
             else:
-                # Both compact inventories must remain scoped before returning
-                # rows; another library with an identical identity is excluded.
+                # The item's albums come from the persisted index, read by key and scoped before returning
+                # rows: the album stored under the release key and the albums holding the item's tracks.
+                # Another library with an identical identity is excluded.
+                assert "library.problematic_index_items" in sql
                 assert "libraries.owner_account_id = owners.account_id" in sql
                 assert "libraries.name = 'Local Library'" in sql
                 assert "libraries.library_kind = 'local'" in sql
-                assert "albums.library_id = libraries.id" in sql
+                assert "albums.library_id = (select library_id from library_scope)" in sql
                 assert "owners.owner_key = 'local-bootstrap-owner'" in sql
+                assert params == {"item_key": key, "release_key": requested_base}
+                listed_paths = {path for item in summary if item["key"] == params["item_key"]
+                                for path in item["track_paths"]}
                 self.result = [dict(row, album=row["album_title"],
                                     album_artist=row["artist_name"],
                                     year=row["file_entry"]["year"])
-                               for row in rows if row["library_id"] == 1]
+                               for row in rows if row["library_id"] == 1 and (
+                                   row["file_private_path"] in listed_paths
+                                   or row["album_key"] == params["release_key"])]
             return self
 
         def fetchall(self):
@@ -84,7 +120,7 @@ def test_separate_release_summary_key_resolves_composite_persisted_credit(monkey
         connect=lambda _url: Connection(),
     )
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda _connection: None)
-    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda: {})
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {})
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [])
     summary = [browse._problematic_album_summary_payload(album)
                for album in browse._problematic_album_projection_payloads(
@@ -133,6 +169,8 @@ def test_problematic_detail_without_a_matching_album_runs_no_whole_library_dupli
         {"ALBUM_HAVEN_APP_DATABASE_URL": "pf-no-key-duplicates"}, connect=lambda _url: Connection(),
     )
     monkeypatch.setattr(repository, "queue_utility_projection_prewarm", lambda _kind: None)
+    # A migrated database: the year key's own keyed duplicate read (its album only) may run.
+    monkeypatch.setattr(browse, "_DUPLICATE_IDENTITY_HELPERS_READY", {"pf-no-key-duplicates"})
 
     rows = repository._load_problematic_file_rows(album_key="nobody::no such album::year::2001")
 

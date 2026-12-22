@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobilePolishPage } from '../poms/mobilePolishPage.js';
+import { resizeViewport } from '../helpers/viewportResize.js';
 
 test('phone menus are exclusive, search is joined, gallery pinch and first-touch panel scrolling work', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page);
@@ -31,8 +32,8 @@ test('phone menus are exclusive, search is joined, gallery pinch and first-touch
   await expect(app.artistRail.getByRole('button', { name: 'Artists', exact: true })).toBeVisible();
   await app.closeArtistRail.click();
   await phone.artistInfo.click();
-  await phone.expectArtistDialogCentered();
-  await snapshot('61-mobile-artist-dialog');
+  await phone.expectArtistInfoBottomSheet();
+  await snapshot('61-mobile-artist-sheet');
   await phone.artistDialog.getByRole('button', { name: 'Close artist information' }).click();
   await app.openSettings();
   await app.settingsSectionsButton.click();
@@ -63,13 +64,13 @@ test('Admin is a readable phone table and header Back exits the hierarchy after 
     await expect(edit).toHaveCSS('text-decoration-line', 'none');
     await expect(edit).toHaveCSS('outline-style', 'solid');
     await expect(edit).toHaveCSS('outline-width', '2px');
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await phone.userActions.press('Enter');
     await expect(edit).toBeFocused();
     await expect(edit).toHaveCSS('text-decoration-line', 'none');
     await expect(edit).toHaveCSS('outline-style', 'solid');
     await expect(edit).toHaveCSS('outline-width', '2px');
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await phone.userActions.click();
     await phone.memberMenu.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await phone.expectPermissionContrast();
@@ -93,10 +94,11 @@ test('Admin is a readable phone table and header Back exits the hierarchy after 
 test('Gallery and Admin keep the same desktop shell and page-header geometry', async ({ page, app }) => {
   const desktop = new MobilePolishPage(page);
   await page.setViewportSize({ width: 1280, height: 900 });
-  const galleryHeader = await desktop.readGalleryHeaderGeometry(null);
-  await app.openSettings();
+  const galleryHeader = await desktop.readDesktopGalleryHeaderGeometry();
+  // Owner-approved 2026-11-30 ("Yes, go straight there"): at desktop the account menu opens Admin › Users directly;
+  // Settings is a window there and is not opened first.
   await desktop.openUsers();
-  await desktop.expectAdminHeaderMatches(galleryHeader, null);
+  await desktop.expectAdminHeaderMatches(galleryHeader);
 });
 
 test('Follow mode locks every phone editor and Rules uses the page-bar navigation dropdown', async ({ page, app, snapshot }) => {

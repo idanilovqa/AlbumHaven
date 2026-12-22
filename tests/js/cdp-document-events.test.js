@@ -88,6 +88,26 @@ test('same-document, subframe, canceled navigation, and nonreplacement statuses 
   assert.match(h.observer.read().latestFullPayloadError, /Request failed/);
 });
 
+test('a root continuation the page cancels itself is no gallery failure; an uncanceled failure still is', async () => {
+  const h = await setup();
+  const continuation = 'http://app/view-data?surface=albums&gallery_page_size=50&gallery_cursor=next&omit_sidebar=1';
+  h.start('canceled', 'old', continuation);
+  h.session.emit('Network.loadingFailed', { requestId: 'canceled', errorText: 'net::ERR_ABORTED', canceled: true });
+  assert.equal(h.observer.read().latestGalleryPageError, null);
+  assert.equal(h.observer.read().latestFullPayloadError, null);
+  assert.equal(h.observer.read().galleryBusy, false);
+  h.start('dropped', 'old', continuation);
+  h.session.emit('Network.loadingFailed', { requestId: 'dropped', errorText: 'net::ERR_EMPTY_RESPONSE', canceled: false });
+  assert.match(h.observer.read().latestGalleryPageError, /Request failed/);
+});
+
+test('a canceled first gallery page still fails the observation', async () => {
+  const h = await setup();
+  h.start('first', 'old', 'http://app/view-data?surface=albums&gallery_page_size=50');
+  h.session.emit('Network.loadingFailed', { requestId: 'first', errorText: 'net::ERR_ABORTED', canceled: true });
+  assert.match(h.observer.read().latestGalleryPageError, /Request failed/);
+});
+
 test('redirected view response uses final request identity and body', async () => {
   const h = await setup(); h.start('redirect', 'old');
   h.session.emit('Network.requestWillBeSent', { requestId: 'redirect', frameId: 'main', loaderId: 'old',
@@ -169,4 +189,61 @@ test('fixture disposal awaits a detach already started by page close', async () 
   finishDetach();
   await disposing;
   assert.equal(disposed, true);
+});
+
+// FTC-TAGS-025 / FTC-GALLERY-030: a source-totals retry that fires just after the test starts a navigation
+// gets its headers, then Chrome aborts its body as the old document unloads, before the new document commits.
+async function abortSourceTotalsDuringNavigation(h) {
+  h.session.emit('Network.requestWillBeSent', {
+    requestId: 'navigation', frameId: 'main', loaderId: 'navigation', type: 'Document',
+    request: { url: 'http://app/', method: 'GET' },
+  });
+  h.start('totals', 'old', 'http://app/home-data?source_totals=1');
+  h.session.emit('Network.responseReceived', { requestId: 'totals', response: { status: 200 } });
+  h.fail('totals');
+  await new Promise(setImmediate);
+}
+
+test('a source-totals body aborted by a navigation waits for the replacement document', async () => {
+  const h = await setup();
+  await abortSourceTotalsDuringNavigation(h);
+  assert.equal(h.observer.read().pendingPayloadReadCount, 1);
+  h.commit('navigation');
+  assert.equal(h.observer.read().pendingPayloadReadCount, 0);
+  h.start('replacement', 'navigation', 'http://app/home-data?source_totals=1');
+  h.respond('replacement', { source_totals_by_scope: {}, pending_source_scopes: [], inventory_mutation_revision: 4 });
+  await new Promise(setImmediate);
+  assert.deepEqual(h.observer.read().sourceTotalsReadsByRevision, { 4: 1 });
+});
+
+test('a source-totals body aborted by a navigation that never commits fails the observation', async () => {
+  const h = await setup();
+  await abortSourceTotalsDuringNavigation(h);
+  assert.doesNotThrow(() => h.observer.read());
+  h.session.emit('Network.responseReceived', { requestId: 'navigation', response: { status: 204 } });
+  h.session.emit('Network.loadingFinished', { requestId: 'navigation' });
+  assert.throws(() => h.observer.read(), /A source-totals response could not be read: net::ERR_ABORTED/u);
+});
+
+test('a source-totals body aborted with no navigation pending fails the observation', async () => {
+  const h = await setup();
+  h.start('totals', 'old', 'http://app/home-data?source_totals=1');
+  h.session.emit('Network.responseReceived', { requestId: 'totals', response: { status: 200 } });
+  h.fail('totals');
+  await new Promise(setImmediate);
+  assert.throws(() => h.observer.read(), /A source-totals response could not be read: net::ERR_ABORTED/u);
+});
+
+test('a committed navigation ends the pending window for later aborted reads', async () => {
+  const h = await setup();
+  h.session.emit('Network.requestWillBeSent', {
+    requestId: 'navigation', frameId: 'main', loaderId: 'navigation', type: 'Document',
+    request: { url: 'http://app/', method: 'GET' },
+  });
+  h.commit('navigation');
+  h.start('totals', 'navigation', 'http://app/home-data?source_totals=1');
+  h.session.emit('Network.responseReceived', { requestId: 'totals', response: { status: 200 } });
+  h.fail('totals');
+  await new Promise(setImmediate);
+  assert.throws(() => h.observer.read(), /A source-totals response could not be read: net::ERR_ABORTED/u);
 });

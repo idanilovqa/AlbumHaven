@@ -85,6 +85,7 @@ export class SettingsRefactorShell extends BasePage {
   rowArt(row) { return row.locator('.album-artbox'); }
   artworkRows(state) { return this.rows.filter({ has: this.page.locator(`[data-album-artbox-state="${state}"]`) }); }
   filter(value) { return this.filterOptions.filter({ hasText: value }); }
+  filterCheck(value) { return this.filter(value).locator('.utility-problem-filter-check svg'); }
   activeRow() { return this.tree.locator('[data-problematic-album-key][aria-current="true"]'); }
 
   rowByKey(key) { return this.tree.locator(`[data-problematic-album-key=${JSON.stringify(String(key))}]`); }

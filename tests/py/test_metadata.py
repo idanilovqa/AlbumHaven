@@ -11,6 +11,66 @@ import pytest
 from music_app.services import metadata
 
 
+@pytest.mark.parametrize("compilation_tag", ["TCMP", "compilation", "cpil"])
+def test_explicit_compilation_tag_preserves_various_artist_owner_with_two_track_artists(
+    monkeypatch, tmp_path, compilation_tag
+):
+    from music_app.services.library import build_albums_from_file_cache
+
+    entries = {}
+    for number, artist in enumerate(["Belle Stars", "Watcher Compilation Performer"], start=1):
+        path = tmp_path / f"{number:02d}.mp3"
+        path.touch()
+        tags = {
+            "album": ["Rain Man"], "albumartist": ["Various Artists"],
+            "artist": [artist], "title": [f"Soundtrack Track {number}"],
+            "tracknumber": [str(number)], "date": ["1988"], compilation_tag: ["1"],
+        }
+        if compilation_tag == "TCMP":
+            from mutagen.id3 import TCMP
+
+            tags[compilation_tag] = TCMP(encoding=3, text=["1"])
+        monkeypatch.setattr(metadata, "MutagenFile", lambda _path, tags=tags: SimpleNamespace(tags=tags))
+        entry = metadata.read_metadata_for_file(path)
+        assert entry.get("is_compilation") is True
+        entries[str(path)] = entry
+
+    albums = build_albums_from_file_cache(entries)
+    assert len(albums) == 1
+    assert albums[0].album_artist == "Various Artists"
+    assert albums[0].is_compilation is True
+    assert len(albums[0].tracks) == 2
+
+
+@pytest.mark.parametrize("flag, expected", [("0", False), (False, False), (True, True), ("", None), ("unknown", None), (None, None)])
+def test_compilation_flag_preserves_false_and_unknown_semantics(monkeypatch, tmp_path, flag, expected):
+    path = tmp_path / "track.mp3"
+    path.touch()
+    tags = {"album": ["Split Release"], "albumartist": ["Various Artists"], "artist": ["First Artist"]}
+    if flag is not None:
+        tags["cpil"] = [flag]
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+    assert metadata.read_metadata_for_file(path)["is_compilation"] is expected
+
+
+@pytest.mark.parametrize("flag", [None, "0"])
+def test_two_artist_split_inference_remains_without_positive_compilation_tag(monkeypatch, tmp_path, flag):
+    from music_app.services.library import build_albums_from_file_cache
+
+    entries = {}
+    for number, artist in enumerate(["Jordsjø", "Breidablik"], start=1):
+        path = tmp_path / f"{number}.mp3"
+        path.touch()
+        tags = {"album": ["Split Release"], "albumartist": ["Various Artists"], "artist": [artist]}
+        if flag is not None:
+            tags["TCMP"] = [flag]
+        monkeypatch.setattr(metadata, "MutagenFile", lambda _path, tags=tags: SimpleNamespace(tags=tags))
+        entries[str(path)] = metadata.read_metadata_for_file(path)
+    albums = build_albums_from_file_cache(entries)
+    assert len(albums) == 1
+    assert albums[0].album_artist == "Jordsjø / Breidablik"
+
+
 @pytest.mark.parametrize("subtitle_tag", ["subtitle", "discsubtitle", "TSST", "TIT3", "TXXX:part"])
 def test_track_and_disc_subtitles_do_not_split_album_editions(monkeypatch, tmp_path, subtitle_tag):
     from music_app.services.library import build_albums_from_file_cache
@@ -186,8 +246,18 @@ def test_explicit_and_legacy_editions_still_split_albums(monkeypatch, tmp_path, 
         ({"metadata_schema_version": 4, "release_date": "2004-07-16"}, False),
         ({"metadata_schema_version": 5, "release_date": None}, False),
         ({"metadata_schema_version": 5, "release_date": "2004-07-16"}, False),
-        ({"metadata_schema_version": 6, "release_date": None}, True),
-        ({"metadata_schema_version": 6, "release_date": "2004-07-16"}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16"}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "is_compilation": False}, False),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "embedded_cue": None}, False),
+        # The CUE (8) and technical audio (9) fields are filled on the file's next read; absent is "not read yet".
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": False, "embedded_cue": None}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True, "embedded_cue": "FILE image.flac WAVE"}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": False}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True}, True),
+        ({"metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION, "release_date": "2004-07-16", "compilation_tag": True,
+          "embedded_cue": None, "codec": "FLAC", "bitrate": 900_000, "sample_rate": 44_100, "bit_depth": 16}, True),
     ],
 )
 def test_file_metadata_schema_is_current_requires_exact_non_bool_version(
@@ -195,6 +265,10 @@ def test_file_metadata_schema_is_current_requires_exact_non_bool_version(
     expected,
 ):
     assert metadata.file_metadata_schema_is_current(entry) is expected
+
+
+def test_fields_filled_on_read_are_the_cue_and_technical_audio_fields():
+    assert metadata.FIELDS_FILLED_ON_READ == ("embedded_cue", "codec", "bitrate", "sample_rate", "bit_depth")
 
 
 def _generate_tagged_mp3(path: Path, *, album_rating: int) -> None:
@@ -668,7 +742,11 @@ def test_read_metadata_for_generated_mp3_parses_real_id3_album_rating_txxx(
     assert parsed["album_artist"] == "Christopher Tin"
     assert parsed["genre"] == "Classical Crossover"
     assert parsed["album_rating"] == 9
-    assert parsed["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION == 6
+    assert parsed["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION == 9
+    assert parsed["codec"] == "MP3"
+    assert parsed["bitrate"] > 0
+    assert parsed["sample_rate"] == 44_100
+    assert parsed["bit_depth"] is None
 
 def test_read_editable_tag_values_returns_exact_blanks_and_requested_fields(monkeypatch):
     audio = {
@@ -722,3 +800,315 @@ def test_apply_text_repairs_round_trips_release_structure_fields(tmp_path: Path)
     physical_tags = ID3(track_path)
     assert [str(value) for value in physical_tags.getall("TPOS")[0].text] == ["3/4"]
     assert [str(value) for value in physical_tags.getall("TSST")[0].text] == ["Act III"]
+
+
+def test_read_metadata_strips_nul_from_every_tag_value(monkeypatch, tmp_path):
+    from music_app.services import metadata
+
+    track = tmp_path / "01 - Track.flac"
+    track.write_bytes(b"fixture")
+    monkeypatch.setattr(metadata, "read_tags", lambda _path: {
+        "title": "Bad\x00Title", "album": "Album\x00", "artist": "Artist\x00Name", "albumartist": "Artist\x00Name",
+        "tracknumber": "1",
+    })
+    entry = metadata.read_metadata_for_file(track)
+    assert entry["title"] == "Bad; Title"
+    assert entry["album"] == "Album"
+    assert all("\x00" not in str(value) for value in entry.values())
+    assert all("\x00" not in name for name in entry["artists"])
+
+
+def test_read_metadata_exposes_embedded_cue_text_through_the_existing_adapter(monkeypatch, tmp_path):
+    from music_app.services import metadata
+
+    track = tmp_path / "image.flac"
+    track.write_bytes(b"fixture")
+    cue_text = 'FILE "image.flac" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00'
+    monkeypatch.setattr(metadata, "read_tags", lambda _path: {
+        "title": "Image", "album": "Album", "artist": "Artist", "cuesheet": [cue_text],
+    })
+
+    assert metadata.read_metadata_for_file(track)["embedded_cue"] == cue_text
+
+
+def test_unchanged_file_from_an_older_reader_takes_only_a_versions_declared_fields(monkeypatch):
+    current = metadata.FILE_METADATA_SCHEMA_VERSION
+    monkeypatch.setattr(metadata, "FILE_METADATA_SCHEMA_VERSION", current + 1)
+    monkeypatch.setitem(metadata.FILE_METADATA_SCHEMA_CHANGES, current + 1, {
+        "fields": ("label",), "requires_file_read": True,
+    })
+    stored = {"album": "Stored Album", "cover_path": "cover.jpg", "metadata_schema_version": current}
+    fresh = {"album": "Read Album", "label": "Label", "metadata_schema_version": current + 1}
+    assert metadata.schema_upgrade_requires_file_read(stored) is True
+
+    assert metadata.upgrade_stored_file_entry(stored, fresh) == {
+        **stored, "label": "Label", "metadata_schema_version": current + 1,
+    }
+
+
+def test_historical_reader_versions_replace_the_whole_entry():
+    stored = {"album": "Unknown Album", "cover_path": "cover.jpg", "metadata_schema_version": 2}
+    fresh = {"album": "Read Album", "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+    assert metadata.upgrade_stored_file_entry(stored, fresh) == fresh
+
+
+def test_a_derivation_only_reader_version_upgrades_without_reading(monkeypatch):
+    current = metadata.FILE_METADATA_SCHEMA_VERSION
+    monkeypatch.setattr(metadata, "FILE_METADATA_SCHEMA_VERSION", current + 1)
+    monkeypatch.setitem(metadata.FILE_METADATA_SCHEMA_CHANGES, current + 1, {
+        "fields": ("title_sort",), "requires_file_read": False,
+        "derive": lambda entry: {"title_sort": str(entry["title"]).casefold()},
+    })
+    stored = {"title": "Fugata", "metadata_schema_version": current, "release_date": None, "compilation_tag": None}
+
+    assert metadata.schema_upgrade_requires_file_read(stored) is False
+    assert metadata.upgrade_stored_file_entry(stored) == {
+        **stored, "title_sort": "fugata", "metadata_schema_version": current + 1,
+    }
+
+
+@pytest.mark.parametrize("version", [None, 1, "6", metadata.FILE_METADATA_SCHEMA_VERSION + 1])
+def test_unknown_reader_versions_are_replaced_by_a_fresh_read(version):
+    stored = {"title": "Old", "metadata_schema_version": version}
+    fresh = {"title": "New", "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+    assert metadata.schema_upgrade_requires_file_read(stored) is True
+    assert metadata.upgrade_stored_file_entry(stored, fresh) == fresh
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param("??", None, id="lost-japanese"),
+        pytest.param("? ? / ?", None, id="lost-with-separators"),
+        pytest.param("? and the Mysterians", "? and the Mysterians", id="real-name-with-question-mark"),
+        pytest.param("Bj\u00f6rk", "Bj\u00f6rk", id="genuine-latin-1"),
+        pytest.param("\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", "\u00e5\u00a4\u00a9\u00e9\u2013\u20ac", id="not-latin-1-bytes"),
+        pytest.param("\u00c3\u00a9milie Simon", "\u00e9milie Simon", id="utf-8-in-latin-1-frame"),
+        pytest.param("\u00e5\u00a4\u00a9\u00e9\u0096\u0080", "\u5929\u9580", id="japanese-utf-8-in-latin-1-frame"),
+        # NUL-separated tag values arrive joined with "; "; a lost value among them is dropped.
+        pytest.param("??; \u5929\u9580", "\u5929\u9580", id="lost-value-before-nul-separated-name"),
+        pytest.param("\u5929\u9580; ??", "\u5929\u9580", id="lost-value-after-nul-separated-name"),
+        pytest.param("Air;  Beck", "Air;  Beck", id="separated-names-unchanged"),
+    ],
+)
+def test_repair_artist_text_recovers_or_rejects_damaged_credits(raw, expected):
+    assert metadata.repair_artist_text(raw) == expected
+
+
+def test_lost_character_track_artist_uses_the_album_artist(tmp_path):
+    from mutagen.id3 import ID3, TALB, TIT2, TPE1, TPE2
+
+    path = tmp_path / "01 - Main Theme.mp3"
+    path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 400)
+    tags = ID3()
+    tags.add(TPE1(encoding=0, text=["??"]))
+    tags.add(TPE2(encoding=3, text=["\u5929\u9580"]))
+    tags.add(TALB(encoding=0, text=["She and Her Cat"]))
+    tags.add(TIT2(encoding=0, text=["Main Theme"]))
+    tags.save(path)
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["album_artist"] == "\u5929\u9580"
+    assert entry["artist"] == "\u5929\u9580"
+    assert entry["artists"] == ["\u5929\u9580"]
+    assert entry["text_corrections"] == {"artist": {"original": "??", "corrected": "\u5929\u9580", "kind": "lost_characters"}}
+
+
+def test_a_lost_value_beside_a_nul_separated_name_is_never_an_artist(monkeypatch, tmp_path):
+    path = tmp_path / "01 - Main Theme.mp3"
+    path.touch()
+    tags = {"albumartist": ["??\x00天門"], "artist": ["??\x00天門"], "title": ["Main Theme"]}
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert (entry["album_artist"], entry["artist"], entry["artists"]) == ("天門", "天門", ["天門"])
+    assert entry["text_corrections"] == {
+        "artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+        "album_artist": {"original": "??; 天門", "corrected": "天門", "kind": "lost_characters"},
+    }
+
+
+def test_stored_v6_nul_joined_lost_credits_upgrade_to_the_readable_name():
+    # Reader version 6 with NUL handling (main #161) stored NUL-separated values joined with "; ".
+    stored = {
+        "album_artist": "??; 天門", "artist": "??; 天門", "artists": ["??; 天門"],
+        "title": "Main Theme", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    assert metadata.schema_upgrade_requires_file_read(stored) is False
+    upgraded = metadata.upgrade_stored_file_entry(stored)
+    assert (upgraded["album_artist"], upgraded["artist"], upgraded["artists"]) == ("天門", "天門", ["天門"])
+
+
+def test_stored_v6_lost_featured_credit_is_dropped_without_opening_the_file(monkeypatch):
+    def no_file_io(*_args, **_kwargs):
+        raise AssertionError("a stored v6 entry must upgrade without file I/O")
+
+    for name in ("read_metadata_for_file", "read_tags", "cue_album_tags", "MutagenFile", "Path"):
+        monkeypatch.setattr(metadata, name, no_file_io)
+    stored = {
+        "path": "Album Artist/Album/01.mp3", "album_artist": "Album Artist", "artist": "??", "artists": ["??"],
+        "title": "Intro", "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+
+    assert metadata.schema_upgrade_requires_file_read(stored) is False
+    upgraded = metadata.upgrade_stored_file_entry(stored)
+
+    assert (upgraded["album_artist"], upgraded["artist"], upgraded["artists"]) == (
+        "Album Artist", "Album Artist", ["Album Artist"],
+    )
+    assert upgraded["text_corrections"] == {
+        "artist": {"original": "??", "corrected": "Album Artist", "kind": "lost_characters"},
+    }
+    assert upgraded["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION
+    assert metadata.file_metadata_schema_is_current(upgraded) is True
+    # The CUE and audio fields stay "not read yet" until the file's next read.
+    assert not set(metadata.FIELDS_FILLED_ON_READ) & set(upgraded)
+
+
+def test_stored_v6_upgrade_derives_credits_and_reads_only_declared_scan_fields():
+    stored = {
+        "album_artist": "\u5929\u9580", "artist": "??", "artists": ["??"], "title": "Main Theme",
+        "metadata_schema_version": 6, "release_date": None, "compilation_tag": None,
+    }
+    assert metadata.schema_upgrade_requires_file_read(stored) is False
+    upgraded = metadata.upgrade_stored_file_entry(stored, {
+        "title": "Fresh title must not replace stored title",
+        "embedded_cue": "FILE image.flac WAVE",
+        "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION,
+    })
+    assert upgraded == {
+        **stored, "artist": "\u5929\u9580", "artists": ["\u5929\u9580"],
+        "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION,
+        "embedded_cue": "FILE image.flac WAVE",
+        "codec": None, "bitrate": None, "sample_rate": None, "bit_depth": None,
+        "text_corrections": {"artist": {"original": "??", "corrected": "\u5929\u9580", "kind": "lost_characters"}},
+    }
+    assert metadata.entry_with_original_tag_text(upgraded)["artist"] == "??"
+
+
+@pytest.mark.parametrize(
+    ("credits", "expected"),
+    [
+        pytest.param({"album_artist": "Air", "artists": ["Air"]}, None, id="readable"),
+        pytest.param(
+            {"album_artist": "\u00c3\u00a9milie Simon", "artists": ["\u00c3\u00a9milie Simon"]},
+            {
+                "artist": {"original": "\u00c3\u00a9milie Simon", "corrected": "\u00e9milie Simon", "kind": "decoded"},
+                "album_artist": {"original": "\u00c3\u00a9milie Simon", "corrected": "\u00e9milie Simon", "kind": "decoded"},
+            },
+            id="decoded",
+        ),
+        # Both credits lost: the display is a placeholder, never written to tags.
+        pytest.param({"album_artist": "??", "artists": ["??"]}, None, id="placeholder-is-not-a-correction"),
+    ],
+)
+def test_display_corrections_record_what_the_tags_say(credits, expected):
+    assert metadata.derive_readable_artist_credits(credits).get("text_corrections") == expected
+
+
+def test_a_read_records_the_lost_track_artist_but_never_adds_an_album_artist_tag(tmp_path):
+    from mutagen.id3 import ID3, TALB, TIT2, TPE1
+
+    path = tmp_path / "01 - Theme.mp3"
+    path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 400)
+    tags = ID3()
+    tags.add(TPE1(encoding=0, text=["\u00c3\u00a9milie Simon"]))
+    tags.add(TALB(encoding=0, text=["Mue"]))
+    tags.add(TIT2(encoding=0, text=["Theme"]))
+    tags.save(path)
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["album_artist"] == "\u00e9milie Simon"
+    assert set(entry["text_corrections"]) == {"artist"}
+
+
+def _silent_wav(path):
+    import wave
+
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(8000)
+        output.writeframes(b"\x00\x00" * 800)
+
+
+def test_untagged_cue_image_takes_artist_album_date_and_genre_from_its_cue_sheet(tmp_path):
+    # Owner 2026-11-17: image rips keep their tags in the .cue, so the app must read them there.
+    from music_app.services.metadata import read_metadata_for_file
+
+    image = tmp_path / "image.wav"
+    _silent_wav(image)
+    (tmp_path / "album.cue").write_bytes((
+        'REM GENRE "Rock"\nREM DATE 1996\nPERFORMER "ДДТ"\nTITLE "Рождённый в СССР"\n'
+        'FILE "image.wav" WAVE\n  TRACK 01 AUDIO\n    TITLE "Один"\n    INDEX 01 00:00:00\n'
+    ).encode("cp1251"))
+
+    metadata = read_metadata_for_file(image)
+
+    assert metadata["album"] == "Рождённый в СССР"
+    assert metadata["album_artist"] == "ДДТ"
+    assert metadata["artist"] == "ДДТ"
+    assert metadata["year"] == 1996
+    assert metadata["genre"] == "Rock"
+
+
+def test_cue_sheet_never_overrides_tags_written_in_the_audio_file_or_another_files_sheet(tmp_path, monkeypatch):
+    from music_app.services import metadata as metadata_module
+
+    image = tmp_path / "image.wav"
+    _silent_wav(image)
+    (tmp_path / "album.cue").write_text(
+        'PERFORMER "Cue Artist"\nTITLE "Cue Album"\nFILE "image.wav" WAVE\n'
+        '  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n', encoding="utf-8")
+    real_read_tags = metadata_module.read_tags
+    monkeypatch.setattr(metadata_module, "read_tags", lambda path: {
+        **real_read_tags(path), "album": ["Tagged Album"], "albumartist": ["Tagged Artist"],
+    })
+    tagged = metadata_module.read_metadata_for_file(image)
+    assert (tagged["album"], tagged["album_artist"]) == ("Tagged Album", "Tagged Artist")
+
+    other = tmp_path / "other.wav"
+    _silent_wav(other)
+    monkeypatch.setattr(metadata_module, "read_tags", real_read_tags)
+    assert metadata_module.cue_album_tags(other) == {}, "a CUE sheet only describes the files it plays"
+
+
+@pytest.mark.parametrize("tags, expected", [
+    ({"tracknumber": ["2/12"]}, 12),
+    ({"tracknumber": ["3"], "TRACKTOTAL": ["9"]}, 9),
+    ({"tracknumber": ["3"], "totaltracks": ["7"]}, 7),
+    ({"tracknumber": ["4/0"]}, None),
+    ({"tracknumber": ["5"]}, None),
+])
+def test_scan_reads_the_album_track_total(monkeypatch, tmp_path, tags, expected):
+    """Owner (2026-11-24): an album is complete when its numbers run 1..N and match the track total where a
+    tag carries one ("n/m", TRACKTOTAL or TOTALTRACKS)."""
+    path = tmp_path / "song.mp3"
+    path.touch()
+    tags = {"album": ["Fixture Album"], "albumartist": ["Fixture Artist"], "title": ["Song"], **tags}
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path: SimpleNamespace(tags=tags))
+
+    entry = metadata.read_metadata_for_file(path)
+
+    assert entry["total_tracks"] == expected
+    assert entry["track_number"] == int(tags["tracknumber"][0].split("/")[0])
+
+
+def test_file_free_repair_returns_only_entries_whose_tags_the_upgrade_changes():
+    from music_app.services.metadata import repair_stored_entry_without_read, stored_upgrade_changed_tags
+
+    base = {"path": "a.mp3", "album_artist": "Album Artist", "title": "Song", "metadata_schema_version": 6,
+            "release_date": None, "compilation_tag": None}
+    lost = {**base, "artist": "??", "artists": ["??"]}
+    clean = {**base, "artist": "Album Artist", "artists": ["Album Artist"]}
+
+    repaired = repair_stored_entry_without_read(lost)
+    assert repaired["artists"] == ["Album Artist"] and repaired["text_corrections"]["artist"]["original"] == "??"
+    # A version-only upgrade (text_corrections None reads as the absent key) is no tag change.
+    assert repair_stored_entry_without_read(clean) is None
+    assert stored_upgrade_changed_tags(clean, {**clean, "metadata_schema_version": 9, "text_corrections": None}) is False
+    # An entry that needs a read, or is current, is never repaired without one.
+    assert repair_stored_entry_without_read({**lost, "metadata_schema_version": 5}) is None
+    assert repair_stored_entry_without_read({**repaired}) is None

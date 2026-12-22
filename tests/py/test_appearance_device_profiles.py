@@ -207,7 +207,8 @@ def test_device_profile_load_returns_profiles_and_outline_for_one_account():
 
 
 def test_device_profile_load_ignores_values_a_newer_build_saved():
-    """A newer Album field must not discard the known stored appearance."""
+    """sandbox3 saved Album 'album_art_quality_alert'; builds without that field
+    rejected the whole appearance and every page fell back to default blue."""
     from music_app.services.appearance_preferences_postgres import (
         PostgresAppearancePreferencesRepository,
     )
@@ -232,7 +233,10 @@ def test_device_profile_load_ignores_values_a_newer_build_saved():
     loaded = repository.load_device_profiles(account_id=41)
 
     assert set(loaded["device_profiles"]) == {"mobile", "tv"}
-    assert "album_art_quality_alert" not in str(loaded["device_profiles"])
+    # This build knows the field but not the newer build's "glow" choice: the value is dropped and the
+    # album section keeps the base choice.
+    assert "glow" not in str(loaded["device_profiles"])
+    assert loaded["device_profiles"]["mobile"]["sections"]["album"]["values"]["album_art_quality_alert"] == "enabled"
 
 
 def test_device_profile_save_persists_profiles_and_outline_in_one_account_owned_statement():

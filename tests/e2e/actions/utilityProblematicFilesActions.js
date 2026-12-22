@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
+import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 
 export class UtilityProblematicFilesActions {
@@ -10,10 +12,96 @@ export class UtilityProblematicFilesActions {
     this.navigationObservation = null;
   }
 
+  // A restored fixture database fills the Problematic Files index once after startup; a
+  // restarted production server already has it. /status reports the fill without warming
+  // Problematic Files, so a timed open afterwards stays cold.
+  async waitForIndexReady(options = {}) {
+    const page = this.utilityProblematicFilesTab.page;
+    const deadline = Date.now() + (options.timeout || 600000);
+    let last = null;
+    while (Date.now() < deadline) {
+      const response = await authenticatedPageGet(page, '/status');
+      assert.ok(response.ok(), `/status answered ${response.status()} while waiting for the Problematic Files index.`);
+      last = await response.json();
+      if (isProblematicIndexReady(last)) return;
+      await page.waitForTimeout(500);
+    }
+    throw new Error(`The Problematic Files index did not finish filling: ${JSON.stringify(last?.problematic_index_in_progress)}`);
+  }
+
+  // An open Problematic Files list reads again when the page's own /status poll sees the index settle or the
+  // inventory advance. A test asserting that an action reloads nothing starts once the index has settled and
+  // the page has seen it, so the index fill a rescan started is not counted as the action's reload.
+  async waitForPageObservedIndexReady(options = {}) {
+    await this.waitForIndexReady(options);
+    const response = await authenticatedPageGet(this.utilityProblematicFilesTab.page, '/status');
+    assert.ok(response.ok(), `/status answered ${response.status()} after the Problematic Files index settled.`);
+    const settled = await response.json();
+    assert.ok(isProblematicIndexReady(settled), 'The Problematic Files index started filling again.');
+    await this.utilityProblematicFilesTab.waitForPageCondition((expected) => (
+      typeof state !== 'undefined'
+      && state.status?.problematic_index_in_progress === false
+      && Number(state.status?.inventory_mutation_revision || 0) >= expected.inventoryRevision
+    ), { timeout: options.timeout || 60000 }, {
+      inventoryRevision: Number(settled.inventory_mutation_revision || 0),
+    });
+  }
+
+  // Diagnostic (FTC-UTIL-PROBLEMS-001): what the page holds and what the server answers.
+  async describeProblematicState(searchTerm = '') {
+    const page = this.utilityProblematicFilesTab.page;
+    // parity-check: allow-read-only-measurement-evaluate -- diagnostic snapshot of client state
+    const client = await page.evaluate((term) => {
+      if (typeof state === 'undefined') return null;
+      const utility = state.utility || {};
+      const matches = (item) => !term || String(item?.name || '').includes(term);
+      const pick = (items) => (items || []).filter(matches).slice(0, 5).map((item) => ({
+        key: item?.key, name: item?.name, reasons: item?.problem_reasons, detailLoaded: item?.detail_loaded,
+      }));
+      return {
+        loading: utility.loading, loaded: utility.loaded, complete: utility.problematicFilesComplete,
+        indexing: utility.problematicIndexing, loadError: utility.problematicLoadError,
+        summaryToken: utility.problematicSummaryRequestToken, hasLoadPromise: Boolean(utility.loadPromise),
+        hasCompleteLoadPromise: Boolean(utility.completeLoadPromise), selected: utility.selectedProblematicKey,
+        itemCount: (utility.problematicFiles || []).length, items: pick(utility.problematicFiles),
+        searchItems: pick(utility.problematicServerSearchItems),
+      };
+    }, searchTerm);
+    const pills = await this.readAlbumProblemReasons();
+    const read = async (url) => {
+      const response = await authenticatedPageGet(page, url);
+      return { status: response.status(), body: response.ok() ? await response.json() : await response.text() };
+    };
+    const first = await read('/utilities/problematic-files?limit=50');
+    const search = searchTerm ? await read(`/utilities/problematic-files?limit=50&q=${encodeURIComponent(searchTerm)}`) : null;
+    const status = await read('/status');
+    const summarize = (result) => (result?.body && typeof result.body === 'object' ? {
+      status: result.status, count: result.body.count, complete: result.body.complete, indexing: result.body.indexing,
+      error: result.body.error, items: (result.body.items || []).filter((item) => !searchTerm
+        || String(item?.name || '').includes(searchTerm)).slice(0, 5)
+        .map((item) => ({ key: item.key, reasons: item.problem_reasons })),
+    } : result);
+    return JSON.stringify({
+      client, pills, firstPage: summarize(first), search: summarize(search),
+      indexInProgress: status.body?.problematic_index_in_progress,
+    });
+  }
+
   async waitForReady(options = {}) {
     const timeout = options.timeout || 60000;
+    // A failure rethrows with a snapshot of the page and server state appended.
+    await this.waitForReadyCondition(options, timeout).then(undefined, async (failure) => {
+      failure.message += `
+Problematic Files state: ${await this.describeProblematicState(options.diagnosticTerm || '')}`;
+      throw failure;
+    });
+  }
+
+  async waitForReadyCondition(options, timeout) {
     await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
       if (typeof state !== 'undefined' && state.utility?.loading) return false;
+      // A reopened Settings keeps the last session's rows, hidden (visibility only), until its render clears this.
+      if (document.querySelector(expected.modalSelector)?.hasAttribute('data-utility-tab-pending')) return false;
       const isVisible = (element) => Boolean(element && (
         element.offsetWidth
         || element.offsetHeight
@@ -32,6 +120,7 @@ export class UtilityProblematicFilesActions {
       return populatedReady || isVisible(document.querySelector(expected.listEmptyStateSelector));
     }, { timeout }, {
       requirePopulated: Boolean(options.requirePopulated),
+      modalSelector: this.utilityProblematicFilesTab.modalSelector,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       activeListItemSelector: this.utilityProblematicFilesTab.activeListItemSelector,
       detailTitleSelector: this.utilityProblematicFilesTab.detailTitleSelector,
@@ -92,8 +181,10 @@ export class UtilityProblematicFilesActions {
 
   async waitForBoundedPageEvidence(problemType, albumTitle, options = {}) {
     const timeout = options.timeout || 60000;
+    // The first bounded response proves the page; with the indexed list the complete list can
+    // replace that page before a check of the rendered state runs, so the screen is only
+    // required to show the filter and the row.
     const rendered = this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
-      if (typeof state === 'undefined' || state.utility?.problematicFilesComplete !== false) return false;
       const filter = Array.from(document.querySelectorAll(expected.filterOptionSelector))
         .find((option) => option.getAttribute('data-problem-filter-value') === expected.problemType);
       const item = Array.from(document.querySelectorAll(expected.listItemSelector)).find((candidate) => {
@@ -113,7 +204,11 @@ export class UtilityProblematicFilesActions {
       return candidate.ok()
         && candidate.request().method() === 'GET'
         && url.pathname === '/utilities/problematic-files'
-        && url.searchParams.has('limit');
+        && url.searchParams.has('limit')
+        // The Artist rows page shares the path; only the first album page proves the case.
+        && !url.searchParams.has('artists')
+        && !url.searchParams.has('cursor')
+        && !url.searchParams.has('q');
     }, { timeout });
     const [response] = await Promise.all([responsePromise, rendered]);
     const payload = await response.json();
@@ -168,13 +263,14 @@ export class UtilityProblematicFilesActions {
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailOpenInExplorerButton);
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailEditTagsButton);
     await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detailDiscogsButton);
-    await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detectedProblemsHeading);
     if (await this.utilityProblematicFilesTab.trackProblemsTable.count()) {
+      await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.detectedProblemsHeading);
       await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.trackProblemsTable);
       const headers = await this.utilityProblematicFilesTab.trackProblemHeaders.allTextContents();
-      assert.deepEqual(headers.map(text => text.trim()), ['Track / file', 'Problems', 'Suggested edits']);
+      assert.deepEqual(headers.map(text => text.trim()), ['Track / file', 'Problems', 'Current Value -> Suggested Value']);
     } else {
-      await this.utilityProblematicFilesTab.waitForVisible(this.utilityProblematicFilesTab.noTrackProblems);
+      // Owner 2026-11-16: an album without per-track problems shows no Detected problems section at all.
+      await expect(this.utilityProblematicFilesTab.detectedProblemsHeading).toHaveCount(0);
     }
   }
 
@@ -228,6 +324,7 @@ export class UtilityProblematicFilesActions {
       await tab.page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       await tab.page.mouse.wheel(view.horizontal ? target - view.offset : 0,
         view.horizontal ? 0 : target - view.offset);
+      const expected = { selector: tab.sidebarListSelector, itemSelector: tab.listItemSelector, target };
       await tab.waitForPageCondition(expected => {
         const node = document.querySelector(expected.selector);
         if (!node) return false;
@@ -242,7 +339,22 @@ export class UtilityProblematicFilesActions {
         return horizontal
           ? first.left <= viewport.left + rows[0].offsetWidth && last.right >= viewport.right - rows.at(-1).offsetWidth
           : first.top <= viewport.top + rows[0].offsetHeight && last.bottom >= viewport.bottom - rows.at(-1).offsetHeight;
-      }, { timeout: Math.max(1, deadline - Date.now()) }, { selector: tab.sidebarListSelector, itemSelector: tab.listItemSelector, target });
+      }, { timeout: Math.max(1, deadline - Date.now()) }, expected).catch(async (error) => {
+        // Say where the list stopped: its offset, extent and the mounted window's edges against the viewport.
+        // parity-check: allow-read-only-measurement-evaluate -- failure diagnostics only, after the wait failed
+        const seen = await tab.page.evaluate(({ selector, itemSelector }) => {
+          const node = document.querySelector(selector);
+          if (!node) return 'no list';
+          const rows = Array.from(node.querySelectorAll(itemSelector));
+          const box = node.getBoundingClientRect();
+          const edge = (row) => (row ? Math.round(row.getBoundingClientRect().top - box.top) + '..' + Math.round(row.getBoundingClientRect().bottom - box.top) : '-');
+          return JSON.stringify({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+            rows: rows.length, first: edge(rows[0]), last: edge(rows.at(-1)), dataset: { ...node.dataset },
+            tail: Array.from(node.children).slice(-3).map(child => `${child.tagName}${child.getAttribute('data-problematic-virtual-spacer') ? ':spacer' : ''}${child.hasAttribute('data-problematic-list-footer') ? ':footer' : ''}${child.hasAttribute('data-problematic-scroll-retainer') ? ':retainer' : ''} ${Math.round(child.getBoundingClientRect().height)}px`) });
+        }, expected).catch(() => 'unreadable');
+        error.message += `\nThe list did not settle at ${target} (wheel from ${view.offset}, extent ${view.extent}, viewport ${view.viewport}); it showed ${seen}`;
+        throw error;
+      });
     };
     let view = await readScroll();
     const originalOffset = view.offset;
@@ -277,7 +389,7 @@ export class UtilityProblematicFilesActions {
   async revealListItemByIdentity({ key, title, meta }, options = {}) {
     const reveal = async () => {
       for await (const items of this.walkListWindows(options)) {
-        const matches = items.filter(item => key ? item.key === key : item.title === title && item.meta === meta);
+        const matches = items.filter(item => key ? item.key === key : item.title === title && (meta === undefined || item.meta === meta));
         assert.ok(matches.length <= 1, `Ambiguous Problematic Files identity: ${key || `${title} / ${meta}`}`);
         if (matches.length) return matches[0];
       }
@@ -285,17 +397,16 @@ export class UtilityProblematicFilesActions {
     };
     const initialMatch = await reveal();
     if (initialMatch) return initialMatch;
-    await this.utilityProblematicFilesTab.waitForPageCondition(
-      () => state.utility?.problematicFilesComplete === true,
-      { timeout: options.timeout || 30000 },
-      { completeInventory: true },
-    );
+    // The list is paged: load every page (or every page of the active search or filter), then look again.
+    await this.scrollListToEnd({ timeout: options.timeout || 30000 });
     const completeMatch = await reveal();
     if (completeMatch) return completeMatch;
     throw new Error(`Exact Problematic Files identity was not found: ${key || `${title} / ${meta}`}`);
   }
 
   async readCompleteListItems(options = {}) {
+    // The list is paged: its every page loads first, and the list returns to where it was.
+    await this.scrollListToEnd({ ...options, returnToStart: true });
     const items = new Map();
     for await (const window of this.walkListWindows({ ...options, restoreScroll: true })) {
       for (const item of window) items.set(item.key, item);
@@ -320,6 +431,149 @@ export class UtilityProblematicFilesActions {
       title: ((await this.utilityProblematicFilesTab.titleForListItem(activeItem).textContent()) || '').trim(),
       meta: await this.utilityProblematicFilesTab.readListItemMeta(activeItem),
     };
+  }
+
+  // Scrolls the paged list down with the wheel until its last page has loaded (no "Loading more results…"
+  // under the last row) and its last row is in view; returns the count of rows the list holds.
+  async scrollListToEnd(options = {}) {
+    const tab = this.utilityProblematicFilesTab;
+    const list = tab.sidebar.list;
+    // parity-check: allow-read-only-measurement-evaluate -- read the list's native scroll offset
+    const readOffset = () => list.evaluate(node => node.scrollTop);
+    const startOffset = options.returnToStart ? await readOffset() : null;
+    const box = await list.boundingBox();
+    assert.ok(box, 'The Problematic Files list must be visible');
+    await tab.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(async () => {
+      await tab.page.mouse.wheel(0, 20000);
+      await expect(tab.listFooter).toHaveCount(0, { timeout: 2000 });
+      await expect(tab.listItems.last()).toBeInViewport({ timeout: 2000 });
+    }).toPass({ timeout: options.timeout || 120000 });
+    if (startOffset !== null) {
+      // Back where the list was, with the wheel, once every page has loaded; a list that has lost rows since
+      // cannot scroll as far, so its end is as close as it gets.
+      // parity-check: allow-read-only-measurement-evaluate -- read the list's native scroll range
+      const readEndOffset = () => list.evaluate(node => Math.max(0, node.scrollHeight - node.clientHeight));
+      await expect(async () => {
+        const target = Math.min(startOffset, await readEndOffset());
+        const offset = await readOffset();
+        if (offset !== target) await tab.page.mouse.wheel(0, target - offset);
+        expect(await readOffset()).toBe(target);
+      }).toPass({ timeout: 30000 });
+    }
+    return this.readVisibleResultCount();
+  }
+
+  // Wheels the list down until it holds at least `rowCount` rows; its pages load as it scrolls. At normal speed
+  // the wheel moves most of a screen and lets a frame paint between moves; fast throws the whole way at once.
+  async wheelListUntilRowCount(rowCount, { speed = 'normal', timeout = 120000 } = {}) {
+    const tab = this.utilityProblematicFilesTab;
+    const box = await tab.sidebar.list.boundingBox();
+    assert.ok(box, 'The Problematic Files list must be visible');
+    await tab.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const deadline = Date.now() + timeout;
+    while (await this.readVisibleResultCount() < rowCount) {
+      assert.ok(Date.now() < deadline, `The Problematic Files list did not reach ${rowCount} rows by scrolling.`);
+      await tab.page.mouse.wheel(0, speed === 'fast' ? 20000 : Math.round(box.height * 0.8));
+      await tab.page.waitForFunction(() => new Promise((resolve) => requestAnimationFrame(() => resolve(true))));
+    }
+    return this.readVisibleResultCount();
+  }
+
+  // Ticks or unticks one problem type in the open filter menu, without waiting for the list to answer.
+  async clickProblemFilterOption(problemType) {
+    await this.openProblemFilterMenu();
+    await this.utilityProblematicFilesTab.searchSection.filterOptionByValue(problemType).click();
+  }
+
+  async readSelectedProblemFilters() {
+    const options = this.utilityProblematicFilesTab.searchSection.selectedProblemFilterOptions;
+    return (await Promise.all((await options.all()).map((option) => option.getAttribute('data-problem-filter-value'))))
+      .filter(Boolean);
+  }
+
+  async readFilterButtonLabel() {
+    return this.utilityProblematicFilesTab.searchSection.problemFilterButton.getAttribute('aria-label');
+  }
+
+  // The rendered problem table of the open entry: its rows' tracks, problems and current or suggested values.
+  async readDetectedTrackTable() {
+    return this.utilityProblematicFilesTab.readDetectedTrackTable();
+  }
+
+  async readTagDisplayToggle() {
+    return readControlAppearance(this.utilityProblematicFilesTab.tagDisplayToggle);
+  }
+
+  async toggleTagDisplay() {
+    const before = await this.utilityProblematicFilesTab.tagDisplayToggle.getAttribute('aria-pressed');
+    await this.utilityProblematicFilesTab.tagDisplayToggle.click();
+    await expect(this.utilityProblematicFilesTab.tagDisplayToggle)
+      .toHaveAttribute('aria-pressed', before === 'true' ? 'false' : 'true');
+    return this.readTagDisplayToggle();
+  }
+
+  // Waits until the server lists entries for this search that satisfy `ready` (a watcher change is indexed),
+  // reading the same route the list reads. Returns those entries.
+  async waitForServerListing(term, ready, options = {}) {
+    const page = this.utilityProblematicFilesTab.page;
+    let items = [];
+    await expect.poll(async () => {
+      const response = await authenticatedPageGet(
+        page, `/utilities/problematic-files?q=${encodeURIComponent(term)}&limit=50`,
+      );
+      items = response.ok() ? ((await response.json()).items || []) : [];
+      return ready(items);
+    }, {
+      message: `Problematic Files must list the expected entries for "${term}".`,
+      timeout: options.timeout || 120000,
+      intervals: [500, 1000, 2000],
+    }).toBe(true);
+    return items;
+  }
+
+  async readDetailTrackCount() {
+    const text = String(await this.utilityProblematicFilesTab.detailTrackCount.textContent() || '');
+    return Number(text.replace(/^Tracks:\s*/u, ''));
+  }
+
+  async readDetailEmptyText() {
+    return String(await this.utilityProblematicFilesTab.detailEmptyState.textContent() || '').trim();
+  }
+
+  async readMissingAlbumActions() {
+    return this.utilityProblematicFilesTab.readMissingAlbumActions();
+  }
+
+  async readFirstAlbumProblemLabelHeight() {
+    return (await this.utilityProblematicFilesTab.firstAlbumProblemPill.boundingBox())?.height ?? Number.NaN;
+  }
+
+  async readEditTagsButtonPresentation() {
+    return readActionButtonPresentation(
+      this.utilityProblematicFilesTab.detailEditTagsButton,
+      this.utilityProblematicFilesTab.detailEditTagsIcon,
+    );
+  }
+
+  // The highlighted search matches in the open entry, and where each one sits.
+  async readDetailSearchMarks() {
+    // parity-check: allow-read-only-measurement-evaluate -- read each highlighted match and the cell that holds it
+    return this.utilityProblematicFilesTab.detailSearchMarks.evaluateAll((marks) => marks.map((mark) => ({
+      text: String(mark.textContent || ''),
+      inTrackLabel: Boolean(mark.closest('.utility-track-problem-file')),
+      background: getComputedStyle(mark).backgroundColor,
+    })));
+  }
+
+  // Selects the listed row with this key (revealing it first), and waits for its detail.
+  async selectListItemByKey(key) {
+    await this.revealListItemByIdentity({ key });
+    const row = this.utilityProblematicFilesTab.listItemByKey(key);
+    const title = ((await this.utilityProblematicFilesTab.titleForListItem(row).textContent()) || '').trim();
+    await row.click();
+    await this.waitForSelectedDetailSelection({ expectedKey: key, expectedTitle: title });
+    return { key, title };
   }
 
   async readMountedListItemCount() {
@@ -355,7 +609,7 @@ export class UtilityProblematicFilesActions {
 
   async applySingleProblemFilter(problemType) {
     const searchSection = this.utilityProblematicFilesTab.searchSection;
-    if (await searchSection.filterChipByValue(problemType).count()) {
+    if (await searchSection.selectedFilterOptionByValue(problemType).count()) {
       return;
     }
     await this.openProblemFilterMenu();
@@ -364,22 +618,30 @@ export class UtilityProblematicFilesActions {
       if (typeof state === 'undefined') return false;
       const selected = state.utility?.selectedProblemFilters || [];
       if (selected.length !== 1 || selected[0] !== expected.problemType) return false;
-      return document.querySelector(expected.filterChipSelector) !== null;
+      return document.querySelector(expected.selectedOptionSelector) !== null;
     }, {
       timeout: 60000,
     }, {
       problemType,
-      filterChipSelector: searchSection.filterChipSelector(problemType),
+      selectedOptionSelector: searchSection.selectedFilterOptionSelector(problemType),
     });
+    await this.waitForServerQueryAnswered();
     if (await searchSection.problemFilterMenu.isVisible()) {
       await searchSection.problemFilterButton.click();
       await searchSection.problemFilterMenu.waitFor({ state: 'hidden', timeout: 60000 });
     }
   }
 
+  // A problem filter (or search) is answered by the server, page by page (BUGFIX-14): wait for its answer.
+  async waitForServerQueryAnswered(options = {}) {
+    await this.utilityProblematicFilesTab.waitForPageCondition(() => (
+      typeof state !== 'undefined' && !state.utility?.problematicServerSearchPendingQuery
+    ), { timeout: options.timeout || 60000 });
+  }
+
   async clearProblemFilter(problemType) {
-    const chip = this.utilityProblematicFilesTab.searchSection.filterChipByValue(problemType);
-    if (!await chip.count()) {
+    const searchSection = this.utilityProblematicFilesTab.searchSection;
+    if (!await searchSection.selectedFilterOptionByValue(problemType).count()) {
       return;
     }
     const waitForFilterRemoved = async (timeout = 60000) => {
@@ -391,8 +653,13 @@ export class UtilityProblematicFilesActions {
         timeout,
       }, problemType);
     };
-    await chip.click();
+    if (!await searchSection.problemFilterMenu.isVisible()) {
+      await searchSection.problemFilterButton.click();
+      await this.utilityProblematicFilesTab.waitForVisible(searchSection.problemFilterMenu);
+    }
+    await searchSection.filterOptionByValue(problemType).click();
     await waitForFilterRemoved();
+    await this.waitForServerQueryAnswered();
     if (await this.utilityProblematicFilesTab.searchSection.problemFilterMenu.isVisible()) {
       await this.utilityProblematicFilesTab.searchSection.problemFilterButton.click();
       await this.utilityProblematicFilesTab.searchSection.problemFilterMenu.waitFor({ state: 'hidden', timeout: 60000 });
@@ -415,6 +682,19 @@ export class UtilityProblematicFilesActions {
       problemReasons: problemReasons.map((value) => value.trim()).filter(Boolean),
       fileTypes: fileTypes.map((value) => value.trim()).filter(Boolean),
     };
+  }
+
+  async readCueSheetProblemMessage() {
+    return ((await this.utilityProblematicFilesTab.detailCueSheetProblemMessage.textContent()) || '').trim();
+  }
+
+  async readCueSheetDetailLefts() {
+    return this.utilityProblematicFilesTab.readCueSheetDetailLefts();
+  }
+
+  /** The folder rows of the open entry's info block, by kind, and the folders its payload carries. */
+  async readSelectedDetailFolders() {
+    return this.utilityProblematicFilesTab.readDetailFolders();
   }
 
   async readSelectedDetailLinks() {
@@ -441,20 +721,32 @@ export class UtilityProblematicFilesActions {
     await expect(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton).toBeEnabled();
   }
 
-  async openEnteredMusicBrainzArtist(expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton.click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
+  // The new tab must ask for exactly this MusicBrainz address and hold no handle back to the app.
+  // Whether musicbrainz.org answers is outside the app, so the page is not waited on to load.
+  async openMusicBrainzPopup(control, expectedUrl) {
+    const page = this.utilityProblematicFilesTab.page;
+    const opened = page.waitForEvent('popup');
+    const navigation = page.context().waitForEvent('request', {
+      predicate: (request) => request.isNavigationRequest() && request.url() === expectedUrl,
+      timeout: 60000,
+    });
+    await control.click();
+    const [popup, request] = await Promise.all([opened, navigation]);
+    expect(request.frame()).toBe(popup.mainFrame());
+    // A read can land while the tab commits its navigation; read again until one completes.
+    await expect(async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- read whether the new tab holds a handle to the app
+      expect(await popup.evaluate(() => window.opener)).toBeNull();
+    }).toPass({ timeout: 15000 });
     await popup.close();
   }
 
+  async openEnteredMusicBrainzArtist(expectedUrl) {
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton, expectedUrl);
+  }
+
   async openMusicBrainzManualSearch(expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzFindManuallyButton.click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
-    await popup.close();
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzFindManuallyButton, expectedUrl);
   }
 
   async selectMusicBrainzCandidate(name) {
@@ -490,11 +782,7 @@ export class UtilityProblematicFilesActions {
   }
 
   async openMusicBrainzCandidate(name, expectedUrl) {
-    const opened = this.utilityProblematicFilesTab.page.waitForEvent('popup');
-    await this.utilityProblematicFilesTab.musicBrainzArtistLink(name).click();
-    const popup = await opened;
-    await popup.waitForURL(expectedUrl, { timeout: 60000 });
-    await popup.close();
+    await this.openMusicBrainzPopup(this.utilityProblematicFilesTab.musicBrainzArtistLink(name), expectedUrl);
   }
 
   async assignSelectedMusicBrainzIdentity(artistName) {
@@ -534,7 +822,8 @@ export class UtilityProblematicFilesActions {
       if (expected.key && String(selectedAlbum?.key || '') !== expected.key) {
         return false;
       }
-      if (selectedAlbum?.entity_kind !== 'artist' && selectedAlbum?.detail_loaded === false) {
+      // An artist or a CUE sheet without album is its own entry: no album detail loads for it.
+      if (!['artist', 'cue_sheet'].includes(selectedAlbum?.entity_kind) && selectedAlbum?.detail_loaded === false) {
         return false;
       }
       if (selectedAlbum?.entity_kind === 'artist') {
@@ -561,19 +850,73 @@ export class UtilityProblematicFilesActions {
   async readDetectedTrackRows() {
     return this.utilityProblematicFilesTab.readDetectedTrackRows();
   }
+  // The answered search found nothing: the list and the detail both say "Nothing found." ("Searching..." or
+  // "Loading more results…" is a search still running, never its answer; BUGFIX-13).
   async waitForNoSearchResults(searchTerm, options = {}) {
-    await this.utilityProblematicFilesTab.waitForPageCondition((expected) => {
-      if (typeof state === 'undefined') return false;
-      if ((state.utility?.searchQuery || '') !== expected.term) return false;
-      return document.querySelectorAll(expected.listItemSelector).length === 0
-        && document.querySelector(expected.listEmptyStateSelector) !== null;
-    }, {
-      timeout: options.timeout || 60000,
-    }, {
+    const expected = {
       term: searchTerm,
+      nothingFound: this.utilityProblematicFilesTab.nothingFoundText,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
       listEmptyStateSelector: this.utilityProblematicFilesTab.listEmptyStateSelector,
-    });
+      detailEmptyStateSelector: this.utilityProblematicFilesTab.detailEmptyStateSelector,
+    };
+    // Every clause the answer needs, by name: a timeout reports the ones still false.
+    const readClauses = (value) => {
+      if (typeof state === 'undefined') return { runtimeLoaded: false };
+      const text = (selector) => Array.from(document.querySelectorAll(selector))
+        .map((element) => String(element.textContent || '').trim());
+      const listTexts = text(value.listEmptyStateSelector);
+      const detailTexts = text(value.detailEmptyStateSelector);
+      return {
+        runtimeLoaded: true,
+        searchQuery: (state.utility?.searchQuery || '') === value.term,
+        searchAnswered: !state.utility?.problematicServerSearchPendingQuery,
+        noListedAlbum: document.querySelectorAll(value.listItemSelector).length === 0,
+        listSaysNothingFound: listTexts.length === 1 && listTexts[0] === value.nothingFound,
+        detailSaysNothingFound: detailTexts.length === 1 && detailTexts[0] === value.nothingFound,
+      };
+    };
+    const page = this.utilityProblematicFilesTab.page;
+    const clausesExpression = `(${readClauses})(${JSON.stringify(expected)})`;
+    try {
+      await this.utilityProblematicFilesTab.waitForPageCondition(
+        `Object.values(${clausesExpression}).every(Boolean)`,
+        { timeout: options.timeout || 60000 },
+      );
+    } catch (error) {
+      // What the page held when the answer did not come (FTC-UTIL-PROBLEMS-001).
+      // parity-check: allow-read-only-measurement-evaluate -- read which checks of the answer are still false
+      const clauses = await page.evaluate(clausesExpression).catch((clauseError) => ({ unavailable: String(clauseError) }));
+      // parity-check: allow-read-only-measurement-evaluate -- read the search state after the wait timed out
+      const snapshot = await page.evaluate((value) => {
+        const utility = typeof state === 'undefined' ? null : state.utility;
+        const keys = (items) => Array.from(items || [], (item) => [item?.key, item?.pending === true]);
+        return {
+          state: utility && {
+            activeTab: utility.activeTab,
+            searchQuery: utility.searchQuery,
+            loaded: utility.loaded,
+            loading: utility.loading,
+            pendingQuery: utility.problematicServerSearchPendingQuery,
+            settledQuery: utility.problematicServerSearchSettledQuery,
+            cachedQueries: Object.keys(utility.problematicServerSearchCache || {}),
+            summaryToken: utility.problematicSummaryRequestToken,
+            searchToken: utility.problematicServerSearchRequestToken,
+            pageItems: keys(utility.problematicFiles),
+            searchItems: keys(utility.problematicServerSearchItems),
+            settledSaves: Array.from(utility.problematicSettledSaves || [], (save) => [save.originalKey, save.hold || null]),
+          },
+          listedKeys: Array.from(document.querySelectorAll(value.listItemSelector),
+            (element) => element.getAttribute('data-problematic-album-key')),
+          listText: String(document.querySelector(value.listEmptyStateSelector)?.textContent || '').trim(),
+          detailText: String(document.querySelector(value.detailEmptyStateSelector)?.textContent || '').trim(),
+        };
+      }, expected).catch((snapshotError) => ({ unavailable: String(snapshotError) }));
+      error.message = `${error.message}\nProblematic Files search clauses: ${JSON.stringify(clauses)}`
+        + `\nProblematic Files search state: ${JSON.stringify(snapshot)}`;
+      throw error;
+    }
+    await expect(this.utilityProblematicFilesTab.listEmptyState).toHaveText(this.utilityProblematicFilesTab.nothingFoundText);
   }
 
   async waitForTargetAlbumBelowSidebarViewport(albumTitle, options = {}) {
@@ -658,6 +1001,11 @@ export class UtilityProblematicFilesActions {
     return Number(await this.utilityProblematicFilesTab.sidebar.count.textContent());
   }
 
+  // Read at once, without retrying: the tab switch itself must show the kept query, not a later render.
+  async expectSearchQueryShown(searchTerm) {
+    expect(await this.readSearchQuery()).toBe(searchTerm);
+  }
+
   async readSearchQuery() {
     return this.utilityProblematicFilesTab.searchSection.searchInput.inputValue();
   }
@@ -669,6 +1017,10 @@ export class UtilityProblematicFilesActions {
   }
 
   async selectAlbumByTitle(albumTitle, options = {}) {
+    await this.revealListItemByIdentity({ title: albumTitle }, {
+      ...options,
+      timeout: options.timeout || 60000,
+    });
     const item = this.utilityProblematicFilesTab.listItemByTitle(albumTitle);
     await item.waitFor({ state: 'visible', timeout: options.timeout || 60000 });
     const key = String(await item.getAttribute('data-problematic-album-key') || '');
@@ -704,13 +1056,19 @@ export class UtilityProblematicFilesActions {
     return detail.evaluate((element, selectors) => {
       const text = (node) => String(node?.textContent || '').trim();
       const table = element.querySelector(selectors.table);
+      const albumLabels = Array.from(element.querySelectorAll(selectors.albumProblems));
       const reasonHeader = Array.from(table?.querySelectorAll(selectors.headers) || [])
         .find((header) => text(header) === 'Problems');
       const reasonCells = Array.from(table?.querySelectorAll(selectors.reasonCells) || []);
       return {
         albumLabelsBeforeTable: Boolean(element.querySelector(selectors.albumSection)?.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING),
         detectedHeadingCount: Array.from(element.querySelectorAll(selectors.sectionHeadings)).filter(heading => text(heading) === 'Detected problems').length,
-        albumReasons: Array.from(element.querySelectorAll(selectors.albumProblems), text),
+        albumReasons: albumLabels.map(text),
+        albumLabelExtraWidths: albumLabels.map((label) => {
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          return Math.round((label.getBoundingClientRect().width - range.getBoundingClientRect().width) * 100) / 100;
+        }),
         headers: Array.from(table?.querySelectorAll(selectors.headers) || [], text),
         rows: Array.from(table?.querySelectorAll(selectors.rows) || []).map((row) => ({
           cells: Array.from(row.querySelectorAll(selectors.directCells), (cell) => ({
@@ -1025,11 +1383,14 @@ export class UtilityProblematicFilesActions {
     this.verifyExclusionRequest(await requestStarted);
     return {
       isAcknowledgementSettled: () => acknowledgementSettled,
+      // Resolves to the server's write status: "applied", or "pending" when a held publication made it
+      // keep the exclusion as an intent (it waits at most PUBLICATION_WAIT_MS for the lock).
       waitForAcknowledgement: async () => {
         const response = await acknowledgement;
         if (!response.ok()) {
           throw new Error(`Problem Exclusion creation returned HTTP ${response.status()}.`);
         }
+        return String((await response.json())?.status || '');
       },
     };
   }
@@ -1072,6 +1433,9 @@ export class UtilityProblematicFilesActions {
         previousTitle: String(items[removedIndex - 1].querySelector(selectors.titleSelector)?.textContent || '').trim(),
         previousMeta: [selectors.subtitleSelector, selectors.yearSelector]
           .map(selector => String(items[removedIndex - 1].querySelector(selector)?.textContent || '').trim()).filter(Boolean).join(' · '),
+        // Where the row above sits in the list's viewport; it must stay there once the album leaves.
+        previousTop: Number(items[removedIndex - 1].getBoundingClientRect?.().top ?? 0)
+          - Number(list.getBoundingClientRect?.().top ?? 0),
         order: items.map((item) => String(item.getAttribute('data-problematic-album-key') || '')),
         text: items.map((item) => String(item.textContent || '').trim()),
         nodes: items,
@@ -1083,7 +1447,28 @@ export class UtilityProblematicFilesActions {
         if (!Array.from(document.querySelectorAll(selectors.itemSelector)).includes(active)) observer.disconnect();
       });
       observer.observe(list, { childList: true, subtree: true, characterData: true, attributes: true });
-      return Object.assign(snapshot, { observer });
+      // The overlay can end within milliseconds of a fast acknowledgement: the continuity it shows is read
+      // in the same task that first sees it.
+      const readWhileOverlaid = () => {
+        const overlay = document.querySelector(selectors.overlaySelector);
+        if (!overlay || snapshot.atOverlay) return;
+        const items = Array.from(document.querySelectorAll(selectors.itemSelector));
+        snapshot.atOverlay = {
+          listMutations: snapshot.listMutations,
+          sameNodes: items.length === snapshot.nodes.length && items.every((item, index) => item === snapshot.nodes[index]),
+          sameOrder: items.every((item, index) => item.getAttribute('data-problematic-album-key') === snapshot.order[index]),
+          sameText: items.every((item, index) => String(item.textContent || '').trim() === snapshot.text[index]),
+          scrollTop: Number(list.scrollTop || 0),
+          expectedScrollTop: Number(snapshot.scrollTop || 0),
+          overlayText: String(overlay.textContent || '').trim(),
+          spinnerCount: overlay.querySelectorAll(selectors.spinnerSelector).length,
+          detailBusy: document.querySelector(selectors.detailSelector)?.getAttribute('aria-busy'),
+        };
+        overlayObserver.disconnect();
+      };
+      const overlayObserver = new MutationObserver(readWhileOverlaid);
+      overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
+      return Object.assign(snapshot, { observer, overlayObserver });
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       activeSelector: this.utilityProblematicFilesTab.activeListItemSelector,
@@ -1091,6 +1476,9 @@ export class UtilityProblematicFilesActions {
       titleSelector: this.utilityProblematicFilesTab.listItemTitleSelector,
       subtitleSelector: this.utilityProblematicFilesTab.listItemSubtitleSelector,
       yearSelector: this.utilityProblematicFilesTab.listItemYearSelector,
+      overlaySelector: this.utilityProblematicFilesTab.mutationOverlaySelector,
+      spinnerSelector: this.utilityProblematicFilesTab.mutationSpinnerSelector,
+      detailSelector: this.utilityProblematicFilesTab.detailScrollerSelector,
     });
     // parity-check: allow-read-only-measurement-evaluate -- read the retained MutationObserver snapshot without changing application state
     return this.mutationObservation.evaluate((snapshot) => ({
@@ -1098,63 +1486,46 @@ export class UtilityProblematicFilesActions {
       previousKey: snapshot.previousKey,
       previousTitle: snapshot.previousTitle,
       previousMeta: snapshot.previousMeta,
+      previousTop: snapshot.previousTop,
       scrollTop: snapshot.scrollTop,
     }));
   }
 
   async waitForMutationOverlayAndReadContinuity() {
-    await this.utilityProblematicFilesTab.mutationOverlay.waitFor({ state: 'visible', timeout: 60000 });
     if (!this.mutationObservation) throw new Error('Mutation continuity observation was not prepared.');
-    // parity-check: allow-read-only-measurement-evaluate -- compare the retained DOM snapshot while the detail overlay is visible
-    return this.mutationObservation.evaluate((snapshot, selectors) => {
-      const list = document.querySelector(selectors.listSelector);
-      const items = Array.from(document.querySelectorAll(selectors.itemSelector));
-      const overlay = document.querySelector(selectors.overlaySelector);
-      return {
-        listMutations: Number(snapshot?.listMutations || 0),
-        sameNodes: Boolean(snapshot) && items.length === snapshot.nodes.length
-          && items.every((item, index) => item === snapshot.nodes[index]),
-        sameOrder: Boolean(snapshot) && items.every((item, index) => (
-          item.getAttribute('data-problematic-album-key') === snapshot.order[index]
-        )),
-        sameText: Boolean(snapshot) && items.every((item, index) => (
-          String(item.textContent || '').trim() === snapshot.text[index]
-        )),
-        scrollTop: Number(list?.scrollTop || 0),
-        expectedScrollTop: Number(snapshot?.scrollTop || 0),
-        overlayText: String(overlay?.textContent || '').trim(),
-        spinnerCount: overlay?.querySelectorAll(selectors.spinnerSelector).length || 0,
-        detailBusy: document.querySelector(selectors.detailSelector)?.getAttribute('aria-busy'),
-      };
-    }, {
-      listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
-      itemSelector: this.utilityProblematicFilesTab.listItemSelector,
-      overlaySelector: this.utilityProblematicFilesTab.mutationOverlaySelector,
-      spinnerSelector: this.utilityProblematicFilesTab.mutationSpinnerSelector,
-      detailSelector: this.utilityProblematicFilesTab.detailScrollerSelector,
-    });
+    // parity-check: allow-read-only-measurement-evaluate -- wait for the snapshot the page took when the overlay first showed
+    await expect.poll(() => this.mutationObservation.evaluate(snapshot => Boolean(snapshot.atOverlay)), { timeout: 60000 }).toBe(true);
+    // parity-check: allow-read-only-measurement-evaluate -- read that retained snapshot without changing application state
+    return this.mutationObservation.evaluate(snapshot => ({ ...snapshot.atOverlay }));
   }
 
-  async waitForMutationRemovalAndPreviousSelection(expected, options = {}) {
-    await this.utilityProblematicFilesTab.waitForMutationRemovalAndPreviousSelection(
-      expected,
-      options,
-    );
-    const result = await this.readActiveListItem();
+  // The selected album has left the list: nothing is selected, the detail pane says so, and the list stays
+  // where it was (owner, round 12).
+  async waitForMutationRemovalWithoutSelection(expected, options = {}) {
+    await this.utilityProblematicFilesTab.waitForMutationRemovalWithoutSelection(expected, options);
+    const tab = this.utilityProblematicFilesTab;
+    const result = {
+      activeCount: await tab.activeListItem.count(),
+      detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
+    };
     await this.mutationObservation?.dispose();
     this.mutationObservation = null;
     return result;
   }
 
-  async startNavigationRenderObservation() {
+  // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
+  // user sees is checked even when no render follows it.
+  async startNavigationRenderObservation(options = {}) {
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {
+        const overlay = document.querySelector(selectors.modalSelector);
         const detail = document.querySelector(selectors.detailSelector);
         const active = document.querySelector(selectors.activeListItemSelector);
         const selectedKey = String(state.utility?.selectedProblematicKey || '');
         const list = document.querySelector(selectors.sidebarListSelector);
         records.push({
+          at: Date.now(),
           activeKey: String(active?.getAttribute('data-problematic-album-key') || ''),
           selectedKey,
           selectedRowMounted: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
@@ -1168,6 +1539,11 @@ export class UtilityProblematicFilesActions {
           detailRender: mutations.some(mutation => mutation.type === 'childList' && detail === mutation.target),
           detailRenderCount: mutations.filter(mutation => mutation.type === 'childList' && detail === mutation.target).length,
           listScrollTop: Number(document.querySelector(selectors.sidebarListSelector)?.scrollTop || 0),
+          listKeys: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
+            .map(row => String(row.getAttribute('data-problematic-album-key') || '')),
+          mutationOverlayVisible: Boolean(document.querySelector(selectors.mutationOverlaySelector)),
+          // What the user can see: Settings open with its body shown (not held for a pending section).
+          visible: Boolean(overlay && !overlay.hidden && !overlay.hasAttribute('data-utility-tab-pending')),
         });
       };
       const targets = [
@@ -1176,14 +1552,54 @@ export class UtilityProblematicFilesActions {
       ].filter(Boolean);
       const observer = new MutationObserver(capture);
       targets.forEach((target) => observer.observe(target, { childList: true, characterData: true, subtree: true, attributes: true }));
+      const overlay = document.querySelector(selectors.modalSelector);
+      if (selectors.includeOpening && overlay) {
+        observer.observe(overlay, { attributes: true, attributeFilter: ['hidden', 'data-utility-tab-pending'] });
+      }
       return { records, observer };
     }, {
+      includeOpening: options.includeOpening === true,
+      modalSelector: this.utilityProblematicFilesTab.modalSelector,
       detailSelector: this.utilityProblematicFilesTab.detailScrollerSelector,
       detailTitleSelector: this.utilityProblematicFilesTab.detailTitleSelector,
       activeListItemSelector: this.utilityProblematicFilesTab.activeListItemSelector,
       sidebarListSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       listItemSelector: this.utilityProblematicFilesTab.listItemSelector,
+      mutationOverlaySelector: this.utilityProblematicFilesTab.mutationOverlaySelector,
     });
+  }
+
+  // Detail requests and rendered details from now on, until finished after every list load has settled.
+  async startDetailLoadObservation() {
+    const page = this.utilityProblematicFilesTab.page;
+    const detailRequests = [];
+    const recordDetailRequest = (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/utilities/problematic-files/detail') detailRequests.push(url.searchParams.get('album_key'));
+    };
+    page.on('request', recordDetailRequest);
+    await this.startNavigationRenderObservation();
+    return {
+      finish: async () => {
+        await this.utilityProblematicFilesTab.waitForPageCondition(() => (
+          !state.utility?.loadPromise && !state.utility?.problematicPageLoadPromise
+          && !state.utility?.problematicArtistLoadPromise && !Object.keys(state.utility?.detailLoadPromises || {}).length
+        ), { timeout: 30000 });
+        // The renders those loads scheduled land within two frames.
+        await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+        page.off('request', recordDetailRequest);
+        const records = await this.finishNavigationRenderObservation();
+        return {
+          detailRequests,
+          // Renders of a populated detail (its title shown), not of a loading state.
+          detailContentRenders: records.filter((record) => record.detailRender && record.detailTitle).length,
+        };
+      },
+    };
+  }
+
+  async isMutationOverlayShown() {
+    return (await this.utilityProblematicFilesTab.mutationOverlay.count()) > 0;
   }
 
   async finishNavigationRenderObservation() {

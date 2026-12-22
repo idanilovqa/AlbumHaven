@@ -9,6 +9,9 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from music_app.services.cover_mutation import guarded_cover_transaction
+from music_app.services.postgres_connections import tcp_keepalives
+
 try:
     import psycopg
     from psycopg.rows import dict_row
@@ -22,7 +25,7 @@ SOURCE_FAMILY = "automatic_cover_provider_outcomes_v1"
 def _connect(url: str):
     if psycopg is None:
         raise RuntimeError("psycopg is required for provider outcomes")
-    return psycopg.connect(url, row_factory=dict_row)
+    return psycopg.connect(url, row_factory=dict_row, **tcp_keepalives(url))
 
 
 def persist_cover_provider_outcomes(
@@ -32,15 +35,15 @@ def persist_cover_provider_outcomes(
     album_key: object,
     outcomes: Mapping[str, Mapping[str, object]],
     connect=None,
+    commit_guard=None,
 ) -> None:
     """Upsert current provider outcomes for one album, scoped to bootstrap library."""
     url = str((config or {}).get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if not url or not outcomes:
         return
     connector = connect or _connect
-    quota_changed = False
     with connector(url) as connection:
-        with connection.transaction():
+        with guarded_cover_transaction(connection.transaction(), commit_guard):
             for provider, outcome in outcomes.items():
                 provider_name = str(provider or "unknown").strip().lower() or "unknown"
                 task_key = f"{album_id}:{provider_name}"
@@ -51,19 +54,6 @@ def persist_cover_provider_outcomes(
                     "retry_at": outcome.get("retry_at"),
                 }
                 status = "failed" if safe["category"] not in {"no_candidate", "recovered"} else "completed"
-                if provider_name == "search_spotify":
-                    # Problematic Files lists only a failed quota outcome; other
-                    # outcomes keep its cached list.
-                    previous = connection.execute(
-                        """
-                        select coalesce(bool_or(status = 'failed' and metadata ->> 'category' = 'rate_limit_quota'), false) as quota
-                        from ops.cover_lookup_tasks
-                        where task_key = %s and metadata ->> 'source_family' = %s
-                        """,
-                        (task_key, SOURCE_FAMILY),
-                    ).fetchone()
-                    was_quota = previous["quota"] if isinstance(previous, Mapping) else previous[0]
-                    quota_changed = was_quota != (status == "failed" and safe["category"] == "rate_limit_quota")
                 connection.execute(
                     """
                     with bootstrap_context as (
@@ -100,7 +90,3 @@ def persist_cover_provider_outcomes(
                         json.dumps({"source_family": SOURCE_FAMILY, **safe}),
                     ),
                 )
-    if quota_changed:
-        from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
-
-        invalidate_postgres_utility_projection_cache(database_url=url, kinds=("problematic-files",))

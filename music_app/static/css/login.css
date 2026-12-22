@@ -9,6 +9,9 @@
   --login-green: #32bc73;
   --login-green-deep: #2db16b;
   --login-danger: #f5a3aa;
+  /* The height above an open keyboard: browsers shrink 100dvh (interactive-widget=resizes-content);
+     the Android app, whose keyboard covers the page, sets --album-haven-keyboard-inset. */
+  --login-room: calc(100dvh - var(--album-haven-keyboard-inset, 0px));
 }
 
 * {
@@ -36,7 +39,7 @@ body {
 
 .login-glow {
   min-height: 100vh;
-  min-height: 100dvh;
+  min-height: var(--login-room);
   display: grid;
   place-items: center;
   padding: 42px 24px;
@@ -178,10 +181,11 @@ body {
       linear-gradient(145deg, #07101d, #0b1626 55%, #08111e);
   }
 
+  /* The mark gives way first, so the fields and Sign in stay above an open keyboard. */
   .login-mark {
-    width: 120px;
-    height: 113px;
-    margin-bottom: 30px;
+    width: auto;
+    height: clamp(0px, calc(var(--login-room) - 430px), 113px);
+    margin-bottom: clamp(0px, calc((var(--login-room) - 430px) / 4), 30px);
   }
 }
 

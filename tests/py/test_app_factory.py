@@ -101,7 +101,7 @@ def app(tmp_path, monkeypatch):
 
 
 def test_retained_dependency_manifests_do_not_declare_flask():
-    manifest_paths = [REPOSITORY_ROOT / "requirements.txt"]
+    manifest_paths = [REPOSITORY_ROOT / "requirements.txt", REPOSITORY_ROOT / "requirements-runtime.txt"]
     forbidden_package = canonicalize_name("flask")
     offenders: list[str] = []
 
@@ -235,6 +235,13 @@ def test_runtime_app_scaffold_does_not_fabricate_flask_context_methods():
 
     assert "app_context=" not in scaffold_source
     assert "test_request_context=" not in scaffold_source
+
+
+@pytest.fixture
+def migrated_empty_library(monkeypatch):
+    from tests.py.runtime_testing import stub_migrated_empty_library
+
+    stub_migrated_empty_library(monkeypatch)
 
 
 def _run_asgi_http_get(app, path: str) -> tuple[int, dict[str, str], bytes]:
@@ -872,6 +879,36 @@ def test_library_warmup_stop_during_postgres_prewarm_skips_relation_projection()
     assert relation_calls == []
 
 
+def test_postgres_pool_prewarm_never_delays_startup_recovery_and_stop_waits_for_it():
+    from music_app import _start_library_warmup
+
+    release_prewarm = threading.Event()
+    recovered = threading.Event()
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-prewarm"),
+        library_state={},
+    )
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        lambda _runtime, **_kwargs: None,
+        lambda *_args, **_kwargs: None,
+        lambda _database_url: release_prewarm.wait(timeout=5),
+        recover_persistence=lambda _runtime: recovered.set(),
+    )
+    try:
+        # The first-request warm-up takes seconds; recovery starts without waiting for it.
+        assert recovered.wait(timeout=2)
+        prewarm = next(thread for thread in threading.enumerate() if thread.name == "albumhaven-postgres-prewarm")
+        assert prewarm.is_alive()
+    finally:
+        release_prewarm.set()
+        asyncio.run(handle.stop(timeout_seconds=5))
+    assert not prewarm.is_alive()
+
+
 def test_postgres_relation_warmup_waits_for_startup_grace(monkeypatch):
     import music_app
 
@@ -899,6 +936,7 @@ def test_postgres_relation_warmup_waits_for_startup_grace(monkeypatch):
         asyncio.run(handle.stop())
 
 
+@pytest.mark.usefixtures("migrated_empty_library")
 def test_create_asgi_app_lifespan_starts_when_background_relation_projection_fails(monkeypatch):
     monkeypatch.setattr(
         "music_app.services.state.hydrate_runtime_scan_metadata_on_startup",
@@ -929,7 +967,7 @@ def test_create_asgi_app_lifespan_starts_when_background_relation_projection_fai
     monkeypatch.setattr(
         postgres_connections,
         "prewarm_connection_pool",
-        lambda _database_url: None,
+        lambda _database_url, **_kwargs: None,
     )
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "start", lambda _self: None)
     monkeypatch.setattr(cover_preview_backfill.CoverPreviewBackfill, "stop", lambda _self: None)
@@ -946,6 +984,7 @@ def test_create_asgi_app_lifespan_starts_when_background_relation_projection_fai
     assert retry_calls == ["started"]
 
 
+@pytest.mark.usefixtures("migrated_empty_library")
 def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch, unreachable_postgres_pool,
 ):
@@ -971,7 +1010,8 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
         shutdown_requested.set()
         original_request_stop(handle)
 
-    def warm_projection(_runtime, *, cancel_requested):
+    def warm_projection(_runtime, *, cancel_requested, yield_to_requests):
+        assert yield_to_requests, "the start-up warm-up steps aside for requests (11-30)"
         calls.append("relations")
         projection_started.set()
         try:
@@ -1003,7 +1043,7 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch.setattr(
         postgres_connections,
         "prewarm_connection_pool",
-        lambda database_url: calls.append(("prewarm", database_url)),
+        lambda database_url, **_kwargs: calls.append(("prewarm", database_url)),
         raising=False,
     )
     monkeypatch.setattr(
@@ -1014,11 +1054,6 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
     monkeypatch.setattr(music_app._LibraryWarmupHandle, "request_stop", request_stop)
-    from music_app.services import cover_provider_cache
-    monkeypatch.setattr(
-        cover_provider_cache, "import_cover_search_cache_file",
-        lambda _config, **_kwargs: calls.append("cover-cache-import"),
-    )
 
     # This case owns relation-worker cancellation; unrelated cover I/O must
     # not contact the deliberately nonexistent database or delay teardown.
@@ -1043,12 +1078,10 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
         assert projection_started.wait(timeout=2)
         assert shutdown_requested.wait(timeout=2)
         assert lifespan_finished.wait(timeout=2)
-        # The warm-up thread orders prewarm before relations; lifespan starts the Last.fm
-        # worker on its own thread, so its place among the warm-up calls is unordered.
-        assert [call for call in calls if call != "lastfm"] == [
-            ("prewarm", "postgresql://album_haven_app@localhost/app"),
-            "relations",
-        ]
+        # The pool prewarm runs on its own thread, beside the start-up work; lifespan starts the
+        # Last.fm worker on its own thread, so its place among the warm-up calls is unordered.
+        assert ("prewarm", "postgresql://album_haven_app@localhost/app") in calls
+        assert [call for call in calls if call[0] != "prewarm" and call != "lastfm"] == ["relations"]
         assert calls.count("lastfm") == 1
         assert asgi_app.state.library_warmup_thread is not None
         assert asgi_app.state.library_warmup_thread.daemon is True
@@ -1064,6 +1097,7 @@ def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     ]
 
 
+@pytest.mark.usefixtures("migrated_empty_library")
 def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     monkeypatch,
     caplog,
@@ -1078,8 +1112,11 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     database_url = "postgresql://album_haven_app@localhost/app"
     monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0)
 
-    def fail_prewarm(url):
+    warmed_workloads = []
+
+    def fail_prewarm(url, *, warmers):
         calls.append(("prewarm", url))
+        warmed_workloads.extend(warmers)
         raise RuntimeError("pool unavailable")
 
     monkeypatch.setattr(Config, "ALBUM_HAVEN_APP_DATABASE_URL", database_url)
@@ -1107,11 +1144,11 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
     monkeypatch.setattr(lastfm_retry, "start_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(lastfm_retry, "stop_lastfm_retry_worker", lambda _runtime: None)
     monkeypatch.setattr(runtime_shutdown, "request_runtime_shutdown", lambda _runtime: None)
-    from music_app.services import cover_provider_cache
+    from music_app.services import gc_policy
     warmup_finished = threading.Event()
     monkeypatch.setattr(
-        cover_provider_cache, "import_cover_search_cache_file",
-        lambda _config, **_kwargs: calls.append("cover-cache-import") or warmup_finished.set(),
+        gc_policy, "freeze_startup_objects",
+        lambda: calls.append("freeze") or warmup_finished.set(),
     )
     # Shutdown stops the warm-up thread wherever it is; this case owns the full warm-up
     # sequence, so shutdown waits for it instead of racing it.
@@ -1130,8 +1167,11 @@ def test_postgres_lifespan_logs_pool_prewarm_failure_and_continues_relations(
         {"type": "lifespan.startup.complete"},
         {"type": "lifespan.shutdown.complete"},
     ]
-    # The one-time cover cache backfill runs after relation readiness, never before it.
-    assert calls == [("prewarm", database_url), "relations", "cover-cache-import"]
+    assert ("prewarm", database_url) in calls
+    assert [call for call in calls if call != ("prewarm", database_url)] == ["relations", "freeze"]
+    # Every request-path pool, and a user's save (FTC-TAGS-032P), runs its first reads on each warm connection.
+    assert sorted(warmed_workloads) == [
+        "browse", "cover-references", "cover_inventory", "default", "save", "track-references"]
     assert "Postgres connection pool prewarm failed." in caplog.text
 
 
@@ -1221,6 +1261,7 @@ def test_create_asgi_app_lifespan_schedules_only_incomplete_hydrated_metadata_re
 
 
 @pytest.mark.parametrize("root_query", [{}, {"surface": "albums"}], ids=["home", "albums"])
+@pytest.mark.usefixtures("migrated_empty_library")
 def test_empty_postgres_startup_submits_one_scan_and_keeps_root_and_status_available(monkeypatch, root_query):
     from config import Config
     from music_app import create_asgi_app
@@ -1269,7 +1310,7 @@ def test_empty_postgres_startup_submits_one_scan_and_keeps_root_and_status_avail
     )
     monkeypatch.setattr("music_app.services.library_roots_postgres.psycopg", FakePsycopg())
     # The placeholder database is unreachable, so prewarming would wait out the pool timeout.
-    monkeypatch.setattr(postgres_connections, "prewarm_connection_pool", lambda _database_url: None)
+    monkeypatch.setattr(postgres_connections, "prewarm_connection_pool", lambda _database_url, **_kwargs: None)
     monkeypatch.setattr(
         "music_app.services.library_roots.PostgresLibraryRootSettingsStore",
         FakePostgresLibraryRootSettingsStore,
@@ -1326,7 +1367,11 @@ def test_empty_postgres_startup_submits_one_scan_and_keeps_root_and_status_avail
     ]
     assert submissions == []
     assert asgi_app.state.library_state["cold_scan_pending"] is False
-    root_status, _root_headers, root_body = run_asgi_request(asgi_app, "GET", "/", query=root_query)
+    root_status, _root_headers, root_body = run_asgi_request(
+        asgi_app,
+        "GET",
+        "/albums" if root_query else "/",
+    )
     status_status, _status_headers, status_body = _run_asgi_http_get(asgi_app, "/status")
 
     assert root_status == 200
@@ -1755,10 +1800,93 @@ def test_postgres_warmup_runs_recovery_before_metadata_without_full_hydration(mo
         recover_persistence=lambda _runtime: calls.append("recovery"),
         freeze_startup_objects=lambda: calls.append("freeze"),
     )
+    asyncio.run(handle.stop(timeout_seconds=2))
+    assert "prewarm" in calls
+    # Start-up objects are frozen once warm-up is done, so later full collections skip them.
+    assert [call for call in calls if call != "prewarm"] == ["recovery", "metadata", "relations", "freeze"]
+
+
+@pytest.mark.parametrize("outdated", [True, False])
+def test_postgres_warmup_rereads_files_stored_by_an_older_metadata_reader(monkeypatch, outdated):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr("music_app._POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0)
+    calls = []
+    runtime = SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/test"},
+        logger=Mock(), library_state={},
+    )
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: calls.append("full_hydrate"),
+        lambda _runtime, **_kwargs: calls.append("relations"),
+        lambda _state, _config, _logger, **kwargs: calls.append(("scan", kwargs)),
+        lambda _url: None,
+        metadata_repair_required=lambda _runtime: calls.append("check") or outdated,
+    )
     handle._worker.join(timeout=2)
     assert not handle._worker.is_alive()
-    # Start-up objects are frozen once warm-up is done, so later full collections skip them.
-    assert calls == ["prewarm", "recovery", "metadata", "relations", "freeze"]
+    expected_scan = [("scan", {"force": True, "scan_mode": "background"})] if outdated else []
+    assert calls == ["relations", "check", *expected_scan]
+
+
+def test_postgres_warmup_still_repairs_metadata_when_the_relation_journal_is_retained(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr("music_app._POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0)
+    calls = []
+
+    def retained_journal(_runtime, **_kwargs):
+        calls.append("relations")
+        raise RuntimeError("Legacy publication differs from the scoped source rebuild; journal retained.")
+
+    runtime = SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/test"},
+        logger=Mock(), library_state={},
+    )
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: None,
+        retained_journal,
+        lambda _state, _config, _logger, **kwargs: calls.append(("scan", kwargs)),
+        lambda _url: None,
+        metadata_repair_required=lambda _runtime: calls.append("check") or True,
+    )
+    handle._worker.join(timeout=2)
+    assert not handle._worker.is_alive()
+    assert calls == ["relations", "check", ("scan", {"force": True, "scan_mode": "background"})]
+    runtime.logger.exception.assert_called_once_with("Postgres relation warm-up failed.")
+
+@pytest.mark.parametrize("lease_held_elsewhere", [True, False])
+def test_postgres_metadata_repair_scan_runs_once_across_instances_sharing_a_database(monkeypatch, lease_held_elsewhere):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr("music_app._POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0)
+    calls = []
+    lease = SimpleNamespace(release=lambda: calls.append("release"))
+    runtime = SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/test"},
+        logger=Mock(), library_state={},
+    )
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: None,
+        lambda _runtime, **_kwargs: None,
+        lambda _state, _config, _logger, **_kwargs: calls.append("scan"),
+        lambda _url: None,
+        metadata_repair_required=lambda _runtime: True,
+        acquire_metadata_repair_lease=lambda _runtime: None if lease_held_elsewhere else lease,
+    )
+    handle._worker.join(timeout=2)
+    assert not handle._worker.is_alive()
+    assert calls == ([] if lease_held_elsewhere else ["scan", "release"])
+
 
 def test_lifespan_compiles_templates_without_rendering_before_first_request(monkeypatch):
     from jinja2 import DictLoader, Template
@@ -1799,3 +1927,108 @@ def test_lifespan_template_warmup_preserves_template_reload():
     after = environment.get_template("index.html")
     assert after is not before
     assert after.render() == "after"
+
+
+def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sidebar(monkeypatch):
+    # 11-28: the root page and the whole artist sidebar on every warm connection slowed the first request.
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.postgres_first_requests import first_request_warmers
+
+    whole_library = []
+    for name in (
+        "build_root_startup_preview_payload", "build_root_sidebar_payload", "build_projected_root_sidebar_payload",
+        "build_root_album_browse_payload", "build_root_counts_payload", "build_library_loose_tracks_payload",
+    ):
+        monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
+                            lambda _self, *_args, _name=name, **_kwargs: whole_library.append(_name))
+    zero_row = []
+    for name in ("build_search_payload", "build_selected_artist_payload", "build_cover_state_entries_by_paths"):
+        monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
+                            lambda _self, *args, _name=name, **kwargs: zero_row.append((_name, args, kwargs)))
+
+    first_request_warmers({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://isolated/test"})["browse"](
+        lambda *_args, **_kwargs: None
+    )
+
+    assert whole_library == []
+    assert [name for name, _args, _kwargs in zero_row] == [
+        "build_cover_state_entries_by_paths", "build_selected_artist_payload", "build_search_payload",
+    ]
+    selected = zero_row[1][2]["query_params"]
+    assert "root_sidebar" not in selected, "the selected-artist read never builds the whole sidebar"
+
+
+def test_library_warmup_preloads_tag_formats_before_it_reports_complete(monkeypatch):
+    # FTC-TAGS-032P: the first save after a start imported every mutagen format inside its media writes.
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-tag-formats"),
+        library_state={},
+    )
+    seen = []
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        lambda _runtime, cancel_requested=None, yield_to_requests=False: seen.append("relations"),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        preload_tag_formats=lambda: seen.append(("formats", runtime.library_state.get("startup_warmup_complete"))),
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen == [("formats", None), "relations"]
+    assert runtime.library_state["startup_warmup_complete"] is True
+
+
+def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
+    script = (
+        "import sys\n"
+        "from music_app.services.metadata import preload_tag_formats\n"
+        "lazy = ('mutagen.mp3', 'mutagen.asf', 'mutagen.flac', 'mutagen.easymp4', 'mutagen.mp4')\n"
+        "assert not any(name in sys.modules for name in lazy), [n for n in lazy if n in sys.modules]\n"
+        "preload_tag_formats()\n"
+        "assert all(name in sys.modules for name in lazy), [n for n in lazy if n not in sys.modules]\n"
+    )
+    result = subprocess.run([sys.executable, "-c", script], cwd=str(Path(__file__).resolve().parents[2]),
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+
+
+def test_library_warmup_marks_startup_warmup_complete_only_after_its_last_step(monkeypatch):
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-complete"),
+        library_state={},
+    )
+    seen_during = []
+
+    def ensure_relations(_runtime, cancel_requested=None, yield_to_requests=False):
+        seen_during.append(("relations", runtime.library_state.get("startup_warmup_complete")))
+
+    def freeze_startup_objects():
+        seen_during.append(("freeze", runtime.library_state.get("startup_warmup_complete")))
+        return 0
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        ensure_relations,
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        freeze_startup_objects=freeze_startup_objects,
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen_during == [("relations", None), ("freeze", None)]
+    assert runtime.library_state["startup_warmup_complete"] is True

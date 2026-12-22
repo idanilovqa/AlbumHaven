@@ -325,7 +325,7 @@ test('root gallery continuation uses the approved 800/1200 timing contract', () 
   assert.doesNotMatch(spec, /continuationDuration\)\.toBeLessThan\(3000\)/);
 });
 
-test('PR gallery traversal gates memory while soak gates decoded-cover timings', () => {
+test('gallery traversal gates memory and decoded-cover timings in PR and soak modes', () => {
   const spec = readRepoFile(
     'tests/e2e/syntheticLargeLibrary/longSessionGalleryMemory.spec.js',
   );
@@ -339,15 +339,16 @@ test('PR gallery traversal gates memory while soak gates decoded-cover timings',
   assert.match(spec, /catch \(error\) \{\s*firstVisibleDecodedError = error;\s*\}/);
   assert.match(
     spec,
-    /if \(SOAK_MODE && firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
+    /if \(firstVisibleDecodedError\) \{\s*expectTimingBudgetOutcome\(\s*expect,\s*firstVisibleDecodedTiming,/,
   );
+  assert.match(spec, /expectTimingBudgetOutcome\(expect, firstVisibleDecodedTiming,/);
   assert.match(spec, /expectTimingBudgetOutcome\(expect, slowestWindowRecoveryTiming,/);
   assert.match(spec, /const TRAVERSAL_STEPS = SOAK_MODE \? 400 : 160/);
   assert.match(spec, /const TRAVERSAL_CYCLES = SOAK_MODE \? 2 : 1/);
-  assert.match(spec, /firstVisibleCoverReadinessGated: SOAK_MODE/);
-  assert.match(spec, /windowRecoveryBudgetGated: SOAK_MODE/);
+  assert.match(spec, /firstVisibleCoverReadinessGated: true/);
+  assert.match(spec, /windowRecoveryBudgetGated: true/);
   assert.match(spec, /memoryBoundsGated: true/);
-  assert.match(spec, /TODO\(E3\): make decoded-cover budgets blocking in PR mode/);
+  assert.doesNotMatch(spec, /DIAGNOSTIC ONLY/);
   assert.doesNotMatch(spec, /diagnosticOnly: true/);
 
   const firstStart = spec.indexOf('const firstVisibleDecodedStartedAt = performance.now();');
@@ -769,8 +770,10 @@ test('performance response collection propagates JSON parse failures', () => {
     'export function isRootAlbumsViewDataResponse',
   );
 
-  assert.match(collector, /responseJsonPromises\.push\(response\.json\(\)\)/);
-  assert.doesNotMatch(collector, /response\.json\(\)\.catch/);
+  // Keyed by the request sent during the action, then its response read whenever Playwright delivers it.
+  assert.match(collector, /page\.on\('request', collectRequest\)/);
+  assert.match(collector, /\(await request\.response\(\)\)\?\.json\(\)/);
+  assert.doesNotMatch(collector, /\.json\(\)\.catch/);
   assert.doesNotMatch(collector, /__response_json_error/);
 });
 
@@ -1001,6 +1004,23 @@ test('scan metadata search readiness is one atomic page condition with exact evi
   assert.match(searchStep, /SCAN_METADATA_SEARCH_BUDGET/);
 });
 
+// P9-PERFTEST-005: each scan target evaluates against ids of its own; scan-interaction.responseMs is scan-page's.
+test('scan targets do not share the one-second interaction budget id', () => {
+  const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
+  assert.equal((spec.match(/'scan-interaction\.responseMs'/g) || []).length, 1);
+  // A recorded outcome is evaluated against the budget of the id it records.
+  const recorded = [...spec.matchAll(/recordTerminalTimingOutcome\('([a-z-]+\.[A-Za-z]+)', '[A-Za-z]+', expectTimingBudget\(\s*expect\.soft,\s*[^,]+,\s*scanTimingBudget\('([a-z-]+\.[A-Za-z]+)'\),/g)];
+  for (const [, recordedId, budgetId] of recorded) assert.equal(budgetId, recordedId);
+  assert.deepEqual(recorded.map((match) => match[1]), [
+    'scan-cold.activeBackStableMs',
+    'scan-cold.activeBackReadyMs',
+    'scan-cold.resumeBrowseStableMs',
+    'scan-cold.resumeBrowseReadyMs',
+    'scan-metadata.cachedBrowseReadyMs',
+    'scan-metadata.cachedBrowseStableMs',
+  ]);
+});
+
 test('Scan Page Back requires an immediate stable complete top gallery', () => {
   const spec = readRepoFile('tests/e2e/scanPerformance/scanPerformance.spec.js');
   const actions = readRepoFile('tests/e2e/actions/scanPageActions.js');
@@ -1019,7 +1039,7 @@ test('Scan Page Back requires an immediate stable complete top gallery', () => {
   assert.match(backStep, /scanPageActions\.waitForBrowseContext\(/);
   assert.match(backStep, /scanPageActions\.finishGalleryExitObservation\(restoredBackObservation\)/);
   assert.match(backStep, /restoredBackExit\.firstReadyMs/);
-  assert.match(backStep, /STRICT_ONE_SECOND_BUDGET/);
+  assert.match(backStep, /SCAN_PAGE_INTERACTION_BUDGET/);
   assert.doesNotMatch(backStep, /waitForTimeout/);
   assert.match(actions, /result\.finalSample\.loaderVisible\)\.toBe\(false\)/);
   assert.match(actions, /result\.finalSample\.scrollTop\)\.toBe\(0\)/);
@@ -1108,6 +1128,15 @@ test('search auto-selection timing stops at the visible tree selection before fu
   assert.match(measurementSection, /waitForSidebarSelection[\s\S]*?\)\s*\)\s*\);\s*$/);
 });
 
+// P9-PERFTEST-004: no budget id is recorded by two targets; selected-artist records only its own.
+test('selected-artist records only selected-artist budget ids', () => {
+  const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
+  const budgetIds = [...selectedArtist.matchAll(/performanceTimingBudget\(\s*[`'"]([^`'"]+)[`'"]/g)]
+    .map((match) => match[1]);
+  assert.ok(budgetIds.length >= 6);
+  assert.deepEqual(budgetIds.filter((metricId) => !metricId.startsWith('selected-artist.')), []);
+});
+
 test('focused selected-artist and root browse reports own complete terminal timing evidence', () => {
   const selectedArtist = readRepoFile('tests/e2e/syntheticLargeLibrary/selectedArtist.spec.js');
   const rootBrowse = readRepoFile('tests/e2e/syntheticLargeLibrary/rootAlbumBrowse.spec.js');
@@ -1122,6 +1151,8 @@ test('focused selected-artist and root browse reports own complete terminal timi
     'selected-artist.notificationDrawerOpenMs',
     'selected-artist.notificationDrawerCloseMs',
     'selected-artist.galleryReturnMs',
+    'selected-artist.coldHomeMs',
+    'selected-artist.albumDetailsCloseMs',
     'root-album-browse.rootAlbumBrowseApiMs',
   ]) {
     assert.match(`${selectedArtist}\n${rootBrowse}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
@@ -1134,23 +1165,23 @@ test('focused selected-artist and root browse reports own complete terminal timi
   assert.match(rootBrowse, /recordContractCompletion\(\)/);
 });
 
-test('focused rules report maps all five observations to the approved utility-rules timing IDs', () => {
-  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilityRules.spec.js');
-  const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
-  const metricIds = [
-    'utility-rules-local-managed-chrome.rulesReadyMs',
-    'utility-rules-local-managed-chrome.loopsReadyMs',
-    'utility-rules-local-managed-chrome.logHistoryReadyMs',
-    'utility-rules-local-managed-chrome.integrationsReadyMs',
-    'utility-rules-local-managed-chrome.appearanceReadyMs',
-  ];
+// P9-PERFTEST-003: utility-rules is the one Rules target; it took over the focused target's Rules API checks.
+test('utility-rules records all five approved Rules timing IDs and checks the Rules API response', () => {
+  const spec = readRepoFile('tests/e2e/syntheticLargeLibrary/utilitiesResponsiveness.spec.js');
+  const benchmarks = readRepoFile('tests/e2e/helpers/syntheticPerformanceBenchmark.js');
+  const rulesBenchmark = benchmarks.slice(
+    benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK'),
+    benchmarks.indexOf('export const', benchmarks.indexOf('export const UTILITY_RULES_LOCAL_BENCHMARK') + 1),
+  );
 
-  for (const metricId of metricIds) {
-    assert.match(`${spec}\n${fixtures}`, new RegExp(metricId.replaceAll('.', '\\.')));
+  assert.match(rulesBenchmark, /id: 'utility-rules-local-managed-chrome'/);
+  for (const key of ['rulesReadyMs', 'loopsReadyMs', 'logHistoryReadyMs', 'integrationsReadyMs', 'appearanceReadyMs']) {
+    assert.match(rulesBenchmark, new RegExp(`key: '${key}'`));
   }
-  assert.match(spec, /RULES_TIMING_BUDGETS\[definition\.key\]/);
-  assert.equal((spec.match(/recordTerminalTimingOutcome\(/g) || []).length, 2);
-  assert.match(spec, /recordContractCompletion\(\)/);
+  assert.match(spec, /evaluateUtilityRulesLocalBenchmark\(rawMetrics\)/);
+  assert.match(spec, /expect\(rulesPayload\.ok\)\.toBe\(true\)/);
+  assert.match(spec, /Array\.isArray\(rulesPayload\.ignored_version_keys\)/);
+  assert.equal(fs.existsSync(path.join(repoRoot, 'tests/e2e/syntheticLargeLibrary/utilityRules.spec.js')), false);
 });
 
 test('cached and add-album scan cases publish their measured timing as terminal evidence', () => {
@@ -1545,7 +1576,7 @@ test('reload continuity E2E measures explicit Play startup and a long uninterrup
 });
 
 test('playback-start spec and report retain the owner-approved budget without the intentional gate', () => {
-  const spec = readRepoFile('tests/e2e/performance/playbackStart.spec.js');
+  const spec = readRepoFile('tests/e2e/performance/albumPlaybackStart.spec.js');
   const fixtures = readRepoFile('tests/e2e/support/performanceFixtures.js');
 
   assert.match(spec, /evaluatePlaybackStartBudget\(summary\)/);
@@ -1989,14 +2020,20 @@ test('broad Problematic Files benchmark retains timing classification before its
   const coldBlock = spec.slice(coldStart, coldEnd);
   assert.ok(spec.indexOf('await galleryActions.goto();') < coldStart);
   assert.ok(coldEnd > coldStart, 'A document navigation must discard frontend state before the warm-server open.');
+  const captureStart = spec.indexOf('capture = observeProblematicDetails(page)');
+  const warmOpen = spec.indexOf("stepLogger.step('Open Settings and wait for Problematic Files to become ready'");
+  assert.ok(captureStart > coldEnd, 'Rapid-jump evidence must observe only the document retained after the cold reset.');
+  assert.ok(warmOpen > captureStart, 'Install evidence capture before the retained document opens Problematic Files.');
   assert.match(coldBlock, /measureProblematicFilesSettingsOpenWithNetworkEvidence\(/);
   assert.match(coldBlock, /readCompletedResponseDurationMs\(coldResponse\)/);
   assert.match(coldBlock, /await coldResponse\.text\(\)/);
   assert.match(coldBlock, /new TextEncoder\(\)\.encode\(coldResponseBody\)\.byteLength/);
-  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('bounded'\)/);
-  assert.match(coldBlock, /completeSummaryResponse\.text\(\)/);
-  assert.match(coldBlock, /JSON\.parse\(completeResponseBody\)/);
-  assert.match(coldBlock, /evaluateProblematicFilesDatasetContract\(/);
+  assert.match(coldBlock, /projection_cache_status[^\n]+toBe\('indexed'\)/);
+  // The list is paged (BUGFIX-14): the cold open reads one page, and the dataset contract is checked on the
+  // pages the list loads as it scrolls to its end.
+  assert.match(coldBlock, /summaryRequestCount, 'One first page only'\)\.toBe\(1\)/);
+  assert.doesNotMatch(spec, /completeSummaryResponse/);
+  assert.match(spec, /scrollListToEnd\(\)[\s\S]{0,1200}evaluateProblematicFilesDatasetContract\(/);
   assert.match(coldBlock, /coldInitialDetail\.key\)\.toBe\(coldFirstSummaryItem\.key\)/);
   assert.doesNotMatch(spec, /page\.goto\(PROBLEMATIC_FILES_PATHNAME/);
   assert.doesNotMatch(spec, /page\.request\.get/);

@@ -38,6 +38,26 @@ def test_legacy_reads_default_to_icons_without_coloring(legacy):
     assert expand_appearance_preferences(legacy)[FIELD] == DEFAULT
 
 
+def test_every_layer_defaults_hover_outline_colors_on():
+    """Owner (2026-11-29): "Color hover outlines by library source" is on by default, as on main. The server's
+    defaults, its SQL fallbacks, the Appearance editor and the page bootstrap must name the same default."""
+    import json
+    import re
+    from pathlib import Path
+
+    from music_app.services import appearance_preferences_postgres as appearance
+
+    root = Path(__file__).resolve().parents[2]
+    assert appearance._SOURCE_INDICATOR_DEFAULTS == DEFAULT
+    source = Path(appearance.__file__).read_text(encoding="utf-8")
+    fallbacks = re.findall(r"coalesce\(library_source_indicators, '\{\{(.*?)\}\}'::jsonb\)", source)
+    assert fallbacks and all(json.loads("{" + body + "}") == DEFAULT for body in fallbacks)
+    editor = (root / "music_app/static/js/appearance-backgrounds.js").read_text(encoding="utf-8")
+    assert "sourceIndicatorDefaults = () => ({ card_colors: false, hover_outline_colors: true, icons: true })" in editor
+    bootstrap = (root / "music_app/templates/partials/appearance-bootstrap.html").read_text(encoding="utf-8")
+    assert "default({'card_colors': false, 'hover_outline_colors': true, 'icons': true})" in bootstrap
+
+
 def test_legacy_writes_leave_source_indicators_omitted():
     assert FIELD not in normalize_appearance_preferences(aggregate())
 

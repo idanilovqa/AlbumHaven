@@ -1,5 +1,447 @@
 # Changelog
 
+## 0.12.199 - 2026-12-21
+
+- CI and test harness only, no change to the app (owner-approved triage, question 32). No case, budget, ceiling, timeout or assertion changed, and no test measures anywhere new.
+  - Fixes: the gallery scroll wait re-measures when a data re-render (such as a post-save refresh) moved the gallery after its start position was read, instead of waiting on a stale position (FTC-TAGS-067). Scan-status waits share one poll loop with an injectable clock. The Album Details CD placement read reports NaN positions until layout settles instead of throwing inside its settle poll. The slow-test watchdog binds its own sleep and clock, so a test that patches the `time` module no longer stalls it. The ASGI event-loop watchdog no longer counts a stall whose every sample is the loop idle in the Windows proactor's wait, provided the loop thread used less CPU than the limit. The cover-preview backfill tests assert order on the backfill's own clock, not wall-clock windows. The isolated E2E app screens passwords against its own provider fixture, never the public Pwned Passwords service (FTC-PATH-VIS-002). FTC-PREVIEW-STORAGE-001/002 stops the app before removing its watched media. The dedicated Python-test Postgres servers moved from ports 55433 and 5544x to 15433 and 1544x, below Windows' dynamic range, where per-boot exclusions refused the bind.
+  - Diagnostics: each functional lane's Postgres server log (crash and termination lines included), UTC start and end times on lane, phase and invocation lines, an invocation result line naming its exit status and which cases reached a result, a reason for each case left without one, the wrapper's start line, one `[managed-app-stop-killed]` line per stopped survivor with the PIDs actually killed, watcher-cleanup reason codes with their counts, `netsh` port exclusions when a test Postgres fails to start, FTC-GALLERY-NAV-031's per-frame anchor samples, taken only on the diagnostic rerun of a failed case and attached when its drift check fails, FTC-PLAYBACK-LASTFM-019's stored listen parts when its total is out of range, and FTC-GALLERY-STARTUP-005Q's longest tasks and frame phases.
+  - Owner-approved additions (questions 43 and 46): the cover-lookup provider deadline test proves the deadline from the order of events instead of elapsed time, and FTC-PREVIEW-STORAGE logs when the search's own answer arrived inside its measured gallery interval (`[preview-relocation-search-timing]`). The interval, its ends and its budget are unchanged.
+
+## 0.12.198 - 2026-12-21
+
+- Android: returning to the app never shows the black screen behind the page (owner report, 2026-12-19: it came back several times within two hours on the production build). Since 0.12.46 the picture of the page as you left it covered a return for at most 1 s, and never while the page reloaded from its saved copy. So a page still waking up showed black after that second, and a page Android had frozen or ended in the background (the app stays awake for a day only while a paused song's notification shows) showed black while it loaded again. Now the picture stays until the page has drawn again: through a slow wake, through the reload after the 5 s watchdog, and through the reload after Android ended the page or the app. Taps still reach the page under it on a plain return. New emulator tests sample the screen from the moment you return and fail on any black frame, for a page slow to wake, one that never wakes, and one whose renderer ended while away.
+## 0.12.194 - 2026-12-21
+
+- CI only, no change to the app: Python shard weights refreshed from measured runs (owner-approved, question 42). The weights dated from 2026-12-14. Tests added since then had no weight, so each counted as the median, and the packer could stack several of them on one shard: in run 50608192195 of #359, shard 4 of 8 took 28 of its 30 minutes. `tests/ci/pytest-shard-weights.json` now comes from `tests/py/pytest_shards.py` over five complete runs: 50591244234, 50586849493, 50496017855, 50489204101 and #359's latest head, 50608192195. Two older #359 runs were left out because they measured its problematic-file detail test on older, slower code. On main's tests the longest shard's test step is projected at 9.1 minutes. With #359's tests it is 11.1 minutes, held by that one 663-second test. The layout stays at 8 shards of 3 workers. No test, budget or timeout changed.
+
+## 0.12.189 - 2026-12-21
+
+- The Artists tree no longer recounts the whole library when it loads while the library is being updated. After an edit or scan, and while the artist relations rebuild after start-up, the tree used to count every file's albums again for each request (about 2 seconds on a library of about 15,000 albums, longer on larger ones), which slowed the gallery opened at the same time. It now shows its last published list at once, the same one the gallery shows, and updates in place once the rebuild has published the rest, without a reload and without reading the tree again while the rebuild runs. In a library whose gallery has never been published, the tree keeps the artists it already shows, which stay clickable, with placeholder rows below them, and fills in once the gallery is published, asking for it once rather than on every status check, even if you open an artist meanwhile. The All artists row at the top of the tree now stays in place while the artists below it change, so a click on it is never lost while the tree fills in or scrolls (migration 0416).
+
+## 0.12.186 - 2026-12-21
+
+- CI and test harness only, no change to the app: the Playwright wrapper could kill processes that were never the app's. Windows keeps a dead parent's PID in a process's parent field, so when the app's PID matched one a boot-time system process still named as its parent, the wrapper's process-tree walk reached services.exe and everything it started while the app ran. In run 50511889567 that ended a PostgreSQL backend under the other functional lane, whose connections all dropped into crash recovery (FTC-COVERS-028), and the wrapper itself failed with exit 2 when sppsvc refused its kill. The walk now follows a parent link only to a process created no earlier than its parent, and never lists or walks a process whose start time it can't read. It never stops smss, csrss, wininit, winlogon, services, lsass or svchost, and logs a `[process-tree-protected]` line instead. It also no longer runs `taskkill /T`, which does its own parent-PID walk: it stops each checked process by PID, leaves first, and only while it still has the creation identity the snapshot read. No case, budget, timeout or assertion changed.
+
+## 0.12.183 - 2026-12-19
+
+- Background worker, slice 5: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the library watcher, its catch-up and its folder check run in the worker instead of the web server. The default in-process mode is unchanged. One worker watches each library (a Postgres session lock); another worker takes over when it stops or dies. Web keeps the reconciles a user waits on: Album Details Re-scan, root changes saved in Settings and media-write reconciles. The worker skips a file whose stored size and modified time already match the disk, so the app's own saves, which store these before releasing their write lock, are not read twice; a failed save is read as before. Web still refreshes the gallery, caches, covers and MusicBrainz after each worker publication, shows folder-check progress, and returns /health 503 `library_watcher` when the worker's watcher cannot restart. Readers that decide whether a worker runs now ignore rows of processes that stopped heartbeating, so a row left by a killed process never counts as a running worker. The watcher's assembly moved from the web start-up code to `music_app/services/library_watch_host.py`.
+
+## 0.12.182 - 2026-12-19
+
+- CI only, no change to the app: Android Auto Stable, which decides after each release whether it needs a new stable APK, failed on every release since v0.12.130. It asked GitHub's compare API which files changed since the last stable promotion, and that API lists files on its first page only: past 100 commits, a later page had no file list and the check stopped with a TypeError. It now checks out the full history and compares the stable tag's commit with the pull request's head using `git diff`, which has no page or 300-file limit and names both paths of a rename. When the clone lacks the stable tag or the head, the run fails with a message naming it, never skipping the promotion silently. None of the failed checks missed a stable APK: nothing that goes into the APK changed since `android/stable/27`.
+
+## 0.12.177 - 2026-12-19
+
+- CI only, no change to the app: functional E2E (P9-CI-041, owner-approved) now runs as 40 shards, two side by side on each of 20 Windows runners instead of 9 shards on 9 runners. Each pair puts a long shard with a short one, so every runner's longer lane takes about 12 minutes. Each lane has its own process, temp root, fixture copies, ports and PostgreSQL server: lane 1 uses the runner's service, and lane 2 uses a base backup of it, taken before either lane provisions, that listens on localhost. Every setup step is bounded and nothing is retried. A lane whose setup fails fails its job, and every lane's log is printed in the job log. Blob and debug artifacts are still named by shard. The Cloud Verification Gate also checks that the run's functional matrix contained all 20 jobs. No case, budget, timeout or assertion changed. AGENTS.md now gives the account's GitHub Pro limit of 40 concurrent hosted jobs.
+
+## 0.12.176 - 2026-12-19
+
+- Background worker, slice 2b: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, the folder file count backfill (migration 0362) and the Last.fm retry run in the worker instead of the web server. The backfill is a job on the worker's scan lane, so a sandbox on a database copy, which runs no scan lane, never walks the library; its progress is read from the job row by `/status` and the Delete dialog. A Last.fm Submit or reconnection becomes one job with one attempt: a failure is shown and never retried on its own. The page reads the account's latest Submit job through a new index (migration 0383, one index on `ops.background_jobs`, no rows changed). The status, Submit and reconnect routes now do their job reads and writes off the event loop. The default in-process mode is unchanged.
+## 0.12.172 - 2026-12-19
+
+- After a tag edit that moves an album to another artist, the Artist Tree no longer counts that album twice for a moment. The tree kept adding the save's change to every tree the server sent until the save flow ended, including trees that already held the saved album. The change now stops once the server confirms the save, and a tree read after the save was stored no longer gets it again.
+
+## 0.12.169 - 2026-12-19
+
+- Tests only, no change to the app: the phone-layout E2E fixture app now serves on the Selector event loop, as deployments do, instead of Windows' default Proactor loop. On the Proactor loop a client that resets a connection mid-accept (WinError 64), as the fixture's own readiness probe can, stops the accept loop for good. The app then never answers again, and in PR #457's run every later phone test failed. A forced repro of 300 resets per trial left the Proactor server dead in 5 of 5 trials and the Selector server answering in 5 of 5. A new unit test fails if the fixture app goes back to the Proactor loop; no budget or assertion changed.
+
+## 0.12.166 - 2026-12-19
+
+- Tests only, no change to the app: after a clean stop, a leftover process that refuses its kill (Windows refuses to terminate a process that is already exiting) no longer fails the run by itself. The runner logs its image and its parent's, waits for it within the existing 15 s bound, and fails only if that same process is still running.
+
+## 0.12.165 - 2026-12-19
+
+- Tests only, no change to the app: the automatic cover deadline test builds the shared SSL context before it starts its 3 s budget, so the budget measures the request and not the process's first CA bundle load, which took over 3 s on a Windows runner and failed the test whenever it was the first in its worker to need the context.
+
+## 0.12.163 - 2026-12-18
+
+- Tests only, no change to the app: the E2E runner now stops its test app cleanly. It asks the app to shut down, so the app's own shutdown and cleanup run, and waits for its process to exit, instead of force-killing the process tree after several PowerShell identity reads. One process snapshot then shows that nothing the app started is still running, and the app and provider ports are checked for reuse at the same time under the same rule. An app that does not stop within the existing 15 seconds is still stopped by the identity-checked forced kill. After a clean stop with exit code 0, the runner no longer starts a separate process to release the database lock, which the app has already released; the test provider server notices its stop within 50 ms instead of up to half a second. Each stop now logs its time, and the app logs each step of its own shutdown. When stopping the app fails, the runner now logs the error's message, with URLs, paths and credential values replaced, and the functions it came from, instead of only the error's name. After a clean stop, the runner stops only the app's descendants created while it ran: Windows can list an older process (a boot-time system process whose dead parent's PID the app reused) as the app's child, and stopping it failed the run.
+
+## 0.12.161 - 2026-12-18
+
+- CI diagnostics only, no change to the app as users run it: the Performance jobs now log what holds a server that stops answering. A gallery request on PR Gates (FTC-GALLERY-NAV-032) once waited 3.07 s before its handler ran, with nothing in the server log. On GitHub runners the app now checks its event loop and worker threads every 100 ms and logs any wait over 300 ms with every thread's stack, taken while the wait is still on, plus garbage-collector passes over 100 ms. The job also prints the Postgres server's checkpoint and error lines. The next repeat will name the cause. No budget, timeout or assertion changed, and no test was added.
+
+## 0.12.160 - 2026-12-18
+
+- Tests only, no change to the app: the MusicBrainz link check (FTC-MBID-003) no longer depends on musicbrainz.org being up. It now checks that the new tab asks for exactly the expected MusicBrainz address and has no handle back to the app, instead of waiting for the outside page to load.
+
+## 0.12.157 - 2026-12-17
+
+- Stopping the app now waits, for up to 5 seconds, for a library watcher reconciliation that is already saving, before it closes the shared background pools. Before, such a reconciliation could save its changes after the pools closed, lose its follow-up work (projection invalidation and the Problematic Files maintenance pass), and record a false `reconciliation_failed` watcher problem. That false problem blocked removing missing albums on that library folder until a full rescan. A reconciliation that outlasts the bound is logged, and the stop goes on as before.
+
+## 0.12.154 - 2026-12-17
+
+- Flaky checks on main fixed at their cause; no retry, skip, longer timeout or relaxed budget:
+  - After a pending tag edit finishes in the background, the gallery now refreshes in place instead of briefly hiding behind the library loader and losing its scroll position (FTC-TAGS-043).
+  - An open Problematic Files list no longer redraws the artwork of unchanged rows when it re-reads the index: rows the list mounted while scrolling now record what they show, as rendered rows already did (FTC-UTIL-PROBLEMS-007).
+  - Gallery covers carry the browser's paint timing, and the gallery-artwork performance check now judges when the browser painted the first visible cover rather than when the test noticed it. The 1000 ms budget is unchanged (FTC-GALLERY-NAV-036).
+  - Tests only: the playback hand-over check waits for the tab's own heartbeat read (FTC-PLAYBACK-TAKEOVER-006), and the playback-start check no longer counts the heartbeat's claim renewal as a second claim (FTC-PLAYER-026). The breached-password redirect check now answers the redirect in memory instead of through a loopback server under a one-second deadline, which a loaded test machine could miss. The album reopen check waits until the gallery has applied the previous save's library revision before opening the album again, so that save's refresh can no longer cause a second check (FTC-ALBUM-DETAILS-045).
+  - Test tooling only: the Playwright runner no longer blocks on its Windows process snapshot when tests finish; the E2E database lock's owner record can no longer be read half written; a locked Chrome log no longer hides a test's real error. The test browsers again use Playwright's screenshot capture (`CDPScreenshotNewSurface`); the project's own `--enable-features` switch had silently replaced it. Chrome closing mid-screenshot (FTC-ANCHOR-JOIN-001/-002) is not explained by this and is still open; its failure diagnostics now tell "none found" from a query that failed.
+
+## 0.12.153 - 2026-12-17
+
+- A dismissed "Some library changes may have been missed" warning now stays dismissed while the same problem continues. A library folder that stays unavailable was recorded again on every failed catch-up as a new warning, so the warning came back moments after you dismissed it. The same problem recorded again now keeps its identity; the warning comes back only when the problem changes, or when the folder recovers and then fails again.
+
+## 0.12.147 - 2026-12-16
+
+- The sign-in page's stylesheets, scripts and logo now carry the current asset version (`?v=`), so browsers keep them until the next deploy instead of downloading them on every visit. The logo in the app bar carries it too. The logo is now part of the asset version, so replacing it changes the version; an interim or missing version is never cached.
+
+## 0.12.146 - 2026-12-16
+
+- The Android app no longer opens the Gallery with the Sources of an older visit. When the app starts, it shows the page it kept from your last visit at once, and that page held the Sources chosen when it was kept, such as New Arrivals alone, even after you had turned all three back on. Once the server answers, the app now reads your saved choices again and shows the Sources you saved, unless the address names its own. The gallery then loads those Sources at once, even when reconnecting has already started a refresh for the kept ones.
+
+## 0.12.144 - 2026-12-16
+
+- Tests only, no change to the app: the test client's event-loop watchdog no longer charges its own stack sampling to a request. Its sampler used to read source lines for every stack it caught, competing with the request for the interpreter on every pass while the loop was overdue; it now records frames only and reads lines just for a stall it reports. Its garbage-collection self-test now ends the request's own block once the sampler has collected, so a loaded runner no longer stretches it past the limit. The 250 ms limit and every assertion are unchanged.
+## 0.12.142 - 2026-12-16
+
+- Gallery: scrolling up from a page the gallery opened at (after a reload, or a jump to an artist) no longer skips or repeats albums. A previous page used to be cut a page length back and rounded to whole artists, so it could end before or after the page below it. Its cursor now carries where that page begins, and the server returns exactly the albums in between. Cursors that do not match their page boundary are refused.
+
+## 0.12.141 - 2026-12-16
+
+- Fewer database reads, no visible change. Saving or choosing a single album cover reads the album once instead of twice. A write that records a library change now adds its pending event row only on the transaction's first change; before, every later write in the transaction checked that row again (migration 0382). Saved-loop delete and reorder no longer read extra rows as they write.
+
+## 0.12.137 - 2026-12-16
+
+- The root page's HTML response budget is now 150 ms with 50 ms grace (200 ms ceiling), down from 1000 ms with 400 ms grace, on both the local and the CI contract: since no request hashes the static asset tree any more, the page answers in about 55 to 140 ms on hosted runners, depending on the runner. No change to the app.
+
+## 0.12.136 - 2026-12-16
+
+- Cover search: Stop on a cover search that has just finished no longer marks it "Canceling...". The server now decides each cancel against the search's own state. A search that already ended stays as it ended, and you see "This search had already finished." A cancel that reaches a running search always ends it as Canceled, never as completed. The FTC-COVERS-012 check now keeps its search running until the cancel arrives. New check FTC-COVERS-074 lets the search finish first and confirms the finished answer.
+## 0.12.135 - 2026-12-16
+
+- Playback: pressing Play on a paused song just after the page reloads now plays it from where it was paused. If Play came before the reloaded page had finished reopening that song, the player showed Pause but nothing sounded (hosted FTC-PLAYER-031). The song now starts at its saved place. This also applies inside the Android app, through its web layer, with no change to the app itself. New check FTC-PLAYER-038 delays the reopening on purpose and presses Play during it.
+## 0.12.133 - 2026-12-16
+
+- A Settings tab now shows its own search text as soon as you select it. The tabs share one search box; before, it kept the previous tab's text until the new tab's content loaded, and a render that landed late could put the saved text back while you typed, doubling what you typed (for example "??" instead of "?").
+
+## 0.12.132 - 2026-12-16
+
+- Tests only, no change to the app: the cover viewer check (FTC-COVERS-030) now reads the recovered full-size cover only after the viewer has swapped it in. After Retry the viewer still shows the preview while it loads the full-size picture, and a read that started on the preview could be cut off by the swap, failing with an image-decode error. No assertion, budget or timeout changed.
+
+## 0.12.131 - 2026-12-16
+
+- CI only, no change to the app: the functional E2E shard packer is now stable. Adding or removing a case moves no other case and no shard is renamed; moving cases takes an explicit rebalance or full repack. Its timing weights are re-measured from five recent green main runs, so each shard's estimate now matches its measured time within about a minute and a half (it was about 10 to 14 minutes too high). The shard assignment itself is unchanged.
+
+## 0.12.130 - 2026-12-16
+
+- Background work out of the server process, slice 4 (part 1), off by default: with `ALBUM_HAVEN_BACKGROUND_MODE=worker`, a library scan, a root change's rescan and the scan cancel run in the worker process, which reports the scan's progress to web as it runs; web keeps its own copy of the library for now. The default (`inprocess`) mode is unchanged.
+
+## 0.12.129 - 2026-12-16
+
+- CI only, no change to the app: Heavy Regression Gates can now repeat a diagnosis run inside one job. With `--repeat N` (1 to 10), the focused gate runs its cases and targets N times, each in its own process with its own results, and the new `android-update` gate repeats the Android update test on one emulator; `--installed <ref>` picks the build it updates from. Any failed repetition fails the job. Repeats now go through the dispatch helper and its run cap instead of push-triggered workflow files.
+
+## 0.12.128 - 2026-12-16
+
+- Tests only, no change to the app: the expired-session check (FTC-PERMISSIONS-007) now leaves the signed-in gallery before it expires the session. The open gallery's status poll could get the 401 first and send the page to the login screen, cancelling the test's own request for the account page. No assertion, budget or timeout changed.
+
+## 0.12.127 - 2026-12-16
+
+- Tests only, no change to the app: the slow-test report test now asks a quarter second past the 60-second threshold. A start time plus 60 s minus that start time can round to just under 60 s, so the report sometimes came back empty and the test failed for nothing.
+
+- Tests only, no change to the app: the bounded-interaction filesystem counter no longer charges the slow-test watchdog's work to the interaction it measures. Once a test ran for 60 s, the watchdog printed its stack, which stats every source file in it, and two production-size contracts counted those stats: 16 and 13 of them on the watchdog thread, on a machine where the tests take 99 s and 120 s. The counter already ignored the event-loop watchdog this way. No budget changed.
+
+## 0.12.120 - 2026-12-15
+
+- A seek while the network is gone now moves the song to the new place even if the song was still waiting to reopen at an earlier place. Before, if the connection dropped while a song was starting and you then paused and sought far ahead, the head showed the new place, but when the network came back and you pressed Play, the song reopened at the old place or stayed silent. Now the waiting song opens at the place you sought to. Preparing a new connection also no longer drops a song that is waiting for it.
+
+## 0.12.118 - 2026-12-15
+
+- Cover lookups no longer rebuild their HTTPS certificate settings for every request: each app process loads the certificate bundle once and every cover provider request and remote image download reuses it. Loading it took 0.1-0.5 s per request on a CI runner and up to 2 s on Windows. Certificate checks are unchanged: the same certificate bundle, host-name check and verification mode.
+
+## 0.12.117 - 2026-12-15
+
+- Gallery cards that overlap while you pinch to change their size now pass behind or over one another whole. Before, the problem alert, source icons and release year of a card behind could show through the card in front of it, and pieces of two cards looked cut into each other. A card whose alert is expanded still comes in front of its neighbours.
+
+## 0.12.116 - 2026-12-15
+
+- The Android app no longer keeps showing the previous build's pages after a deploy. It still opens its saved copy at once, but when the server's first data names a newer build, the app drops pages saved under older builds and reloads the screen once from the server, which saves the new page. Before, the Home page the app opens on a start was replaced only once it was a week old, so a deploy could stay invisible in the app for up to seven days, even after force-stopping it.
+
+## 0.12.115 - 2026-12-15
+
+- On a phone, the Hoard and New Arrival badges on Album Details sit on the cover's top-left corner, as they do on the web, instead of its bottom-left.
+
+## 0.12.112 - 2026-12-15
+
+- Tests only, no change to the app: each pytest process now freezes what test collection leaves alive (about 525,000 objects) before the first test, so full garbage collections no longer rescan them. On a three-worker CI shard those collections paused a worker for up to 1.5 s, and up to 2.9 s within three seconds, inside tests with tight time budgets; the cover lookup test that checks a request uses its remaining 3-second budget failed once that way. With the freeze the longest pause fell to 0.7 s, and the time tests spent paused by about two thirds. No budget, timeout or assertion changed.
+
+## 0.12.111 - 2026-12-15
+
+- A library scan now splits a track artist tag into separate artists by the same rule a tag edit and the track display already use. "Transatlantic; Neal Morse" on a Transatlantic album credits Transatlantic and Neal Morse, not one artist named "Transatlantic; Neal Morse"; "Owner feat. Guest" and "Owner / Guest" split only when Owner is the album artist; repeated names are credited once. A tag with several separate values keeps them in order. Albums already in the library change only when their files are read again (a changed file, an artist tag edit, or a Full Rescan); nothing is rewritten on update.
+
+## 0.12.106 - 2026-12-15
+
+- Two background checks no longer look past this library's own database on its Postgres server. A waiting Ignore no longer stays unstarted while some other database on the same server holds a lock with the same key; the "stuck" clock starts as soon as this library is free. Loose Tracks no longer re-reads tracks at the next start because a transaction was open in another database while the store was built. Production keeps one Album Haven database per server, so this mattered on servers that hold more than one database, such as test servers or a production copy kept beside production.
+
+## 0.12.105 - 2026-12-15
+
+- Tests only, no change to the app: the selected-artist performance test that counts gallery requests during an artist selection now waits, when the app's start-up work is still running, until it finishes and then loads the library again before it starts. It shares its app with the stale-projection test before it. When that test failed early, it skipped its own wait for the projection rebuild, so the rebuild was still running here, and the gallery refresh that follows a rebuild landed in the measured selection as a second request.
+
+## 0.12.101 - 2026-12-15
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in eight shards of three parallel pytest workers each, instead of twelve one-at-a-time shards, so the suite can grow without adding shards. Each worker after the first has a Postgres server of its own (a copy of the job's migrated databases on its own port) and its own cluster for the dedicated empty-database tests, because locks, the snapshot horizon and autovacuum are shared across a server. Measured on run 49520644147, the slowest job took 10.0 minutes. Every test still runs exactly once, none runs serially, and no timeout or time budget changed. A test still running after 60 seconds is now named with its stack by a report that cannot crash the test process, in place of faulthandler's timed every-thread dump; faulthandler still reports real crashes.
+
+## 0.12.100 - 2026-12-15
+
+- Tests only, no change to the app: the Album Details test that marks an album as a version now waits after enlarging the window until the gallery has finished re-laying out its cards before it right-clicks a card. That re-layout happens a moment after the window changes size and shifts the gallery's scroll position, and any scroll closes an open context menu. When the test was faster than the re-layout, the menu it had just opened closed again, and the test failed after waiting three minutes for "Mark as a version".
+
+## 0.12.99 - 2026-12-15
+
+- Tests only, no change to the app: the Android shell's handshake smoke test now keeps only the app's answer to its own handshake. Before, a playback or update event that the app sent right after the answer could replace it before the test read it, so the test failed now and then with "No value for ok".
+
+## 0.12.98 - 2026-12-15
+
+- Searching for an artist while a scan runs no longer stalls the page as long. Each search used to copy the whole Artist Tree twice, once when the search started and again when it was cleared, so the browser had to clean up several megabytes of copies, sometimes in the middle of the next search. On a library with about 6,300 artists, each search allocated about 1.3 MB instead of about 0.5 MB. The search now keeps the tree it saved and gives it back as it was. A search that ends on an artist missing from that tree still puts the artist at the top of the restored tree.
+
+## 0.12.97 - 2026-12-15
+
+- Tests only, no change to the app: the phone tests' shared wheel-scroll step now waits until the gallery, album or cover area has actually scrolled and come to rest before the test reads its position. Before, the test could read the position before the browser had applied the scroll. That made the Artist Tree Back test fail now and then with a scroll position of 0.
+
+## 0.12.96 - 2026-12-15
+
+- Showing a search result no longer lays out the gallery an extra time. When the gallery reappeared at the top of a new result, it laid out the whole page a third time to keep the top card in place, even though at the top there is nothing above that card to shift. That extra pass cost about 40 ms each time on a slow computer, more during a scan. Resizing the window while scrolled down still keeps the card you were looking at in place.
+
+## 0.12.95 - 2026-12-15
+
+- The cover lookup's artist-website step now uses the configured MusicBrainz address (`MUSICBRAINZ_BASE_URL`) and web-search addresses (`BING_SEARCH_BASE_URL`, `DUCKDUCKGO_SEARCH_BASE_URL`), the same ones the other cover providers already use. Genius album discovery does too. Before, these steps always called musicbrainz.org, bing.com and duckduckgo.com, ignoring a self-hosted MusicBrainz mirror. With the default settings nothing changes.
+
+## 0.12.94 - 2026-12-14
+
+- Android: playing a long or hi-res track no longer holds it in the app's memory. Audio as it arrives is written to the device's track cache and read back a little at a time, for seeks inside it and for replays, instead of being held whole in memory (up to 64 MB per track, plus copies to cache and replay it), which could run the app out of memory on phones with smaller limits. Seeking, quality switches, offline playback and track changes work as before.
+
+## 0.12.93 - 2026-12-14
+
+- CI (Android): before the API 29 tests, the emulator's heap is checked and logged. One emulator boot gave every process a 16 MB heap instead of 512 MB, and PlaybackNotificationTest ran out of memory. The check reads the heap setting and the heap a started process actually received. If either is wrong, it restarts the emulator's framework with the right setting; if that does not fix it, the step fails with a clear message.
+
+## 0.12.91 - 2026-12-15
+
+- CI only, no change to the app: the Python test job now copies its second, pristine test database from the first one instead of running every migration again. The copy takes 2–4 seconds instead of 32–39. The copy must carry exactly this checkout's migration ledger, and it passes the same privilege probes. Before switching, a proof run compared a copied database with a fully migrated one: schema, privileges, default privileges, owners, sequences and row counts matched on every shard, and the migration-owned rows differed only in the time each migration ran.
+
+## 0.12.90 - 2026-12-14
+
+- Phone: going Back from an album to the gallery now returns to exactly the place you left. Occasionally it came back about 50 pixels off and stayed that way until you scrolled.
+
+## 0.12.89 - 2026-12-14
+
+- CI only, no change to the app: the pull-request pipeline runs the Python tests in twelve shards instead of ten, so no shard's job reaches the 15-minute limit. One shard on main took 15 min 15 s after the move to ten shards. Each test file's weight is now its slowest time across eleven measured runs, so each shard holds about 9.8 minutes of tests plus at most 3.3 minutes of setup. Every test still runs on exactly one shard, and no timeout or time budget changed.
+
+## 0.12.88 - 2026-12-14
+
+- Diagnostics only, no change to how saves behave: the Edit Tags save-timings log line now also reports garbage-collector pauses (full passes and their milliseconds) during the save and in the step they fell in, so the slow first save after start (FTC-TAGS-031P) can be traced to its cause.
+
+## 0.12.87 - 2026-12-14
+
+- Tests only, no change to the app: the album-source cases (FTC-ALBUM-DETAILS-023 and the other cases in that file) no longer time out at random while they wait for the cover pass after a full rescan. The test marks every other album as recently searched, so the rescan searches only the case's own albums. The test app's start-up seed now keeps those marks; this change writes them once the app has started, and also marks the albums the rescan adds from files already on disk, keyed from their files with the app's own reader. Before, the rescan searched those albums at the test provider's pace of about 3 seconds each. After each rescan, the case fails and names any other album the cover pass searched. The wait time is unchanged.
+
+## 0.12.86 - 2026-12-14
+
+- Artist relations: a quick scan that ends while another part of the app is rebuilding the artist relations no longer reports the relations step as finished. The scan used to overwrite that step's progress and mark the relations ready, so the Library status page could show them done while the rebuild was still running, and the open page could miss the refresh when the rebuild did finish. The scan now leaves the step to the rebuild, including when the relations were set aside for a rebuild while the scan was still running.
+
+## 0.12.84 - 2026-12-13
+
+- The first tag save after the app starts is no longer slower than the ones after it. That save used to load the readers for every audio format while it wrote the files; the app now loads them in its start-up warm-up. The consecutive-saves timing test FTC-TAGS-032P also waits for that warm-up to finish before its first save, so the first save is not measured against start-up work.
+
+## 0.12.83 - 2026-12-14
+
+- CI: the Python tests in PR Gates run on ten shards instead of five. Each test file is weighed by its slowest of six measured runs (several files run at one of two speeds from run to run), and any test whose median passes two minutes (today, the 15,000-album journal replay, one production-size gallery refresh and one library-scale file-name search) is placed on its own instead of with its whole file. Only shard 1 collects and checks the test inventory, which is the same on every shard; if it differs, shard 1 fails and so does the run. No test, timeout or budget changed.
+
+## 0.12.81 - 2026-12-14
+
+- Android app: coming back to the app no longer flashes a black screen before the library. Android throws away what the page has drawn while the app is in the background, so until the page drew again the screen showed the app's black background. The app now shows the page as you left it for that moment, and the live page replaces it as soon as it draws, within a second at most. Taps go straight to the page underneath, so nothing waits on the picture.
+
+## 0.12.80 - 2026-12-14
+
+- Tests only, no change to the app: the check that scrolling loads every page of the All artists gallery (FTC-GALLERY-STARTUP-006) no longer waits 30 seconds after a scroll that stopped short. It scrolls to the bottom once room appears below, but that room can appear before the page just loaded is drawn. The page is then drawn under the scroll, which ends a whole page above the bottom, too far for the next page to be due, and the test used to wait without scrolling again. On PR #388's run the gallery stood at Mastodon, the end of the third page, with the fourth already loaded below. While no new page arrives, the test now keeps scrolling to the bottom, as a user would; at the bottom it does not scroll, so a gallery that loads nothing there still fails. A timeout now also reports the scroll position, the last artist drawn, and the last page requested.
+
+## 0.12.76 - 2026-12-14
+
+- Tests (Android): the plain "Paused" notification test now binds only a playback service that read the test's paused-player setting when it started. On the API 29 emulator, Media3 could create the service again from the previous test's last start request, just before this test switched the setting on. The test then bound that copy, which never posted the plain notification, and timed out after 75 seconds. A service started under another setting is now stopped and a new one bound.
+
+## 0.12.71 - 2026-12-13
+
+- Playback: a song this browser was asked to play just before another browser's Play here took playback from it no longer starts afterwards. That press used to go on loading in silence after it lost. Play here in this browser already silences such a song before it sounds (0.12.33); now the song never starts at all.
+
+## 0.12.65 - 2026-12-13
+
+- Deleting a pasted cover right after Save, before the save finishes, now removes it for good. When you reopened Cover Look Up while the save was still running, the lookup sometimes knew the album by a different internal name than the save did, so the delete went out at once instead of waiting for the save. The server could not find the file that was not written yet, the delete failed, and the deleted card came back. A delete now always waits for that album's save, whichever way the lookup was reopened. This fixes the intermittent FTC-COVERS-028 failure (an extra cover.jpg card after the delete).
+- Deleting a pasted cover before its save finishes, when that save then fails, no longer brings the pasted card back. The delete waits for the save; after the failure there is no cover.jpg to delete, so the server answers "not found". The lookup used to put back the list from the moment you clicked Delete, pending pasted card included, and selected it again. Now "not found" means the delete stands: the card stays gone, the fallback card stays selected, and no delete error appears (you still see the save's own error). Any other delete failure brings back only the card of the file that is really there, in its old place, and selects it again only then; if the lookup does not know that file, it reads the folder once. The same "not found" rule applies to any delete of a file that is already gone: the card leaves and no error shows.
+- A deleted card no longer reappears while its delete is still waiting for the server. A folder listing that no longer named the file made the lookup forget the deletion, so a later listing that still named it (the folder index can lag) showed the card again. The lookup now forgets a deletion only once no delete of that file is waiting for its answer.
+
+## 0.12.52 - 2026-12-13
+
+- Gallery: selecting another artist in the sidebar now shows that artist's gallery from the top in its very first frame. When the gallery was hidden for a moment during the switch, the reset to the top did nothing, so the new gallery first appeared at the previous artist's place (for example, at the bottom, under a family member's heading) and jumped to the top a fraction of a second later. The reset now waits for the gallery's first laid-out frame and applies before that frame is drawn.
+- Gallery: the header names the selected artist from the new gallery's first frame. Selecting an artist with a family briefly showed one of its members (for example "Control Signal Lead · 10 albums") before the header changed to "Control Signal Partner family"; it now shows the family header at once.
+
+## 0.12.43 - 2026-12-13
+
+- Tests: when the wait for an idle scan and cover refresh, or for a finished incremental scan, times out, the failure now shows the last server status. It used to print the source code of the function meant to build that message (FTC-ALBUM-DETAILS-023).
+
+## 0.12.33 - 2026-12-13
+
+- Multi-root follow-on fixes from the Sandbox1 acceptance:
+  - Search: reloading the page during a search keeps its results on screen and never opens Loose Tracks. While a search lists artists, the Artists tree buttons carry the search dot, drawn in the player's main colour in every theme. Every indicator dot on a button (search matches, info, the Problematic Files filter) is one shared ActionButton dot, the same size and place on every button.
+  - Contributors: a CSS ownership check (`npm run check:component-css-ownership`) and a Claude Code edit hook stop page stylesheets from restyling shared components.
+  - Gallery: folding or unfolding the side panel keeps a scrolled gallery still. Cards keep their row height, covers stay sharp, labels keep their indent, and nothing jumps when the fold ends. The fold starts from where the settled gallery is scrolled and checks its first frame, so the cards stay still at the click, also near the gallery's end. Folding and unfolding many times in a row keeps the same top card in place, also when the panel is folded back mid-motion. Section headings that have not changed stay in place while the gallery measures its cards.
+  - Cover Look Up: a saved cover carries its art quality into the open Album Details, and after an ordered save the gallery card shows the new picture without downloading it again.
+  - Album Details: a library change that arrives while Album Details shows its kept copy only checks whether the album changed.
+  - Problematic Files: a later page of the list joins an album whose details a search already loaded.
+  - Album Details: the second artbox stores, stacks and browses up to three ordered covers of its own, through the same Cover Look Up as the first. Stepping one artbox never changes the other, and both show their front art at one size. A second artbox saved with no cover stays, empty, and the cover stack never blanks or reloads after a shuffle or a save.
+  - Problematic Files: a CUE sheet whose audio has no album is listed, with its path; owners can open its folder.
+  - Gallery: a resize that keeps the column count (even by one pixel) keeps a deep gallery on the card it shows.
+  - Player: after a reload, the restored song waits for the browser's decoder check before it streams, so it never stops on an unplayable format.
+  - Utility Loops: reopening the Loops tab right after a loop is saved shows the saved loops instead of staying on "Loading loops...".
+  - Gallery: the long-scroll memory test folds the Artist Tree first; slow requests (over 1 s to first byte) log where they waited.
+  - Player: Play here ends a press still waiting for its answer, so a song switched to during a takeover never sounds after it.
+  - Album Details: after a second-artbox save, the redraw keeps the second artbox's cover instead of reloading it.
+  - Saves: each track file's system identity is stored when it is indexed, and media writes hold Postgres reservations that check that identity before writing. A whole-root reservation holds a bounded number of locks.
+
+## 0.12.32 - 2026-12-13
+
+- Problematic Files: an album you exclude from Problems stays gone even when the server applies the exclusion a moment later. If the library was busy when you clicked Create Exception, the server kept the exclusion and applied it afterwards. Until the list was updated, reloading or searching brought the album back with the excluded problem. The page now keeps your exclusion over those reads, as it already does for tag edits.
+- Tests only: when the Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) times out waiting for "Nothing found.", its error now names the checks that failed and shows the page's search state.
+
+## 0.12.30 - 2026-12-13
+
+- Tests only, no change to the app: the phone check that the Admin page opens within 1 second (FTC-SETTINGS-NAV-002) no longer starts its clock while the "Just a sec" start-up screen is still on screen. It used to tap Settings and Admin as soon as Home existed under that screen, so the time it reported included the end of start-up, and once, when start-up ran long, it reported 1.6 seconds. It now waits until the start-up screen is gone, as the owner does, before it taps. The 1 second target and 1.4 second limit are unchanged.
+
+## 0.12.29 - 2026-12-13
+
+- Problematic Files: an album the library watcher adds while the list is open now always appears in it without a reload. The list refreshed as soon as the library changed, but if the background pass that checks the new album was still running at that moment, the list was read without it and, when that pass started and finished between two status checks, nothing read the list again. The index now keeps a revision that moves each time it checks albums; the status check reports it, and the open page reads the list again only when it moved since the page last read it, so a long scan that leaves changes waiting causes no extra reads.
+
+## 0.12.28 - 2026-12-13
+
+- Tests only, no change to the app: the check that an album rename reads the same amount at 2,001 and 6,001 albums no longer fails at random. The test now cleans up (vacuums) its seeded albums itself, as Postgres's background cleanup would. Before, that background cleanup ran at an unpredictable moment, before one measured save and not the other, so the two saves were measured against differently prepared tables. The 25-row limit is unchanged.
+
+## 0.12.22 - 2026-12-13
+
+- Problematic Files no longer jumps back to the old album when you open a track you just moved to another album while the save is still running. Right after a save, the list can still show the old album's entry from before the move, with the moved track still in it. The album you opened now stays listed and selected until the save is done, and an old entry like that no longer decides which album a track belongs to. This fixes the intermittent FTC-TAGS-020 failure ("Студийные записи5" showed "Студийные записи").
+
+## 0.12.16 - 2026-12-12
+
+- Tests only, no change to the app: the Cover Look Up test FTC-COVERS-028 no longer misses a reopen that appears at once. Its frame recorders now wait for one more painted frame before they stop, so a screen drawn from cached results is still checked.
+
+## 0.12.15 - 2026-12-12
+
+- Tests only, no change to the app: the Artist Family test (FTC-ARTIST-FAMILY-019) no longer gives up on a visible album right after opening an artist. The gallery scroll helper now decides whether the gallery is already at its top or bottom from the same layout it measured the album in. It used to check a later one, after the gallery had jumped back to the top.
+
+## 0.12.14 - 2026-12-12
+
+- Tests only, no change to the app: the long loop test (FTC-UTIL-LOOPS-021) measures the bottom player and the saved-loop buttons only after their animations end, and it deletes the loops it saved even when it fails, so a retry starts from an empty Loops tab.
+
+## 0.12.13 - 2026-12-11
+
+- Cover Look Up: after the library watcher finds a new album and looks up its cover automatically, the first Cover Look Up opening shows the found cover's card from the image the lookup already downloaded, instead of downloading it from the provider again. This also makes the browser test FTC-COVERS-018 stable.
+- Player: a song you start and then leave right away (reload or close the page) is still restored when you come back.
+- Edit Tags: while the editor opens, its title names the album you are opening, never the one it showed last.
+
+## 0.12.12 - 2026-12-11
+
+- Tests only, no change to the app: two browser tests that failed now and then are stable. The Problematic Files exclusion test (FTC-UTIL-PROBLEMS-001) no longer waits forever for a "saving" state that can end before the test looks. The cover lookup test (FTC-COVERS-007) waits for a cancel to be accepted before it lets the held provider answer.
+
+## 0.12.11 - 2026-12-11
+
+- Android app: after an in-app update, the app still reopens, or shows its "updated" notification, when Android drops its update broadcast or stops the app's own follow-up jobs during the install.
+
+## 0.12.9 - 2026-12-09
+
+- Android app: a page that does not wake within 5 seconds after you return to the app loads again from the phone's copy of the library, as a start does, instead of skipping the copy for the "Connecting" screen and a full reload from the server. The phone's log now records whether the page's script ran after the return and how long a healthy page took to answer.
+- Android app on Samsung phones: after a pause, the "Paused" notification now stays for 24 hours instead of 6. While it shows, the app keeps running in the foreground, so Android does not freeze it for a day after a pause.
+
+## 0.12.8 - 2026-12-08
+
+- Phone: pinching a track table with two fingers (Album Details, Loose Tracks) resizes it smoothly, from today's size up to 1.6 times. Titles end in "…" as rows grow, and the row under your fingers stays put. Each account's phone layout remembers the size, like the gallery's column count.
+- Phone sign-in: the login and password fields and the Sign in button move up above the keyboard, so typing never hides them (in the Android app and in phone browsers).
+- Edit Tags: the first merge after a split no longer waits behind the gallery preparation that runs at start-up.
+- Server: database connections work with psycopg-pool 3.3.4. Its release on December 8 stopped every first connection from opening (30-second timeouts), so 3.3.3 was pinned for a few hours; the pin is lifted and 3.3.4 or newer is now required.
+
+## 0.12.7 - 2026-12-06
+
+Freeze-guard candidate: whole-library work removed from requests, saves and scans; file-backed app data retired and guarded.
+
+- Search: duplicate warnings come from stored results without per-search index upkeep; a search's Loose Tracks read uses the store's indexes and is skipped when the search found none; every request and save reads artist aliases by key through a bounded per-publication cache instead of loading the whole alias map (guard BI-18).
+- Gallery: headers that fall behind catch up album by album from a change log, live, with progress, also after a database restore; the end of a quick scan no longer rebuilds whole gallery scopes.
+- Full Rescan writes only the artist-relation rows that changed (one changed track: 51,395 rows to 21); an unchanged rescan writes none.
+- The gallery update after a save reads only the changed albums, also before table statistics exist (statistics are gathered after a full seed).
+- Browser storage: every device storage key is registered with a bounded class; unsaved tag edits are capped at 500 and never dropped.
+- Relations: a scan hands stale or missing artist relations to their owner instead of rebuilding them inline; a failed start-up retries in the background (5 attempts) with progress; a parked projection is rebuilt in the background.
+- News opens from the Postgres library like Home, and start-up no longer builds the whole library's artist groups; Home no longer returns the unused recently played rows.
+- During a scan, Home and News read the Postgres library instead of rebuilding the whole library in memory on every request (47-65 s each on a production copy).
+- Adding or removing a library root replays the change journal inside the root-change reconciliation, so its publication is no longer racy and reads fewer statements.
+- Start-up connection warm-up waits for connections still opening and counts only open warmed ones.
+- Start-up: fewer boot layout passes, and the root fetches its artist tree after the first screen (#248). The first gallery artwork no longer waits for Chrome to build its font list: buttons inherit the page font and the info icon is an SVG (#276).
+- A source switched on the phone keeps the Sources menu open while the artist tree follows.
+- Saves no longer create temporary tables (no catalog writes per save).
+- Cover provider cache: expired answers are pruned in bounded batches; the finished cover cache and attestation status-list start-up imports are removed.
+- Guards: structured file stores in runtime code (BI-16), per-entity bounds on new jsonb migrations, no structured data files left by functional shards; the old whole-projection rewrite function is retired.
+- Migrations: 0340 (cover provider cache expiry), 0341 (alias names by folded identity), 0344 (gallery membership change log), 0347 (artist search projection diffs), 0349 (statistics after a full gallery seed).
+
+## 0.12.6 - 2026-12-06
+
+- The server now catches up on library changes it missed while it was stopped or its folder watcher was not running, such as tags edited in another player. At startup, after the watcher restarts and every 15 minutes, it reads Windows' change journal of each library drive and re-checks only the folders that changed. When the journal cannot say what changed (a folder renamed, moved or deleted, a reset journal, or more than 2,000 changed folders), it starts one quick scan. A drive whose journal Windows does not let the server read (C: without administrator rights) is re-checked at startup and after a watcher restart.
+- A watcher that stops is restarted, and if it cannot be restarted, the server reports itself unhealthy so the health watchdog restarts it. A new "Automatic recovery" switch under Server settings › Library watcher turns this off; it is on by default.
+- A file-tag album rating of 0 now counts as "not rated", the way foobar and other taggers store it. Those albums (27 in production) are no longer counted as failed rating imports, and an album tagged 0 no longer shows a file-tag rating.
+- Library settings no longer has the Album ratings section with its Import ratings button. Every scan and every watcher update already copies file-tag ratings into albums without an app rating, so the button had nothing left to do.
+
+## 0.12.5 - 2026-12-05
+
+- Android: the media card on the lock screen and in Samsung's notification shade keeps the song's cover after Next. The notification and the card ask for the same cover, and one of them giving up its request no longer takes the picture away from the other.
+
+## 0.12.4 - 2026-12-05
+
+- Phone search: a search leaves the field open with its query. Tapping that field again now puts the cursor after the query, wherever the finger lands, instead of sometimes at its start. Once the field is focused, a tap still places the cursor where you touch.
+
+## 0.12.3 - 2026-12-05
+
+- Android: a song no longer stops at its end and waits until you tap when the next song is already stored on the phone. The next song now starts by itself, as later songs did.
+- On Android on Samsung phones, a paused song stays in the notifications. One UI hides a paused media player about a minute after the pause, from the shade, the Now Bar and the lock screen. Album Haven now replaces it then with an ordinary "Paused" notification showing the song, artist and cover, with Play and Next. Play resumes and brings the full player back. The notification is silent, stays at the top of the list, and goes away after 6 hours of one pause. Other phones keep the paused player as before.
+- On Android 13 and later, the first song played asks once to allow notifications, which the Paused notification needs. If Android no longer shows that question, a one-time message offers a button to the app's notification settings.
+- Android: after an update, the app loads once. One UI reopens it on the page you were on, and the app opens itself only on phones where the system does not.
+- Test and CI only: the stable APK is built automatically after a release whose PR changed the Android app; device tests that the player bar and track row follow the phone's player and that Album Details survives One UI's relaunch after an update; heavy regression gate runs are named by their gates and commit, and agents start one per commit.
+
+## 0.12.2 - 2026-12-04
+
+- Operations only: migration 0348 lets the strict release migrator accept a database whose ledger history was explained once and then changed by later merges (production after 0.12.1: four migrations renumbered after they ran, branch versions of 0108-0111, and 2026-11-15 attestations made stale by files that have since arrived). A second reviewed reconciliation retires the stale attestations and records new ones; nothing in the ledger is rewritten. The app does not read these tables. On `album_haven_core`, the ledger tool's second reconciliation applies 0348 together with its attestations and retirements in one transaction.
+
+## 0.12.1 - 2026-12-04
+
+- First start after an upgrade from 0.11.x: when a 0.11 build kept writing its own artist relations after the Multi Root migrations (production: 14,918 changed albums and a library-wide change), the start-up now rebuilds the relations once from the library, with progress in the relations step, instead of replaying the changes for about 14 minutes and then refusing ("Legacy publication differs from the scoped source rebuild; journal retained.") on every start. Tag edits work again afterwards. No migration.
+
+## 0.12.0 - 2026-11-29
+
+Multi Root: a library can span several root folders (Main Library, Hoard, New Arrivals), with the owner's acceptance fixes from rounds 1–18.
+
+- Library roots: Settings › Integrations › Library manages Main Library, Hoard and New Arrivals folders; the gallery and Album Details mark each album's source, and duplicates across roots are marked on both copies, also right after a rescan.
+- Loose Tracks: a per-artist store kept current per track, built once at start-up with "Preparing Loose Tracks… N%" progress. Only tracks Problematic Files lists show "!", the hover names the real problem and opens its entry. A search that matches only loose tracks opens Loose Tracks with the track highlighted. Section headers drop the total length; rows are a little more compact.
+- Tag edits redraw at once: a new Album Artist or track artist appears in the tree, gallery and Album Details the moment you save; a moved album appears in its sorted place, a merged-back track's album keeps its full track list, and an artist left with no albums leaves the tree. The gallery keeps its place when a save overlaps loading more albums.
+- No request rebuilds the whole library; the home gallery only reads stored duplicate results, and the first search after a page load is no longer held up by the background totals refresh.
+- Problematic Files: a fixed album leaves the list without selecting another or moving the list; an entry shows one Paths section; the watcher's newly found album appears in an open list.
+- Cover Look Up: opens at once from a notification card (a split album goes straight to its release chooser); pasted images are kept per user for 7 days (10 per album, 32 MB each) and leave PASTED IMAGES once saved as the cover; a pasted copy of a picture already shown scrolls to it instead of adding a card; old lookups no longer stay "running"; rescans ask providers again for missing or poor art.
+- Settings › Integrations: ALL-CAPS section headings with a divider, golden Library subsections with their action on the same line, a darker gold in light themes, and Last.FM status under SCROBBLING.
+- UI: one shared spinner; dropdowns join their buttons with clean square corners; artist header labels stop before the buttons; Edit Tags always shows on desktop; Home closes Problematic Files and Album Details on the phone; the Admin menu opens on the first tap.
+- Privacy: a member who may not read library paths receives none. Each track arrives as its opaque track reference (the same ones 0203 stores), which plays, opens its album and records listens; folders and other paths are left out.
+- Startup: the database connection pool is warmed on its own thread so the first actions after a restart are fast.
+- Migrations: 0300 (Loose Tracks rows by artist), 0301 (remote cover previews), 0309 (pasted images), 0310 (Problematic Files items by track path, Loose Tracks build progress), 0311 (album cover size index), 0312 (retire the library-wide relation views copy), 0313 (remote cover previews by age), 0314 (New Arrivals auto-removal lookups), 0315 (revoke the unused copy-retirement function), 0316 (library root activity journaled by album), 0317 (Problematic Files track-path index without a pending list, so Loose Tracks' "!" lookups stay fast after a rebuild), 0318 (indexed loose-track search text, so a search knows whether a loose track matches without reading the whole Loose Tracks store), 0319 (album cover path index, so an older album's gallery cover is versioned by its file hash like Cover Look Up), 0320 (exception-override intents, so an override saved while a scan publishes is kept and applied after it instead of deadlocking on the publication lock), 0321 (track-file triggers once per statement, so a rescan that marks a removed root's files missing journals each album once), 0322 (accepted order of cover saves, so the newest accepted pick of an album or a shared cover file wins and a cover chosen during a scan survives it). Apply them as the migrator, then run `scripts/prepare_duplicate_results.py` before starting the app.
+- Test and CI only: tighter timing limits for 18 measured interactions, the FTC-TAGS-015 gallery timing measured inside the page, and stale unit stubs brought up to date.
+
+## 0.11.70 - 2026-12-04
+
+- A cover save no longer fails when Windows briefly refuses to replace the old cover.jpg because another program has it open for a moment. The save retries for about two seconds. If it is still refused, the log names the program holding the file. In production 19 of 32 cover saves to formerly read-only files failed this way.
+
+## 0.11.69 - 2026-12-03
+
+- On Android, after an app update the app reopens the page you had open, Album Details included, even when Samsung One UI relaunches the app a moment later from its home-screen icon: for two minutes after the updated app first shows your page, a new launch returns to that page instead of Home.
+- On a phone or a desktop with high display scaling, the cover in Album Details is now sharp: once it shows, a 1000-pixel version replaces the 480-pixel one wherever the screen would enlarge it. The 1000-pixel version is made the first time it is needed and kept. Gallery tiles keep their 480-pixel previews.
+- In Cover Look Up, keyboard focus stays on the task card you were on when the drawer redraws.
+- After you pick a cover in Cover Look Up, the open Album Details cover waits until the new picture has loaded before swapping it in, instead of briefly showing a blank image.
+- Opening Album Details is faster on large libraries: the compact player no longer forces the browser to lay out the whole gallery on every open (it measured the navigation rail even when it was not docked).
+- Correcting a misspelled artist in Edit Tags to the artist it is grouped with no longer rebuilds the whole library's artist relations (about 25 seconds of work that slowed everything else); only that artist group is recounted.
+- The first sign-in page after the server starts no longer pauses every other request: the server now prepares its sign-in checks, including a deliberately slow password hash, in the background instead of on the thread that answers requests.
+
+## 0.11.68 - 2026-12-03
+
+- The automatic cover lookup asks Bandcamp only through addresses MusicBrainz links to the artist or label, and finds the album through the links on that Bandcamp page. It no longer guesses Bandcamp addresses from names: about 4% of guessed album pages existed, no guessed result had ever been saved, and the misses made Bandcamp answer "too many requests". Bandcamp requests are also spaced one second apart. A cover lookup you start yourself still searches Bandcamp more widely.
+- Saving a cover or editing tags now works on files marked read-only in Windows (common for files copied from CDs or archives). The app clears the read-only mark on exactly the file it is writing, at the moment it writes; no other file changes.
+
 ## 0.11.67 - 2026-12-02
 
 - On Android, the player bar and the track list follow the song the phone plays again after Samsung relaunches the app (for example right after an update). Before, the page stopped hearing the phone: the bar kept showing an earlier song with Pause, the track list sat at 0:00, and neither moved to the next song until you pressed Pause.

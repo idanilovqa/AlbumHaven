@@ -26,7 +26,8 @@ class Claims:
         pass
 
     def acquire(self, actor, *, client_id, client_surface, track, claim_token=None, handoff=None,
-                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False):
+                takeover=False, position=None, silences_itself=False, yielded_digest=None, paused=False,
+                reference_issued=False):
         # The holder's claim is replaced only over its own token, once it said nothing of it sounds.
         if yielded_digest != b"held":
             raise PlaybackContractError(409)
@@ -67,11 +68,11 @@ def handover_app(playback_app, monkeypatch):  # noqa: F811
     return playback_app
 
 
-def press(app):
+def press(app, *, stays_connected=True):
     return run_asgi_request_async(app, "PUT", "/playback/state", json_body={
         "protocol": 1, "state": "playing", "clientId": TAKER, "clientSurface": "private_web",
         "takeover": True, "confirm": True,
-    })
+    }, stays_connected=stays_connected)
 
 
 def test_play_here_starts_where_the_holder_says_not_where_it_last_saved(handover_app):
@@ -94,6 +95,76 @@ def test_play_here_starts_where_the_holder_says_not_where_it_last_saved(handover
                                                    "takenOver": True}
 
     asyncio.run(scenario())
+
+
+# Hosted FTC-PLAYBACK-TAKEOVER-006 under full CPU load: Play here was read after the browser had stopped
+# waiting; its late grant silenced the holder for a taker that never sounded.
+def test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_plays_on(handover_app):
+    async def scenario():
+        async with websocket_session(handover_app, f"/playback/pcm?client_id={HOLDER}") as holder:
+            pressing = asyncio.create_task(press(handover_app, stays_connected=False))
+            asked = await holder.receive_json()
+            await holder.send_json({"type": "handover-wanted", "requestId": asked["requestId"]})
+            assert await holder.receive_json() == {"type": "handover-stop", "requestId": asked["requestId"]}
+            await holder.send_json({"type": "handover-answer", "requestId": asked["requestId"],
+                                    "claimToken": "holder-token", "track": SOUNDING, "position": PLACE})
+            status, _, _ = await pressing
+            assert status == 409
+            assert Claims.replaced == []
+            assert await holder.receive_json() == {"type": "handover-done", "requestId": asked["requestId"],
+                                                   "takenOver": False}
+
+    asyncio.run(scenario())
+
+
+# PR Gates 48780667851 and 48802778387, Python 3/5: on a loaded runner the server read the browser's going later
+# than its last short look for it, and Play here still took the claim (200 for 409). Here the going reaches the
+# server after that look would give up, but before the holder answers.
+def test_a_play_here_whose_going_reaches_the_server_late_is_still_refused(handover_app):
+    from music_app.routes import playback_control_asgi
+
+    read_late = playback_control_asgi.CLIENT_LEFT_READ_SECONDS + 0.03
+
+    async def scenario():
+        going_read = asyncio.Event()
+
+        async def leaving():
+            await asyncio.sleep(read_late)
+            going_read.set()
+
+        async with websocket_session(handover_app, f"/playback/pcm?client_id={HOLDER}") as holder:
+            pressing = asyncio.create_task(run_asgi_request_async(handover_app, "PUT", "/playback/state", json_body={
+                "protocol": 1, "state": "playing", "clientId": TAKER, "clientSurface": "private_web",
+                "takeover": True, "confirm": True,
+            }, leaving=leaving))
+            asked = await holder.receive_json()
+            await holder.send_json({"type": "handover-wanted", "requestId": asked["requestId"]})
+            assert await holder.receive_json() == {"type": "handover-stop", "requestId": asked["requestId"]}
+            # The holder answers once the server has read that the browser left, or after a bounded wait when
+            # the server has not looked for it yet.
+            try:
+                await asyncio.wait_for(going_read.wait(), 0.3)
+            except asyncio.TimeoutError:
+                pass
+            await holder.send_json({"type": "handover-answer", "requestId": asked["requestId"],
+                                    "claimToken": "holder-token", "track": SOUNDING, "position": PLACE})
+            status, _, _ = await pressing
+            assert status == 409
+            assert Claims.replaced == []
+            assert await holder.receive_json() == {"type": "handover-done", "requestId": asked["requestId"],
+                                                   "takenOver": False}
+
+    asyncio.run(scenario())
+
+
+def test_a_disconnect_that_came_during_the_ask_is_seen_however_slow_its_read(handover_app, monkeypatch):
+    # The disconnect arrives while the holder is asked. A read begun only at the check, through the
+    # @app.middleware("http") layers, outlasted its window on a loaded loop and the press was granted (200).
+    # A window of 0 makes every read slower than its window: only a read begun earlier can see the disconnect.
+    from music_app.routes import playback_control_asgi
+
+    monkeypatch.setattr(playback_control_asgi, "CLIENT_LEFT_READ_SECONDS", 0)
+    test_a_play_here_whose_browser_stopped_waiting_is_refused_and_the_holder_plays_on(handover_app)
 
 
 def test_play_here_with_no_socket_of_the_holder_takes_over_at_once_at_the_saved_place(handover_app, monkeypatch):
@@ -245,17 +316,21 @@ def claim_app(handover_app, monkeypatch):
 
     from music_app.routes import playback_control_asgi as routes
 
-    seen = SimpleNamespace(acquired=[], issued=[], prepared=[], looked_up=[], app=handover_app)
+    from music_app.services import postgres_connections
+
+    seen = SimpleNamespace(acquired=[], issued=[], prepared=[], looked_up=[], lanes=[], app=handover_app)
 
     class References:
+        def __init__(self, _config):
+            pass
+
         def issue_batch(self, _actor, tracks, *, on_media):
             seen.issued.append(tracks)
+            seen.lanes.append(("issue", postgres_connections._playback.get()))
             on_media("media")
             return {"protocol": 1, "expiresAt": "2099-01-01T00:00:00+00:00",
-                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued"}]}
-
-    async def reference_call(_request, call):
-        return call(References())
+                    "tracks": [{"clientKey": tracks[0]["clientKey"], "playbackRef": "issued", "sampleRate": 44_100,
+                                "resumeToken": "resume"}]}
 
     async def scrobbling(_request):
         seen.looked_up.append(True)
@@ -263,10 +338,11 @@ def claim_app(handover_app, monkeypatch):
 
     def acquire(self, _actor, **kwargs):
         seen.acquired.append(kwargs)
+        seen.lanes.append(("acquire", postgres_connections._playback.get()))
         return {"protocol": 1, "claimToken": "taker-token"}
 
     monkeypatch.setattr(Claims, "acquire", acquire, raising=False)
-    monkeypatch.setattr(routes, "reference_call", reference_call)
+    monkeypatch.setattr(routes, "PlaybackReferenceService", References)
     monkeypatch.setattr(routes, "_scrobbling_status", scrobbling)
     monkeypatch.setattr(routes, "_prepare_streams", seen.prepared.extend)
     return seen
@@ -293,9 +369,39 @@ def test_a_start_claims_in_one_request_and_is_answered_before_lastfm_is_looked_u
     assert claimed["track"] == {**SOUNDING, "playbackRef": "issued"}, "no path is stored"
     assert claimed["silences_itself"] is True
     assert (answer["playbackRef"], answer["referenceExpiresAt"]) == ("issued", "2099-01-01T00:00:00+00:00")
+    assert answer["resumeToken"] == "resume", "the saved player names the song by it from the start (FTC-PLAYER-015)"
     assert claim_app.prepared == ["media"], "its stream is prepared as by the reference request"
     assert claim_app.looked_up == []
     assert "scrobbling" not in answer, "not said, so writes use their own answer until the renewal says"
+
+
+def test_a_start_issues_and_claims_in_one_playback_lane_call_and_names_the_rate(claim_app):
+    # Sandbox1, 2026-12-08: a start waited on the shared thread and connection pools behind
+    # cover look-ups and browse work; its reference and claim now run once, on playback's lane.
+    status, answer = claim(claim_app, NAMED_BY_PATH)
+
+    assert status == 200
+    assert claim_app.lanes == [("issue", True), ("acquire", True)]
+    assert claim_app.acquired[0]["reference_issued"] is True, "the claim does not read the row again"
+    assert answer["sampleRate"] == 44_100, "its stream opens at its own rate the first time"
+
+
+def test_a_renewal_never_waits_for_a_slow_lastfm_lookup(claim_app, monkeypatch):
+    import time
+
+    from music_app.routes import playback_control_asgi as routes
+
+    async def slow_scrobbling(_request):
+        await asyncio.sleep(2)
+        return {"scrobbling": {"available": True}}
+
+    monkeypatch.setattr(routes, "_scrobbling_status", slow_scrobbling)
+    started = time.perf_counter()
+    status, answer = claim(claim_app, SOUNDING, claimToken="held")
+
+    assert status == 200
+    assert time.perf_counter() - started < 0.5, "Sandbox1 renewals took 1.2 s behind a 0.5-0.9 s lookup"
+    assert "scrobbling" not in answer, "a late lookup says nothing; listen writes use the server's own answer"
 
 
 def test_a_renewal_looks_lastfm_up_and_issues_nothing_for_a_reference_it_has(claim_app):

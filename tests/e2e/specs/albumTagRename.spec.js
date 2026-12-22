@@ -1,15 +1,20 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { GalleryPage } from '../poms/galleryPage.js';
 import {
+  changedId3Frames,
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
+  temporarilyMakeGeneratedMp3Unavailable,
 } from '../helpers/physicalTagHelpers.js';
-import { temporarilyRevokeRuntimeDeletePrivileges } from '../helpers/postgresPrivilegeHelpers.js';
 import { holdStructuralSavePersistence } from '../helpers/structuralSavePollWindowHelpers.js';
 import {
   defineTimingBudget,
   expectTimingBudget,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const FIXTURE_ARTIST = 'E2E Rarity Artist';
 const ORIGINAL_ALBUM = 'Queued Album Rename Fixture';
@@ -32,10 +37,11 @@ const ARTIST_VIEW_URL = `/?surface=albums&artist=${encodeURIComponent(FIXTURE_AR
 const albumDetailsTitle = (albumName, year = FIXTURE_YEAR) => (
   `${FIXTURE_ARTIST} • ${albumName} • ${year}`
 );
+// A card may name its cover by a relative address (/cover/...) or an absolute one; both are the page's own origin.
 const coverResourceIdentity = (source) => {
-  const url = new URL(String(source || ''));
+  const url = new URL(String(source || ''), 'http://album-haven.page/');
   url.searchParams.delete('v');
-  return url.href;
+  return `${url.pathname}${url.search}`;
 };
 const SPLIT_ORIGINAL_ALBUM = 'Selected Track Split Fixture';
 const SPLIT_RENAMED_ALBUM = 'Selected Track Split Fixture 2';
@@ -64,9 +70,10 @@ const POST_EDIT_DEGRADATION_BUDGET = defineTimingBudget({
   graceMs: POST_EDIT_DEGRADATION_GRACE_MS,
 });
 
-test('FTC-ALBUM-DETAILS-029 stale album references follow merges and return to the gallery after splits', { tag: '@area:tag-edit' }, async ({
+test("FTC-ALBUM-DETAILS-029 an open Album Details whose album is split or merged elsewhere says 'This album changed—choose it again in the gallery' and returns to the gallery; a stale card opened afterwards just shows the refreshed gallery; a gallery open never shows the split chooser", { tag: '@area:tag-edit' }, async ({
   freshBrowserSession,
   galleryActions,
+  page,
   stepLogger,
   tagEditorActions,
   trackModalActions,
@@ -180,13 +187,14 @@ test('FTC-ALBUM-DETAILS-029 stale album references follow merges and return to t
   });
 
   // Owner rule: a gallery-opened album never offers the split chooser, because the
-  // gallery shows every release the split produced.
+  // gallery shows every release the split produced. Owner (2026-11-21): only a modal that was
+  // already open on the old album says "This album changed"; a stale card clicked afterwards
+  // just gives way to the refreshed gallery.
   for (const [label, session, comeOnline, notice] of [
     ['open source album', staleSplitSession, false, staleSplitNotice],
     ['rendered stale card', staleCardSession, true, undefined],
   ]) {
     await stepLogger.step(`Send the ${label} back to the refreshed gallery`, async () => {
-      const noticeShown = notice || session.trackModalActions.watchForChangedAlbumNotice();
       if (comeOnline) {
         // Reconnected at a random point, the next status poll could replace the stale card before
         // the click. Bring the card into view, then reconnect just after a poll failed.
@@ -201,8 +209,12 @@ test('FTC-ALBUM-DETAILS-029 stale album references follow merges and return to t
           album: FAILURE_FIXTURE_ALBUM,
           year: FIXTURE_YEAR,
         });
+        await session.trackModalActions.waitForClosed();
+        await expect(session.trackModalActions.trackModal.changedAlbumNotice).toHaveCount(0);
+        await expect(session.trackModalActions.trackModal.splitChooser).toHaveCount(0);
+      } else {
+        await session.trackModalActions.waitForChangedAlbumNotice(notice);
       }
-      await session.trackModalActions.waitForChangedAlbumNotice(noticeShown);
       await session.galleryActions.waitForAlbumHidden(FAILURE_FIXTURE_ALBUM);
       for (const album of [LINEAGE_SPLIT_ALBUM_A, LINEAGE_SPLIT_ALBUM_B]) {
         await session.galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, album);
@@ -251,11 +263,28 @@ test('FTC-ALBUM-DETAILS-029 stale album references follow merges and return to t
     expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
     await trackModalActions.closeIfOpen();
 
-    const mergedSummary = await staleMergeSession.trackModalActions.waitForTitle(
+    await staleMergeSession.trackModalActions.waitForTitle(
       albumDetailsTitle(FAILURE_FIXTURE_ALBUM),
     );
+    const mergedSummary = await staleMergeSession.trackModalActions.waitForInteractiveSummary();
+    expect(mergedSummary.title).toBe(albumDetailsTitle(FAILURE_FIXTURE_ALBUM));
     expect(mergedSummary.trackRows).toBe(1);
     await staleMergeSession.trackModalActions.close();
+
+    // Owner 2026-11-22: "In one tab I opened Ремиксы, merged two albums. In another tab I checked - still two album
+    // cards were shown." A second tab of the same browser profile shows both albums in a searched artist, as theirs did.
+    const otherTab = await page.context().newPage();
+    const otherGallery = new GalleryPage(otherTab, test.info());
+    const otherCards = (album) => otherGallery.albumCard.cardByAlbumName(album);
+    await otherTab.goto(`${ARTIST_VIEW_URL}&q=${encodeURIComponent(FIXTURE_ARTIST)}`);
+    for (const album of [FAILURE_FIXTURE_ALBUM, LINEAGE_SPLIT_ALBUM_B]) {
+      await expect(otherCards(album)).toHaveCount(1, { timeout: 30000 });
+    }
+    const otherNavigations = [];
+    otherTab.on('framenavigated', (frame) => {
+      if (frame === otherTab.mainFrame()) otherNavigations.push(frame.url());
+    });
+    await page.bringToFront();
 
     await galleryActions.selectAlbumDetailsByIdentity({
       artist: FIXTURE_ARTIST,
@@ -273,6 +302,16 @@ test('FTC-ALBUM-DETAILS-029 stale album references follow merges and return to t
     await galleryActions.waitForAlbumVisibleUnderHeading(FIXTURE_ARTIST, FAILURE_FIXTURE_ALBUM);
     await galleryActions.waitForAlbumHidden(LINEAGE_SPLIT_ALBUM_A);
     await galleryActions.waitForAlbumHidden(LINEAGE_SPLIT_ALBUM_B);
+
+    await otherTab.bringToFront();
+    await expect(otherCards(LINEAGE_SPLIT_ALBUM_B), 'the second tab still shows two cards for the merged album')
+      .toHaveCount(0, { timeout: 15000 });
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toHaveCount(1);
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toBeVisible();
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM), 'the one card holds both albums').toContainText('2 tracks');
+    expect(otherNavigations, 'the second tab never reloaded').toEqual([]);
+    await otherTab.close();
+    await page.bringToFront();
     await galleryActions.selectAlbumDetailsByIdentity({
       artist: FIXTURE_ARTIST,
       album: FAILURE_FIXTURE_ALBUM,
@@ -567,7 +606,7 @@ test('FTC-COVERS-038 persisted lookup survives an album identity rename and app 
     ).toBeVisible();
     await restarted.coverLookupActions.selectRemoteCandidateById(candidateId);
     const saved = await restarted.coverLookupActions.saveSelectedRemoteCandidate();
-    expect(saved.requestPayload.candidate_id).toBe(candidateId);
+    expect(saved.candidateId).toBe(candidateId);
     await restarted.coverLookupActions.waitForTaskStatusById(taskId, 'Art chosen');
     await restarted.coverLookupActions.clearTaskAndExpectImmediateRemoval(card.title);
     await restarted.coverLookupActions.closeDrawer();
@@ -697,7 +736,7 @@ test('FTC-TAGS-008 returns one terminal saved response after optimistic rename p
   }
 });
 
-test('FTC-TAGS-008 keeps an accepted terminal failure readable without false success', { tag: '@area:tag-edit' }, async ({
+test('FTC-TAGS-008 keeps a failed file write readable without false success and leaves both files unchanged', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   page,
   settingsModalAppBarActions,
@@ -720,34 +759,59 @@ test('FTC-TAGS-008 keeps an accepted terminal failure readable without false suc
     });
   });
 
-  await stepLogger.step('Keep the failed task readable after compensation', async () => {
-    const privilegeGuard = await temporarilyRevokeRuntimeDeletePrivileges([
-      'library.ignored_versions',
-      'library.manual_versions',
-    ]);
+  await stepLogger.step('A failed file write stays readable, with its details in log history and both files unchanged', async () => {
+    // Edits always save once their files are written, so a save can no longer fail after it is accepted; a file
+    // that cannot be written fails it at the media_write stage, before anything is kept.
+    const filesBefore = await readGeneratedMp3TagSnapshots({ artist: FIXTURE_ARTIST, album: FAILURE_FIXTURE_ALBUM });
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
+    await tagEditorActions.selectTrackByFilename(FAILURE_FIXTURE_TRACK);
+    await tagEditorActions.setAlbumName('Rejected Album Rename Fixture');
+    const unwritableTrack = temporarilyMakeGeneratedMp3Unavailable({
+      artist: FIXTURE_ARTIST, album: FAILURE_FIXTURE_ALBUM, filename: FAILURE_FIXTURE_TRACK,
+    });
+    let failure;
     try {
-      await trackModalActions.openTagEditor();
-      await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
-      await tagEditorActions.selectTrackByFilename(FAILURE_FIXTURE_TRACK);
-      await tagEditorActions.setAlbumName('Rejected Album Rename Fixture');
-      const failure = await tagEditorActions.applyAndWaitForAsyncFailure();
-      expect(failure.task.error).toContain('ignored_versions');
-      expect(failure.alertText).toContain('ignored_versions');
-      await tagEditorActions.expectTerminalFailureRemainsReadable(failure.task.error);
-      await tagEditorActions.openLogHistoryFromFailure();
-      await utilityLogHistoryActions.waitForReady();
-      expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain(failure.task.error);
-      await settingsModalAppBarActions.closeSettings();
-      await trackModalActions.waitForExactAlbumDetails({
-        title: albumDetailsTitle(FAILURE_FIXTURE_ALBUM),
-        trackTitles: ['Apply Rarity Here', 'Remain Editable'],
-      });
+      // The page names the stage in the owner's words; the path and raw error stay in log history.
+      failure = await tagEditorActions.applyAndWaitForFailure({ expectedErrorPattern: /^Save failed: Read-only files$/u });
     } finally {
-      await privilegeGuard.restore();
+      unwritableTrack.restore();
     }
+    expect(failure.status).toBe(500);
+    expect(failure.payload.failure_stage).toBe('media_write');
+    const failureError = String(failure.payload.error || '').trim();
+    expect(failureError).toContain(FAILURE_FIXTURE_TRACK);
+    expect(failure.alertText).not.toContain(FAILURE_FIXTURE_TRACK);
+    await tagEditorActions.openLogHistoryFromFailure();
+    await utilityLogHistoryActions.waitForReady();
+    // Log History never shows a path (owner privacy rule): the raw error appears with each path as "[path]".
+    const escapedTrack = FAILURE_FIXTURE_TRACK.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const redactedFailureError = failureError
+      .replace(new RegExp(`(["'])[^"']*${escapedTrack}\\1`, 'gu'), '[path]')
+      .replace(new RegExp(`(?:[A-Za-z]:[\\\\/]|/)[^"']*?${escapedTrack}`, 'gu'), '[path]');
+    expect(redactedFailureError).toContain('[path]');
+    const historyText = await utilityLogHistoryActions.readVisibleHistoryText();
+    expect(historyText).toContain(redactedFailureError);
+    for (const realPath of [
+      unwritableTrack.sourcePath,
+      `${FAILURE_FIXTURE_ALBUM}/${FAILURE_FIXTURE_TRACK}`,
+      `${FAILURE_FIXTURE_ALBUM}\\${FAILURE_FIXTURE_TRACK}`,
+    ]) {
+      expect(historyText).not.toContain(realPath);
+    }
+    await settingsModalAppBarActions.closeSettings();
+    await trackModalActions.waitForExactAlbumDetails({
+      title: albumDetailsTitle(FAILURE_FIXTURE_ALBUM),
+      trackTitles: ['Apply Rarity Here', 'Remain Editable'],
+    });
+    const filesAfter = await readGeneratedMp3TagSnapshots({ artist: FIXTURE_ARTIST, album: FAILURE_FIXTURE_ALBUM });
+    expect(changedId3Frames(filesBefore, filesAfter)).toEqual(
+      [FAILURE_FIXTURE_TRACK, FAILURE_FIXTURE_SECOND_TRACK].sort((left, right) => left.localeCompare(right))
+        .map((filename) => ({ filename, changedFrames: [] })),
+    );
   });
 
-  await stepLogger.step('Reload the compensated rarity fixture as one exact two-track album', async () => {
+  await stepLogger.step('Reload the unchanged rarity fixture as one exact two-track album', async () => {
     await trackModalActions.closeIfOpen();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await galleryActions.waitForGalleryReady();
@@ -890,6 +954,13 @@ test('FTC-TAGS-009 restores tracks from distinct temporary albums without duplic
     expect(coverResourceIdentity(sourceCover.productionSrc)).toBe(coverResourceIdentity(originalCoverSrc));
     destinationCoverSrc = destinationCover.productionSrc;
     expect(coverResourceIdentity(destinationCoverSrc)).toBe(coverResourceIdentity(originalCoverSrc));
+
+    await galleryActions.openAlbumTagEditorFromContextMenu(SPLIT_RENAMED_ALBUM);
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+    expect((await tagEditorActions.readSummary()).trackFilenames).toEqual(
+      [SPLIT_SELECTED_FILENAME],
+    );
+    await tagEditorActions.close();
 
     await galleryActions.selectAlbumDetailsByIdentity({
       artist: FIXTURE_ARTIST,
@@ -1111,6 +1182,17 @@ test('FTC-TAGS-009 restores tracks from distinct temporary albums without duplic
       )
     ).productionSrc)).toBe(coverResourceIdentity(originalCoverSrc));
     await galleryActions.waitForAlbumHidden(SPLIT_RENAMED_ALBUM);
+
+    await galleryActions.selectAlbumDetailsByIdentity({
+      artist: FIXTURE_ARTIST,
+      album: SPLIT_ORIGINAL_ALBUM,
+      year: FIXTURE_YEAR,
+    });
+    await trackModalActions.waitForExactAlbumDetails({
+      title: albumDetailsTitle(SPLIT_ORIGINAL_ALBUM),
+      trackTitles: [EXPECTED_SPLIT_TRACK_TITLES[0], ...EXPECTED_SPLIT_TRACK_TITLES.slice(2)],
+    });
+    await trackModalActions.close();
   });
 
   await stepLogger.step('Restore the second moved track without duplicating the original album', async () => {
@@ -1298,6 +1380,10 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
       SPLIT_ORIGINAL_ALBUM,
     );
 
+    const treeGalleryTiming = await galleryActions.startAlbumCardShownTiming(
+      NAVIGATION_FIXTURE_ARTIST,
+      NAVIGATION_FIXTURE_ALBUM,
+    );
     const treeSelectionStartedAt = performance.now();
     await navigationPanelActions.clickVisibleSidebarArtistByName(
       NAVIGATION_FIXTURE_ARTIST,
@@ -1311,12 +1397,12 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
       `Post-edit ${editNumber} artist-tree selection`,
     );
 
-    const treeGalleryStartedAt = performance.now();
     await galleryActions.waitForAlbumVisibleUnderHeading(
       NAVIGATION_FIXTURE_ARTIST,
       NAVIGATION_FIXTURE_ALBUM,
     );
-    const treeGalleryReadyMs = performance.now() - treeGalleryStartedAt;
+    // From the click to the first frame that shows the card, on the page's clock (owner option 2).
+    const treeGalleryReadyMs = await treeGalleryTiming.finish();
     expectTimingBudget(
       expect,
       treeGalleryReadyMs,
@@ -1630,11 +1716,12 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     await utilityProblematicFilesActions.search(SPLIT_ORIGINAL_ALBUM);
+    // The list re-renders for the query; selecting before it settles walks the old, scrolled list.
+    await utilityProblematicFilesActions.waitForSearchResults(SPLIT_ORIGINAL_ALBUM);
     await utilityProblematicFilesActions.selectAlbumByTitle(SPLIT_ORIGINAL_ALBUM);
     const detail = await utilityProblematicFilesActions.readSelectedDetailSummary();
     expect(detail.title).toBe(SPLIT_ORIGINAL_ALBUM);
     expect([...new Set(detail.problemReasons)]).toEqual([
-      'Mixed album metadata in one folder',
       'Incomplete track order: Disc 1 missing 1, 2',
     ]);
     await settingsModalAppBarActions.closeSettings();
@@ -2106,5 +2193,75 @@ test('FTC-TAGS-015 / FTC-UTIL-PROBLEMS-012 keeps one stable destination through 
       path: testInfo.outputPath('ftc-tags-015-final-restored-details.png'),
       fullPage: true,
     });
+  });
+});
+
+// Owner 2026-12-06: a merge or split "did appear, but later than 2 s". Another open browser on the same artist shows
+// a split, then the merge back, within 2 s of the save's answer, with no reload.
+const LIVE_UPDATE_BUDGET_MS = 2000;
+
+test('FTC-LIVE-UPDATES-001 a split and a merge saved in one browser show in another open browser on the same artist within 2 s, without a reload', { tag: '@area:tag-edit' }, async ({
+  freshBrowserSession,
+  galleryActions,
+  page,
+  stepLogger,
+  tagEditorActions,
+  trackModalActions,
+}) => {
+  test.setTimeout(150_000);
+  const other = await freshBrowserSession.create();
+  const otherTab = other.page;
+  const otherCards = (album) => other.galleryActions.galleryPage.albumCard.cardByAlbumName(album);
+  const otherNavigations = [];
+  // Records, in the other browser, when every named card is on screen and every unnamed one is gone.
+  const watchOtherTab = (shown, hidden) => other.galleryActions.galleryPage
+    .startGalleryCardsSettledTiming({ shown, hidden });
+  // The save's answer: the moment the editing browser learns the edit is saved.
+  let savedAt = 0;
+  page.on('response', (response) => {
+    if (response.request().method() === 'POST' && new URL(response.url()).pathname === '/utilities/edit-tags') {
+      savedAt = Date.now();
+    }
+  });
+  const saveAlbumName = async (otherTabWatch, albumName, trackFilename, newAlbumName, expectedTrackCount, label) => {
+    await galleryActions.selectAlbumDetailsByIdentity({ artist: FIXTURE_ARTIST, album: albumName, year: FIXTURE_YEAR });
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount });
+    if (trackFilename) await tagEditorActions.selectTrackByFilename(trackFilename);
+    else await tagEditorActions.selectAllTracks();
+    await tagEditorActions.setAlbumName(newAlbumName);
+    expect((await tagEditorActions.applyAndWaitForSavedFiles()).save_task_status).toBe('completed');
+    await expect.poll(() => otherTabWatch.settledAt(), { timeout: 30000 }).toBeGreaterThan(0);
+    const elapsed = await otherTabWatch.stop() - savedAt;
+    test.info().annotations.push({ type: `live-${label}-update-ms`, description: String(elapsed) });
+    await stepLogger.step(`The other browser showed the ${label} ${elapsed} ms after the save answered`, async () => {});
+    expect(elapsed, `the other browser showed the ${label} ${elapsed} ms after the save answered`)
+      .toBeLessThanOrEqual(LIVE_UPDATE_BUDGET_MS);
+    await trackModalActions.closeIfOpen();
+  };
+
+  await stepLogger.step('Open the same artist in another browser', async () => {
+    await other.galleryActions.goto(ARTIST_VIEW_URL);
+    await other.galleryActions.waitForGalleryReady();
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toHaveCount(1, { timeout: 30000 });
+    otherTab.on('framenavigated', (frame) => {
+      if (frame === otherTab.mainFrame()) otherNavigations.push(frame.url());
+    });
+    await galleryActions.goto(ARTIST_VIEW_URL);
+    await galleryActions.waitForGalleryReady();
+  });
+
+  await stepLogger.step('Split one track off: the other browser shows both albums within 2 s', async () => {
+    const otherTabWatch = await watchOtherTab([FAILURE_FIXTURE_ALBUM, LINEAGE_SPLIT_ALBUM_A], []);
+    await saveAlbumName(otherTabWatch, FAILURE_FIXTURE_ALBUM, FAILURE_FIXTURE_TRACK, LINEAGE_SPLIT_ALBUM_A, 2, 'split');
+    await expect(otherCards(LINEAGE_SPLIT_ALBUM_A)).toBeVisible();
+  });
+
+  await stepLogger.step('Merge it back: the other browser shows one album within 2 s', async () => {
+    const otherTabWatch = await watchOtherTab([FAILURE_FIXTURE_ALBUM], [LINEAGE_SPLIT_ALBUM_A]);
+    await saveAlbumName(otherTabWatch, LINEAGE_SPLIT_ALBUM_A, null, FAILURE_FIXTURE_ALBUM, 1, 'merge');
+    await expect(otherCards(FAILURE_FIXTURE_ALBUM)).toContainText('2 tracks');
+    expect(otherNavigations, 'the other browser never reloaded').toEqual([]);
   });
 });

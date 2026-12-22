@@ -192,16 +192,21 @@ function showPartialWaveformPeaks(path, generation, peaks) {
   }
 }
 
-// The opaque reference the server gave the player's song at [rawPath], when the player holds it.
-function knownPlayerTrackId(rawPath) {
+// What the server gave the player's song at [rawPath], when the player holds it.
+function knownPlayerTrackField(rawPath, field) {
   const tracks = [state.player.selectedTrack, state.player.current, ...(state.player.playbackQueue?.tracks || [])];
-  return String(tracks.find(track => track?.trackId && String(track.path || '') === rawPath)?.trackId || '');
+  return String(tracks.find(track => track?.[field] && String(track.path || '') === rawPath)?.[field] || '');
 }
 
-// Asks for one waveform, retrying while the server is busy building others first.
+// Asks for one waveform, retrying while the server is busy building others first. A CUE track's
+// `cue:` path names no file: its playback reference names the segment whose waveform it shows.
 async function fetchWaveformPeaks(rawPath, sampleCount, { current, signal, onPartial, stillWanted }) {
-  const trackId = knownPlayerTrackId(rawPath);
-  const query = new URLSearchParams({ ...(trackId ? { track: trackId } : { path: rawPath }), bins: String(sampleCount) });
+  const playbackRef = knownPlayerTrackField(rawPath, 'playbackRef');
+  const trackId = playbackRef ? '' : knownPlayerTrackField(rawPath, 'trackId');
+  const query = new URLSearchParams({
+    ...(playbackRef ? { playbackRef } : trackId ? { track: trackId } : { path: rawPath }),
+    bins: String(sampleCount),
+  });
   if (current) {
     query.set('priority', 'current');
     query.set('progressive', '1');

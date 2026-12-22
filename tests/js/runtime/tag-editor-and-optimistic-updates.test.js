@@ -27,7 +27,20 @@ const helperPath = path.join(
   'tag-editor-and-optimistic-updates.js',
 );
 const helperSource = fs.readFileSync(path.join(path.dirname(helperPath), 'in-page-tabs.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(path.dirname(helperPath), 'player-track-source.js'), 'utf8')
+  + '\n' + vm.runInNewContext(
+    fs.readFileSync(path.join(path.dirname(helperPath), 'album-track-table.js'), 'utf8')
+      + '\nmatchesAlbumTrackSearch',
+  ).toString()
   + '\n' + fs.readFileSync(helperPath, 'utf8');
+const utilityLoaderSource = fs.readFileSync(
+  path.join(path.dirname(helperPath), 'utility-loaders-and-cover-lookup.js'),
+  'utf8',
+);
+const utilityHandlerSource = fs.readFileSync(
+  path.join(path.dirname(helperPath), 'bootstrap-utility-event-handlers.js'),
+  'utf8',
+);
 
 test('openTagEditor hydrates an album on mobile', () => {
   const pending = new Map();
@@ -78,13 +91,181 @@ test('summary tag editor hydrates only the latest requested album and preserves 
   await denied;
   assert.equal(opened.length, 1);
 });
+
+// Owner 2026-12-07: the card Edit Tags was opened from keeps its hover frame until the editor closes.
+test('Edit Tags opened from a gallery card frames that card until it closes or fails to open', async () => {
+  const pending = new Map();
+  const surfaces = [];
+  const overlay = { hidden: true };
+  const context = vm.createContext({
+    getTagEditorElements: () => ({ overlay }),
+    bindOverlayPointerOrigin() {},
+    getTagEditorTracks: () => [],
+    orderAlbumTracks: tracks => tracks,
+    albumRequiresHydration: album => album.preview_only === true,
+    getAlbumRequestKey: album => album.key,
+    loadTrackModalAlbumDetails: key => new Promise(resolve => pending.set(key, resolve)),
+    showRepairAlert() {},
+    setAlbumCardSurface: (surface, key = '') => surfaces.push([surface, key]),
+    document: { getElementById: () => null, body: { classList: { remove() {} } } },
+    state: { tagEditor: {} },
+  });
+  vm.runInContext(helperSource, context);
+
+  // Framed from the click, before its details load; a denied album gives the frame up.
+  const denied = context.openTagEditor({ key: 'denied', preview_only: true }, { originCardKey: 'denied-card' });
+  assert.deepEqual(surfaces, [['tag-editor', 'denied-card']]);
+  pending.get('denied')({ key: 'denied', allowed_actions: {} });
+  await denied;
+  assert.deepEqual(surfaces.at(-1), ['tag-editor', '']);
+  // An album with nothing to edit never opens, so its card is not framed.
+  context.openTagEditor({ key: 'empty' }, { originCardKey: 'empty-card' });
+  assert.deepEqual(surfaces.slice(-2), [['tag-editor', 'empty-card'], ['tag-editor', '']]);
+  // Opened from Album Details or a utility, Edit Tags frames no card of its own.
+  context.openTagEditor({ key: 'utility' });
+  assert.deepEqual(surfaces.at(-1), ['tag-editor', '']);
+  surfaces.length = 0;
+  context.closeTagEditor();
+  assert.deepEqual(surfaces, [['tag-editor', '']]);
+});
+
+test('openTagEditor keys a pathless CUE track by its opaque logical identity', () => {
+  const cueTrack = { cue_segment_ref: 'cue:logical-track', title: 'Logical CUE track' };
+  const overlay = { hidden: true, setAttribute() {} };
+  const context = vm.createContext({
+    state: { tagEditor: {} },
+    document: {
+      body: { classList: { add() {} } },
+      getElementById() { return null; },
+    },
+    getTagEditorElements: () => ({ overlay, list: {}, form: {}, applyButton: {} }),
+    bindOverlayPointerOrigin() {},
+    albumRequiresHydration: () => false,
+    getTagEditorTracks: () => [cueTrack],
+    orderAlbumTracks: tracks => tracks,
+    getTagEditorTrackIdentity: track => String(track.cue_segment_ref || track.path || ''),
+    getTrackTagInitialValues: track => ({ title: track.title }),
+    claimTagEditViewMutation: () => null,
+    settleTagEditViewMutation() {},
+    scheduleBrowserAnimationFrame() {},
+  });
+  vm.runInContext(helperSource, context);
+
+  context.openTagEditor({ name: 'CUE Album', tracks: [cueTrack] }, { tracksMode: 'all' });
+
+  assert.deepEqual(Array.from(context.state.tagEditor.selectedPaths), ['cue:logical-track']);
+  assert.equal(context.state.tagEditor.anchorPath, 'cue:logical-track');
+  assert.deepEqual(JSON.parse(JSON.stringify(context.state.tagEditor.values)), {
+    'cue:logical-track': { title: 'Logical CUE track' },
+  });
+});
+
+test('CUE editor loads path-free structure into the existing Tag Editor session', async () => {
+  const context = vm.createContext({
+    fetch: async (url) => {
+      assert.equal(url, '/utilities/cue-editor?cue_segment_ref=cue%3Atrack-1');
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            base_revision_sha256: 'a'.repeat(64),
+            can_restore_source: true,
+            writes_source: true,
+            tracks: [{
+              cue_segment_ref: 'cue:track-1',
+              title: 'Track One',
+              cue_structure: {
+                base_revision_sha256: 'a'.repeat(64),
+                start_frame: 0,
+                end_frame: 900,
+                internal_indexes: [],
+              },
+            }],
+          };
+        },
+      };
+    },
+    renderTagEditor() {},
+  });
+  vm.runInContext(helperSource, context);
+  const session = {
+    tracks: [{ cue_segment_ref: 'cue:track-1', title: 'Track One' }],
+    activeView: 'tags',
+  };
+  context.state = { tagEditor: session };
+
+  await context.loadCueEditorState(session);
+
+  assert.equal(session.cueLoaded, true);
+  assert.equal(session.canRestoreCueSource, true);
+  assert.equal(session.cueWritesSource, true);
+  assert.equal(session.tracks[0].cue_structure.start_frame, 0);
+  assert.equal('path' in session.tracks[0], false);
+});
+
+test('CUE structure apply uses the shared correction endpoint and keeps the revision', async () => {
+  const requests = [];
+  const context = vm.createContext({
+    fetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, async json() { return { ok: true, correction_id: 9 }; } };
+    },
+  });
+  vm.runInContext(helperSource, context);
+
+  await context.submitCueStructureCorrection({
+    cue_segment_ref: 'cue:track-2',
+    base_revision_sha256: 'a'.repeat(64),
+    start_frame: 1050,
+  });
+
+  assert.deepEqual(requests, [{
+    url: '/utilities/cue-corrections',
+    body: {
+      action: 'apply',
+      kind: 'boundary',
+      cue_segment_ref: 'cue:track-2',
+      base_revision_sha256: 'a'.repeat(64),
+      start_frame: 1050,
+    },
+  }]);
+});
+
+test('pathless CUE metadata applies through database corrections instead of media writes', async () => {
+  const requests = [];
+  const context = vm.createContext({
+    fetch: async (url, options) => {
+      requests.push({ url, body: JSON.parse(options.body) });
+      return { ok: true, async json() { return { ok: true, correction_id: 10 }; } };
+    },
+  });
+  vm.runInContext(helperSource, context);
+
+  await context.submitCueMetadataCorrection({
+    cue_segment_ref: 'cue:track-1',
+    base_revision_sha256: 'a'.repeat(64),
+    fields: { title: 'Corrected title' },
+  });
+
+  assert.deepEqual(requests[0], {
+    url: '/utilities/cue-corrections',
+    body: {
+      action: 'apply',
+      kind: 'metadata',
+      cue_segment_ref: 'cue:track-1',
+      base_revision_sha256: 'a'.repeat(64),
+      fields: { title: 'Corrected title' },
+    },
+  });
+});
 const albumUiComponentSources = [
   'gallery-main-components.js',
   'alert-components.js',
   'album-artbox.js',
   'album-details-components.js',
   'compact-data-table.js',
-  'album-track-table.js',
+  'player-track-source.js', 'album-track-table.js',
 ].map((filename) => ({
   filename,
   source: fs.readFileSync(path.join(
@@ -115,6 +296,32 @@ test('Edit Tags exposes separate total-disc and disc-title fields', () => {
   assert.match(primaryModalsTemplate, /data-tag-field="disc_subtitle"/);
 });
 
+test('Edit Tags reuses its dialog, list, footer, shared tabs, and alert host for CUE structure', () => {
+  assert.equal((primaryModalsTemplate.match(/id="tag-editor-modal"/g) || []).length, 1);
+  assert.equal((primaryModalsTemplate.match(/id="tag-editor-track-list"/g) || []).length, 1);
+  assert.equal((primaryModalsTemplate.match(/id="tag-editor-footer"/g) || []).length, 1);
+  assert.match(primaryModalsTemplate, /id="tag-editor-view-tabs"/);
+  assert.match(primaryModalsTemplate, /id="tag-editor-cue-alert"/);
+  assert.match(primaryModalsTemplate, /id="tag-editor-cue-structure"/);
+});
+
+test('a failed CUE structure load shows its error in the CUE alert', () => {
+  // Owner 2026-11-17: the CUE views were missing with no explanation because the error alert only showed
+  // after a successful load.
+  assert.match(utilityLoaderSource, /const showCueAlert = cueLoaded \|\| Boolean\(cueTrack && state\.tagEditor\.cueError\);/);
+  assert.match(utilityLoaderSource, /els\.cueAlert\.hidden = !showCueAlert;/);
+});
+
+test('Edit Tags reuses the CUE alert to restore a retained external source revision', () => {
+  assert.match(utilityLoaderSource, /data-restore-cue-source="1"/);
+  assert.match(utilityHandlerSource, /restoreCueCorrection\('source', identity\)/);
+});
+
+test('multi-track CUE Apply stores every row before one final source write', () => {
+  assert.doesNotMatch(helperSource, /Promise\.all\(corrections\.map/);
+  assert.match(helperSource, /write_source: index === corrections\.length - 1/);
+});
+
 test('Edit Tags exposes Album Type separately from Edition', () => {
   assert.match(primaryModalsTemplate, /<label>Album Type<input[^>]+data-tag-field="album_type"/);
   assert.match(primaryModalsTemplate, /<label>Edition<input[^>]+data-tag-field="edition"/);
@@ -124,6 +331,9 @@ function loadHelper(albums, overrides = {}) {
   const context = {
     console,
     ButtonComponent,
+    getTagEditorTrackIdentity(track) {
+      return String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+    },
     claimTagEditViewMutation(album, editedPaths, updates) {
       return { album, editedPaths, updates };
     },
@@ -186,6 +396,7 @@ function loadHelper(albums, overrides = {}) {
 test('marking an album version completes without waiting for the canonical gallery refresh', async () => {
   let resolveRefresh;
   let refreshStarted = 0;
+  let refreshOptions = null;
   const context = loadHelper([], {
     state: {
       modalReleases: [],
@@ -203,8 +414,10 @@ test('marking an album version completes without waiting for the canonical galle
       context.state.view = { ...context.state.view, ...patch };
     },
     buildApiUrl: () => '/api/library',
-    fetchAndRender() {
+    viewForSearchRefresh: (view) => view,
+    fetchAndRender(_url, _push, options) {
       refreshStarted += 1;
+      refreshOptions = options;
       return new Promise((resolve) => { resolveRefresh = resolve; });
     },
     scheduleBrowserAnimationFrame(callback) { callback(); },
@@ -218,6 +431,8 @@ test('marking an album version completes without waiting for the canonical galle
 
   assert.equal(saved, true);
   assert.equal(refreshStarted, 1);
+  // UI-11 (owner): the gallery updates in the background (mounted, same scroll), never behind the Loading page.
+  assert.equal(refreshOptions?.preserveScroll, true);
   assert.equal(context.state.view.manual_version_links.child, 'parent');
   resolveRefresh(true);
   await marking;
@@ -230,7 +445,6 @@ test('album editions render the same keyboard tab component as Home', () => {
     { key: 'remix', tabLabel: 'Anniversary Remix - 2018' },
   ];
   context.state.modalReleaseIndex = 1;
-  context.renderVersionContextMenu = () => {};
   const tabs = { hidden: true, innerHTML: '', querySelector: () => null };
   context.renderTrackModalTabs({ tabs });
   assert.equal(tabs.hidden, false);
@@ -288,6 +502,40 @@ test('version tabs are the sole edition indicator while standalone editions reta
   );
 });
 
+test('re-rendering an unchanged album keeps its header (and Close) in place', () => {
+  // The summary render and the hydrated details usually build the same header;
+  // rewriting it replaced Close under the pointer and a close click waited ~500 ms.
+  const album = {
+    key: 'stable', name: 'Stable Album', album_artist: 'Stable Artist', year: 2001,
+    release_type: 'ALBUM', cover_path: 'C:\\Music\\Stable\\cover.png', tracks: [],
+  };
+  const { context, elements } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:stable-cover', cached: true }),
+  });
+  let html = '';
+  let writes = 0;
+  Object.defineProperty(elements.header, 'innerHTML', {
+    configurable: true,
+    get: () => html,
+    set: (value) => { writes += 1; html = value; },
+  });
+
+  context.renderTrackModalRelease(album);
+  context.renderTrackModalRelease({ ...album, tracks: [] });
+  assert.equal(writes, 1);
+
+  context.renderTrackModalRelease({ ...album, year: 2002 });
+  assert.equal(writes, 2, 'a changed header still re-renders');
+  assert.match(html, /2002/);
+
+  // Closing clears the title in place; reopening the same album must restore it.
+  html = '<div class="album-details-header"></div>';
+  context.renderTrackModalRelease({ ...album, year: 2002 });
+  assert.equal(writes, 3, 'a header edited by another owner is rewritten');
+  assert.match(html, /Stable Album/);
+});
+
 test("buildPlayerTrackPayload carries the server's track reference into trackId, and none when it gave none", () => {
   const context = loadHelper([]);
 
@@ -306,6 +554,40 @@ test('buildPlayerTrackPayload carries numeric duration_seconds into durationSeco
   });
 
   assert.equal(payload.durationSeconds, 123.5);
+});
+
+test('buildPlayerTrackPayload keeps pathless CUE identity in the ordinary queue payload', () => {
+  const context = loadHelper([]);
+  const payload = context.buildPlayerTrackPayload({
+    cue_segment_ref: 'cue:logical-track',
+    title: 'Logical CUE track',
+  });
+
+  assert.equal(payload.path, 'cue:logical-track');
+  assert.equal(payload.cueSegmentRef, 'cue:logical-track');
+  assert.equal(payload.src, '/track?cue=cue%3Alogical-track');
+});
+
+// FTC-PLAYER-031 (hosted run 48293711616): a press on the queued CUE track that already followed the
+// playing one switched the audio, but the player compares the engine's source (the queue's) with the
+// pressed one (the button's): named `/track?path=cue%3A...` there, it kept the old song's title until the
+// pressed track ended, then jumped to the one after it.
+test("a CUE track's play button names the source the player's queue names it by", () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '0:08',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: loadAlbumTrackTableContext().buildAlbumTrackTableHtml,
+    document: { documentElement: { getAttribute: () => null } },
+  });
+  const track = { cue_segment_ref: 'cue:tone-two', title: 'Tone Two', duration_seconds: 8 };
+
+  const markup = context.buildTrackListHtml([track]);
+
+  assert.equal(markup.match(/data-src="([^"]*)"/)[1], context.buildPlayerTrackPayload(track).src);
+  assert.match(markup, /data-track-path="cue:tone-two"/);
 });
 
 test('track modal play button exposes numeric duration seconds', () => {
@@ -341,7 +623,7 @@ test('track modal playback refresh preserves generic Play track and Pause track 
   };
   const durationEl = {
     dataset: { originalDuration: '3:00' },
-    innerHTML: '',
+    textContent: '',
   };
   const row = {
     classList: { toggle() {} },
@@ -356,22 +638,20 @@ test('track modal playback refresh preserves generic Play track and Pause track 
   const context = loadHelper([], {
     state: { player: { current: { path: trackPath } } },
     document: {
-      getElementById(id) { return id === 'track-modal' ? { hidden: false } : null; },
-      querySelectorAll(selector) {
-        return selector === '#track-modal [data-track-row-path]' ? [row] : [];
-      },
+      getElementById(id) { return id === 'track-modal' ? { hidden: false, querySelectorAll: () => [row] } : null; },
     },
     formatTrackDuration: () => '0:00',
     getPlayerPlaybackSnapshot: () => playback,
     escapeHtml: (value) => String(value ?? ''),
+    syncAlbumTrackTablePlayback: loadAlbumTrackTableContext().syncAlbumTrackTablePlayback,
   });
 
   context.refreshTrackModalPlaybackState();
   assert.equal(attributes.get('aria-label'), 'Pause track');
   assert.match(button.innerHTML, /^<svg class="ui-icon album-track-table__play-icon ui-icon--pause"/);
   assert.doesNotMatch(button.innerHTML, /&#x23F8;|⏸/);
-  assert.equal(durationEl.innerHTML, '0:00 / 0:00');
-  assert.doesNotMatch(durationEl.innerHTML, /sep|8226|•/);
+  assert.equal(durationEl.textContent, '0:00 / 0:00');
+  assert.doesNotMatch(durationEl.textContent, /sep|8226|•/);
 
   let iconWrites = 0;
   let iconMarkup = button.innerHTML;
@@ -401,7 +681,7 @@ test('Loose Tracks playback refresh applies the AlbumTrackTable current and anim
     getAttribute(name) { return buttonAttributes.get(name) || ''; },
     setAttribute(name, value) { buttonAttributes.set(name, String(value)); },
   };
-  const durationEl = { dataset: { originalDuration: '3:00' }, innerHTML: '' };
+  const durationEl = { dataset: { originalDuration: '3:00' }, textContent: '' };
   const row = {
     dataset: {},
     classList: { toggle(name, active) { classes.set(name, Boolean(active)); } },
@@ -417,14 +697,12 @@ test('Loose Tracks playback refresh applies the AlbumTrackTable current and anim
     state: { player: { current: { path: trackPath } } },
     document: {
       documentElement: { getAttribute(name) { return rootAttributes.get(name) || ''; } },
-      getElementById(id) { return id === 'non-album-modal' ? { hidden: false } : null; },
-      querySelectorAll(selector) {
-        return selector === '#non-album-modal [data-track-row-path]' ? [row] : [];
-      },
+      getElementById(id) { return id === 'non-album-modal' ? { hidden: false, querySelectorAll: () => [row] } : null; },
     },
     formatTrackDuration(value) { return Number(value) === 42 ? '0:42' : '3:00'; },
     getPlayerPlaybackSnapshot: () => ({ currentTime: 42, duration: 180, ended: false, paused: false }),
     escapeHtml: (value) => String(value ?? ''),
+    syncAlbumTrackTablePlayback: loadAlbumTrackTableContext().syncAlbumTrackTablePlayback,
   });
 
   context.refreshNonAlbumModalPlaybackState();
@@ -435,12 +713,129 @@ test('Loose Tracks playback refresh applies the AlbumTrackTable current and anim
   assert.equal(buttonAttributes.get('aria-label'), 'Pause track');
   assert.match(button.innerHTML, /^<svg class="ui-icon album-track-table__play-icon ui-icon--pause"/);
   assert.doesNotMatch(button.innerHTML, /&#x23F8;|⏸/);
-  assert.equal(durationEl.innerHTML, '0:42 / 3:00');
-  assert.doesNotMatch(durationEl.innerHTML, /sep|8226|•/);
+  assert.equal(durationEl.textContent, '0:42 / 3:00');
+  assert.doesNotMatch(durationEl.textContent, /sep|8226|•/);
 
   rootAttributes.set('data-album-playing-row-animation', 'disabled');
   context.refreshNonAlbumModalPlaybackState();
   assert.equal(classes.get('album-track-table__row--animated'), false);
+});
+
+// A playback position tick (about four a second) must not revisit every row of a long
+// Loose Tracks page: at 1,000 rows each tick rewrote every duration cell, churning
+// thousands of DOM nodes a second and starving the audio feed on phones.
+function loadLooseTracksPage(rowCount) {
+  const rows = [];
+  const work = { rowsVisited: 0, durationWrites: 0, classWrites: 0 };
+  for (let index = 0; index < rowCount; index += 1) {
+    const rowPath = `C:\\Music\\Loose\\track-${index}.flac`;
+    const classes = new Set(['album-track-table__row']);
+    const attributes = new Map([['data-track-row-path', rowPath]]);
+    const buttonAttributes = new Map([['aria-label', 'Play track']]);
+    let durationText = '3:00';
+    const durationEl = {
+      dataset: { originalDuration: '3:00' },
+      get textContent() { return durationText; },
+      set textContent(value) { work.durationWrites += 1; durationText = String(value); },
+      get innerHTML() { return durationText; },
+      set innerHTML(value) { work.durationWrites += 1; durationText = String(value); },
+    };
+    const row = {
+      dataset: {},
+      classList: {
+        contains: name => classes.has(name),
+        toggle(name, active) {
+          if (classes.has(name) !== Boolean(active)) work.classWrites += 1;
+          if (active) classes.add(name); else classes.delete(name);
+        },
+      },
+      getAttribute(name) {
+        if (name === 'data-track-row-path') work.rowsVisited += 1;
+        return attributes.get(name) || '';
+      },
+      querySelector(selector) {
+        if (selector === '.play-track-button') {
+          return {
+            innerHTML: '',
+            getAttribute: name => buttonAttributes.get(name) || '',
+            setAttribute: (name, value) => buttonAttributes.set(name, String(value)),
+          };
+        }
+        return selector === '[data-track-duration-path]' ? durationEl : null;
+      },
+      path: rowPath,
+      durationEl,
+    };
+    rows.push(row);
+  }
+  const unescape = value => value.replace(/\\(.)/g, '$1');
+  const page = {
+    hidden: false,
+    // The selectors AlbumTrackTable rows answer: their state classes and their path.
+    querySelectorAll(selector) {
+      return rows.filter(row => selector.split(',').some((part) => {
+        const pathMatch = part.match(/\[data-track-row-path="((?:\\.|[^"\\])*)"\]/);
+        if (pathMatch) return row.path === unescape(pathMatch[1]);
+        const classMatch = part.match(/\.([\w-]+)\s*$/);
+        return Boolean(classMatch) && row.classList.contains(classMatch[1]);
+      }));
+    },
+  };
+  const trackTable = loadAlbumTrackTableContext();
+  const playback = { currentTime: 42, duration: 180, ended: false, paused: false };
+  const context = loadHelper([], {
+    state: { player: { current: { path: rows[0].path } } },
+    document: {
+      documentElement: { getAttribute: () => '' },
+      getElementById: id => (id === 'non-album-modal' ? page : null),
+      querySelectorAll: selector => (selector === '#non-album-modal [data-track-row-path]' ? rows : []),
+    },
+    formatTrackDuration: (value) => {
+      const seconds = Math.floor(Number(value) || 0);
+      return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    },
+    getPlayerPlaybackSnapshot: () => playback,
+    escapeHtml: value => String(value ?? ''),
+    syncAlbumTrackTablePlayback: trackTable.syncAlbumTrackTablePlayback,
+  });
+  return { context, rows, work, playback };
+}
+
+function loadAlbumTrackTableContext() {
+  const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent };
+  vm.createContext(context);
+  for (const filename of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+    vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), filename), 'utf8'), context);
+  }
+  return context;
+}
+
+test('a Loose Tracks playback tick touches only the playing row, at 10 or 1,000 rows', () => {
+  const perTick = {};
+  for (const rowCount of [10, 1000]) {
+    const { context, rows, work, playback } = loadLooseTracksPage(rowCount);
+    context.refreshNonAlbumModalPlaybackState();
+    assert.equal(rows[0].durationEl.textContent, '0:42 / 3:00');
+    Object.assign(work, { rowsVisited: 0, durationWrites: 0, classWrites: 0 });
+    playback.currentTime = 43;
+    context.refreshNonAlbumModalPlaybackState();
+    assert.equal(rows[0].durationEl.textContent, '0:43 / 3:00', 'the playing row shows the elapsed time');
+    assert.equal(rows[1].durationEl.textContent, '3:00', 'other rows keep their own length');
+    perTick[rowCount] = { ...work };
+
+    // Moving to another track restores the previous row and marks only the new one.
+    context.state.player.current = { path: rows[rowCount - 1].path };
+    Object.assign(work, { rowsVisited: 0, durationWrites: 0, classWrites: 0 });
+    context.refreshNonAlbumModalPlaybackState();
+    assert.equal(rows[0].durationEl.textContent, '3:00');
+    assert.equal(rows[0].classList.contains('album-track-table__row--playing'), false);
+    assert.equal(rows[rowCount - 1].classList.contains('album-track-table__row--playing'), true);
+    assert.ok(work.rowsVisited <= 2, `a track change visits ${work.rowsVisited} rows at ${rowCount}`);
+  }
+  assert.deepEqual(perTick[1000], perTick[10], 'per-tick work does not grow with the list');
+  assert.ok(perTick[1000].rowsVisited <= 1, `a tick visits ${perTick[1000].rowsVisited} rows`);
+  assert.ok(perTick[1000].durationWrites <= 1, `a tick rewrites ${perTick[1000].durationWrites} duration cells`);
+  assert.equal(perTick[1000].classWrites, 0, 'an unchanged playing state writes no classes');
 });
 
 test('track modal cover transition hides pending image chrome over a blank placeholder', () => {
@@ -491,6 +886,68 @@ test('track modal cover transition hides pending image chrome over a blank place
     ['Original - 2000', 'Special Edition - 2000'],
   );
 }
+
+test('version tabs print edition names in release title case without changing the tags', () => {
+  const original = { key: 'original', name: 'My Life in the Bush of Ghosts', album_artist: 'Brian Eno', year: 1981 };
+  const remaster = {
+    key: 'remaster',
+    name: 'My Life in the Bush of Ghosts',
+    album_artist: 'Brian Eno',
+    year: 2006,
+    edition: '2005 remaster',
+  };
+  const suffixed = {
+    key: 'suffixed',
+    name: 'My Life in the Bush of Ghosts (deluxe edition of the MTV iTunes cd)',
+    album_artist: 'Brian Eno',
+    year: 2010,
+  };
+  const context = loadHelper([original, remaster, suffixed]);
+  const releaseSet = context.getAlbumReleaseSet(remaster);
+
+  assert.deepEqual(
+    Array.from(releaseSet.releases, (item) => item.tabLabel),
+    ['Original - 1981', 'Deluxe Edition Of The MTV iTunes Cd - 2010', '2005 Remaster - 2006'],
+  );
+  assert.equal(remaster.edition, '2005 remaster');
+});
+
+test('openTagEditor titles its busy shell for the album it opens, never the one it showed last', () => {
+  const tracks = [
+    { path: 'C:\\Music\\ДДТ\\Студийные записи\\04. Студийная запись 4.mp3', disc_number: 1, track_number: 4 },
+  ];
+  const album = { key: 'ddt-studio-5', name: 'Студийные записи5', tracks };
+  const subtitle = { textContent: 'Студийные записи - 13 files in editor - 1 selected' };
+  const overlay = { hidden: true, setAttribute() {}, removeAttribute() {} };
+  const scheduledFrames = [];
+  const context = loadHelper([album], {
+    bindOverlayPointerOrigin() {},
+    document: { body: { classList: { add() {} } } },
+    getTagEditorElements() {
+      return { overlay, subtitle, applyButton: {} };
+    },
+    getTagEditorTracks() {
+      return tracks;
+    },
+    renderTagEditor() {},
+    scheduleBrowserAnimationFrame(callback) {
+      scheduledFrames.push(callback);
+    },
+    showRepairAlert(message) {
+      throw new Error(message);
+    },
+    tagEditorSubtitleText(subtitleAlbum, fileCount, selectedCount) {
+      return `${subtitleAlbum.name} - ${fileCount} file(s) in editor - ${selectedCount} selected`;
+    },
+  });
+
+  context.openTagEditor(album, { tracksMode: 'all' });
+
+  // Owner (2026-12-11, "Approve"): the shell painted before the render already names this album.
+  assert.equal(overlay.hidden, false);
+  assert.equal(scheduledFrames.length, 1);
+  assert.equal(subtitle.textContent, 'Студийные записи5 - 1 file(s) in editor - 1 selected');
+});
 
 test('openTagEditor orders a copied track list by disc, track number, and natural filename', () => {
   const originalTracks = [
@@ -724,6 +1181,51 @@ test('opening a tag editor immediately supersedes an older album mutation claim 
   );
 });
 
+test('confirming a tag edit sends the save before drawing the optimistic Gallery', async () => {
+  const trackPath = 'C:\\Music\\Artist\\Album\\01 - Selected.flac';
+  const album = {
+    key: 'artist-album',
+    name: 'Album',
+    album_artist: 'Artist',
+    tracks: [{ path: trackPath, album: 'Album', title: 'Selected' }],
+  };
+  const events = [];
+  const overlay = { hidden: true };
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById: () => overlay },
+    getTagEditorElements: () => ({ overlay }),
+    bindOverlayPointerOrigin() {},
+    getTagEditConfirmElements: () => ({ overlay }),
+    getTagEditorTracks: () => album.tracks,
+    getTrackTagInitialValues: (track) => ({ title: track.title }),
+    renderTagEditor() {},
+    showRepairAlert(message) {
+      events.push(`alert:${message}`);
+    },
+    claimTagEditViewMutation: () => ({ id: 'claim' }),
+    tagEditViewMutationStillOwnsResources: () => true,
+    settleTagEditViewMutation() {},
+    buildChangedTagEditorUpdates: () => ({ [trackPath]: { album: 'Album Two' } }),
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    buildOptimisticUpdatedAlbumsFromEdits: () => [album],
+    applyUpdatedAlbumsToCurrentView: () => [album],
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {
+      events.push('render');
+    },
+    watchSaveTask() {},
+    async fetch(url, init) {
+      events.push(`fetch:${url}:${JSON.parse(init.body).updates[trackPath].album}`);
+      return { ok: true, json: async () => ({ ok: true, updated_albums: [] }) };
+    },
+  });
+
+  context.openTagEditor(album, { tracksMode: 'all' });
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(events.slice(0, 2), ['fetch:/utilities/edit-tags:Album Two', 'render']);
+});
+
 test('closing the tag editor hides before deferred reorder cleanup', () => {
   const scheduledFrames = [];
   const scheduledIdle = [];
@@ -784,7 +1286,7 @@ test('closing the tag editor hides before deferred reorder cleanup', () => {
   assert.equal(listReleaseCount, 2);
 });
 
-test('Problematic Files tag edits own the detail overlay before the edit request settles', async () => {
+test('Problematic Files tag edits own the detail overlay until the save is acknowledged, then apply its entry', async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Selected.flac';
   const album = {
     key: 'artist::album',
@@ -794,6 +1296,7 @@ test('Problematic Files tag edits own the detail overlay before the edit request
   };
   const response = createDeferred();
   const claims = [];
+  const settlements = [];
   const watchedTasks = [];
   const utilityModal = { hidden: false };
   const closedOverlay = { hidden: true };
@@ -820,6 +1323,9 @@ test('Problematic Files tag edits own the detail overlay before the edit request
       const mutation = { taskId, albumKey: expectedAlbumKey };
       claims.push({ taskId, originalAlbum, expectedAlbumKey, mutation });
       return mutation;
+    },
+    settleProblematicSaveTaskMutation(taskId, options) {
+      settlements.push({ taskId, options, watchesBefore: watchedTasks.length });
     },
     watchSaveTask(taskId, options) {
       watchedTasks.push({ taskId, options });
@@ -851,14 +1357,103 @@ test('Problematic Files tag edits own the detail overlay before the edit request
         save_task_status: 'completed',
         requires_view_refresh: true,
         updated_albums: [],
+        updated_problematic_album: null,
       };
     },
   });
   await confirmation;
 
   assert.equal(claims[0].mutation.taskId, 'persisted-save-task');
+  // The overlay ends with the acknowledgement, before the Gallery reconciliation, and the album with no
+  // problem left leaves the list at the same moment.
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].taskId, 'persisted-save-task');
+  assert.equal(settlements[0].watchesBefore, 0);
+  assert.equal(settlements[0].options.reconcileSelection, true);
+  assert.strictEqual(settlements[0].options.problematicAlbum, null);
   assert.equal(watchedTasks.length, 1);
   assert.equal(watchedTasks[0].taskId, 'persisted-save-task');
+  assert.equal(watchedTasks[0].options.problematicMutationOriginKey, '');
+  assert.equal(watchedTasks[0].options.problematicEntryApplied, true, 'no whole-list read follows the entry');
+});
+
+test('a finishing Problematic Files tag edit ends the detail overlay at the acknowledgement and keeps the list until the save completes', async () => {
+  const trackPath = 'C:\Music\Artist\Album\01 - Selected.flac';
+  const album = {
+    key: 'artist::album',
+    name: 'Album',
+    album_artist: 'Artist',
+    tracks: [{ path: trackPath, album: 'Album', title: 'Selected', year: '' }],
+  };
+  const settlements = [];
+  const watchedTasks = [];
+  const closedOverlay = { hidden: true };
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById(id) {
+        return id === 'utility-modal' ? { hidden: false } : closedOverlay;
+      },
+    },
+    getTagEditConfirmElements() { return { overlay: closedOverlay }; },
+    getTagEditorElements() { return { overlay: closedOverlay }; },
+    buildChangedTagEditorUpdates() {
+      return { [trackPath]: { year: '1999' } };
+    },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    applyUpdatedAlbumsToCurrentView() { return [album]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert() {},
+    claimProblematicSaveTaskMutation(taskId, _originalAlbum, expectedAlbumKey) {
+      return { taskId, albumKey: expectedAlbumKey };
+    },
+    settleProblematicSaveTaskMutation(taskId, options) {
+      settlements.push({ taskId, options });
+    },
+    watchSaveTask(taskId, options) {
+      watchedTasks.push({ taskId, options });
+    },
+    async fetch() {
+      return {
+        ok: true,
+        status: 202,
+        async json() {
+          // As the server answers a save whose library update is still finishing.
+          return {
+            ok: true,
+            save_task_id: 'finishing-save-task',
+            save_task_status: 'finishing',
+            requires_view_refresh: false,
+            updated_albums: [],
+            updated_problematic_album: null,
+          };
+        },
+      };
+    },
+  });
+  context.state.utility = {
+    activeTab: 'problematic-files',
+    loaded: true,
+    selectedProblematicKey: album.key,
+    pendingProblematicSaveTasks: {},
+  };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(settlements.length, 1);
+  assert.equal(settlements[0].taskId, 'finishing-save-task');
+  assert.equal(settlements[0].options.reconcileSelection, true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(settlements[0].options, 'problematicAlbum'),
+    false,
+    'an unfinished save has no entry yet: the album stays listed until the save completes',
+  );
+  assert.equal(watchedTasks.length, 1);
+  assert.equal(watchedTasks[0].options.problematicMutationOriginKey, '');
+  assert.equal(watchedTasks[0].options.problematicEntryApplied, false, 'the completed save reconciles the list');
 });
 
 test('Album Details falls back to natural filename order when track numbers are missing', () => {
@@ -884,6 +1479,51 @@ test('Album Details falls back to natural filename order when track numbers are 
     Array.from(grouped.groups[0].tracks, (track) => track.key),
     ['filename-two', 'filename-ten'],
   );
+});
+
+test('one CD with some tracks missing the disc tag shows as one track list in track order', () => {
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+  });
+  const tracks = [7, 8, 1, 2, 3, 4, 5, 6].map((number) => ({
+    key: `track-${number}`,
+    path: `C:\\Music\\Archspire\\The Vessel\\${number}.flac`,
+    disc_number: number > 6 ? null : 1,
+    disc_number_raw: number > 6 ? '' : '1',
+    track_number: number,
+  }));
+
+  const grouped = context.groupAlbumTracks(tracks);
+
+  assert.equal(grouped.groups.length, 1);
+  assert.equal(grouped.multiDisc, false);
+  assert.deepEqual(
+    Array.from(grouped.groups[0].tracks, (track) => track.track_number),
+    [1, 2, 3, 4, 5, 6, 7, 8],
+  );
+  const html = context.buildTrackListHtml(tracks);
+  assert.doesNotMatch(html, /CD ?1/);
+});
+
+test('copies of an album in two folders are never pooled into one CD', () => {
+  const context = loadHelper([]);
+  // Tracks are named by opaque references; the server names each one's album folder (`folder_id`).
+  const copy = (folder, disc) => [1, 2].map((number) => ({
+    path: `${folder}TrackReference${number}`, folder_id: folder, disc_number: disc, disc_number_raw: disc ? String(disc) : '', track_number: number,
+  }));
+  const tracks = [
+    ...copy('HolyWarOriginalFolder', 1),
+    ...copy('HolyWarDeluxeDownload', null),
+  ];
+
+  const grouped = context.groupAlbumTracks(tracks);
+
+  assert.equal(grouped.groups.length, 2);
+  assert.deepEqual(Array.from(grouped.groups, (group) => group.tracks.length), [2, 2]);
 });
 
 test('Album Details ignores bonus-like album and path words when the raw disc label is ordinary', () => {
@@ -972,6 +1612,7 @@ test('Album Details labels a numeric bonus medium from its separate disc title',
   );
   context.buildTrackListHtml(tracks);
   assert.equal(renderedConfig.groups[0].discLabel, 'CD 2 • Bonus');
+  assert.equal(renderedConfig.groups[0].namedSection, undefined, 'a disc subtitle is a CD name, not a named section');
 });
 
 test('Album Details treats an explicit raw bonus-disc label as bonus evidence', () => {
@@ -1033,6 +1674,81 @@ test('Album Details separates exact main and bonus durations for mixed explicit 
   );
 });
 
+test('Album Details highlights matching track credits without highlighting unrelated compilation tracks', () => {
+  let renderedConfig;
+  const context = loadHelper([], {
+    state: { player: { current: null }, view: { query: 'the court' } },
+    document: { documentElement: { getAttribute: () => null } },
+    escapeHtml: value => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    formatLoopTime: () => '0:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml(config) { renderedConfig = config; return '<div>table</div>'; },
+  });
+  const tracks = [
+    { path: 'court.flac', title: 'Anastasius Epitaph', artist: 'The Court', track_number: 1 },
+    { path: 'other.flac', title: 'The Crossing', artist: 'Willowglass', track_number: 2 },
+    { path: 'title.flac', title: 'The Court of Dreams', artist: 'Another Artist', track_number: 3 },
+  ];
+  context.buildTrackListHtml(tracks, {
+    album_artist: 'Various Artists',
+    track_rows: tracks.map(track => ({ path: track.path, title: track.title, secondary_artist: track.artist })),
+  });
+  assert.deepEqual(Array.from(renderedConfig.groups.flatMap(group => group.tracks), track => track.isSearchMatch),
+    [true, false, true]);
+});
+
+// TRACK-ARTIST-FEATURED (owner, 11-29, Dark Moor2): a track without the server's row (an edited credit not yet read
+// back) shows its own artist under its title when that artist is not the album's; the album's own tracks show none.
+test('Album Details credits a track artist that is not the album artist when the server row is missing', () => {
+  let renderedConfig;
+  const context = loadHelper([], {
+    state: { player: { current: null }, view: { query: '' } },
+    document: { documentElement: { getAttribute: () => null } },
+    escapeHtml: value => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    formatLoopTime: () => '0:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml(config) { renderedConfig = config; return '<div>table</div>'; },
+  });
+  context.buildTrackListHtml([
+    { path: 'one.mp3', title: 'Shadowland', artist: 'Dark Moor', album_artist: 'Dark Moor', track_number: 1 },
+    { path: 'two.mp3', title: 'Hand of Doom', artist: 'Dark Moor2', album_artist: 'Dark Moor', track_number: 2 },
+    { path: 'three.mp3', title: 'Calling', artist: 'Guest', album_artist: 'Dark Moor', track_number: 3 },
+  ], {
+    album_artist: 'Dark Moor',
+    track_rows: [{ path: 'three.mp3', title: 'Calling', secondary_artist: 'Server Credit' }],
+  });
+  assert.deepEqual(Array.from(renderedConfig.groups.flatMap(group => group.tracks), track => track.secondaryArtist),
+    ['', 'Dark Moor2', 'Server Credit']);
+});
+
+test('Album Details highlights every track on a disc whose CD name matches the search', () => {
+  let renderedConfig;
+  const context = loadHelper([], {
+    state: { player: { current: null }, view: { query: 'v-rox festival' } },
+    document: { documentElement: { getAttribute: () => null } },
+    escapeHtml: value => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    formatLoopTime: () => '0:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml(config) { renderedConfig = config; return '<div>table</div>'; },
+  });
+  context.buildTrackListHtml([
+    { path: 'cd1-1.mp3', title: 'Opener', disc_number: 1, total_discs: 2, disc_subtitle: 'Moscow 2014', track_number: 1 },
+    { path: 'cd2-1.mp3', title: 'Encore', disc_number: 2, total_discs: 2, disc_subtitle: 'V-ROX Festival 2015', track_number: 1 },
+    { path: 'cd2-2.mp3', title: 'Finale', disc_number: 2, total_discs: 2, disc_subtitle: 'V-ROX Festival 2015', track_number: 2 },
+  ], { album_artist: 'Owner' });
+
+  assert.deepEqual(
+    Array.from(renderedConfig.groups, group => [group.discLabel, Array.from(group.tracks, track => track.isSearchMatch)]),
+    [['CD 1 • Moscow 2014', [false]], ['CD 2 • V-ROX Festival 2015', [true, true]]],
+  );
+});
+
 test('Album Details passes main and bonus group semantics into AlbumTrackTable', () => {
   let renderedConfig = null;
   const context = loadHelper([], {
@@ -1088,7 +1804,7 @@ for (const scenario of [
   });
 }
 
-test('Album Details displays the physical track number, then filename number, before row position', () => {
+test('Album Details displays the tagged track number, then filename number, else no number (owner, 11-17)', () => {
   const context = loadHelper([]);
   const getDisplayNumber = context.getAlbumTrackDisplayNumber;
 
@@ -1107,7 +1823,8 @@ test('Album Details displays the physical track number, then filename number, be
         track_number: null,
       }, 8),
     ],
-    [7, 3, 9],
+    // A track with neither shows no number: a row position duplicated real numbers after a split (BUGFIX-16).
+    [7, 3, ''],
   );
 });
 
@@ -1488,6 +2205,8 @@ test('queued tag edit with empty response albums retains the nonempty optimistic
   const scheduledTimers = [];
   const mutationClaim = { id: 'tag-edit-claim-1' };
   const claimCalls = [];
+  const optimisticSplitCalls = [];
+  const optimisticSplit = { taskIds: ['cover-task-1'] };
   const closedModal = { hidden: true };
   const context = loadHelper([album], {
     document: {
@@ -1514,6 +2233,10 @@ test('queued tag edit with empty response albums retains the nonempty optimistic
     },
     applyUpdatedAlbumsToCurrentView(albums, options) {
       applyCalls.push({ albums, options });
+    },
+    recordCoverLookupOptimisticSplit(...args) {
+      optimisticSplitCalls.push(args);
+      return optimisticSplit;
     },
     updateOpenTrackModalAfterTagEdit() {},
     renderView(options) {
@@ -1562,6 +2285,7 @@ test('queued tag edit with empty response albums retains the nonempty optimistic
     'an empty queued response must retain the already-rendered optimistic state without another apply',
   );
   assert.strictEqual(applyCalls[0].albums, optimisticAlbums);
+  assert.deepEqual(optimisticSplitCalls, [[album, optimisticAlbums]]);
   assert.equal(
     renderCalls.length,
     1,
@@ -1585,6 +2309,7 @@ test('queued tag edit with empty response albums retains the nonempty optimistic
     mutationClaim,
     'the queued save-task watcher must receive the optimistic mutation ownership claim',
   );
+  assert.strictEqual(watchedTasks[0].options.coverLookupOptimisticSplit, optimisticSplit);
   assert.strictEqual(claimCalls[0][0], album);
   assert.deepEqual(Array.from(claimCalls[0][1]), [trackPath]);
   assert.deepEqual(
@@ -1781,7 +2506,6 @@ test('queued tag edit retains its initial optimistic render until the save-task 
   );
   assert.deepEqual(eventSequence, ['render', 'watch']);
   assert.equal(watchedTasks[0].options.originatingViewRequestUrl, '/api/library?selected_artist=DDT');
-  assert.equal(watchedTasks[0].options.originatingSearchContext.selected_artist_source, 'auto_top_match');
   assert.equal(watchedTasks[0].options.absoluteScrollOwnerGeneration, 7);
 });
 
@@ -2029,6 +2753,318 @@ test('completed save-task response reconciles immediately without starting a wat
       { title: 'Tags updated' },
     ],
   ]);
+});
+
+// EDIT-TAGS-PARTIAL-SAVE (owner decision, 2026-12-08): the tracks that could be saved are saved; the alert names the
+// tracks that were not, links to Log History, and the Gallery shows what persisted (unsaved tracks keep old values).
+function loadPartialSaveHelper(responseOverrides = {}) {
+  const paths = ['01 - Kept.mp3', '02 - Cut.mp3', '03 - Also Kept.mp3'].map((name) => `C:\\Music\\Artist\\Album\\${name}`);
+  const album = {
+    key: 'artist::album::2000',
+    name: 'Album',
+    album_artist: 'Artist',
+    tracks: paths.map((path, index) => ({ path, album: 'Album', title: ['Kept', 'Cut Song', 'Also Kept'][index], genre: 'Rock' })),
+  };
+  const updates = Object.fromEntries(paths.map((path) => [path, { genre: 'Jazz' }]));
+  const committedValues = { [paths[0]]: { genre: 'Jazz' }, [paths[2]]: { genre: 'Jazz' } };
+  const logEntry = { id: 'tag-edit-failure-77', action: 'Tag edit failed', file_names: ['02 - Cut.mp3'] };
+  const calls = { alerts: [], history: [], nonAlbumEdits: [], optimisticEdits: [], applied: [], watched: [], installed: [] };
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+    },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return updates; },
+    buildOptimisticUpdatedAlbumsFromEdits(_album, edits) { calls.optimisticEdits.push(edits); return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    installCommittedTagValues(_album, values) { calls.installed.push(values); },
+    applyUpdatedAlbumsToCurrentView(albums, options) { calls.applied.push(options.tagEdits); return albums; },
+    applyTagEditsToNonAlbumView(_album, edits) { calls.nonAlbumEdits.push(edits); },
+    updateOpenTrackModalAfterTagEdit() {},
+    applyRepairResultToProblematicFiles() {},
+    renderView() {},
+    showRepairAlert(...args) { calls.alerts.push(args); },
+    async prependUtilityLogHistoryEntry(entry) { calls.history.push(entry); },
+    watchSaveTask(...args) { calls.watched.push(args); },
+    async fetch() {
+      return {
+        ok: true,
+        async json() {
+          return {
+            ok: true,
+            save_task_id: 'partial-save-task',
+            save_task_status: 'completed',
+            committed_values: committedValues,
+            updated_albums: [album],
+            unsaved_tracks: [{ path: paths[1], title: 'Cut Song', file_name: '02 - Cut.mp3', reason: 'the file is missing' }],
+            unsaved_log_entry: logEntry,
+            ...responseOverrides,
+          };
+        },
+      };
+    },
+  });
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+  return { context, calls, paths, logEntry };
+}
+
+const PARTIAL_SAVE_ALERT = [
+  'Saved changes to 2 of 3 tracks in “Album”. Not saved: “Cut Song”.',
+  'warning',
+  null,
+  { title: 'Some tracks not saved', logHistoryEntryId: 'tag-edit-failure-77', logHistoryLink: true },
+];
+
+test('FTC-TAGS-045 a partly saved edit names the unsaved track, links to Log History and keeps its old values', async () => {
+  const { context, calls, paths, logEntry } = loadPartialSaveHelper();
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.alerts.at(-1))), PARTIAL_SAVE_ALERT);
+  assert.equal(calls.alerts.filter(([, , , options]) => options?.title === 'Tags updated').length, 0);
+  assert.doesNotMatch(JSON.stringify(calls.alerts), /C:\\\\Music/);
+  assert.deepEqual(calls.history, [logEntry]);
+  // The unsaved track goes back to its old genre; the saved ones keep theirs.
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.nonAlbumEdits.at(-1))), { [paths[1]]: { genre: 'Rock' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.optimisticEdits.at(-1))), {
+    [paths[0]]: { genre: 'Jazz' }, [paths[2]]: { genre: 'Jazz' },
+  });
+  assert.deepEqual(Object.keys(calls.applied.at(-1)).sort(), [paths[0], paths[2]]);
+});
+
+test('FTC-TAGS-045 a partly saved edit that refreshes the view hands the unsaved-tracks alert to the save watch', async () => {
+  const { context, calls } = loadPartialSaveHelper({ requires_view_refresh: true });
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(calls.watched.length, 1);
+  const { tagEditAlert } = calls.watched[0][1];
+  assert.deepEqual(JSON.parse(JSON.stringify(tagEditAlert.unsaved)), {
+    message: PARTIAL_SAVE_ALERT[0],
+    options: PARTIAL_SAVE_ALERT[3],
+  });
+});
+
+// BUGFIX-05 / UI-5 (owner, 2026-11-24 and 2026-12-11): a lookup notification opens the release chooser while its
+// album is split and Cover Look Up of the merged album once it is one again. These run the real Edit Tags save,
+// the real optimistic album builder and the real Cover Look Up notification state on the owner's ДДТ "Ремиксы"
+// shape, including a split whose missing file is not saved (EDIT-TAGS-PARTIAL-SAVE): the notification follows
+// what the save wrote, never the tracks it could not write.
+const coverLookupModalSource = fs.readFileSync(
+  path.join(path.dirname(helperPath), 'cover-lookup-modal-and-drawer.js'),
+  'utf8',
+);
+
+function loadRemixesNotificationFlow() {
+  const paths = ['01', '02', '03', '04', '05'].map((number) => `N:\\Music\\ДДТ\\Ремиксы\\${number}.mp3`);
+  const track = (path, album, year) => ({ path, album, album_artist: 'ДДТ', year, title: path.slice(-6, -4) });
+  const albumOf = (id, name, year, trackPaths) => ({
+    album_id: id,
+    id,
+    key: `ддт::${name.toLowerCase()}::year::${year}`,
+    name,
+    album_artist: 'ДДТ',
+    year,
+    tracks: trackPaths.map((path) => track(path, name, year)),
+  });
+  const original = albumOf(1274944, 'Ремиксы', 2000, paths);
+  const surfaces = [];
+  let nextChoice = null;
+  let chosenId = null;
+  let pendingSave = null;
+  const closedModal = { hidden: true, classList: { add() {}, remove() {}, toggle() {} }, removeAttribute() {}, setAttribute() {} };
+  const context = loadHelper([original], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+      querySelectorAll() { return []; },
+    },
+    window: {},
+    HTMLButtonElement: class {},
+    URLSearchParams,
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    findVisibleAlbumByTrackPaths() { return null; },
+    formatAlbumDuration() { return ''; },
+    formatCanonicalAlbumDuration() { return ''; },
+    getAlbumTrackPaths(album) { return new Set((album?.tracks || []).map((item) => item.path)); },
+    applyUpdatedAlbumsToCurrentView(albums) { return albums; },
+    updateOpenTrackModalAfterTagEdit() {},
+    applyRepairResultToProblematicFiles() {},
+    renderView() {},
+    showRepairAlert() {},
+    async prependUtilityLogHistoryEntry() {},
+    watchSaveTask() {},
+    persistCoverLookupNotificationTasks() {},
+    async fetch(url) {
+      if (url !== '/utilities/edit-tags') return { ok: false, async json() { return {}; } };
+      const { response } = pendingSave;
+      return { ok: true, async json() { return { ok: true, save_task_id: '', ...response }; } };
+    },
+  });
+  vm.runInContext(utilityLoaderSource, context);
+  vm.runInContext(coverLookupModalSource, context);
+  // Shells around the save and the notification state: the surface a click shows is what these record.
+  Object.assign(context, {
+    buildChangedTagEditorUpdates() { return pendingSave.updates; },
+    applyTagEditsToNonAlbumView() {},
+    renderCoverLookupDrawer() {},
+    renderCoverLookupModal() {},
+    ensureCoverLookupPolling() {},
+    async refreshCoverLookupGallery() {},
+    async loadOrderedCoverSelectionForAlbum() {},
+    presentMobileCoverLookupPage() {},
+    buildCoverLookupSplitReleaseItemsHtml(releases) {
+      surfaces.push({
+        surface: 'chooser',
+        releases: releases.map((release) => `${release.name} ${release.year} ${(release.tracks || []).length}`),
+      });
+      // The row the owner clicks: its id is the release's album id, or its key while it has none.
+      const chosen = releases.find((release) => release.name === nextChoice);
+      chosenId = chosen ? String(chosen.album_id || chosen.key) : null;
+      return '';
+    },
+    async showAppFormDialog() { return chosenId; },
+  });
+  context.state.coverLookup = { tasks: [], modal: { pastedImages: [] } };
+
+  const save = async (album, updates, { unsavedPaths = [], updatedAlbums }) => {
+    pendingSave = {
+      updates,
+      response: {
+        updated_albums: updatedAlbums,
+        ...(unsavedPaths.length ? {
+          unsaved_tracks: unsavedPaths.map((path) => ({ path, title: path.slice(-6, -4), reason: 'the file is missing' })),
+        } : {}),
+      },
+    };
+    context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+    await context.confirmManualTagEdit();
+  };
+  // A click on the notification card: the release chooser, or Cover Look Up of one album.
+  const open = async (taskId, { choose = null } = {}) => {
+    const task = context.state.coverLookup.tasks.find((item) => item.id === taskId);
+    const before = surfaces.length;
+    nextChoice = choose;
+    context.state.coverLookup.modal.album = null;
+    await context.openCoverLookupModal(task.album_payload, { taskId });
+    const chooser = surfaces.slice(before).find((item) => item.surface === 'chooser');
+    const album = context.state.coverLookup.modal.album;
+    return JSON.parse(JSON.stringify({
+      chooser: chooser?.releases || null,
+      lookup: album ? `${album.name} ${album.year} ${(album.tracks || []).length}` : null,
+    }));
+  };
+  const addTask = (id, album) => {
+    context.state.coverLookup.tasks.push({ id, album: album.name, album_payload: album });
+  };
+  return { context, paths, original, albumOf, save, open, addTask };
+}
+
+// The owner's split: three tracks become "Ремиксы2" (2005); 03 is missing from disk, so only 04 and 05 move.
+async function splitRemixes(flow, { allSaved = false } = {}) {
+  const { paths, albumOf, original, save } = flow;
+  const moved = allSaved ? paths.slice(2) : paths.slice(3);
+  const kept = paths.filter((path) => !moved.includes(path));
+  await save(original, Object.fromEntries(paths.slice(2).map((path) => [path, { album: 'Ремиксы2', year: '2005' }])), {
+    unsavedPaths: allSaved ? [] : [paths[2]],
+    updatedAlbums: [albumOf(1274944, 'Ремиксы', 2000, kept), albumOf(1236132, 'Ремиксы2', 2005, moved)],
+  });
+  return albumOf(1236132, 'Ремиксы2', 2005, moved);
+}
+
+// The owner's merge: Edit Tags on the "Ремиксы2" card the gallery shows, album and year back.
+async function mergeRemixes(flow, splitAlbum) {
+  const { paths, albumOf, save } = flow;
+  await save(
+    splitAlbum,
+    Object.fromEntries(splitAlbum.tracks.map(({ path }) => [path, { album: 'Ремиксы', year: '2000' }])),
+    { updatedAlbums: [albumOf(1274944, 'Ремиксы', 2000, paths)] },
+  );
+}
+
+for (const allSaved of [true, false]) {
+  const label = allSaved ? 'every split file saved' : 'a missing file left unsaved';
+  test(`BUGFIX-05 case 1 (${label}): search, split - the notification opens the release chooser of the saved split`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    await splitRemixes(flow, { allSaved });
+    assert.deepEqual(
+      (await flow.open('remixes')).chooser,
+      allSaved ? ['Ремиксы 2000 2', 'Ремиксы2 2005 3'] : ['Ремиксы 2000 3', 'Ремиксы2 2005 2'],
+    );
+  });
+
+  test(`BUGFIX-05 case 2 (${label}): search, split, don't choose, merge - Cover Look Up of the merged album, no chooser`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    assert.ok((await flow.open('remixes')).chooser);
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`UI-5 / BUGFIX-05 case 3 (${label}): split, choose Ремиксы2, merge - Cover Look Up of the merged album`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    assert.deepEqual(await flow.open('remixes', { choose: 'Ремиксы2' }), {
+      chooser: allSaved ? ['Ремиксы 2000 2', 'Ремиксы2 2005 3'] : ['Ремиксы 2000 3', 'Ремиксы2 2005 2'],
+      lookup: `Ремиксы2 2005 ${allSaved ? 3 : 2}`,
+    });
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`BUGFIX-05 case 4 (${label}): a search on the split's second album, then merge - Cover Look Up of the merged album`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    const splitAlbum = await splitRemixes(flow, { allSaved });
+    flow.addTask('remixes2', splitAlbum);
+    await mergeRemixes(flow, splitAlbum);
+    assert.deepEqual(await flow.open('remixes2'), { chooser: null, lookup: 'Ремиксы 2000 5' });
+  });
+
+  test(`BUGFIX-05 case 5 (${label}): split, merge, split, merge - chooser, lookup, chooser, lookup`, async () => {
+    const flow = loadRemixesNotificationFlow();
+    flow.addTask('remixes', flow.original);
+    const seen = [];
+    for (let round = 0; round < 2; round += 1) {
+      const splitAlbum = await splitRemixes(flow, { allSaved });
+      seen.push((await flow.open('remixes')).chooser ? 'chooser' : 'lookup');
+      await mergeRemixes(flow, splitAlbum);
+      seen.push((await flow.open('remixes')).chooser ? 'chooser' : 'lookup');
+    }
+    assert.deepEqual(seen, ['chooser', 'lookup', 'chooser', 'lookup']);
+  });
+
+  for (const choice of ['Ремиксы', 'Ремиксы2']) {
+    // Owner (2026-12-11, Sandbox1): a chosen release owns the notification; reopening it never asks again.
+    test(`BUGFIX-05 (${label}): split, choose ${choice} - reopening the notification opens Cover Look Up of ${choice}`, async () => {
+      const flow = loadRemixesNotificationFlow();
+      flow.addTask('remixes', flow.original);
+      await splitRemixes(flow, { allSaved });
+      const first = await flow.open('remixes', { choose: choice });
+      assert.ok(first.chooser);
+      assert.match(first.lookup, new RegExp(`^${choice} `));
+      assert.deepEqual(await flow.open('remixes'), { chooser: null, lookup: first.lookup });
+    });
+  }
+}
+
+test('the unsaved-tracks alert names at most five tracks, by title or else file name', () => {
+  const { context } = loadPartialSaveHelper();
+  const unsaved = Array.from({ length: 7 }, (_, index) => ({
+    title: index === 0 ? '' : `Song ${index}`, file_name: `0${index} - file.mp3`,
+  }));
+
+  assert.equal(
+    context.buildUnsavedTracksAlertMessage({ name: 'Album' }, 9, unsaved),
+    'Saved changes to 2 of 9 tracks in “Album”. Not saved: “00 - file.mp3”, “Song 1”, “Song 2”, “Song 3”, “Song 4” and 2 more.',
+  );
 });
 
 test('completed refresh-required response gives its terminal payload to canonical reconciliation before Saved', async () => {
@@ -2780,7 +3816,6 @@ test('manual tag edit does not restore its previous snapshot after navigation du
   const persistedEntries = [];
   const mutationClaim = { id: 'failed-tag-edit-claim' };
   const releasedClaims = [];
-  const restoredDrafts = [];
   const logEntry = {
     id: 'tag-edit-failure-42',
     action: 'Tag edit failed',
@@ -2807,7 +3842,6 @@ test('manual tag edit does not restore its previous snapshot after navigation du
     showRepairAlert(...args) { alerts.push(args); },
     claimTagEditViewMutation() { return mutationClaim; },
     releaseFailedTagEditViewMutation(claim) { releasedClaims.push(claim); },
-    restoreTagEditorDraftAfterFailedSave(draft) { restoredDrafts.push(draft); },
     async prependUtilityLogHistoryEntry(entry) { persistedEntries.push(entry); },
     async fetch() {
       return {
@@ -2844,10 +3878,42 @@ test('manual tag edit does not restore its previous snapshot after navigation du
     [mutationClaim],
     'a failed POST must release its optimistic mutation claim even after navigation',
   );
-  assert.deepEqual(restoredDrafts, [], 'navigation must not reopen a stale editor draft');
 });
 
-test('manual tag edit preserves the editor draft for retry after an immediate failed POST', async () => {
+test('a refused save re-reads the Gallery so an album an optimistic merge absorbed comes back', async () => {
+  // Owner (2026-11-18): a refused Ремиксы2 → Ремиксы merge left one Ремиксы2 card and lost Ремиксы; the Gallery must
+  // show both again at once, without a page reload.
+  const trackPath = 'C:\\Music\\ДДТ\\Ремиксы\\04. Храм.mp3';
+  const album = { key: 'ддт::ремиксы2', name: 'Ремиксы2', album_artist: 'ДДТ', tracks: [{ path: trackPath, album: 'Ремиксы2' }] };
+  const closedModal = { hidden: true };
+  let refreshes = 0;
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Ремиксы' } }; },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [{ ...album, name: 'Ремиксы' }]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView() { return []; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert() {},
+    claimTagEditViewMutation() { return { id: 'refused-merge' }; },
+    releaseFailedTagEditViewMutation() {},
+    async refreshCurrentViewAfterBackgroundCompletion() { refreshes += 1; return true; },
+    async fetch() {
+      return { ok: false, status: 500, async json() { return { ok: false, error: 'Library changes are still being reconciled.' }; } };
+    },
+  });
+  context.state.ui = { viewStateRevision: 7 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(refreshes, 1);
+});
+
+test('manual tag edit keeps the editor closed after an immediate rolled-back persistence failure', async () => {
   const trackPath = 'C:\\Music\\Axxis\\Black Edition\\01 - Kingdom.mp3';
   const album = {
     key: 'axxis::kingdom::black',
@@ -2862,6 +3928,8 @@ test('manual tag edit preserves the editor draft for retry after an immediate fa
     },
   };
   const alerts = [];
+  const clearedOptimisticSplits = [];
+  const optimisticSplit = { taskIds: ['cover-task-1'] };
   const closedModal = { hidden: true };
   const context = loadHelper([album], {
     document: {
@@ -2874,6 +3942,8 @@ test('manual tag edit preserves the editor draft for retry after an immediate fa
       return { [trackPath]: { album: values[trackPath].album, edition: values[trackPath].edition } };
     },
     buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    recordCoverLookupOptimisticSplit() { return optimisticSplit; },
+    clearCoverLookupOptimisticSplit(split) { clearedOptimisticSplits.push(split); },
     deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
     applyUpdatedAlbumsToCurrentView() { return [album]; },
     updateOpenTrackModalAfterTagEdit() {},
@@ -2906,14 +3976,31 @@ test('manual tag edit preserves the editor draft for retry after an immediate fa
 
   assert.strictEqual(context.state.tagEditor, originalDraft);
   assert.strictEqual(context.state.tagEditor.values, values);
-  assert.equal(closedModal.hidden, false);
+  assert.equal(closedModal.hidden, true);
   assert.equal(
     alerts.at(-1)[0],
     'Source changed during the tag edit. Retry with the preserved values.',
   );
+  assert.deepEqual(clearedOptimisticSplits, [optimisticSplit]);
+
+  clearedOptimisticSplits.length = 0;
+  context.tagEditViewMutationStillOwnsResources = () => false;
+  context.state.tagEditor = { album, tracks: album.tracks, values };
+  await context.confirmManualTagEdit();
+  assert.deepEqual(clearedOptimisticSplits, [], 'an older failed request cannot undo a newer cover merge');
 });
 
-test('manual tag edit keeps the editor closed after a logged physical write failure', async () => {
+// Owner (2026-11-22): a file that can't be written says so in the owner's words, never with its path or error.
+// 2026-12-06: a written file that did not keep a value (the year 200 read back as "0200") is not read-only.
+// EDIT-TAGS-MISSING-FILE (owner, 2026-12-07): a file cut before Apply is counted and called missing, not read-only.
+for (const [stage, text, extra = {}] of [
+  ['media_write', 'Save failed: Read-only files'],
+  ['media_verification', 'Save failed: the files could not keep these values'],
+  ['persistence', 'Failed to edit tags.'],
+  ['media_missing', "Save failed: 1 file's tags couldn't be saved because the file is missing, so no tags were changed.", { failed_file_count: 1 }],
+  ['media_missing', "Save failed: 2 files' tags couldn't be saved because the files are missing, so no tags were changed.", { failed_file_count: 2 }],
+]) {
+test(`FTC-TAGS-040 manual tag edit keeps the editor closed after a logged ${stage} failure and says why${extra.failed_file_count ? ` (${extra.failed_file_count})` : ''}`, async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Track.flac';
   const album = {
     key: 'artist::album::2000',
@@ -2922,6 +4009,7 @@ test('manual tag edit keeps the editor closed after a logged physical write fail
     tracks: [{ path: trackPath, album: 'Album' }],
   };
   const alerts = [];
+  const refreshes = [];
   const closedModal = { hidden: true };
   const context = loadHelper([album], {
     document: {
@@ -2930,6 +4018,7 @@ test('manual tag edit keeps the editor closed after a logged physical write fail
     },
     getTagEditConfirmElements() { return { overlay: closedModal }; },
     getTagEditorElements() { return { overlay: closedModal }; },
+    async refreshCurrentViewAfterBackgroundCompletion(options) { refreshes.push(options); return true; },
     buildChangedTagEditorUpdates() {
       return { [trackPath]: { album: 'Failed Rename' } };
     },
@@ -2947,9 +4036,10 @@ test('manual tag edit keeps the editor closed after a logged physical write fail
           return {
             ok: false,
             error: `PermissionError: cannot write ${trackPath}`,
-            failure_stage: 'media_write',
+            failure_stage: stage,
             edit_outcome: 'failed_rolled_back',
             log_entry: { id: 'tag-edit-failure-42', action: 'Tag edit failed' },
+            ...extra,
           };
         },
       };
@@ -2961,33 +4051,268 @@ test('manual tag edit keeps the editor closed after a logged physical write fail
   await context.confirmManualTagEdit();
 
   assert.equal(closedModal.hidden, true);
-  assert.equal(alerts.at(-1)[0], 'Failed to edit tags.');
+  assert.equal(alerts.at(-1)[0], text);
   assert.doesNotMatch(JSON.stringify(alerts.at(-1)), /C:\\Music|PermissionError/);
   assert.deepEqual(JSON.parse(JSON.stringify(alerts.at(-1)[3])), {
     logHistoryEntryId: 'tag-edit-failure-42',
     logHistoryLink: true,
   });
+  // FAILED-SAVE-GALLERY (owner, 11-29): the restored Gallery is re-read in place, never behind Loading selection.
+  assert.deepEqual(JSON.parse(JSON.stringify(refreshes)), [{ preserveScroll: true }]);
 });
+}
 
-test('failed tag save does not replace a newer tag editor session', () => {
-  const originalDraft = { album: { key: 'original' }, sessionMutationClaim: null };
-  const newerDraft = { album: { key: 'newer' }, sessionMutationClaim: null };
-  const overlay = { hidden: true, setAttribute() {} };
-  const context = loadHelper([], {
+// Owner (2026-11-23), "Name the songs": tracks the library no longer holds are named in the alert by the
+// server's text (track titles, never paths); any other refusal keeps the generic message.
+for (const [code, expected] of [
+  ['tracks_not_in_library', 'These tracks are no longer in the library: Second Song. Reload the album and try again.'],
+  ['some_other_refusal', 'Failed to edit tags.'],
+]) {
+test(`a save refused with ${code} shows ${expected === 'Failed to edit tags.' ? 'the generic message' : 'the named songs'}`, async () => {
+  const trackPath = 'C:\\Music\\Artist\\Album\\02 - Second Song.flac';
+  const album = {
+    key: 'artist::album::2000',
+    name: 'Album',
+    album_artist: 'Artist',
+    tracks: [{ path: trackPath, album: 'Album', title: 'Second Song' }],
+  };
+  const alerts = [];
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
     document: {
-      body: { classList: { add() {} } },
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
     },
-    getTagEditorElements() { return { overlay }; },
-    claimTagEditViewMutation() { return { id: 'stale-claim' }; },
-    scheduleBrowserAnimationFrame() {},
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() {
+      return { [trackPath]: { title: 'Renamed Song' } };
+    },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView() { return [album]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert(...args) { alerts.push(args); },
+    async prependUtilityLogHistoryEntry() {},
+    async fetch() {
+      return {
+        ok: false,
+        status: 409,
+        async json() {
+          return {
+            ok: false,
+            code,
+            error: 'These tracks are no longer in the library: Second Song. Reload the album and try again.',
+          };
+        },
+      };
+    },
   });
-  context.state.tagEditor = newerDraft;
+  context.state.ui = { viewStateRevision: 7 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
 
-  context.restoreTagEditorDraftAfterFailedSave(originalDraft);
+  await context.confirmManualTagEdit();
 
-  assert.strictEqual(context.state.tagEditor, newerDraft);
-  assert.equal(overlay.hidden, true);
+  assert.equal(alerts.at(-1)[0], expected);
+  assert.doesNotMatch(JSON.stringify(alerts.at(-1)), /C:\\\\Music/);
 });
+}
+
+test('a failed tag edit whose files could not be put back says those files keep the new tags', async () => {
+  const trackPath = 'C:\\Music\\ДДТ\\Ремиксы\\01 - Track.flac';
+  const album = {
+    key: 'ддт::ремиксы::2000',
+    name: 'Ремиксы',
+    album_artist: 'ДДТ',
+    tracks: [{ path: trackPath, album: 'Ремиксы' }],
+  };
+  const alerts = [];
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+    },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() {
+      return { [trackPath]: { album: 'Ремиксы 2' } };
+    },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView() { return [album]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert(...args) { alerts.push(args); },
+    async prependUtilityLogHistoryEntry() {},
+    async fetch() {
+      return {
+        ok: false,
+        async json() {
+          return {
+            ok: false,
+            error: `Structural tag edit database commit failed and media compensation also failed: ${trackPath}: file is in use`,
+            save_task_id: 'failed-tag-save',
+            save_task_status: 'failed',
+            failure_stage: 'persistence',
+            edit_outcome: 'recovery_pending',
+            log_entry: { id: 'tag-edit-failure-43', action: 'Tag edit failed' },
+          };
+        },
+      };
+    },
+  });
+  context.state.ui = { viewStateRevision: 7 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(
+    alerts.at(-1)[0],
+    'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.',
+  );
+  assert.doesNotMatch(alerts.at(-1)[0], /C:\Music/);
+});
+
+for (const [name, fetchResult] of [
+  ['the connection drops', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a proxy answers instead of the server', () => Promise.resolve({ ok: false, json: async () => { throw new SyntaxError('not JSON'); } })],
+]) {
+  test(`a tag save whose answer is lost when ${name} reloads instead of reporting failure`, async () => {
+    const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+    const album = { key: 'artist::album::2000', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album' }] };
+    const alerts = [];
+    const restored = [];
+    let refreshes = 0;
+    const closedModal = { hidden: true };
+    const context = loadHelper([album], {
+      document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+      getTagEditConfirmElements() { return { overlay: closedModal }; },
+      getTagEditorElements() { return { overlay: closedModal }; },
+      buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Renamed' } }; },
+      buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+      deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+      applyUpdatedAlbumsToCurrentView(albums, options) { if (options?.tagEdits?.[trackPath]?.album === 'Album') restored.push(albums); return albums; },
+      updateOpenTrackModalAfterTagEdit() {},
+      renderView() {},
+      showRepairAlert(...args) { alerts.push(args); },
+      async prependUtilityLogHistoryEntry() {},
+      async refreshCurrentViewAfterBackgroundCompletion() { refreshes += 1; return true; },
+      fetch: fetchResult,
+    });
+    context.state.ui = { viewStateRevision: 7 };
+    context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+    await context.confirmManualTagEdit();
+
+    assert.match(alerts.at(-1)[0], /may already be saved/);
+    assert.equal(refreshes, 1);
+    assert.deepEqual(restored, []);
+  });
+}
+
+test('a tag save whose answer is lost keeps the edit and waits in the Edit Queue instead of reloading', async () => {
+  // Owner (2026-11-17): no answer is not a failure; the save is sent again later under the same id.
+  const trackPath = 'C:\\Music\\Artist\\Album\\01 - Track.flac';
+  const album = { key: 'artist::album::2000', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album' }] };
+  const alerts = [];
+  const restored = [];
+  const queued = [];
+  const posted = [];
+  let refreshes = 0;
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    window: { AlbumHavenPendingTagEdits: { add: (entry) => queued.push(entry) } },
+    crypto: { randomUUID: () => '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b' },
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Renamed' } }; },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView(albums, options) { if (options?.tagEdits?.[trackPath]?.album === 'Album') restored.push(albums); return albums; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert(...args) { alerts.push(args); },
+    showToast() {},
+    async prependUtilityLogHistoryEntry() {},
+    async refreshCurrentViewAfterBackgroundCompletion() { refreshes += 1; return true; },
+    // The pause between the health checks that confirm the network failure keeps the test alive; the
+    // later reachability probes do not keep the process running.
+    setTimeout: (callback, delay) => {
+      const timer = setTimeout(callback, delay);
+      if (delay !== 750) timer.unref();
+      return timer;
+    },
+    fetch(url, options) {
+      if (url !== '/health') posted.push(JSON.parse(options.body));
+      return Promise.reject(new TypeError('Failed to fetch'));
+    },
+  });
+  context.state.ui = { viewStateRevision: 7 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(posted[0].client_request_id, '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b');
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].id, '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b');
+  assert.equal(JSON.stringify(queued[0].payload), JSON.stringify(posted[0]), 'the queued save is exactly what was sent');
+  assert.equal(refreshes, 0, 'the edit is not replaced by a reload from before the save');
+  assert.deepEqual(restored, [], 'the edit is never rolled back');
+  assert.equal(alerts.length, 1, 'only the "Saving tags" notice was shown');
+});
+
+// Owner (2026-12-05), of "Couldn't reach the server" while the server answered slowly: "why? the
+// server is right there working". Only a network failure that health checks confirm says so; a slow
+// or verdict-less answer is a save still in progress. Either way the edit waits in the Edit Queue.
+// Owner (2026-12-06): the device without a network says it is offline, not that the server is.
+for (const [name, respond, serverUnreachable, expected, onLine = true] of [
+  ['a network failure the health checks confirm', () => Promise.reject(new TypeError('Failed to fetch')), true, /^Couldn’t reach the server\. Your tag edit is kept and will be sent when it answers\.$/],
+  ['the device offline', () => Promise.reject(new TypeError('Failed to fetch')), true, /^You’re offline\. Your tag edit is kept and will be sent when you reconnect\.$/, false],
+  ['a lost connection to a server that still answers its health check', () => Promise.reject(new TypeError('Failed to fetch')), false, /Still saving/],
+  ['a gateway timeout from a busy server', async () => ({ ok: false, status: 504, async json() { throw new SyntaxError('not JSON'); } }), true, /Still saving/],
+  ['the server’s own 500 without a verdict', async () => ({ ok: false, status: 500, async json() { return { error: 'busy' }; } }), true, /Still saving/],
+]) {
+  test(`a tag save with ${name} is queued, and says ${expected.source}`, async () => {
+    const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+    const album = { key: 'artist::album::2000', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album' }] };
+    const toasts = [];
+    const queued = [];
+    let checks = 0;
+    const closedModal = { hidden: true };
+    const context = loadHelper([album], {
+      window: { AlbumHavenPendingTagEdits: { add: (entry) => queued.push(entry) } },
+      crypto: { randomUUID: () => '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b' },
+      document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+      getTagEditConfirmElements() { return { overlay: closedModal }; },
+      getTagEditorElements() { return { overlay: closedModal }; },
+      buildChangedTagEditorUpdates() { return { [trackPath]: { album: 'Renamed' } }; },
+      buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+      deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+      applyUpdatedAlbumsToCurrentView(albums) { return albums; },
+      updateOpenTrackModalAfterTagEdit() {},
+      renderView() {},
+      showRepairAlert() {},
+      showToast(...args) { toasts.push(args); },
+      async prependUtilityLogHistoryEntry() {},
+      async refreshCurrentViewAfterBackgroundCompletion() { return true; },
+      fetch: respond,
+      navigator: { onLine },
+    });
+    context.confirmServerUnreachable = async () => { checks += 1; return serverUnreachable; };
+    context.state.ui = { viewStateRevision: 7 };
+    context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+    await context.confirmManualTagEdit();
+
+    assert.equal(queued.length, 1, 'the edit waits in the Edit Queue');
+    assert.equal(toasts.length, 1);
+    assert.match(toasts[0][0], expected);
+    assert.equal(checks, respond.toString().includes('TypeError') ? 1 : 0, 'only a network failure is checked');
+  });
+}
 
 test('repair POST does not apply origin albums after navigation and passes its revision to the save task', async () => {
   const trackPath = 'C:\\Music\\Artist\\Album\\01 - Selected.flac';
@@ -3441,6 +4766,83 @@ async function flushTrackModalCoverWork() {
   await Promise.resolve();
 }
 
+test('track-modal selected covers reuse the artbox and expose no source paths', () => {
+  const album = {
+    key: 'ordered-cover-album',
+    name: 'Ordered Cover Album',
+    album_artist: 'Artist',
+    cover_path: 'C:/private/front.jpg',
+    tracks: [],
+    selected_covers_loaded: true,
+    selected_covers: [
+      { selection_id: 'front', image_url: '/cover?selection_id=front' },
+      { selection_id: 'back', image_url: '/cover?selection_id=back' },
+      { selection_id: 'insert', unavailable: true },
+    ],
+  };
+  const { context, cover } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:selected-cover', cached: true }),
+  });
+
+  context.renderTrackModalRelease(album);
+
+  assert.match(cover.innerHTML, /album-details-cover-stack/);
+  assert.match(cover.innerHTML, /album-artbox/);
+  assert.match(cover.innerHTML, /data-selected-cover-index="0"/);
+  assert.match(cover.innerHTML, /data-album-details-cover-index="1"/);
+  assert.match(cover.innerHTML, /selection_id=back/);
+  assert.doesNotMatch(cover.innerHTML, /C:\/private|data-cover-path/);
+
+  context.state.ui.trackModalSelectedCoverBrowser = { albumKey: album.key, index: 1 };
+  context.renderTrackModalRelease(album);
+  assert.match(cover.innerHTML, /data-selected-cover-index="1"/);
+  assert.match(cover.innerHTML, /data-cover-src="\/cover\?selection_id=back"/);
+
+  context.state.ui.trackModalSelectedCoverBrowser = { albumKey: album.key, index: 2 };
+  context.renderTrackModalRelease(album);
+  assert.match(cover.innerHTML, /Selected cover 3 for Ordered Cover Album is unavailable/);
+  assert.match(cover.innerHTML, /album-artbox--missing/);
+  assert.doesNotMatch(cover.innerHTML, /data-selected-cover-index="[01]"/);
+});
+
+// FTC-COVERS-067: after a save, the album's details load again and name a selected cover by another address (the
+// saved preview instead of the Cover Look Up picture). The front keeps the decoded picture of the same selected cover
+// and loads nothing: loading the new address showed the same cover fetched again in the middle of a shuffle.
+test('a front cover drawn again for the same selected cover keeps its picture whatever its new address', async () => {
+  const album = {
+    key: 'ordered-cover-album',
+    name: 'Ordered Cover Album',
+    album_artist: 'Ordered Artist',
+    cover_ref: 'front-ref',
+    tracks: [],
+    selected_covers_loaded: true,
+    selected_covers: [
+      { selection_id: 'front', image_url: '/cover?selection_id=front' },
+      { selection_id: 'back', image_url: '/cover/lookup-back?v=1' },
+    ],
+  };
+  const { context, cover, loaderCalls } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:back', cached: true }),
+  });
+  context.state.ui.trackModalSelectedCoverBrowser = { albumKey: album.key, index: 1 };
+  context.renderTrackModalRelease(album);
+  await flushTrackModalCoverWork();
+  const shown = cover.querySelector('.track-modal-cover-visual img');
+  shown.complete = true;
+  shown.naturalWidth = 480;
+  shown.setAttribute('data-cover-visual-state', 'ready');
+  assert.equal(loaderCalls.length, 1);
+
+  album.selected_covers[1] = { selection_id: 'back', image_url: '/cover?selection_id=back' };
+  context.renderTrackModalRelease(album);
+  await flushTrackModalCoverWork();
+
+  assert.equal(cover.querySelector('.track-modal-cover-visual img'), shown, 'the front keeps its decoded picture');
+  assert.deepEqual(loaderCalls.slice(1).map((call) => call.productionUrl), [], 'nothing loads again');
+});
+
 test('first track-modal cover render stays source-less until a shared-cache hit resolves', async () => {
   const cachedResult = createDeferred();
   const { context, cover, loaderCalls, directFetchCalls } = createTrackModalCoverContext({
@@ -3624,7 +5026,7 @@ test('confirmed missing album removal drops the card and preserves authoritative
   assert.equal(context.state.gallery.albumIndex.has(missingAlbum.key), false);
   assert.deepEqual(Array.from(context.state.utility.problematicFiles), []);
   assert.equal(context.state.utility.selectedProblematicKey, '');
-  assert.deepEqual(renders, [{ preserveScroll: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(renders)), [{ preserveScroll: true }]);
 });
 
 for (const [name, libraryAlbumCount, mountedAlbumCount] of [
@@ -3803,7 +5205,7 @@ test('missing album conflict keeps the card and refreshes both server-owned surf
       return '/view-data?artist=Transatlantic';
     },
     async fetchAndRender(...args) {
-      calls.galleryRefreshes.push(args);
+      calls.galleryRefreshes.push(JSON.parse(JSON.stringify(args)));
     },
     async loadProblematicFiles(...args) {
       calls.problematicRefreshes.push(args);
@@ -4094,21 +5496,38 @@ test('a changed cover keeps the decoded one shown until its replacement has deco
   assert.equal(replacement.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
 });
 
-test('a changed cover already decoded on the page replaces the shown one at once', async () => {
+test('a changed cover already decoded on the page replaces the shown one once its element decodes, with no second load', async () => {
   const { context, cover, image, loaderCalls, showCover } = await openDecodedTrackModalCover();
   const picked = new URL('/cover/picked-cover?size=480&v=fixture', 'http://127.0.0.1:4173/').href;
   context.document.images.push(Object.assign(context.document.createElement('img'), {
     currentSrc: picked, complete: true, naturalWidth: 480,
   }));
+  const decoded = createDeferred();
+  const decoding = [];
+  TrackModalTestImage.prototype.decode = function decode() {
+    decoding.push(this);
+    return decoded.promise;
+  };
+  try {
+    showCover('picked-cover');
+    await flushTrackModalCoverWork();
+    // The new element's src completes only in a later task: until it decodes, the shown cover stays.
+    assertDecodedCoverStillShown(cover, image);
+    assert.equal(decoding.length, 1);
 
-  showCover('picked-cover');
-
-  const shown = cover.querySelector('img');
-  assert.notEqual(shown, image, 'the picked cover must not wait behind an off-page load');
-  assert.equal(shown.isConnected, true);
-  assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
-  assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+    Object.assign(decoding[0], { complete: true, naturalWidth: 480 });
+    decoded.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    const shown = cover.querySelector('img');
+    assert.equal(shown, decoding[0]);
+    assert.equal(shown.isConnected, true);
+    assert.equal(shown.getAttribute('data-production-cover-src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.getAttribute('src'), '/cover/picked-cover?size=480&v=fixture');
+    assert.equal(shown.closest('.track-modal-cover-visual').classList.contains('is-loading'), false);
+    assert.equal(loaderCalls.length, 1, 'an already decoded cover needs no second load');
+  } finally {
+    delete TrackModalTestImage.prototype.decode;
+  }
 });
 
 test('only the last of several cover changes replaces the decoded cover', async () => {
@@ -4150,6 +5569,29 @@ test('a replacement that cannot decode falls back to the ordinary cover load and
   assert.equal(loaderCalls.length, 3);
   assert.equal(loaderCalls[2].image, fallback);
   assert.equal(fallback.isConnected, true);
+});
+
+// FTC-ALBUM-DETAILS-045 (hosted run 48825551369): the gallery card shows its cover from the preview cache's object
+// URL, so no page image's currentSrc is the cover's address. A reopen draws that held picture in its first frame.
+test('a reopen whose cover is decoded only in the preview cache draws it on the first frame, with no second load', () => {
+  const { context, cover, loaderCalls } = createTrackModalCoverContext({
+    resolvePreview: () => { throw new Error('a held picture is never loaded again'); },
+  });
+  const album = context.state.modalReleases[0];
+  const coverSrc = context.buildAlbumDisplayCoverUrl(album);
+  const retained = [];
+  context.galleryCoverPreviewCache = {
+    heldDisplayUrl: (productionUrl) => (productionUrl === coverSrc ? 'blob:gallery-card-cover' : ''),
+    retainImageObjectUrl: (image, objectUrl) => retained.push(objectUrl),
+  };
+
+  context.renderTrackModalRelease(album);
+
+  const image = cover.querySelector('.track-modal-cover-visual img');
+  assert.equal(image.getAttribute('src'), 'blob:gallery-card-cover');
+  assert.equal(image.getAttribute('data-production-cover-src'), coverSrc);
+  assert.deepEqual(retained, ['blob:gallery-card-cover']);
+  assert.equal(loaderCalls.length, 0);
 });
 
 test('an unchanged cover is reused when the loader recorded its absolute URL', async () => {
@@ -4246,6 +5688,35 @@ test('track modal shows the existing problem link from server-owned track state 
   assert.match(elements.list.innerHTML, /data-open-track-problematic="1"/);
   assert.match(elements.list.innerHTML, /aria-label="Open this track in Problematic Files"/);
   assert.match(elements.list.innerHTML, /data-track-path="C:\\Music\\Artist Alpha\\Album Alpha\\18 Late Problem\.flac"/);
+});
+
+test('track modal links an album track with an outside copy to the Problematic Files entry of that copy', () => {
+  const trackPath = 'C:\\Music\\Artist Alpha\\Album Alpha\\01 Copied.flac';
+  const copyPath = 'C:\\Music\\Copied songs\\1-01 Copied.flac';
+  const album = {
+    key: 'alpha',
+    name: 'Album Alpha',
+    album_artist: 'Artist Alpha',
+    tracks: [{
+      path: trackPath,
+      title: 'Copied',
+      artist: 'Artist Alpha',
+      album_artist: 'Artist Alpha',
+      track_number: 1,
+      is_problematic: true,
+      problem_reasons: ['Duplicate track outside album folder'],
+      problem_track_path: copyPath,
+    }],
+  };
+  const { context, elements } = createTrackModalCoverContext({
+    albums: [album],
+    resolvePreview: async () => ({ displayUrl: 'blob:copy-cover', cached: true }),
+  });
+  context.state.utility = { problematicFiles: [] };
+
+  context.renderTrackModalRelease(album);
+
+  assert.match(elements.list.innerHTML, /data-track-path="C:\\Music\\Copied songs\\1-01 Copied\.flac"/);
 });
 
 test('album playback queue stores the canonical request key instead of the path identity', () => {
@@ -4677,7 +6148,7 @@ test('Various Artists modal playback preserves album artist in markup and queue 
   assert.doesNotMatch(cover.innerHTML, /data-album="/);
 }
 
-{
+test('Album Details labels duplicate sources as copies while preserving active source content', () => {
   const album = {
     key: 'alpha',
     name: 'Album Alpha',
@@ -4780,18 +6251,129 @@ test('Various Artists modal playback preserves album artist in markup and queue 
 
   context.renderTrackModalRelease(album);
 
-  assert.match(duplicateWarning.innerHTML, /data-album-key="alpha"/);
-  assert.match(duplicateWarning.innerHTML, /data-duplicate-source-index="0"/);
-  assert.match(duplicateWarning.innerHTML, /data-duplicate-source-index="1"/);
+  assert.equal(duplicateTabs.hidden, false);
+  assert.deepEqual(
+    Array.from(
+      duplicateTabs.innerHTML.matchAll(/<button class="track-modal-duplicate-tab[^>]*>\s*([^<]*?)\s*<\/button>/g),
+      (match) => match[1].trim(),
+    ),
+    // Owner decision 2026-12-07 (replacing FEAT-DUP-004's "Files N" of 2026-12-01): each copy's tab is "Copy N".
+    ['Copy 1', 'Copy 2'],
+  );
+  assert.match(duplicateTabs.innerHTML, /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="0"/);
+  assert.match(duplicateTabs.innerHTML, /title="Folder A"/);
+  assert.match(duplicateTabs.innerHTML, /title="Folder B"/);
+  // Owner (2026-12-07): each copy's folder opens from its own tab; the alert keeps only its title and message.
+  assert.match(duplicateTabs.innerHTML, /data-open-track-modal-duplicate-folder="1" data-album-key="alpha" data-duplicate-source-index="0"/);
+  assert.match(duplicateTabs.innerHTML, /data-open-track-modal-duplicate-folder="1" data-album-key="alpha" data-duplicate-source-index="1"/);
   assert.match(duplicateWarning.innerHTML, /data-on-page-alert="warning"/);
-  assert.match(duplicateWarning.innerHTML, /ui-button__content/);
-  assert.doesNotMatch(duplicateWarning.innerHTML, /data-duplicate-folder-album=/);
+  assert.match(duplicateWarning.innerHTML, /Duplicate album files/);
+  assert.match(duplicateWarning.innerHTML, /Album seems to have duplicate files:/);
+  assert.doesNotMatch(duplicateWarning.innerHTML, /<button|data-duplicate-source-index|action-button__badge/);
   assert.match(baseElements.list.innerHTML, /Total Length: 40:00/);
   context.state.modalDuplicateSourceIndices.alpha = 1;
   context.renderTrackModalRelease(album);
+  assert.match(duplicateTabs.innerHTML, /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="1"/);
+  assert.equal(context.state.modalDuplicateSourceIndices.alpha, 1);
   assert.match(baseElements.list.innerHTML, /Total Length: 40:01/);
   assert.doesNotMatch(baseElements.list.innerHTML, /Total Length: 1:20:01/);
-}
+});
+
+// Owner (2026-12-07): Album Details opens on the copy of the card it was opened from. Two cards (a band and its
+// singer's album artist, linked by Artist Family) list the same two copies; each card's own tracks name its copy.
+test('Album Details opens on the duplicate copy of the card it was opened from', () => {
+  const copyOneTracks = [
+    { path: 'ref-copy-1-track-1', title: 'Copy One Song', duration_seconds: 60 },
+    { path: 'ref-copy-1-track-2', title: 'Copy One Other', duration_seconds: 60 },
+  ];
+  const copyTwoTracks = [
+    { path: 'ref-copy-2-track-1', title: 'Copy Two Song', duration_seconds: 61 },
+    { path: 'ref-copy-2-track-2', title: 'Copy Two Other', duration_seconds: 61 },
+  ];
+  const duplicateSources = [
+    { folder_name: 'Band Folder', total_duration_display: '2:00', tracks: copyOneTracks },
+    { folder_name: 'Singer Folder', total_duration_display: '2:02', tracks: copyTwoTracks },
+  ];
+  const bandCard = { key: 'band-card', name: 'Shared Album', album_artist: 'Band', year: 2007, tracks: copyOneTracks, duplicate_sources: duplicateSources };
+  const singerCard = { key: 'singer-card', name: 'Shared Album', album_artist: 'Singer', year: 2007, tracks: copyTwoTracks, duplicate_sources: duplicateSources };
+  // Same-folder copies (FLAC and MP3 of one album) both belong to the one card: it names no single copy.
+  const sameFolderCard = {
+    key: 'same-folder-card', name: 'Shared Album', album_artist: 'Band', year: 2007,
+    tracks: [...copyOneTracks, ...copyTwoTracks], duplicate_sources: duplicateSources,
+  };
+  const duplicateTabs = { hidden: true, innerHTML: '' };
+  const list = { innerHTML: '' };
+  const elements = {
+    overlay: {},
+    cover: { innerHTML: '' },
+    title: { textContent: '' },
+    subtitle: { textContent: '' },
+    list,
+    footer: { hidden: true, textContent: '', innerHTML: '' },
+    tabs: { hidden: true, innerHTML: '' },
+    duplicateWarning: { hidden: true, innerHTML: '' },
+    duplicateTabs,
+    folder: { dataset: {} },
+    editTags: { dataset: {} },
+  };
+  const context = {
+    ButtonComponent,
+    console,
+    document: { getElementById() { return null; }, querySelectorAll() { return []; } },
+    state: {
+      player: { current: null },
+      modalReleases: [singerCard],
+      modalReleaseIndex: 0,
+      modalDuplicateSourceIndices: {},
+      view: {
+        artist_groups: [{ artist: 'Band', albums: [bandCard] }, { artist: 'Singer', albums: [singerCard] }],
+        primary_artist_groups: [],
+        family_artist_groups: [],
+        ignored_version_keys: [],
+        manual_version_links: {},
+      },
+    },
+    getTrackModalElements: () => elements,
+    getAlbumIdentity: (item) => String(item?.key || ''),
+    escapeHtml: (value) => String(value),
+    albumHasDisplayCover: () => false,
+    buildAlbumCoverSourceMarkersHtml: () => '',
+    formatAlbumDuration: () => '',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false, currentTime: 0, duration: 0 }),
+    formatTrackDuration: () => '0:00',
+    formatLoopTime: () => '0:00',
+    getProblematicAlbumForTrackPath: () => null,
+    refreshTrackModalPlaybackState() {},
+  };
+  vm.createContext(context);
+  vm.runInContext(helperSource, context, { filename: helperPath });
+  for (const component of albumUiComponentSources) vm.runInContext(component.source, context, { filename: component.filename });
+  const activeIndex = () => duplicateTabs.innerHTML.match(
+    /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="(\d+)"/,
+  )?.[1];
+
+  context.renderTrackModalRelease(singerCard);
+  assert.equal(activeIndex(), '1');
+  assert.match(list.innerHTML, /Copy Two Song/);
+  assert.doesNotMatch(list.innerHTML, /Copy One Song/);
+  assert.match(list.innerHTML, /Total Length: 2:02/);
+
+  context.state.modalReleases = [bandCard];
+  context.renderTrackModalRelease(bandCard);
+  assert.equal(activeIndex(), '0');
+  assert.match(list.innerHTML, /Copy One Song/);
+  assert.doesNotMatch(list.innerHTML, /Copy Two Song/);
+
+  // A copy chosen inside the open Album Details stays chosen while it stays open.
+  context.state.modalDuplicateSourceIndices['band-card'] = 1;
+  context.renderTrackModalRelease(bandCard);
+  assert.equal(activeIndex(), '1');
+  assert.match(list.innerHTML, /Copy Two Song/);
+
+  context.state.modalReleases = [sameFolderCard];
+  context.renderTrackModalRelease(sameFolderCard);
+  assert.equal(activeIndex(), '0');
+});
 
 {
   const album = {
@@ -5083,6 +6665,125 @@ test('Album Details passes exact explicit bonus and main durations to final summ
   assert.equal(config.bonusLength, '');
 });
 
+test('every version tab after the original offers Separate release through the shared album menu', async () => {
+  const menu = { hidden: true, dataset: {}, style: {}, innerHTML: '' };
+  const calls = [];
+  const context = loadHelper([], {
+    escapeHtml: value => String(value),
+    isMobileClient: () => false,
+    usesMobilePageLayout: () => false,
+    ensureAlbumCardContextMenu: () => menu,
+    placePointerMenu: (target, x, y) => { target.style.left = `${x}px`; target.style.top = `${y}px`; },
+    hideAlbumCardContextMenu: () => { menu.hidden = true; menu.dataset.menuKind = ''; },
+    document: { getElementById: (id) => (id === 'album-card-context-menu' ? menu : null) },
+  });
+  const buttons = [{ dataset: {} }, { dataset: {} }, { dataset: {} }];
+  context.state.modalReleases = [
+    { key: 'original', tabLabel: 'Original' },
+    { key: 'remaster', tabLabel: 'Remastered' },
+    { key: 'duplicate', tabLabel: 'Duplicate' },
+  ];
+  context.state.modalReleaseIndex = 0;
+  const tablist = { querySelectorAll: () => buttons, querySelector: () => null, addEventListener() {} };
+  context.mountInPageTabs = () => {};
+  context.renderTrackModalTabs({ tabs: { hidden: true, innerHTML: '', querySelector: () => tablist } });
+  assert.deepEqual(buttons.map((button) => button.dataset.versionContextKey), [undefined, 'remaster', 'duplicate']);
+
+  context.showVersionContextMenu('remaster', 40, 60);
+  assert.equal(menu.hidden, false);
+  assert.equal(menu.dataset.albumKey, 'remaster');
+  assert.match(menu.innerHTML, /class="album-card-context-menu-item" data-album-card-action="separate-release" data-separate-release-key="remaster">Separate release</);
+  context.hideVersionContextMenu();
+  assert.equal(menu.hidden, true);
+
+  context.ignoreAlbumVersion = async (key) => calls.push(['ignore', key]);
+  context.unmarkAlbumVersion = async (key) => calls.push(['unmark', key]);
+  context.state.view.manual_version_links = { linked: 'original' };
+  await context.separateAlbumRelease('remaster');
+  await context.separateAlbumRelease('linked');
+  assert.deepEqual(calls, [['ignore', 'remaster'], ['unmark', 'linked']], 'automatic versions become a version rule; manual links are unmarked');
+});
+
+test('release candidates remain symmetric when the gallery only contains Helloween 1985', () => {
+  const ep = { key: 'helloween::helloween::year::1985', name: 'Helloween', album_artist: 'Helloween', year: 1985, preview_only: true };
+  const studio = { key: 'helloween::helloween::year::2021', name: 'Helloween', album_artist: 'Helloween', year: 2021, preview_only: true };
+  const context = loadHelper([ep]);
+  const candidates = [ep, studio];
+  const fromEp = context.getAlbumReleaseSet({ ...ep, release_candidates: candidates });
+  const fromStudio = context.getAlbumReleaseSet({ ...studio, release_candidates: candidates });
+  const expected = [ep.key, studio.key];
+  assert.deepEqual(Array.from(fromEp.releases, release => release.key), expected);
+  assert.deepEqual(Array.from(fromStudio.releases, release => release.key), expected);
+  assert.equal(fromEp.selectedIndex, 0);
+  assert.equal(fromStudio.selectedIndex, 1);
+});
+
+
+test('release base title fixtures match the server candidate contract', () => {
+  const context = loadHelper([]);
+  const vectors = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'fixtures', 'album-release-base-titles.json'), 'utf8'));
+  vectors.forEach(([title, expected]) => assert.equal(context.normalizeAlbumBaseName(title), expected, title));
+});
+
+test('authoritative release candidates preserve ignore and manual-family rules outside the gallery', () => {
+  const original = { key: 'artist::original', name: 'Album', album_artist: 'Artist', year: 2000 };
+  const edition = { key: 'artist::deluxe', name: 'Album (Deluxe Edition)', album_artist: 'Artist', year: 2020 };
+  const manual = { key: 'other::bonus', name: 'Different Title', album_artist: 'Other', year: 2021 };
+  const context = loadHelper([]);
+  context.state.view.ignored_version_keys = [edition.key];
+  context.state.view.manual_version_links = { [manual.key]: original.key };
+  const result = context.getAlbumReleaseSet({ ...original, release_candidates: [original, edition, manual] });
+  assert.deepEqual(Array.from(result.releases, release => release.key), [original.key, manual.key]);
+  const ignored = context.getAlbumReleaseSet({ ...edition, release_candidates: [original, edition, manual] });
+  assert.deepEqual(Array.from(ignored.releases, release => release.key), [edition.key]);
+});
+
+test('details rule snapshot covers empty-shell opening until current rules arrive', () => {
+  const original = { key: 'original', name: 'Album', album_artist: 'Artist', year: 2000 };
+  const edition = { key: 'edition', name: 'Album (Deluxe Edition)', album_artist: 'Artist', year: 2020 };
+  const bonus = { key: 'bonus', name: 'Bonus', album_artist: 'Other', year: 2021 };
+  const album = { ...original, release_candidates: [original, edition, bonus],
+    release_candidate_rules: { ignored_version_keys: [edition.key], manual_version_links: { [bonus.key]: original.key } } };
+  const context = loadHelper([]);
+  context.state.view.version_rules_loaded = { ignored: false, manual: false };
+  assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, item => item.key), [original.key, bonus.key]);
+  context.state.view.version_rules_loaded.manual = true;
+  context.state.view.manual_version_links = {};
+  assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, item => item.key), [original.key]);
+  context.state.view.version_rules_loaded = { ignored: true, manual: true };
+  context.state.view.ignored_version_keys = [];
+  context.state.view.manual_version_links = {};
+  assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, item => item.key), [original.key, edition.key]);
+});
+
+test('Album Details names a tracklist section from album.track_sections on its first track (MusicBrainz contract)', () => {
+  // Contract with MusicBrainz Delivery 3: album.track_sections = [{ first_track_path, title }].
+  const { context } = createTrackModalCoverContext();
+  const track = (number, title) => ({ path: `C:/Music/Wallet Box/CD6/${number}.flac`, title, disc_number: 6, track_number: number });
+  const markup = context.buildTrackListHtml([track(1, 'Introducción'), track(2, 'Tema'), track(11, 'Libertango')], {
+    track_sections: [
+      { first_track_path: 'C:/Music/Wallet Box/CD6/1.flac', title: 'Suite Punta Del Este' },
+      { first_track_path: '', title: 'Ignored without a first track' },
+    ],
+  });
+  assert.equal((markup.match(/album-track-table__section-title">Suite Punta Del Este</g) || []).length, 1);
+  assert.ok(markup.indexOf('Suite Punta Del Este') < markup.indexOf('Introducción'), 'the name sits above its first track');
+  assert.doesNotMatch(markup, /Ignored without a first track/);
+});
+
+require('node:test')('same-name albums are versions only when the server found shared tracks (Helloween 1985 vs 2021)', () => {
+  const candidates = [
+    { key: 'helloween::1985', name: 'Helloween', album_artist: 'Helloween', year: 1985, shares_tracks: true },
+    { key: 'helloween::2021', name: 'Helloween', album_artist: 'Helloween', year: 2021, shares_tracks: false },
+    { key: 'helloween::2006', name: 'Helloween (Remastered 2006)', album_artist: 'Helloween', year: 2006, shares_tracks: true },
+  ];
+  const album = { ...candidates[0], release_candidates: candidates };
+  const context = loadHelper(candidates);
+  assert.deepEqual(Array.from(context.getAlbumReleaseSet(album).releases, (item) => item.key), ['helloween::1985', 'helloween::2006']);
+  context.state.view.manual_version_links = { 'helloween::2021': 'helloween::1985' };
+  assert.ok(Array.from(context.getAlbumReleaseSet(album).releases, (item) => item.key).includes('helloween::2021'), 'a manual link still groups');
+});
+
 test('Album Details hands each disc its private disc rating and the album rating to the track table', () => {
   let renderedConfig;
   const context = loadHelper([], {
@@ -5196,4 +6897,324 @@ test('request capture: missing album removal posts once and refreshes its own vi
       return { requests };
     },
   });
+});
+
+test('request capture: a missing album refresh reloads its own view once, or the pending view once', async () => {
+  const id = 'js:runtime/tag-editor-and-optimistic-updates.js#refreshMissingAlbumView';
+  const album = { key: 'missing', inventory_status: 'missing' };
+  await measureInteractionContract(id, {
+    setup(albums) {
+      const { context } = createGalleryRefreshContext();
+      useRealViewUrls(context);
+      vm.runInContext(fs.readFileSync(helperPath, 'utf8'), context, { filename: helperPath });
+      const capture = createRequestCapture(() => jsonResponse({ artist_groups: [], payload_tier: 'full' }));
+      context.fetch = capture.fetch;
+      return { albums, capture, context };
+    },
+    async act({ albums, capture, context }) {
+      const before = capture.requests.length;
+      context.state.busy = false;
+      context.state.view = {
+        artist_groups: [{ artist: 'Synthetic Artist', albums: [album, ...Array.from({ length: albums }, (_, index) => ({ key: `kept-${index}` }))] }],
+      };
+      await context.refreshMissingAlbumView(album, 'missing', null);
+      await context.refreshMissingAlbumView(album, 'missing', { url: '/view-data?artist=Synthetic+Artist', push: false });
+      const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
+      const shape = requests.map(({ url }) => [new URL(url, 'http://localhost').pathname, new URL(url, 'http://localhost').searchParams.get('artist')]);
+      assert.deepEqual(shape, [['/home-data', null], ['/view-data', 'Synthetic Artist']]);
+      return { requests };
+    },
+  });
+});
+
+// Owner (relayed 2026-11-22), case 59: a Re-scan that starts the background search says so, and a search
+// that ends without the album says how to bring it back. The search result is polled about every 1.5 s, at
+// most 30 s; a timeout frees the button with no extra toast.
+const RESCAN_SEARCHING = 'Album is not found. Searching your library folders for it...';
+const RESCAN_NOT_FOUND = 'Album must have been deleted or moved out of the library. '
+  + 'Add it back to one of the library paths to see it in the app';
+
+function loadMissingAlbumRescan(answers) {
+  const toasts = [];
+  const requests = [];
+  const delays = [];
+  const refreshed = [];
+  const context = vm.createContext({
+    URL,
+    encodeURIComponent,
+    getTrackModalAlbumRequestKey: album => album.key,
+    showToast: (message, tone) => toasts.push([message, tone]),
+    scheduleBrowserTimeout: (callback, delay) => { delays.push(delay); Promise.resolve().then(callback); return delays.length; },
+    fetch: async (url, options = {}) => {
+      requests.push([options.method || 'GET', String(url)]);
+      const [status, payload] = answers.shift();
+      return { ok: status < 400, status, json: async () => payload };
+    },
+  });
+  vm.runInContext(helperSource, context);
+  // After the helper loads: its own declarations of these two would replace stubs given before it.
+  context.getPendingMissingAlbumRefreshRequest = () => null;
+  context.refreshMissingAlbumView = async (_album, key) => { refreshed.push(key); };
+  const button = { disabled: false, isConnected: true, setAttribute() {}, removeAttribute() {} };
+  return { context, toasts, requests, delays, refreshed, button };
+}
+
+for (const [reason, message] of [
+  ['deleted', RESCAN_NOT_FOUND],
+  [undefined, RESCAN_NOT_FOUND],
+  ['unreachable', 'Still missing: its drive or network share cannot be reached.'],
+]) {
+  test(`a Re-scan that searches in the background says so, polls, then shows ${reason || 'not found'}`, async () => {
+    const page = loadMissingAlbumRescan([
+      [200, { ok: true, status: 'searching' }],
+      [200, { ok: true, status: 'searching' }],
+      [200, { ok: true, status: 'missing', ...(reason ? { reason } : {}) }],
+    ]);
+
+    const restored = await page.context.rescanMissingAlbum({ key: 'a/b', inventory_status: 'missing' }, page.button);
+
+    assert.equal(restored, false);
+    assert.deepEqual(page.toasts, [[RESCAN_SEARCHING, 'info'], [message, 'info']]);
+    assert.deepEqual(page.requests, [
+      ['POST', '/api/library/albums/a%2Fb/rescan'], ['GET', '/api/library/albums/a%2Fb/rescan'],
+      ['GET', '/api/library/albums/a%2Fb/rescan'],
+    ]);
+    assert.deepEqual(page.delays, [1500, 1500]);
+    assert.deepEqual(page.refreshed, ['a/b'], 'the view refreshes once, when the search has its answer');
+    assert.equal(page.button.disabled, false);
+  });
+}
+
+test('a background search that finds the album restores it with the existing message', async () => {
+  const page = loadMissingAlbumRescan([
+    [200, { ok: true, status: 'searching' }],
+    [200, { ok: true, status: 'moved' }],
+  ]);
+
+  assert.equal(await page.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, page.button), true);
+  assert.deepEqual(page.toasts, [[RESCAN_SEARCHING, 'info'], ['Album found in its new folder and restored.', 'success']]);
+});
+
+test('a background search still running after 30 s frees the button with no further toast', async () => {
+  const page = loadMissingAlbumRescan(Array.from({ length: 40 }, () => [200, { ok: true, status: 'searching' }]));
+
+  assert.equal(await page.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, page.button), false);
+  assert.deepEqual(page.toasts, [[RESCAN_SEARCHING, 'info']]);
+  assert.equal(page.delays.length, 20, 'about every 1.5 s, at most 30 s');
+  assert.equal(page.requests.length, 21, 'the POST and twenty polls');
+  assert.deepEqual(page.refreshed, []);
+  assert.equal(page.button.disabled, false);
+});
+
+test('a Re-scan answered at once keeps its messages; a failed one says it could not re-scan', async () => {
+  const deleted = loadMissingAlbumRescan([[200, { ok: true, status: 'missing', reason: 'deleted' }]]);
+  await deleted.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, deleted.button);
+  assert.deepEqual(deleted.toasts, [[RESCAN_NOT_FOUND, 'info']]);
+  assert.deepEqual(deleted.delays, [], 'no poll without a background search');
+
+  const restored = loadMissingAlbumRescan([[200, { ok: true, status: 'restored' }]]);
+  await restored.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, restored.button);
+  assert.deepEqual(restored.toasts, [['Album found and restored.', 'success']]);
+
+  const failed = loadMissingAlbumRescan([[500, { ok: false }]]);
+  await failed.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, failed.button);
+  assert.deepEqual(failed.toasts, [['Unable to re-scan this album.', 'error']]);
+});
+
+// Owner (2026-11-24): Re-scan from a missing alert answers in that alert, for every outcome; a toast only
+// carries an answer that no alert shows (Album Details closed during the search).
+for (const [answer, message, tone] of [
+  [{ status: 'missing', reason: 'deleted' }, RESCAN_NOT_FOUND, 'info'],
+  [{ status: 'missing', reason: 'unreachable' }, 'Still missing: its drive or network share cannot be reached.', 'info'],
+  [{ status: 'restored' }, 'Album found and restored.', 'success'],
+]) {
+  test(`a Re-scan from the missing alert shows its search and then "${message}" in the alert`, async () => {
+    const page = loadMissingAlbumRescan([[200, { ok: true, status: 'searching' }], [200, { ok: true, ...answer }]]);
+    const alertMessage = { textContent: 'The files of this album were deleted from disk. Its library entry is still saved.' };
+    page.button.closest = selector => (selector === '.on-page-alert'
+      ? { querySelector: inner => (inner === '.on-page-alert__message' ? alertMessage : null) } : null);
+    const seenDuringSearch = [];
+    page.context.scheduleBrowserTimeout = (callback) => {
+      seenDuringSearch.push(alertMessage.textContent, page.context.getMissingAlbumRescanResult('a')?.message);
+      Promise.resolve().then(callback);
+    };
+    let rendered = [];
+    page.context.document = { querySelectorAll: selector => (selector === '.missing-album-rescan-result' ? rendered : []) };
+    page.context.refreshMissingAlbumView = async () => {
+      const result = page.context.getMissingAlbumRescanResult('a');
+      rendered = result ? [{ checkVisibility: () => true, result: [result.message, result.tone] }] : [];
+    };
+
+    await page.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, page.button);
+
+    assert.deepEqual(seenDuringSearch, [RESCAN_SEARCHING, RESCAN_SEARCHING]);
+    assert.deepEqual(rendered.map(node => node.result), [[message, tone]], 'the refreshed alert carries the answer');
+    assert.deepEqual(page.toasts, [], 'no toast while an alert shows the answer');
+    assert.equal(page.context.getMissingAlbumRescanResult('other'), null);
+    page.context.clearMissingAlbumRescanResult();
+    assert.equal(page.context.getMissingAlbumRescanResult('a'), null);
+  });
+}
+
+test('a Re-scan answer no alert shows falls back to a toast; a failure shows in the alert', async () => {
+  const closed = loadMissingAlbumRescan([[200, { ok: true, status: 'missing', reason: 'deleted' }]]);
+  closed.context.document = { querySelectorAll: () => [] };
+  await closed.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, closed.button);
+  assert.deepEqual(closed.toasts, [[RESCAN_NOT_FOUND, 'info']]);
+
+  const failed = loadMissingAlbumRescan([[500, { ok: false }]]);
+  const alertMessage = { textContent: '' };
+  failed.button.closest = () => ({ querySelector: () => alertMessage });
+  await failed.context.rescanMissingAlbum({ key: 'a', inventory_status: 'missing' }, failed.button);
+  assert.equal(alertMessage.textContent, 'Unable to re-scan this album.');
+  assert.deepEqual(failed.toasts, []);
+});
+
+// Review fix (release 0.12.0): a second Re-scan of the same album while one runs (a render re-enabled its
+// button) sends nothing; the album can be re-scanned again once the first ends.
+test('a Re-scan of an album whose Re-scan is still running does nothing', async () => {
+  const page = loadMissingAlbumRescan([
+    [200, { ok: true, status: 'missing', reason: 'deleted' }],
+    [200, { ok: true, status: 'restored' }],
+  ]);
+  const album = { key: 'a', inventory_status: 'missing' };
+  // A render during the Re-scan drew its button disabled and busy.
+  const attributes = { 'aria-disabled': 'true', 'aria-busy': 'true' };
+  const rendered = { disabled: true, isConnected: true, removeAttribute: (name) => { delete attributes[name]; } };
+  page.context.document = { querySelectorAll: (selector) => (selector.includes('aria-busy') ? [rendered] : []) };
+  const first = page.context.rescanMissingAlbum(album, page.button);
+  assert.equal(page.context.isMissingAlbumRescanRunning('a'), true);
+  assert.equal(await page.context.rescanMissingAlbum(album, { ...page.button }), false);
+  await first;
+  assert.equal(page.requests.length, 1, 'only the first Re-scan was sent');
+  assert.equal(page.context.isMissingAlbumRescanRunning('a'), false);
+  assert.deepEqual([rendered.disabled, attributes], [false, {}], 'the rendered button is usable again');
+  assert.equal(await page.context.rescanMissingAlbum(album, page.button), true);
+});
+
+// Owner (2026-11-23): a save whose files are written is saved. A "finishing" answer keeps the edit on screen and
+// hands it to the pending-edit store, so a reload or another tab still shows it until the library holds it.
+test('a save answered "finishing" keeps the edit and hands it to the pending-edit store', async () => {
+  const trackPath = 'C:\\Music\\Artist\\Album\\01 - Song.flac';
+  const album = { key: 'artist::album::2000', name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, title: 'Song' }] };
+  const added = [];
+  const alerts = [];
+  const closedModal = { hidden: true };
+  const context = loadHelper([album], {
+    window: { AlbumHavenPendingTagEdits: { addFinishing: (entry) => added.push(entry), add: () => assert.fail('resend queue used') } },
+    crypto: { randomUUID: () => '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b' },
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: closedModal }; },
+    getTagEditorElements() { return { overlay: closedModal }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { title: 'Renamed Song' } }; },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [album]; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    applyUpdatedAlbumsToCurrentView() { return [album]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    scheduleTagEditSaveTaskWatch() {},
+    showRepairAlert(...args) { alerts.push(args); },
+    async prependUtilityLogHistoryEntry() {},
+    async fetch() {
+      return { ok: true, status: 202, async json() { return { ok: true, save_task_id: 'task-1', save_task_status: 'finishing' }; } };
+    },
+  });
+  context.state.ui = { viewStateRevision: 7 };
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.equal(added.length, 1, 'the finishing save was not kept for reloads and other tabs');
+  assert.equal(added[0].id, '8b1f6a52-3c4d-4e5f-9a0b-1c2d3e4f5a6b');
+  assert.deepEqual(JSON.parse(JSON.stringify(added[0].payload.updates)), { [trackPath]: { title: 'Renamed Song' } });
+  assert.ok(!alerts.some(([, variant]) => variant === 'error'), 'a finishing save was reported as failed');
+});
+
+test('release tab names keep ordinals lower case after their digits (owner, 2026-11-25)', () => {
+  const context = loadHelper([]);
+  assert.equal(context.titleCaseReleaseText('20th anniversary edition remix - 2018'), '20th Anniversary Edition Remix - 2018');
+  assert.equal(context.titleCaseReleaseText('1st press, 2nd edition, 3rd mix, 4th cut'), '1st Press, 2nd Edition, 3rd Mix, 4th Cut');
+  assert.equal(context.titleCaseReleaseText('2005 remaster'), '2005 Remaster');
+});
+
+// FTC-TAGS-052: the Album Details edit gave its album a new Album Artist, and the tree, asked after the cards had
+// indexed the save's own album under its new key, took that album for one the library already had.
+test('Save changes the Artist Tree before the cards index the save\'s own albums', async () => {
+  const trackPath = 'C:\Music\Quillmere\North Shore\01 - Harbor.flac';
+  const album = { key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere',
+    tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere' }] };
+  const closedModal = { hidden: true };
+  const order = [];
+  const context = loadHelper([album], {
+    document: {
+      body: { classList: { add() {}, remove() {} } },
+      getElementById() { return closedModal; },
+    },
+    getTagEditConfirmElements() { return { overlay: { hidden: false } }; },
+    getTagEditorElements() { return { overlay: { hidden: false } }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { album_artist: 'Quillmere Collective' } }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [{ ...album, key: 'quillmere collective::north shore' }]; },
+    applyTagEditToArtistTree() { order.push('tree'); return 0; },
+    applyUpdatedAlbumsToCurrentView() { order.push('cards'); return []; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    applyViewPayload() {},
+    renderTrackModalRelease() {},
+    watchSaveTask() {},
+    escapeHtml(value) { return String(value); },
+    showRepairAlert() {},
+    async fetch() { return { ok: true, async json() { return { ok: true, updated_albums: [] }; } }; },
+  });
+  context.state.tagEditor = { album, tracks: album.tracks, values: { [trackPath]: { album_artist: 'Quillmere Collective' } } };
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(order.slice(0, 2), ['tree', 'cards']);
+});
+
+// FTC-TAGS-052 (owner, 2026-12-17): the tree read after the server answered the save already counts its album;
+// given the save's change again it showed the new artist with 2 albums until the save flow ended.
+test('a tree the server sends after it holds the save does not count the save again', async () => {
+  const trackPath = 'C:\Music\Quillmere\North Shore\01 - Harbor.flac';
+  const album = { key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere',
+    track_paths: [trackPath], tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere' }] };
+  const moved = { ...album, key: 'quillmere collective::north shore', album_artist: 'Quillmere Collective',
+    tracks: [{ path: trackPath, album: 'North Shore', artist: 'Quillmere Collective' }] };
+  const closedModal = { hidden: true };
+  const counts = [];
+  const readCount = () => context.state.view.artists_sidebar
+    .find((entry) => entry.artist === 'Quillmere Collective')?.count ?? 0;
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById() { return closedModal; } },
+    getTagEditConfirmElements() { return { overlay: { hidden: false } }; },
+    getTagEditorElements() { return { overlay: { hidden: false } }; },
+    buildChangedTagEditorUpdates() { return { [trackPath]: { artist: 'Quillmere Collective', album_artist: 'Quillmere Collective' } }; },
+    deepCloneJson(value) { return JSON.parse(JSON.stringify(value)); },
+    buildOptimisticUpdatedAlbumsFromEdits() { return [moved]; },
+    getAlbumTrackPaths: (card) => new Set(card?.track_paths || []),
+    applyUpdatedAlbumsToCurrentView() { return [moved]; },
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    showRepairAlert() {},
+    // The save's own refresh: the tree the server sends meanwhile was read after it committed.
+    async watchSaveTask() {
+      context.state.view.artists_sidebar = context.withPendingArtistTreeEdits([
+        { artist: 'Quillmere', artist_display: 'Quillmere', count: 1 },
+        { artist: 'Quillmere Collective', artist_display: 'Quillmere Collective', count: 1 },
+      ]);
+      counts.push(readCount());
+    },
+    async fetch() {
+      return { ok: true, async json() { return { ok: true, updated_albums: [moved], requires_view_refresh: true }; } };
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'optimistic-artist-tree.js'), 'utf8'), context);
+  context.state.view.artists_sidebar = [{ artist: 'Quillmere', artist_display: 'Quillmere', count: 2 }];
+  context.state.tagEditor = { album, tracks: album.tracks, values: {} };
+
+  await context.confirmManualTagEdit();
+
+  assert.deepEqual(counts, [1], 'the tree read after the save was acknowledged counted the album twice');
+  assert.equal(readCount(), 1);
 });

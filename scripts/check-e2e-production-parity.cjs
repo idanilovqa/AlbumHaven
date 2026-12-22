@@ -486,7 +486,21 @@ const EVALUATE_BEHAVIOR_PATTERN = new RegExp([
   String.raw`\.(?:setProperty|removeProperty|play|pause|load|submit|requestSubmit|showModal|close)\s*\(`,
 ].join('|'), 'i');
 
-const PRODUCTION_SEARCH_BENCHMARK_SPEC = 'tests/e2e/productionRealData/searchFirstVisible.spec.js';
+// The owner's one exception to read-only evaluate (December 3, 2026): after setOffline, only a
+// service worker's own request proves its network is cut (FTC-IAR-W12). Allowed is exactly one
+// uncached GET whose result is reduced to 'online' or 'offline', in a worker's evaluate, with
+// nothing else that interacts.
+const SERVICE_WORKER_OUTAGE_PROBE = /\bfetch\s*\(\s*'\/[^'\s]*'\s*,\s*\{\s*cache:\s*'no-store'\s*\}\s*\)\s*\.then\(\s*\(\)\s*=>\s*'online'\s*,\s*\(\)\s*=>\s*'offline'\s*\)/g;
+
+function isServiceWorkerOutageProbe(text, index, callSource) {
+  return /\bworker$/.test(text.slice(0, index))
+    && hasNearbyAnnotation(text, index, 'allow-service-worker-outage-probe')
+    && (callSource.match(SERVICE_WORKER_OUTAGE_PROBE) || []).length === 1
+    && !EVALUATE_BEHAVIOR_PATTERN.test(callSource.replace(SERVICE_WORKER_OUTAGE_PROBE, "'probe'"))
+    && !evaluateMutatesCallbackParameter(callSource);
+}
+
+const PRODUCTION_SEARCH_BENCHMARK_SPEC ='tests/e2e/productionRealData/searchFirstVisible.spec.js';
 const PRODUCTION_SEARCH_SAFETY_ROUTE = `.route('**/*', async (route) => {
   const request = route.request();
   if (isProductionSearchHostTelemetryRequest({
@@ -629,6 +643,7 @@ function scanSource({ filePath, source }) {
 
     for (const match of text.matchAll(/\.(?:evaluate|evaluateAll|\$eval|\$\$eval)\s*\(/g)) {
       const callSource = matchingCallSource(text, match.index);
+      if (isServiceWorkerOutageProbe(text, match.index, callSource)) continue;
       if (EVALUATE_BEHAVIOR_PATTERN.test(callSource) || evaluateMutatesCallbackParameter(callSource)) {
         add(
           'behavior-driving-evaluate',

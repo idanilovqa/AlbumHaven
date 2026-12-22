@@ -677,3 +677,30 @@ def test_merge_duplicate_artist_groups_keeps_current_artist_display_and_album_or
             ],
         },
     ]
+
+
+
+def test_split_release_keeps_its_combined_family_heading():
+    # Owner, 2026-12-01 (FTC-ARTIST-FAMILY-004): a split release groups under its "A / B" credit.
+    split = SimpleNamespace(key="ir8-vs-sexoturica", album_artist="IR8 / Sexoturica",
+                            artists=["IR8", "Sexoturica"], is_compilation=True, is_split_release=True)
+
+    groups = selected_artist_membership.grouped_selected_artist_names_for_album(
+        split, ["Devin Townsend", "IR8"], {"IR8 / Sexoturica": "IR8"},
+        exact_group_matches=True, matches_group_artist=lambda artist: artist == "IR8",
+    )
+
+    assert groups == ["IR8 / Sexoturica"]
+
+
+def test_shared_album_that_is_no_split_still_groups_under_each_member():
+    # ID-009 (owner, 2026-11-29): an "A / B" credit over interleaved tracks of A and B is no heading of its own.
+    shared = SimpleNamespace(key="even-shares", album_artist="Odric Vale / Senna Hollis",
+                             artists=["Odric Vale", "Senna Hollis"], is_compilation=True, is_split_release=False)
+
+    groups = selected_artist_membership.grouped_selected_artist_names_for_album(
+        shared, ["Odric Vale", "Senna Hollis"], {},
+        exact_group_matches=True, matches_group_artist=lambda artist: True,
+    )
+
+    assert groups == ["Odric Vale", "Senna Hollis"]

@@ -4,12 +4,16 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { GalleryActions } from '../actions/index.js';
-import { GalleryPage } from '../poms/index.js';
+import { GalleryPage, NavigationPanel } from '../poms/index.js';
+import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
-  albumNeverRequested, failedStaticRequests, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
-  slowConnection, visibleAlbumNames, workerReady, LIBRARY_PATH,
+  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
+  slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -25,6 +29,15 @@ test('FTC-IAR-W01 a browser loads the library from the server and keeps a copy w
   const [kept] = (await keptPages(page)).filter(entry => entry.key === LIBRARY_PATH);
   expect(kept.html).toContain('content="cache"');
   expect(kept.html).not.toMatch(/(?<![A-Za-z])[A-Za-z]:[\\/]|\/cover\?path=|"music_dir":\s*"[^"]|"cover_path":\s*"[^"]/);
+
+  // The library's old address still lands on /albums, answered by the server as a copy, and
+  // following it keeps the copy on the device.
+  await galleryActions.goto(LEGACY_LIBRARY_PATH);
+  await galleryActions.waitForGalleryReady();
+  await expect(page).toHaveURL(new URL(LIBRARY_PATH, page.url()).href);
+  await expect(galleryActions.galleryPage.appCopyMarker).toHaveAttribute('content', 'network');
+  expect((await visibleAlbumNames(galleryActions.galleryPage)).length).toBeGreaterThan(0);
+  expect((await keptPages(page)).map(entry => entry.key)).toContain(LIBRARY_PATH);
 });
 
 test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and recovers without a reload', {
@@ -53,6 +66,10 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
   await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
   await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
   await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
+  // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+  await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+  await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
+  await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
   // The same albums in the same order; the notice above them may push the last ones below the fold.
   const albumsOffline = await visibleAlbumNames(galleryPage);
   expect(albumsOffline.length).toBeGreaterThan(0);
@@ -189,6 +206,9 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
 test(`FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, check your network or try again later' and an artist that cannot load shows 'Offline. Can't load <artist>, …' instead of loading forever`, {
   tag: '@area:gallery-search',
 }, async ({ page, context, galleryActions, navigationPanelActions, trackModalActions }) => {
+  // The library rail widens the navigation panel by 80 px; 80 px more window keeps main's 1440 px gallery
+  // geometry, so the first never-requested album stays below the prewarmed window.
+  await page.setViewportSize({ width: 1520, height: 960 });
   const requested = requestedAlbumKeys(page);
   await primeCopy(page, galleryActions);
   const { galleryPage } = galleryActions;
@@ -235,10 +255,12 @@ test(`FTC-IAR-W13 offline, album details show 'Offline. Can't load the details, 
 
 // No answer for 10 s: a tunnel held the first request after its server stopped for
 // 20-60 s and the new tab stayed blank. With no answer for 10 s the saved library shows with the
-// Offline line, never sooner; when the held answer finally arrives the page goes live in place.
+// Server unavailable line, never sooner; when the held answer finally arrives the page goes live in
+// place. The device keeps its network, so the line never says Offline (owner, 2026-12-06: "it would
+// be better if message can distinguish between server is unavailable and offline").
 const NO_ANSWER_WAIT_MS = 10_000;
 
-test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Offline line after 10 s, never sooner, and goes live in place when the answer comes', {
+test('FTC-IAR-W14 a navigation with no answer shows the saved library with the Server unavailable line after 10 s, never sooner, and goes live in place when the answer comes', {
   tag: '@area:gallery-search',
 }, async ({ page, galleryActions }, testInfo) => {
   // The browser reaches the app through a real relay that then holds every connection, as the tunnel did.
@@ -252,23 +274,29 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     const started = Date.now();
     const navigation = tab.goto(`${relay.origin}${LIBRARY_PATH}`);
 
-    // Before the wait ends the tab is still waiting for the server: no copy, no Offline line.
+    // Before the wait ends the tab is still waiting for the server: no copy, no Server unavailable line.
     // A locator query here would itself wait for the pending navigation to commit, so the absence
     // is proven from the settled page below.
     await expect.poll(() => Date.now() - started, { timeout: NO_ANSWER_WAIT_MS }).toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 1500);
     expect(tab.url(), 'nothing shown before the wait ends').toBe('about:blank');
+    // Read in the blank tab as it is: a locator would first wait for the held navigation to commit
+    // (owner-approved 2026-11-30).
+    expect(await galleryPage.readAppCopyOfflineNoticePresentNow(), 'no Server unavailable line before the wait ends').toBe(false);
 
     await navigation;
     const shownAfter = Date.now() - started;
     expect(shownAfter, 'the saved library waits the full 10 s').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
-    // The Offline line is part of the saved library's page, which the tab began receiving only once
-    // the wait ended: it was never on screen sooner.
-    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Offline line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
+    // The line is part of the saved library's page, which the tab began receiving only once the wait
+    // ended: it was never on screen sooner.
+    expect(await galleryPage.readDocumentReceivedAt() - started, 'no Server unavailable line before the wait ends').toBeGreaterThanOrEqual(NO_ANSWER_WAIT_MS - 100);
     expectTimingBudget(expect, shownAfter - NO_ANSWER_WAIT_MS, UNREACHABLE_VIEW_BUDGET, 'saved library once 10 s passed with no answer');
     await library.waitForGalleryReady();
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
-    await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
+    await expect(galleryPage.appCopyNoticeFullText).toHaveText("Can't reach the server. Showing your library as last seen, changes are off until it answers");
+    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Server unavailable');
+    await expect(galleryPage.appCopyOfflineNotice, 'an online device never reads Offline').not.toContainText(/offline/i);
     expect((await visibleAlbumNames(galleryPage)).length).toBeGreaterThan(0);
 
     // The held answer arrives: live again in place, with no reload.
@@ -283,3 +311,53 @@ test('FTC-IAR-W14 a navigation with no answer shows the saved library with the O
     relay.close();
   }
 });
+
+// Owner (2026-12-15, sandbox app): the app opened its kept library page with New Arrivals alone in Sources, the
+// choice of when that page was kept, although all three had been saved since. Once the server answers, the copy
+// shows the Sources the account saved.
+test('FTC-IAR-W17 a library page kept with New Arrivals alone shows the three Sources saved since, once the server answers', {
+  tag: '@area:gallery-search',
+}, async ({ page, context, galleryActions }) => {
+  const { galleryPage } = galleryActions;
+  const sources = new GallerySourceSwitch(page);
+  const saved = () => expect(new NavigationPanel(page).layoutPreferenceSync).toHaveAttribute('data-preferences-sync', 'saved');
+  const allOn = { 'Main Library': 'true', Hoard: 'true', 'New Arrivals': 'true' };
+  const newArrivalsOnly = { 'Main Library': 'false', Hoard: 'false', 'New Arrivals': 'true' };
+  const readSources = async () => { await sources.openSources(); return sources.readSourceStates(); };
+  await primeCopy(page, galleryActions);
+  const albumsAllSources = await visibleAlbumNames(galleryPage);
+  expect(albumsAllSources.length).toBeGreaterThan(0);
+
+  // New Arrivals alone is saved for the account, and the library page is kept showing it.
+  await sources.toggle('Main Library');
+  await sources.toggle('Hoard');
+  await saved();
+  await galleryActions.goto(LIBRARY_PATH);
+  await galleryActions.waitForInitialRefreshCompleted(); // this fixture has no New Arrivals album
+  expect(await readSources()).toEqual(newArrivalsOnly);
+  await expect.poll(async () => (await keptPages(page)).find(kept => kept.key === LIBRARY_PATH)?.html ?? '')
+    .toMatch(/"visible_library_categories":\s*\["new_arrivals"\]/);
+
+  // All three are saved again; the kept library page still holds New Arrivals alone.
+  await sources.toggle('Main Library');
+  await sources.toggle('Hoard');
+  await saved();
+  expect(await readSources()).toEqual(allOn);
+
+  // The server cannot be reached: the library opens from the copy, as it was kept.
+  await goOffline(context);
+  await page.goto(LIBRARY_PATH);
+  await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
+  await expect.poll(readSources).toEqual(newArrivalsOnly);
+
+  // Once it answers, the saved Sources replace the kept ones, with every source's albums, and no reload.
+  const navigations = [];
+  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+  await context.setOffline(false);
+  await expect(galleryPage.appCopyOfflineNotice).toBeHidden({ timeout: 35_000 });
+  await expect.poll(readSources, { timeout: 15_000 }).toEqual(allOn);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => visibleAlbumNames(galleryPage), { timeout: 15_000 }).toEqual(albumsAllSources);
+  expect(navigations).toEqual([]);
+});
+

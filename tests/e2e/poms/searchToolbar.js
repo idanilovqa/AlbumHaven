@@ -86,11 +86,14 @@ export class SearchToolbar extends BasePage {
     this.form = page.locator(this.formSelector);
     this.control = page.locator(this.formSelector + ' .search-field-control');
     this.input = page.locator(this.inputSelector);
+    this.galleryHeader = page.getByLabel('Gallery controls', { exact: true });
     this.applyButton = page.locator(this.applyButtonSelector);
     this.clearButton = this.form.getByRole('button', { name: 'Clear search', exact: true });
     this.recentSearchPopover = page.getByRole('listbox', { name: 'Recent searches' });
     this.recentSearchOptions = this.recentSearchPopover.getByRole('option');
     this.mainContent = page.getByRole('main');
+    // A plain, non-focusable spot outside the search box: the Gallery header's name.
+    this.outsideSearchTarget = page.locator('[data-gallery-bar-instance="gallery"] [data-gallery-context-name]');
     this.productionViewObserver = getProductionViewObserver(page);
   }
 
@@ -828,7 +831,20 @@ export class SearchToolbar extends BasePage {
             activeViewRequestUrl: String(state?.ui?.activeViewRequestUrl || ''),
             busy: Boolean(state?.busy),
             viewStateRevision: Number(state?.ui?.viewStateRevision || 0),
+            customCollectionsTree: readCustomCollectionsTreeEvidence(),
           };
+          // The kept side panel has one tree element (owner 2026-12-06): while it shows Custom Collections there is
+          // no Artists tree to compare; that tree is applied once it is drawn, not pending, for the current search.
+          function readCustomCollectionsTreeEvidence() {
+            const list = document.getElementById('sidebar-list');
+            if (list?.dataset?.navigationTree !== 'custom-collections') return null;
+            return {
+              current: typeof customCollectionCatalogUrl === 'function'
+                && list.dataset.customCollectionsSearch === customCollectionCatalogUrl().search
+                && !list.hasAttribute('data-navigation-tree-pending')
+                && !list.querySelector('[data-navigation-tree-skeleton]'),
+            };
+          }
         }),
         this.input.inputValue(),
         loader.isVisible(),
@@ -892,7 +908,12 @@ export class SearchToolbar extends BasePage {
         || finalObservation.pendingPayloadReadCount > 0
         || observationChanged
         || domChanged;
-      const canonicalApplied = canonicalSurface === 'home'
+      const customCollectionsTree = runtimeView?.customCollectionsTree || null;
+      const canonicalApplied = canonicalSurface === 'home' && customCollectionsTree
+        ? customCollectionsTree.current && hasAppliedCanonicalArtistSurface(
+          [], [], { loaderVisible, payloadPresent: payloadObserved, settledEmpty },
+        )
+        : canonicalSurface === 'home'
         ? hasAppliedCanonicalSidebar(
           canonicalSidebarArtists,
           finalAttachedSidebarArtists,

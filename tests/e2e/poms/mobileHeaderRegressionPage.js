@@ -2,32 +2,19 @@ import { expect } from '@playwright/test';
 import { MobileHeaderPage } from './mobileHeaderPage.js';
 
 export class MobileHeaderRegressionPage extends MobileHeaderPage {
-  async expectHomeGlyphAlignment() {
+  async expectHomeSectionsUnderRecent() {
     const button = await this.libraryButton.boundingBox();
     const bar = await this.mainGalleryBar.boundingBox();
     expect(button.width).toBeGreaterThanOrEqual(40);
     expect(button.height).toBeGreaterThanOrEqual(40);
     expect(button.x).toBeCloseTo(bar.x, 0);
-    // parity-check: allow-read-only-measurement-evaluate -- measure visible text/glyph rather than padded hitboxes.
-    const glyph = await this.libraryButton.locator('svg path').first().evaluate(node => {
-      const style = getComputedStyle(node), transform = node.getScreenCTM();
-      const cap = style.strokeLinecap === 'round' || style.strokeLinecap === 'square'
-        ? parseFloat(style.strokeWidth) * Math.hypot(transform.a, transform.c) / 2 : 0;
-      return node.getBoundingClientRect().left - cap;
-    });
-    for (const label of [this.recentTab, this.home.getByRole('tab', { name: 'Top tracks', exact: true })]) {
-      // parity-check: allow-read-only-measurement-evaluate -- locate the first rendered text range in each tab.
-      const left = await label.evaluate(node => {
-        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-        let text;
-        while ((text = walker.nextNode())) if (text.textContent.trim()) {
-          const range = document.createRange(); range.selectNodeContents(text);
-          return range.getBoundingClientRect().left;
-        }
-        throw new Error('Expected visible tab text');
-      });
-      expect(Math.abs(glyph - left)).toBeLessThanOrEqual(1);
-    }
+    // Owner-approved 2026-11-30: the Recent tab box is the reference at the bar's edge; Top tracks, the first of the
+    // sections under it, lines up under the Recent tab box.
+    const recent = await this.recentTab.boundingBox();
+    const topTracks = await this.home.getByRole('tab', { name: 'Top tracks', exact: true }).boundingBox();
+    expect(recent.x).toBeCloseTo(bar.x, 0);
+    expect(topTracks.y).toBeGreaterThan(recent.y + recent.height - 1);
+    expect(Math.abs(topTracks.x - recent.x), 'Top tracks under Recent').toBeLessThanOrEqual(1);
   }
 
   async labelGeometry(artist) {

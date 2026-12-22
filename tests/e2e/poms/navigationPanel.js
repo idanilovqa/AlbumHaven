@@ -1,3 +1,4 @@
+import { resolveTextBaselines } from '../helpers/textBaseline.js';
 import { BasePage } from './basePage.js';
 
 export function classifyMountedFamilyGalleryContinuity(observation = {}) {
@@ -27,7 +28,217 @@ export class NavigationPanel extends BasePage {
     this.artistTreeFoldButton = page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
     this.artistTreeNavigationButton = page.getByRole('button', { name: 'Artist Tree', exact: true });
     this.artistRail = page.locator('#shell-navigation-rail');
+    this.navigationTreeHeader = page.locator('#shell-navigation-rail .shell-navigation-rail-header');
+    this.navigationTreeHeaderButtons = this.navigationTreeHeader.locator('button:visible');
+    // The #159 merge kept the follow-on's side panel (43c09cd6c, 6de0470d4; owner 2026-12-06): Loose Tracks is the
+    // All Loose Tracks row of the Custom Collections tree, so the side bar's way to it is the Custom Collections
+    // view button (the view rail's when unfolded, the compact rail's when folded).
+    this.looseTracksEntryPoints = page.locator('#shell-navigation-rail [data-open-non-album-tracks]:visible, #shell-navigation-rail [data-library-navigation-mode="custom-collections"]:visible');
+    this.headerLooseTracksEntryPoints = this.navigationTreeHeader.locator('[data-open-non-album-tracks], [data-library-navigation-mode]');
+    this.viewRailLooseTracksEntryPoint = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="custom-collections"]');
+    this.looseTracksSideBarButton = page.locator('#shell-navigation-compact').getByRole('button', { name: 'Custom Collections', exact: true });
+    this.allLooseTracksTreeItem = page.locator('#sidebar-list[data-navigation-tree="custom-collections"] [data-open-loose-tracks]');
+    this.artistsViewButton = page.locator('#shell-navigation-rail .library-navigation-mode-rail [data-library-navigation-mode="artists"]');
     this.mobileArtistTreeButton = page.locator('#mobile-library-button');
+    this.sidebarList = page.locator(this.sidebarListSelector);
+    // Main's separate collections tree is the one tree element showing Custom Collections.
+    this.sidebarCollections = page.locator('#sidebar-list[data-navigation-tree="custom-collections"]');
+    this.artistTreeModeButton = page.locator(this.artistTreeModeButtonSelector);
+    this.libraryWideLooseTracksSideBarButton = page.locator(this.libraryWideLooseTracksSideBarButtonSelector);
+    this.nonAlbumModalSubtitle = page.locator('#non-album-modal-subtitle');
+    this.navigationTreeHeading = page.locator(this.navigationTreeHeadingSelector);
+    this.selectedTreeRows = page.locator(
+      '#sidebar-list [data-navigation-tree-item][aria-current], #sidebar-list .artist-link.active',
+    );
+    // One tree element shows Artists or Custom Collections (the #159 merge kept the follow-on's side panel).
+    this.collectionTreeItems = page.locator('#sidebar-list[data-navigation-tree="custom-collections"] [data-navigation-tree-item]');
+    this.activeSidebarArtist = this.sidebarList.locator('.artist-link.active[data-sidebar-artist]');
+    this.appShell = page.locator('#app-shell');
+    this.foldedAppShell = page.locator('#app-shell.is-artist-tree-folded');
+    this.libraryViewsBar = this.artistRail.locator('.library-navigation-mode-rail');
+    this.libraryViewsEdge = page.getByRole('button', { name: 'Show library views', exact: true });
+    this.currentTreeItems = this.sidebarList.locator('[aria-current="true"]');
+    this.activeOrCurrentTreeRows = this.sidebarList.locator('.artist-link.active, [aria-current="true"]');
+  }
+
+  // The kept side panel scrolls only its tree list under a fixed header (owner 2026-12-06), so the tree's scroll
+  // geometry is the list's; the search-pending marker stays on the rail.
+  async readArtistRailScrollGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the tree list's scroll geometry and the rail's search-pending marker
+    return this.sidebarList.evaluate((node) => ({
+      scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight,
+      pending: Boolean(node.closest('#shell-navigation-rail')?.hasAttribute('data-search-pending')),
+    }));
+  }
+
+  async readSidebarListLeft() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the tree's rendered left edge
+    return this.sidebarList.evaluate((element) => element.getBoundingClientRect().left);
+  }
+
+  async readLibraryViewsEdgeWidths() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the edge's hit width and its visible mark width
+    return this.libraryViewsEdge.evaluate((element) => ({
+      hitWidth: element.getBoundingClientRect().width,
+      markWidth: getComputedStyle(element, '::before').width,
+    }));
+  }
+
+  async readLibraryViewsBarGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- measure the library views bar against the rail and tree
+    return this.libraryViewsBar.evaluate((bar) => {
+      const box = bar.getBoundingClientRect();
+      const railBox = bar.closest('#shell-navigation-rail').getBoundingClientRect();
+      const listBox = bar.closest('.library-navigation-body').querySelector('#sidebar-list').getBoundingClientRect();
+      return {
+        direction: getComputedStyle(bar).flexDirection,
+        justify: getComputedStyle(bar).justifyContent,
+        separatorImage: getComputedStyle(bar).backgroundImage,
+        top: box.top,
+        bottom: box.bottom,
+        left: box.left,
+        right: box.right,
+        listBottom: listBox.bottom,
+        railLeft: railBox.left,
+        railRight: railBox.right,
+        railBottom: railBox.bottom,
+        railWidth: railBox.width,
+      };
+    });
+  }
+
+  // Diagnostic evidence for a tree that failed to reveal its active artist.
+  async readActiveSelectionRevealGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- record the tree geometry behind a failed reveal
+    return this.page.evaluate(() => {
+      const list = document.getElementById('sidebar-list');
+      const active = list?.querySelector('.artist-link.active');
+      const rect = node => node?.getBoundingClientRect?.().toJSON?.() || null;
+      return {
+        active: active?.getAttribute('data-sidebar-artist') || '',
+        activeRect: rect(active),
+        listRect: rect(list),
+        scrollTop: list?.scrollTop,
+        scrollHeight: list?.scrollHeight,
+        virtualWindow: list?.albumHavenSidebarVirtualWindow || null,
+        sourceLength: list?.albumHavenSidebarArtistsSource?.length || 0,
+        pendingReveal: state.ui?.pendingSidebarRevealArtist || '',
+        railClass: document.querySelector('.shell-navigation-rail')?.className || '',
+      };
+    });
+  }
+
+  // Records the tree list's scroll geometry on every frame while the rail marks a search pending.
+  async startArtistRailSearchScrollRecording() {
+    return this.sidebarList.evaluateHandle((node) => {
+      const frames = [];
+      let stopped = false;
+      const rail = node.closest('#shell-navigation-rail');
+      const read = () => {
+        if (rail?.hasAttribute('data-search-pending')) {
+          frames.push({ scrollTop: node.scrollTop, overflow: node.scrollHeight - node.clientHeight });
+        }
+        if (!stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { stop: () => { stopped = true; return frames; } };
+    });
+  }
+
+  // The navigation-tree heading and Gallery title text baselines, read without touching the app DOM.
+  async readTreeHeadingAndGalleryTitleBaselines() {
+    // parity-check: allow-read-only-measurement-evaluate -- read each title's text top, font and text
+    const runs = await this.page.evaluate((selectors) => [selectors.heading, selectors.galleryTitle].map((selector) => {
+      const node = document.querySelector(selector);
+      const textNode = [...node.childNodes].find((child) => child.nodeType === 3 && child.textContent.trim());
+      const range = document.createRange();
+      range.selectNodeContents(textNode);
+      return { top: range.getBoundingClientRect().top, font: getComputedStyle(node).font, text: textNode.textContent };
+    }), {
+      heading: this.navigationTreeHeadingSelector,
+      galleryTitle: '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
+    });
+    const [heading, gallery] = await resolveTextBaselines(this.page, runs);
+    return { heading, gallery };
+  }
+
+  get artistTreeModeButtonSelector() {
+    return '#artist-tree-navigation-button';
+  }
+
+  get navigationTreeHeadingSelector() {
+    return '#library-navigation-heading';
+  }
+
+  // The compact rail's Custom Collections button: pressed while a Loose Tracks page is the main panel.
+  get libraryWideLooseTracksSideBarButtonSelector() {
+    return '#shell-navigation-compact [data-library-navigation-mode="custom-collections"]';
+  }
+
+  sidebarArtistNamed(artist) {
+    return this.page.locator(`${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(artist)}]`);
+  }
+
+  async readLooseTracksSideBarButtonGeometry() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the folded side-bar button geometry and icon styling
+    return this.page.evaluate((selectors) => {
+      const box = (node) => node.getBoundingClientRect();
+      const tree = box(document.querySelector(selectors.artistTreeModeButton));
+      const loose = document.querySelector(selectors.looseTracksSideBarButton);
+      const icon = loose.querySelector(selectors.icon);
+      const iconBox = box(icon);
+      const style = getComputedStyle(icon);
+      return {
+        below: box(loose).top >= tree.bottom, aligned: Math.abs(box(loose).left - tree.left) <= 1,
+        iconWidth: iconBox.width, iconHeight: iconBox.height, shapes: icon.querySelectorAll(selectors.iconShapes).length,
+        stroke: style.stroke, visible: style.visibility === 'visible' && Number(style.opacity) > 0,
+      };
+    }, {
+      artistTreeModeButton: this.artistTreeModeButtonSelector,
+      looseTracksSideBarButton: this.libraryWideLooseTracksSideBarButtonSelector,
+      icon: 'svg',
+      iconShapes: 'path, circle',
+    });
+  }
+
+  // Records, on every animation frame, which artist-tree entries are visible and whether the
+  // library loader shows, flagging frames after the search input receives Enter.
+  async startSearchTreeFrameRecording(artists) {
+    return this.page.evaluateHandle(({ selectors, tracked }) => {
+      const frames = [];
+      let submitted = false;
+      let stopped = false;
+      document.querySelector(selectors.searchInput).addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') submitted = true;
+      }, { capture: true });
+      const read = () => {
+        const visible = [...document.querySelectorAll(selectors.sidebarArtist)]
+          .filter((node) => node.checkVisibility?.({ visibilityProperty: true }))
+          .map((node) => node.getAttribute('data-sidebar-artist'));
+        const loader = document.querySelector(selectors.libraryLoader);
+        const frame = { submitted, loading: Boolean(loader && !loader.hidden) };
+        for (const [key, artist] of Object.entries(tracked)) frame[key] = visible.includes(artist);
+        frames.push(frame);
+        if (!stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      return { stop: () => { stopped = true; return frames; } };
+    }, {
+      selectors: {
+        searchInput: '#search-input',
+        sidebarArtist: this.sidebarArtistSelector,
+        libraryLoader: this.libraryLoaderSelector,
+      },
+      tracked: artists,
+    });
+  }
+
+  // Stops a frame recording started by startSearchTreeFrameRecording or startArtistRailSearchScrollRecording.
+  async finishFrameRecording(recording) {
+    // parity-check: allow-read-only-measurement-evaluate -- stop the read-only frame recorder and return its frames
+    const frames = await recording.evaluate((observation) => observation.stop());
+    await recording.dispose();
+    return frames;
   }
 
   async readArtistTreeFoldState() {
@@ -42,6 +253,22 @@ export class NavigationPanel extends BasePage {
         railWidth: rail?.getBoundingClientRect().width || 0,
       };
     });
+  }
+
+  // Listens for the shell's next artist-tree-settled event, sent once a fold's edge has stopped and the gallery has
+  // drawn its final layout. Start it before the toggle; waitForArtistTreeSettled returns the event's detail.
+  async startArtistTreeSettledObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- listen for the production settle event without touching application state
+    return this.page.evaluateHandle(() => ({
+      settled: new Promise((resolve) => {
+        window.addEventListener('album-haven:artist-tree-settled', (event) => resolve(event.detail), { once: true });
+      }),
+    }));
+  }
+
+  async waitForArtistTreeSettled(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- await the settle event observed above
+    return observation.evaluate((handle) => handle.settled);
   }
 
   async readReducedMotionState() {
@@ -76,8 +303,9 @@ export class NavigationPanel extends BasePage {
     return '.artist-link.active[data-sidebar-all-artists="1"]';
   }
 
+  // The tree list scrolls; the side panel and its header stay put (owner 2026-12-06).
   get sidebarScrollContainerSelector() {
-    return '.sidebar';
+    return '#sidebar-list';
   }
 
   get globalPlayerSelector() {
@@ -100,11 +328,17 @@ export class NavigationPanel extends BasePage {
     return '#library-loader .library-loader-spinner';
   }
 
+  sidebarArtistSelectorByName(artistName) {
+    return `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(String(artistName || '').trim())}]`;
+  }
+
+  /** Every tree row for this artist, so a count can prove there is exactly one. */
+  sidebarArtistRowsByName(artistName) {
+    return this.page.locator(this.sidebarArtistSelectorByName(artistName));
+  }
+
   sidebarArtistByName(artistName) {
-    const selectedArtist = String(artistName || '').trim();
-    return this.page.locator(
-      `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(selectedArtist)}]`,
-    ).first();
+    return this.page.locator(this.sidebarArtistSelectorByName(artistName)).first();
   }
 
   sidebarArtistCountByName(artistName) {
@@ -113,6 +347,35 @@ export class NavigationPanel extends BasePage {
 
   sidebarArtistLabelByName(artistName) {
     return this.sidebarArtistByName(artistName).locator('.artist-name-label');
+  }
+
+  // CHAT-07: how a tree row's name is laid out: its line count, whether it is cut short with an
+  // ellipsis, and whether the ink of its glyphs (a descender such as "g") stays inside the label's
+  // clipping box. The ink extent comes from the label's own font, placed on the label's baseline.
+  async readSidebarArtistLabelLayout(artistName) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the rendered label's line boxes, overflow and glyph ink extent
+    return this.sidebarArtistLabelByName(artistName).evaluate((label) => {
+      const style = getComputedStyle(label);
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const lineTops = new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top)));
+      // A detached measuring canvas set to the label's font; nothing on the page changes.
+      const context = Object.assign(document.createElement('canvas').getContext('2d'), { font: style.font });
+      const metrics = context.measureText(label.textContent);
+      const box = label.getBoundingClientRect();
+      const contentTop = box.top + parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+      const fontHeight = metrics.fontBoundingBoxAscent + metrics.fontBoundingBoxDescent;
+      const baseline = contentTop + (parseFloat(style.lineHeight) - fontHeight) / 2 + metrics.fontBoundingBoxAscent;
+      const clipTop = box.top + parseFloat(style.borderTopWidth);
+      const clipBottom = box.bottom - parseFloat(style.borderBottomWidth);
+      return {
+        lines: lineTops.size,
+        truncated: label.scrollWidth > label.clientWidth,
+        textOverflow: style.textOverflow,
+        inkInsideLabel: baseline - metrics.actualBoundingBoxAscent >= clipTop - 0.5
+          && baseline + metrics.actualBoundingBoxDescent <= clipBottom + 0.5,
+      };
+    });
   }
 
   sidebarArtistLabelsByText(artistName) {

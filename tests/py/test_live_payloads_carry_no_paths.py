@@ -7,6 +7,7 @@ The only allowed exceptions are the owner-only display fields named below, which
 actor who may read paths; the list may only shrink.
 """
 
+import asyncio
 import json
 from pathlib import Path
 import re
@@ -54,6 +55,7 @@ def page_leaks(html: str, root: str) -> list[str]:
 @pytest.fixture
 def library_app(playback_inventory, tmp_path, monkeypatch):
     from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+    from music_app.services.local_cover_inventory import LocalCoverInventoryRepository
     from music_app.services.state import request_library_hydration_for_state
 
     fixture = playback_inventory
@@ -71,6 +73,8 @@ def library_app(playback_inventory, tmp_path, monkeypatch):
     image_extensions = asgi_app.state.config["IMAGE_EXTENSIONS"]
     asgi_app.state.config.update(fixture.config)
     asgi_app.state.config["IMAGE_EXTENSIONS"] = image_extensions
+    # The app's cover inventory read its database when the app was made, before the fixture's was set.
+    asgi_app.state.local_cover_inventory.repository = LocalCoverInventoryRepository(asgi_app.state.config)
     asgi_app.state.cover_reference_store = CoverReferenceStore(fixture.config, connect=connect)
     asgi_app.state.track_reference_store = TrackReferenceStore(fixture.config, connect=connect)
     # Inventory routes answer "still loading" until the background hydration
@@ -79,10 +83,29 @@ def library_app(playback_inventory, tmp_path, monkeypatch):
     while not request_library_hydration_for_state(asgi_app.state.library_state, asgi_app.state.config):
         assert monotonic() < deadline, asgi_app.state.library_state.get("last_error")
         sleep(0.05)
-    root = str(Path(fixture.roots[0]["path"]))
-    assert "Music" in root
-    fixture.album_key = album_key
-    return asgi_app, fixture, root
+    # The app's background cover inventory, as its lifespan starts it, has listed the album's folder before
+    # the test reads the Cover Look Up gallery from that index.
+    inventory = asgi_app.state.local_cover_inventory
+    inventory.start()
+    try:
+        deadline = monotonic() + 30
+        while True:
+            folder_root = inventory.repository.root_for_tracks(set(fixture.paths))
+            listing = inventory.repository.get(folder_root) if folder_root else None
+            if listing and listing.get("available") and listing.get("complete"):
+                break
+            assert monotonic() < deadline, "the cover inventory never listed the album folder"
+            if folder_root:
+                inventory.request(folder_root)
+            else:
+                inventory.request_context(set(fixture.paths))
+            sleep(0.05)
+        root = str(Path(fixture.roots[0]["path"]))
+        assert "Music" in root
+        fixture.album_key = album_key
+        yield asgi_app, fixture, root
+    finally:
+        asyncio.run(inventory.stop())
 
 
 def album_payload(fixture):

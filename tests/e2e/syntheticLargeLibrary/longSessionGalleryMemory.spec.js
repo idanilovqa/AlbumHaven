@@ -1,15 +1,25 @@
+import fs from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
 import { expect, test } from '../support/baseFixtures.js';
 import { requirePostgresRuntimeEnv, waitForPostgresBrowseWarmRoot } from '../helpers/realAppBenchmarkHelpers.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
 import {
   evaluateTimingBudget,
   expectTimingBudgetOutcome,
   formatTimingBudgetOutcome,
   performanceTimingBudget,
 } from '../helpers/timingBudget.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
+// Owner-approved (2026-12-01, "slightly increase"): 1000 ms target, 400 ms grace, 1400 ms ceiling.
 const FIRST_VISIBLE_DECODED_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.firstVisibleDecodedMs',
 );
+// How long the test waits for that frame at all; the budget judges the frame's own time.
+const FIRST_VISIBLE_DECODED_WAIT_MS = 30000;
 const WINDOW_RECOVERY_BUDGET = performanceTimingBudget(
   'gallery-artwork-diversity.windowRecoveryMs',
 );
@@ -21,13 +31,43 @@ const MAX_RETAINED_DOM_NODE_GROWTH = 1_500;
 const MAX_ACTIVE_COVER_OBJECTS = 48;
 const MAX_MOUNTED_GALLERY_CARDS = 48;
 
+// Diagnostic only (6.5, 2026-12-06): the first visible decoded artwork is sometimes ~850 ms slower in the PR
+// performance job, in main-thread time no page script accounts for, and never reproduced elsewhere. A fresh
+// context repeats the first load once, unmeasured, under a Chrome trace saved beside this target's results.
+const FIRST_LOAD_TRACE_DIR = path.resolve('test-results/playwright-performance-targets/gallery-artwork-diversity');
+const FIRST_LOAD_TRACE_CATEGORIES = [
+  'devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8', 'v8.execute',
+  'disabled-by-default-v8.compile', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.gc',
+  'loading', 'blink', 'blink.user_timing',
+];
+
+async function traceUnmeasuredFirstLoad({ browser, freshBrowserSession }) {
+  const session = await freshBrowserSession.create();
+  await browser.startTracing(undefined, { categories: FIRST_LOAD_TRACE_CATEGORIES });
+  const startedAt = performance.now();
+  let error = null;
+  try {
+    await session.galleryActions.goto('/?surface=albums');
+    await session.galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 30000 });
+  } catch (caught) {
+    error = String(caught?.message || caught).slice(0, 400);
+  }
+  const firstCoverMs = Math.round(performance.now() - startedAt);
+  const trace = await browser.stopTracing();
+  fs.mkdirSync(FIRST_LOAD_TRACE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(FIRST_LOAD_TRACE_DIR, 'unmeasured-first-load-trace.json.gz'), zlib.gzipSync(trace));
+  fs.writeFileSync(path.join(FIRST_LOAD_TRACE_DIR, 'unmeasured-first-load.json'), JSON.stringify({ firstCoverMs, error }));
+  console.log(`Unmeasured traced first load: ${firstCoverMs} ms${error ? ` (${error})` : ''}`);
+  await session.context.close();
+}
+
 // Opt-in 400x2 diagnostic: set ALBUM_HAVEN_GALLERY_ARTWORK_SOAK=1 for a local/release run.
 
 // PR mode gates memory bounds; the opt-in soak also gates decoded-cover timings.
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
-  galleryActions, navigationPanelActions, page, stepLogger,
+  browser, freshBrowserSession, galleryActions, navigationPanelActions, page, stepLogger,
 }, testInfo) => {
-  test.setTimeout(600000);
+  test.setTimeout(performanceTestTimeout(600000));
   requirePostgresRuntimeEnv('the sustained gallery memory diagnostic');
   const samples = [];
   const coverRecoveryTimings = [];
@@ -39,6 +79,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   const traffic = { pending: 0, started: 0, finished: 0, failed: 0, galleryPages: 0 };
   let firstVisibleDecodedTiming = null;
   let firstVisibleDecodedError = null;
+  let firstVisibleDecodedPhases = null;
   let slowestWindowRecoveryTiming = null;
   let origin = null;
   const onRequest = request => {
@@ -70,6 +111,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   const sample = async (phase, step = 0) => {
+    // The retained-growth limits compare baseline and idle samples; DOM counters also count detached
+    // nodes not yet collected, so those samples follow a collection.
+    if (/^(?:baseline|idle-)/u.test(phase)) await collectGarbage(cdp);
     const [heap, domCounters, gallery] = await Promise.all([
       cdp.send('Runtime.getHeapUsage'),
       cdp.send('Memory.getDOMCounters'),
@@ -221,22 +265,153 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       await checkpoint(`${phase}-end`);
     });
   };
+  // Diagnostic only: a CPU profile and a Chrome performance trace of the load up to the first decoded
+  // artwork, kept as artifacts, so a long startup frame that its few attributed scripts do not explain
+  // shows where the time went (script, parse, GC, image decode or raster).
+  const traceBrowser = page.context().browser();
+  const tracePath = testInfo.outputPath('first-visible-decoded.trace.json');
+  let firstVisibleCpuProfile = { captured: false };
+  let firstVisibleTrace = { captured: false };
+  const failed = error => ({ captured: false, error: String(error?.message || error) });
+  const stopFirstVisibleDiagnostics = async () => {
+    if (firstVisibleTrace.started) {
+      firstVisibleTrace.started = false;
+      try {
+        await traceBrowser.stopTracing();
+        await testInfo.attach('first-visible-decoded-trace', { path: tracePath, contentType: 'application/json' });
+        firstVisibleTrace = { captured: true };
+      } catch (error) {
+        firstVisibleTrace = failed(error);
+      }
+    }
+    if (!firstVisibleCpuProfile.started) return;
+    firstVisibleCpuProfile.started = false;
+    try {
+      const { profile } = await cdp.send('Profiler.stop');
+      const path = testInfo.outputPath('first-visible-decoded.cpuprofile');
+      await writeFile(path, JSON.stringify(profile));
+      await testInfo.attach('first-visible-decoded-cpuprofile', { path, contentType: 'application/json' });
+      firstVisibleCpuProfile = { captured: true, samples: profile.samples?.length ?? 0 };
+    } catch (error) {
+      firstVisibleCpuProfile = failed(error);
+    }
+  };
   try {
+    try {
+      if (!traceBrowser) throw new Error('no Browser for this context');
+      await traceBrowser.startTracing(page, {
+        path: tracePath,
+        screenshots: false,
+        categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'loading', 'v8', 'toplevel'],
+      });
+      firstVisibleTrace = { captured: false, started: true };
+    } catch (error) {
+      firstVisibleTrace = failed(error);
+    }
+    try {
+      await cdp.send('Profiler.enable');
+      await cdp.send('Profiler.start');
+      firstVisibleCpuProfile = { captured: false, started: true };
+    } catch (error) {
+      firstVisibleCpuProfile = failed(error);
+    }
     const firstVisibleDecodedStartedAt = performance.now();
     await galleryActions.goto('/?surface=albums');
     origin = new URL(page.url()).origin;
     try {
-      await galleryActions.galleryPage.waitForFirstDecodedVisibleCover({
-        timeout: FIRST_VISIBLE_DECODED_BUDGET.hardCeiling,
-      });
+      await galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: FIRST_VISIBLE_DECODED_WAIT_MS });
     } catch (error) {
       firstVisibleDecodedError = error;
     }
+    const firstVisibleDecodedNoticedMs = performance.now() - firstVisibleDecodedStartedAt;
+    // Read before the phases below, so its page time stays as close as possible to the measured first decode.
+    const decodedVisibleCovers = await galleryActions.galleryPage.readDecodedVisibleCovers();
+    // The time judged is the browser's own: when it painted the first of those covers, in ms after navigation start.
+    // The wait above only says that one is shown; on a busy runner it noticed the cover hundreds of milliseconds
+    // after the paint (run 49831260117: painted at 912 ms, noticed at 1629 ms).
+    const firstVisibleCoverPaint = firstVisibleDecodedError
+      ? null
+      : await galleryActions.galleryPage.readFirstGalleryCoverPaint(decodedVisibleCovers.sources);
+    if (!firstVisibleDecodedError && !firstVisibleCoverPaint) {
+      firstVisibleDecodedError = new Error('The browser recorded no paint of a visible decoded gallery cover.');
+    }
     firstVisibleDecodedTiming = evaluateTimingBudget(
-      performance.now() - firstVisibleDecodedStartedAt,
+      firstVisibleCoverPaint?.renderTime ?? firstVisibleDecodedNoticedMs,
       FIRST_VISIBLE_DECODED_BUDGET,
     );
-    if (SOAK_MODE && firstVisibleDecodedError) {
+    console.log(`First visible decoded artwork: painted ${JSON.stringify(firstVisibleCoverPaint)}, noticed at ${
+      Math.round(firstVisibleDecodedNoticedMs)} ms`);
+    await stopFirstVisibleDiagnostics();
+    // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own navigation and resource timings
+    firstVisibleDecodedPhases = await page.evaluate(async ({ readAt, sources }) => {
+      const nav = performance.getEntriesByType('navigation')[0];
+      const bufferedEntries = (type) => new Promise((resolve) => {
+        if (!PerformanceObserver.supportedEntryTypes?.includes(type)) {
+          resolve(null);
+          return;
+        }
+        const entries = [];
+        const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
+        observer.observe({ type, buffered: true });
+        setTimeout(() => {
+          entries.push(...observer.takeRecords());
+          observer.disconnect();
+          resolve(entries);
+        }, 50);
+      });
+      const [longFrames, contentfulPaints] = await Promise.all([
+        // The page's long frames since navigation: what held its main thread, script or style and layout.
+        bufferedEntries('long-animation-frame'),
+        // A cover that was the page's largest paint carries its own load and render (decoded and painted) times.
+        bufferedEntries('largest-contentful-paint'),
+      ]);
+      const at = (value) => Math.round(Number(value) || 0);
+      const resources = performance.getEntriesByType('resource');
+      const lastEnd = (filter) => at(Math.max(0, ...resources.filter(filter).map((entry) => entry.responseEnd)));
+      const bundle = resources.find((entry) => entry.name.includes('/static/js/runtime-bundle.js'));
+      const covers = resources.filter((entry) => new URL(entry.name).pathname.startsWith('/cover/'));
+      // Of the visible decoded covers, the one whose response ended first: the likeliest first decode.
+      const [firstDecodedCover] = sources
+        .map((source) => ({ source, entry: performance.getEntriesByName(source, 'resource')[0] }))
+        .sort((left, right) => (left.entry?.responseEnd ?? Infinity) - (right.entry?.responseEnd ?? Infinity));
+      const coverPaint = contentfulPaints?.filter((entry) => sources.includes(entry.url)).at(-1);
+      return {
+        responseStart: at(nav?.responseStart), responseEnd: at(nav?.responseEnd),
+        domInteractive: at(nav?.domInteractive), domContentLoaded: at(nav?.domContentLoadedEventEnd),
+        staticRequests: resources.filter((entry) => new URL(entry.name).pathname.startsWith('/static/')).length,
+        lastStylesheetEnd: lastEnd((entry) => entry.initiatorType === 'link' && entry.name.includes('.css')),
+        // The parser-blocking scripts: a late end here is the server, a late domInteractive without one the browser.
+        blockingScriptsEnd: lastEnd((entry) => /\/static\/js\/(return-place|client-layout-bootstrap)\.js/.test(entry.name)),
+        bundleEnd: at(bundle?.responseEnd),
+        firstCoverRequest: at(Math.min(...covers.map((entry) => entry.startTime))),
+        now: at(performance.now()),
+        // Decoded visible covers when the wait returned; the first decode came no later than decodedCoversReadAt.
+        decodedVisibleCovers: sources.length,
+        decodedCoversReadAt: at(readAt),
+        firstDecodedCover: firstDecodedCover && {
+          path: new URL(firstDecodedCover.source).pathname,
+          requestStart: firstDecodedCover.entry ? at(firstDecodedCover.entry.requestStart) : null,
+          responseStart: firstDecodedCover.entry ? at(firstDecodedCover.entry.responseStart) : null,
+          responseEnd: firstDecodedCover.entry ? at(firstDecodedCover.entry.responseEnd) : null,
+        },
+        coverPaint: coverPaint && {
+          path: new URL(coverPaint.url).pathname,
+          loadTime: at(coverPaint.loadTime),
+          renderTime: at(coverPaint.renderTime),
+        },
+        longFrames: longFrames && longFrames.slice(0, 12).map((frame) => ({
+          start: at(frame.startTime), duration: at(frame.duration), blocking: at(frame.blockingDuration),
+          styleAndLayout: frame.styleAndLayoutStart ? at(frame.startTime + frame.duration - frame.styleAndLayoutStart) : 0,
+          scripts: frame.scripts.slice(0, 4).map((script) => ({
+            source: `${script.invokerType}:${String(script.sourceURL || script.invoker || '').replace(/^.*\/static\//, '')}`,
+            duration: at(script.duration), forcedLayout: at(script.forcedStyleAndLayoutDuration),
+          })),
+        })),
+      };
+    }, decodedVisibleCovers);
+    console.log(`First visible decoded artwork phases: ${JSON.stringify(firstVisibleDecodedPhases)}`);
+    await traceUnmeasuredFirstLoad({ browser, freshBrowserSession });
+    if (firstVisibleDecodedError) {
       expectTimingBudgetOutcome(
         expect,
         firstVisibleDecodedTiming,
@@ -253,6 +428,13 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     recordWindowEvidence(baselineWindow);
     const baseline = await checkpoint('baseline', 0, baselineWindow);
     await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
+    // Owner 2026-12-13: the Artist Tree is folded before the long scroll. A folded tree keeps the side bar's view rail
+    // from auto-hiding, so its timed refit never lands mid-traversal and moves the anchored scroll position against
+    // a step.
+    await stepLogger.step('Fold the Artist Tree before the traversal', async () => {
+      await navigationPanelActions.foldArtistTreeAndSettle();
+      await galleryActions.galleryPage.waitForVirtualGalleryMeasurementSettled();
+    });
     for (let cycle = 1; cycle <= TRAVERSAL_CYCLES; cycle += 1) {
       await traverse(`forward-${cycle}`, 1);
       await traverse(`reverse-${cycle}`, -1);
@@ -298,37 +480,34 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       slowestWindowRecoveryTiming,
     ));
     expect(baseline.window.decodedCards.length).toBeGreaterThan(0);
-    // TODO(E3): make decoded-cover budgets blocking in PR mode after the storage/worker A/B removes the known slow windows.
-    if (SOAK_MODE) {
-      expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
-      expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
-    } else {
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'First visible decoded gallery artwork',
-        firstVisibleDecodedTiming,
-      )}`);
-      console.log(`DIAGNOSTIC ONLY: ${formatTimingBudgetOutcome(
-        'Slowest decoded gallery window',
-        slowestWindowRecoveryTiming,
-      )}`);
-    }
+    // Owner-approved (2026-11-29): every performance target blocks on a hard-fail, in PR mode as in soak mode.
+    expectTimingBudgetOutcome(expect, firstVisibleDecodedTiming, 'First visible decoded gallery artwork');
+    expectTimingBudgetOutcome(expect, slowestWindowRecoveryTiming, 'Slowest decoded gallery window');
   } finally {
     page.off('request', onRequest);
     page.off('response', onResponse);
     page.off('requestfinished', onFinished);
     page.off('requestfailed', onFailed);
+    await stopFirstVisibleDiagnostics();
     try {
       if (!page.isClosed()) await sample('final');
     } catch {
       samples.push({ phase: 'final', unavailable: true });
     }
+    // The fold is an account preference: restore it so later tests for this account start expanded.
+    try {
+      if (!page.isClosed()) await navigationPanelActions.setArtistTreeFolded(false);
+    } catch (error) {
+      console.log(`Artist Tree fold not restored: ${String(error?.message || error).slice(0, 200)}`);
+    }
     try {
       await testInfo.attach('gallery-memory-diagnostic', {
         body: Buffer.from(JSON.stringify({
-          firstVisibleCoverReadinessGated: SOAK_MODE, windowRecoveryBudgetGated: SOAK_MODE,
+          firstVisibleCoverReadinessGated: true, windowRecoveryBudgetGated: true,
           memoryBoundsGated: true, forcedGarbageCollection: false,
           soakMode: SOAK_MODE, traversalSteps: TRAVERSAL_STEPS, traversalCycles: TRAVERSAL_CYCLES,
-          firstVisibleDecodedTiming, slowestWindowRecoveryTiming, coverRecoveryTimings,
+          firstVisibleDecodedTiming, firstVisibleDecodedPhases, firstVisibleCpuProfile, firstVisibleTrace,
+          slowestWindowRecoveryTiming, coverRecoveryTimings,
           unavailableMetrics: ['renderer-private-bytes: no reliable page PID mapping',
             'decoded-image-bytes', 'detached-DOM-node-count', 'observer-count'],
           cardCoverageScope: 'cumulative visible section-key plus card-key occurrences, including no-art; repeat visits count once; distinct album keys and retained occurrences are separate telemetry',

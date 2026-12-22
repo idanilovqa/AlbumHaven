@@ -284,3 +284,24 @@ def test_account_password_confirmation_mismatch_never_reaches_mutation():
     })
     assert status == 400
     assert service.password_calls == []
+
+
+def test_server_settings_offers_the_library_watcher_recovery_switch_to_the_owner():
+    from music_app.routes.admin_asgi import router as admin_router
+
+    app, _service = _app(is_bootstrap_owner=True)
+    app.include_router(admin_router)
+    app.state.config = {"ALBUM_HAVEN_DEPLOYMENT_MODE": "self_hosted"}
+
+    status, _headers, body = _request(app, "GET", "/admin/server", session=_session())
+
+    assert status == 200
+    assert "Library watcher" in body
+    assert 'data-watch-recovery-switch' in body
+    assert "Restart the library watcher if it stops, and restart the server if the watcher can&#39;t be restarted." in body
+    # Both Server sections open with the shared Settings section heading and its divider line.
+    for title_id, title in (("album-previews-title", "Album previews"), ("library-watcher-title", "Library watcher")):
+        assert (
+            f'<h2 class="utility-section-heading" id="{title_id}"><span class="utility-detail-section-title">{title}'
+            '</span><span class="gallery-divider__line" aria-hidden="true"></span></h2>'
+        ) in body

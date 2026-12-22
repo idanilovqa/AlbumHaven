@@ -71,7 +71,11 @@ def build_initial_view_preview(payload: dict[str, object], *, public_safe: bool 
         _build_initial_artist_group_preview(group, public_safe=public_safe)
         for group in family_groups[:remaining_slots]
     ]
-    preview["artists_sidebar"] = sidebar if paged else sidebar[:_INITIAL_VIEW_SIDEBAR_LIMIT]
+    preview["artists_sidebar"] = sidebar[:_INITIAL_VIEW_SIDEBAR_LIMIT]
+    if paged and len(sidebar) > _INITIAL_VIEW_SIDEBAR_LIMIT:
+        # The paged root's first screen shows only these rows; the page fetches the whole tree after its
+        # first paint (payload_tier=artist_tree), so the document does not carry thousands of artists.
+        preview["artists_sidebar_deferred"] = True
     preview["initial_view_partial"] = bool(
         existing_partial
         or len(artist_groups) > len(preview["artist_groups"])
@@ -120,6 +124,7 @@ def _build_initial_album_preview(album: dict[str, object], *, public_safe: bool 
         "is_compilation": bool(source_album.get("is_compilation")),
         "cover_path": source_album.get("cover_path"),
         "cover_revision": source_album.get("cover_revision"),
+        "cover_file_sha256": source_album.get("cover_file_sha256"),
         "cover_preview_url": cover_preview_url,
         "remote_cover_url": source_album.get("remote_cover_url"),
         "remote_cover_thumbnail_url": source_album.get("remote_cover_thumbnail_url"),
@@ -187,7 +192,7 @@ def build_startup_cover_url(album: dict[str, object]) -> str:
         return canonical_preview_url
     cover_path = str(album.get("cover_path") or "").strip()
     if cover_path:
-        cover_revision = str(album.get("cover_revision") or "").strip()
+        cover_revision = str(album.get("cover_revision") or album.get("cover_file_sha256") or "").strip()
         version_token = cover_revision or f"process-{COVER_CACHE_PROCESS_TOKEN}"
         params = (
             f"path={quote(cover_path)}&size={_STARTUP_COVER_DISPLAY_SIZE}"
@@ -203,8 +208,6 @@ def build_startup_cover_url(album: dict[str, object]) -> str:
 def build_startup_sidebar_href(view: dict[str, object], artist: str | None = None) -> str:
     params: list[tuple[str, str]] = []
     query_raw = str(view.get("query") or "").strip()
-    if query_raw or artist:
-        params.append(("surface", "albums"))
     if query_raw:
         params.append(("q", query_raw))
     if artist:
@@ -230,7 +233,7 @@ def build_startup_sidebar_href(view: dict[str, object], artist: str | None = Non
             params.append(("related_artist", related_artist_text))
     if bool(view.get("primary_filter_active")):
         params.append(("primary_filter", "1"))
-    return "/" if not params else f"/?{urlencode(params, doseq=True)}"
+    return "/albums" if not params else f"/albums?{urlencode(params, doseq=True)}"
 
 
 def resolve_effective_selected_artist(view: dict[str, object] | None) -> str:

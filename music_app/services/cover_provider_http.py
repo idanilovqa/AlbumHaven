@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
+from music_app.services import foreground_requests
 from music_app.services.cover_provider_deadline import (
     AutomaticCoverDeadlineExceeded,
     AutomaticCoverSearchFailed,
@@ -30,10 +31,13 @@ except ImportError:
     certifi = None
 
 _HTTP_TRACE_LOCAL = threading.local()
+_HTTP_SSL_CONTEXT: ssl.SSLContext | None = None
+_HTTP_SSL_CONTEXT_LOCK = threading.Lock()
 # Shortest gap between two requests to one provider, shared by every album the
 # cover lookup searches at once. Apple's search has answered ~22 requests a minute
-# without refusing; Deezer allows 50 requests every 5 seconds.
-_SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12}
+# without refusing; Deezer allows 50 requests every 5 seconds; Bandcamp answered
+# "too many requests" to three albums searching at once.
+_SERVICE_REQUEST_INTERVAL_SECONDS = {"apple": 1.5, "deezer": 0.12, "bandcamp": 1.0}
 _SERVICE_PACE_LOCK = threading.Lock()
 _SERVICE_NEXT_ALLOWED_AT: dict[str, float] = {}
 _DEFAULT_LOGGER = logging.getLogger(__name__)
@@ -65,6 +69,20 @@ def _log_verbose(logger, *args) -> None:
 
 
 def _http_ssl_context() -> ssl.SSLContext:
+    """The one context every cover request shares. Loading the CA bundle takes 0.1-0.5 s on a CI
+    runner and up to 2 s on Windows, so it is built once per process; an SSLContext is safe to
+    share between threads."""
+    global _HTTP_SSL_CONTEXT
+    context = _HTTP_SSL_CONTEXT
+    if context is None:
+        with _HTTP_SSL_CONTEXT_LOCK:
+            context = _HTTP_SSL_CONTEXT
+            if context is None:
+                context = _HTTP_SSL_CONTEXT = _build_http_ssl_context()
+    return context
+
+
+def _build_http_ssl_context() -> ssl.SSLContext:
     if certifi is not None:
         try:
             return ssl.create_default_context(cafile=certifi.where())
@@ -114,7 +132,10 @@ def _http_request_headers(
     return headers
 
 
-_PACED_REQUEST_CONTEXTS = ("search:", "artist-search:", "artist-id-search:", "artist-lookup:")
+_PACED_REQUEST_CONTEXTS = (
+    "search:", "artist-search:", "artist-id-search:", "artist-lookup:",
+    "account-home:", "account-artists:", "account-album:",
+)
 
 
 def _wait_for_service_slot(service: str, context: str) -> None:
@@ -124,7 +145,14 @@ def _wait_for_service_slot(service: str, context: str) -> None:
     given back to the album's time limit; an album whose time is already up
     raises before it takes a turn that would push every later album back.
     A lookup the owner starts is not paced.
+
+    An automatic lookup first steps aside, briefly, for requests and playback starts in flight: its
+    parsing held the interpreter while a song started (Sandbox1, 2026-12-08). That wait is given back too.
     """
+    if automatic_cover_budget_active():
+        stepped_aside = foreground_requests.step_aside()
+        if stepped_aside > 0:
+            extend_automatic_cover_deadline(stepped_aside)
     interval = _SERVICE_REQUEST_INTERVAL_SECONDS.get(service)
     if not interval or not context.startswith(_PACED_REQUEST_CONTEXTS) or not automatic_cover_budget_active():
         return

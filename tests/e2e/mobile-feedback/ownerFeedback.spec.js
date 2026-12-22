@@ -96,7 +96,8 @@ test('cover selection saves before closing, reopens with saved artwork, and back
   await phone.lightbox.click({ position: { x: 3, y: 3 } });
   await expect(phone.lightbox).not.toBeVisible();
   await details.coverLookupButton.click();
-  await expect(covers.localCoverCards).toHaveCount(2);
+  // Owner 2026-12-06: every local file is its own card, cover.jpg and an identical copy included.
+  await expect(covers.localCoverCards).toHaveCount(3);
   await covers.inactiveLocalCoverCards.first().click();
   await expect(covers.saveRemoteButton).toBeEnabled();
   const selectedReference = await covers.activeLocalCoverCard.getAttribute('data-select-local-cover');
@@ -118,7 +119,8 @@ test('cover selection saves before closing, reopens with saved artwork, and back
   expect(reopened.local_covers.find(cover => cover.is_active).cover_revision).toBe(data.updated_album.cover_revision);
   expect(reopened.selected_source_cover_ref).toBe(selectedReference);
   await expect(covers.activeLocalCoverCard).toHaveAttribute('data-select-local-cover', selectedReference);
-  await expect(covers.localCoverCards).toHaveCount(2);
+  // Selecting a file wrote nothing: the same three cards, only the chosen one selected.
+  await expect(covers.localCoverCards).toHaveCount(3);
   await expect(covers.saveRemoteButton).toBeDisabled();
   await snapshot('94-cover-reopened');
   await phone.backButton.click();

@@ -23,6 +23,7 @@ const BROWSER_PLAYBACK_ENGINE = Object.freeze({
   setLoop: (active, startSeconds, endSeconds) => setBrowserStreamingLoop(active, startSeconds, endSeconds),
   stop: (reason, options) => stopBrowserStreaming(reason, options),
   snapshot: () => getBrowserStreamingSnapshot(),
+  opened: () => browserStreamingOpened(),
   fail: (source, event, reason) => failBrowserStreaming(source, event, reason),
 });
 
@@ -43,6 +44,7 @@ const ANDROID_NATIVE_PLAYBACK_ENGINE = Object.freeze({
   setLoop: active => setAndroidNativeLoop(active),
   stop: (reason, options) => stopAndroidNativePlayback(reason, options),
   snapshot: () => getAndroidNativePlaybackSnapshot(),
+  opened: () => androidNativePlaybackOpened(),
   fail: (source, event, reason) => failAndroidNativeEngine(source, event, reason),
 });
 
@@ -89,7 +91,13 @@ function seekStreamingPlayback(seconds) {
   return currentPlaybackEngine().seek(seconds);
 }
 
+// A CUE track's `cue:` path names no file: a queued one gets its segment reference before its continuity
+// opens (opened by the path, the server closed the socket and the playing CUE track stopped). Without a
+// reference there is no continuity; the track asks again when it is played.
 function scheduleStreamingContinuity(track, options = {}) {
+  if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {
+    return attachCuePlaybackRef(track).then(() => currentPlaybackEngine().continuity(track, options), () => null);
+  }
   return currentPlaybackEngine().continuity(track, options);
 }
 
@@ -99,6 +107,11 @@ function setStreamingLoop(active, startSeconds = 0, endSeconds = 0) {
 
 function stopStreamingPlayback(reason = 'stopped', options = {}) {
   return currentPlaybackEngine().stop(reason, options);
+}
+
+// False while the player's song has no stream to resume: a Play then starts it afresh.
+function streamingPlaybackOpened() {
+  return currentPlaybackEngine().opened();
 }
 
 function getStreamingPlaybackSnapshot() {

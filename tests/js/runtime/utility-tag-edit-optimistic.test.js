@@ -16,6 +16,9 @@ const helperPath = path.join(
   'utility-loaders-and-cover-lookup.js',
 );
 const helperSource = fs.readFileSync(helperPath, 'utf8');
+// The tag-editor list names each track through the shared problematic-album helpers.
+const albumHelpersPath = path.join(path.dirname(helperPath), 'problematic-album-helpers.js');
+const albumHelpersSource = fs.readFileSync(albumHelpersPath, 'utf8');
 
 function loadHelpers() {
   const context = {
@@ -38,6 +41,7 @@ function loadHelpers() {
     },
   };
   vm.createContext(context);
+  vm.runInContext(albumHelpersSource, context, { filename: albumHelpersPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }
@@ -76,6 +80,133 @@ test('non-album tag-editor collections preserve blank track-owned identity field
   assert.equal(values.artist, '');
   assert.equal(values.album_artist, '');
   assert.equal(values.album, '');
+});
+
+test('shared tag-editor list shows a title instead of an opaque member identity', () => {
+  const context = loadHelpers();
+
+  assert.equal(typeof context.getTagEditorTrackDisplayName, 'function');
+  assert.equal(context.getTagEditorTrackDisplayName({
+    path: 'opaque-resume-token',
+    media_ref: 'opaque-resume-token',
+    title: 'Loose Song',
+  }), 'Loose Song');
+  // A file track's path is an opaque reference; the server names the file beside it.
+  assert.equal(context.getTagEditorTrackDisplayName({
+    path: 'opaque-track-ref',
+    file_name: '01 Track.flac',
+    title: 'Track',
+  }), '01 Track.flac');
+  // Owner 2026-11-17: a CUE track listed its opaque cue: key; it shows its number and title instead.
+  assert.equal(context.getTagEditorTrackDisplayName({
+    cue_segment_ref: 'cue:3fb2807b0d795d5b',
+    track_number: 1,
+    title: 'Thin Low Sine',
+  }), '01. Thin Low Sine');
+  assert.equal(context.getTagEditorTrackDisplayName({ cue_segment_ref: 'cue:untitled' }), 'Track');
+});
+
+test('shared tag-editor identity keeps pathless CUE tracks selectable and editable', () => {
+  const context = loadHelpers();
+  const cueTrack = {
+    cue_segment_ref: 'cue:logical-track',
+    title: 'Logical CUE track',
+    album: 'CUE Album',
+  };
+  const album = {
+    name: 'CUE Album',
+    tracks: [cueTrack],
+    selected_track_paths: ['cue:logical-track'],
+  };
+
+  assert.equal(context.getTagEditorTrackIdentity(cueTrack), 'cue:logical-track');
+  assert.deepEqual(Array.from(context.getTagEditorTracks(album, 'selected')), [cueTrack]);
+  context.state = {
+    tagEditor: {
+      tracks: [cueTrack],
+      selectedPaths: ['cue:logical-track'],
+      anchorPath: 'cue:logical-track',
+    },
+  };
+  assert.deepEqual(Array.from(context.getSelectedTagEditorPaths([cueTrack])), ['cue:logical-track']);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(context.buildChangedTagEditorUpdates(album, [cueTrack], {
+      'cue:logical-track': {
+        ...context.getTrackTagInitialValues(cueTrack, album),
+        title: 'Corrected title',
+      },
+    }))),
+    { 'cue:logical-track': { title: 'Corrected title' } },
+  );
+});
+
+test('shared tag-editor keeps the CUE format label separate from pending state', () => {
+  const context = loadHelpers();
+
+  assert.equal(context.getTagEditorTrackFormat({
+    cue_segment_ref: 'cue:logical-track',
+  }), 'CUE');
+});
+
+test('CUE prior-track End and next-track INDEX 01 produce one shared boundary correction', () => {
+  const context = loadHelpers();
+  const tracks = [
+    {
+      cue_segment_ref: 'cue:track-1',
+      cue_structure: { base_revision_sha256: 'a'.repeat(64), start_frame: 0, end_frame: 900 },
+    },
+    {
+      cue_segment_ref: 'cue:track-2',
+      cue_structure: { base_revision_sha256: 'a'.repeat(64), start_frame: 900, end_frame: 1800 },
+    },
+  ];
+
+  const fromPriorEnd = context.buildCueBoundaryCorrection(
+    tracks,
+    'cue:track-1',
+    'end',
+    '00:14:00',
+  );
+  const fromNextStart = context.buildCueBoundaryCorrection(
+    tracks,
+    'cue:track-2',
+    'index_01',
+    '00:14:00',
+  );
+
+  assert.deepEqual(JSON.parse(JSON.stringify(fromPriorEnd)), {
+    cue_segment_ref: 'cue:track-2',
+    base_revision_sha256: 'a'.repeat(64),
+    start_frame: 1050,
+    moves: [],
+  });
+  assert.deepEqual(fromPriorEnd, fromNextStart);
+  assert.equal(context.formatCueTimecode(1050), '00:14:00');
+  assert.throws(() => context.buildCueBoundaryCorrection(
+    tracks,
+    'cue:track-1',
+    'end',
+    '00:14:75',
+  ), /frames 0-74/);
+  assert.throws(() => context.buildCueBoundaryCorrection(
+    [{ ...tracks[0], cue_structure: { start_frame: 0, end_frame: 900 } }, tracks[1]],
+    'cue:track-1',
+    'index_01',
+    '00:01:00',
+  ), /revision/i);
+});
+
+test('selected track mode filters the shared Edit Tags input without reordering it', () => {
+  const context = loadHelpers();
+  const album = {
+    tracks: [{ path: 'one' }, { path: 'two' }, { path: 'three' }],
+    selected_track_paths: ['three', 'one'],
+  };
+
+  assert.deepEqual(
+    Array.from(context.getTagEditorTracks(album, 'selected'), track => track.path),
+    ['one', 'three'],
+  );
 });
 
 test('collection names roundtrip through initial values and name-only edit payloads', () => {
@@ -344,6 +475,23 @@ test('committed blank Album and None exception remain in the Other projection', 
   assert.equal(context.state.view.non_album_tracks[0].path, trackPath);
   assert.equal(context.state.view.non_album_tracks[0].album, '');
   assert.equal(context.state.view.non_album_tracks[0].exception_type, '');
+});
+
+test('a committed Exception asks for the artist Loose Tracks count again; a title edit does not', () => {
+  const context = loadHelpers();
+  const trackPath = 'C:\Music\Artist\Album\01 - Track.flac';
+  const album = { name: 'Album', album_artist: 'Artist', tracks: [{ path: trackPath, album: 'Album', title: 'Track' }] };
+  let asked = 0;
+  context.hydrateArtistNonAlbumAvailability = () => { asked += 1; return Promise.resolve(1); };
+  context.state = { tagEditor: {}, view: { non_album_tracks: [], non_album_track_count: 0, non_album_track_count_scope: 'scope' } };
+
+  context.installCommittedTagValues(album, { [trackPath]: { title: 'Renamed' } });
+  assert.equal(asked, 0);
+  assert.equal(context.state.view.non_album_track_count_scope, 'scope');
+
+  context.installCommittedTagValues(album, { [trackPath]: { exception_type: 'Non-album rarity' } });
+  assert.equal(asked, 1);
+  assert.equal(context.state.view.non_album_track_count_scope, undefined);
 });
 
 test('pending tag diff controls Apply eligibility and exact track-row markers', () => {
@@ -814,8 +962,37 @@ test('compilation split preserves an explicitly edited destination album artist'
   assert.equal(destination.key, 'curated ensemble::solo collection');
   assert.equal(destination.tracks[0].artist, 'Solo Voice');
   assert.equal(destination.tracks[0].album_artist, 'Curated Ensemble');
-  // Editing credit fields invalidates the previous server-rendered credit row.
-  assert.equal(destination.track_rows.length, 0);
+  // Editing credit fields replaces the server's credit row with one built from the edited track.
+  assert.deepEqual(JSON.parse(JSON.stringify(destination.track_rows)), [
+    { path: trackPath, title: 'Signal', secondary_artist: 'Solo Voice' },
+  ]);
+});
+
+// TRACK-ARTIST-FEATURED (owner, 11-29, Dark Moor2): a track artist edited away from the album artist shows on its
+// row at Save, and one edited back to the album artist no longer does.
+test('a track artist edit shows on its own row at Save', () => {
+  const context = loadHelpers();
+  const firstPath = 'C:/Music/Dark Moor/Shadowland/01 Shadowland.mp3';
+  const secondPath = 'C:/Music/Dark Moor/Shadowland/02 Hand of Doom.mp3';
+  const album = {
+    key: 'dark moor::shadowland::2026', name: 'Shadowland', album_artist: 'Dark Moor', year: 2026,
+    tracks: [
+      { path: firstPath, album: 'Shadowland', artist: 'Dark Moor', album_artist: 'Dark Moor', title: 'Shadowland', track_number: 1 },
+      { path: secondPath, album: 'Shadowland', artist: 'Guest', album_artist: 'Dark Moor', title: 'Hand of Doom', track_number: 2 },
+    ],
+    track_rows: [
+      { path: firstPath, title: 'Shadowland', secondary_artist: null },
+      { path: secondPath, title: 'Hand of Doom', secondary_artist: 'Guest' },
+    ],
+  };
+  const [edited] = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [firstPath]: { artist: 'Dark Moor2' },
+    [secondPath]: { artist: 'Dark Moor' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(edited.track_rows)), [
+    { path: firstPath, title: 'Shadowland', secondary_artist: 'Dark Moor2' },
+    { path: secondPath, title: 'Hand of Doom', secondary_artist: null },
+  ]);
 });
 
 test('optimistic album split normalizes legacy album rating into each preference', () => {
@@ -945,6 +1122,81 @@ test('one selected track album edit leaves sibling tracks in the source album', 
       { name: 'Remixes 2', paths: [firstPath] },
       { name: 'Remixes', paths: [secondPath] },
     ],
+  );
+});
+
+test('production optimistic builder preserves exact split and immediate re-merge membership', () => {
+  const context = loadHelpers();
+  const tracks = Array.from({ length: 4 }, (_value, index) => ({
+    path: `C:\\Music\\DDT\\Remixes\\0${index + 1}.flac`,
+    album: 'Remixes',
+    album_artist: 'DDT',
+    title: `Track ${index + 1}`,
+    track_number: index + 1,
+  }));
+  const original = {
+    key: 'ddt::remixes',
+    name: 'Remixes',
+    album_artist: 'DDT',
+    preview_only: false,
+    tracks,
+  };
+
+  const split = context.buildOptimisticUpdatedAlbumsFromEdits(original, {
+    [tracks[0].path]: { album: 'Remixes 2' },
+    [tracks[1].path]: { album: 'Remixes 2' },
+  });
+  const splitSource = split.find(album => album.name === 'Remixes');
+  const splitDestination = split.find(album => album.name === 'Remixes 2');
+  assert.deepEqual(Array.from(splitSource.tracks, track => track.path), [tracks[2].path, tracks[3].path]);
+  assert.deepEqual(Array.from(splitDestination.tracks, track => track.path), [tracks[0].path, tracks[1].path]);
+
+  context.getIndexedAlbum = key => (key === splitSource.key ? splitSource : null);
+  const merged = context.buildOptimisticUpdatedAlbumsFromEdits(splitDestination, {
+    [tracks[0].path]: { album: 'Remixes' },
+    [tracks[1].path]: { album: 'Remixes' },
+  });
+
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].name, 'Remixes');
+  assert.deepEqual(
+    Array.from(merged[0].tracks, track => track.path).sort(),
+    tracks.map(track => track.path).sort(),
+  );
+});
+
+test('optimistic re-merge joins the complete destination when the split card retained its runtime key', () => {
+  const context = loadHelpers();
+  const tracks = Array.from({ length: 4 }, (_value, index) => ({
+    path: `C:\\Music\\DDT\\Remixes\\0${index + 1}.flac`,
+    album: 'Remixes',
+    album_artist: 'DDT',
+    title: `Track ${index + 1}`,
+    track_number: index + 1,
+  }));
+  const original = {
+    key: 'ddt::remixes', name: 'Remixes', album_artist: 'DDT', preview_only: false, tracks,
+  };
+  const split = context.buildOptimisticUpdatedAlbumsFromEdits(original, {
+    [tracks[0].path]: { album: 'Remixes 2' },
+    [tracks[1].path]: { album: 'Remixes 2' },
+  });
+  const splitSource = split.find(album => album.name === 'Remixes');
+  const splitDestination = {
+    ...split.find(album => album.name === 'Remixes 2'),
+    key: original.key,
+  };
+  context.getIndexedAlbum = key => (key === splitSource.key ? splitSource : null);
+
+  const merged = context.buildOptimisticUpdatedAlbumsFromEdits(splitDestination, {
+    [tracks[0].path]: { album: 'Remixes' },
+    [tracks[1].path]: { album: 'Remixes' },
+  });
+
+  assert.equal(merged.length, 1);
+  assert.deepEqual(
+    Array.from(merged[0].tracks, track => track.path).sort(),
+    tracks.map(track => track.path).sort(),
   );
 });
 
@@ -1310,4 +1562,78 @@ test('year-only edit sends only year and creates two same-name year cards', () =
       ['Album', 2000, 1],
     ],
   );
+});
+
+test('moving tracks to a new collection updates the library list, the open page and the tree at once', () => {
+  // Owner 2026-11-18 (COLL-LIVE-01): edited tracks into "женя машина 2"; the new collection did not appear
+  // in the tree and the tracks stayed in the open collection until a reload.
+  const context = loadHelpers();
+  const songs = ['a', 'b', 'c'].map((name) => ({
+    path: `D:/Music/Женя машина/${name}.mp3`, title: name, album: '',
+    exception_type: 'Custom Collection', custom_collection_name: 'Женя машина',
+  }));
+  const library = songs.slice();
+  // A background refresh left the view with an empty copy; the owned library-wide list is the one edited.
+  context.state = { view: { non_album_tracks: [], library_non_album_tracks: [] } };
+  let owned = library;
+  context.currentLibraryLooseTracks = () => owned;
+  context.replaceCurrentLibraryLooseTracks = (tracks) => { owned = tracks; return true; };
+  const calls = [];
+  context.refreshOpenLooseTracksPage = () => calls.push('page');
+  context.syncCustomCollectionsAfterTagEdit = () => calls.push('tree');
+
+  context.applyTagEditsToNonAlbumView({ tracks: songs }, {
+    [songs[0].path]: { custom_collection_name: 'Женя машина 2' },
+    [songs[1].path]: { custom_collection_name: 'Женя машина 2' },
+  });
+
+  const names = context.state.view.library_non_album_tracks.map((track) => track.custom_collection_name);
+  assert.deepEqual(JSON.parse(JSON.stringify(names)), ['Женя машина 2', 'Женя машина 2', 'Женя машина']);
+  assert.equal(owned, context.state.view.library_non_album_tracks,
+    'the owned list carries the edit; a re-opened page reads it, not the one from before the edit');
+  assert.deepEqual(calls, ['tree', 'page']);
+});
+
+test('a Loose Tracks list known by media references keeps every track through a collection edit', () => {
+  // Found while checking COLL-LIVE-01 on Sandbox1: tracks without a path were all dropped, emptying the page.
+  const context = loadHelpers();
+  const songs = ['m1', 'm2', 'm3'].map((ref) => ({
+    media_ref: ref, title: ref, album: '', exception_type: 'Custom Collection', custom_collection_name: 'Mix',
+  }));
+  context.state = { view: { non_album_tracks: [], library_non_album_tracks: songs.slice() } };
+  context.applyTagEditsToNonAlbumView({ tracks: [songs[0]] }, { m1: { custom_collection_name: 'Mix 2' } });
+  const after = JSON.parse(JSON.stringify(context.state.view.library_non_album_tracks));
+  assert.deepEqual(after.map((track) => [track.media_ref, track.custom_collection_name]), [['m1', 'Mix 2'], ['m2', 'Mix'], ['m3', 'Mix']]);
+  assert.equal(after[0].path, undefined, 'a media reference is not turned into a path');
+});
+
+test('an edit that empties the open collection opens the collection its tracks went to', () => {
+  // Owner 2026-11-18: "autoselect the tree to the custom collection where last portion of those tracks were just sent".
+  const context = loadHelpers();
+  const songs = ['a', 'b'].map((name) => ({
+    path: `D:/Music/Mix/${name}.mp3`, title: name, album: '', exception_type: 'Custom Collection', custom_collection_name: 'Mix',
+  }));
+  let owned = songs.slice();
+  context.state = { view: { non_album_tracks: [] }, ui: { nonAlbumCollectionName: 'Mix' } };
+  context.currentLibraryLooseTracks = () => owned;
+  context.replaceCurrentLibraryLooseTracks = (tracks) => { owned = tracks; return true; };
+  context.libraryLooseTracksPageOpen = () => true;
+  context.getVisibleNonAlbumTracks = ({ collectionName }) => owned.filter((track) => track.custom_collection_name === collectionName);
+  const opened = [];
+  let redraws = 0;
+  context.openLooseTracksPage = ({ collectionName }) => opened.push(collectionName);
+  context.refreshOpenLooseTracksPage = () => { redraws += 1; };
+
+  context.applyTagEditsToNonAlbumView({ tracks: songs }, {
+    [songs[0].path]: { custom_collection_name: 'Mix 2' },
+    [songs[1].path]: { custom_collection_name: 'Mix 3' },
+  });
+  assert.deepEqual(opened, ['Mix 3']);
+  assert.equal(redraws, 0);
+
+  // An edit that leaves tracks behind keeps the page and redraws it.
+  owned = songs.slice();
+  context.applyTagEditsToNonAlbumView({ tracks: songs }, { [songs[0].path]: { custom_collection_name: 'Mix 2' } });
+  assert.deepEqual(opened, ['Mix 3']);
+  assert.equal(redraws, 1);
 });

@@ -1,15 +1,26 @@
 """Remove only the disposable watcher's owned inventory after its writers drain."""
 
 import os
+import sys
 from pathlib import Path
 
 from tests.e2e.support import isolatedPostgres
 
 
+class WatcherCleanupRefused(RuntimeError):
+    """A cleanup check refused: a fixed reason code and counts, never a fixture path."""
+
+    def __init__(self, reason: str, message: str, **counts: int | None) -> None:
+        self.reason = reason
+        self.counts = counts
+        detail = ", ".join(f"{name}={value}" for name, value in sorted(counts.items()))
+        super().__init__(f"{message} [{reason}: {detail}]")
+
+
 def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
     owned_root = Path(owned_root).resolve()
     if (
-        owned_root.name not in {"watcher-reconciliation", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage"}
+        owned_root.name not in {"watcher-reconciliation", "watcher-artist-collation-curly", "watcher-grouped-feature-credit", "gallery-native-response-overlap", "generated-preview-storage", "disc-part-folder-duplicates", "problematic-files-missing-album", "watcher-problematic-live", "watcher-rule-gone", "auto-apply-first-cover", "problematic-files-owner-defects", "cue-structure-boundary", "missing-track-playback", "watcher-cover-shuffle", "watcher-full-size-art", "watcher-saved-covers", "watcher-release-save", "cue-sheet-without-album", "lossless-formats-playback", "lossy-formats-playback", "watcher-viewer-arrows", "watcher-viewer-steps"}
         or owned_root.parent.name != "cases"
     ):
         raise ValueError("Watcher cleanup requires its exact owned directory.")
@@ -23,19 +34,23 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
         isolatedPostgres._assert_connected_role(connection, isolatedPostgres.SETUP_ROLE)
         connection.execute("select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'))")
         files = connection.execute(f"""
-            select file.id, file.private_path, track.album_id
+            select file.id, file.private_path, file.track_id, track.album_id
             from library.local_track_files file
             join library.local_tracks track on track.id = file.track_id
             where left({path_expression}, length(%s)) = %s
             for update of file
         """, (prefix, prefix)).fetchall()
         if not files:
-            return {"removed_albums": 0, "removed_files": 0}
-        if any(Path(row["private_path"]).exists() for row in files):
-            raise RuntimeError("Watcher fixture media still exists; inventory retained.")
-        if any(row["album_id"] is None for row in files):
-            raise RuntimeError("Watcher fixture contains unassigned inventory; retained for diagnosis.")
-        album_ids = sorted({row["album_id"] for row in files})
+            return {"removed_albums": 0, "removed_loose_tracks": 0, "removed_files": 0}
+        present_files = sum(1 for row in files if Path(row["private_path"]).exists())
+        if present_files:
+            raise WatcherCleanupRefused(
+                "media_still_present", "Watcher fixture media still exists; inventory retained.",
+                owned_files=len(files), present_files=present_files,
+            )
+        # Files without album tags are loose tracks (no album row); the rest belong to albums.
+        loose_track_ids = sorted({row["track_id"] for row in files if row["album_id"] is None})
+        album_ids = sorted({row["album_id"] for row in files if row["album_id"] is not None})
         outside = connection.execute(f"""
             select file.id from library.local_track_files file
             join library.local_tracks track on track.id = file.track_id
@@ -44,24 +59,53 @@ def remove_watched_inventory(owned_root: Path) -> dict[str, int]:
             limit 1
         """, (album_ids, prefix, prefix)).fetchone()
         if outside:
-            raise RuntimeError("Watcher fixture album contains outside files; inventory retained.")
+            raise WatcherCleanupRefused(
+                "album_has_outside_files", "Watcher fixture album contains outside files; inventory retained.",
+                owned_files=len(files), owned_albums=len(album_ids),
+            )
         album_keys = [row["album_key"] for row in connection.execute(
             "select album_key from library.local_albums where id = any(%s) order by id for update", (album_ids,),
         ).fetchall()]
-        # The old watcher has exited and every owned physical file is absent.
-        # Reuse the product removal transaction's cascades and revision contract.
+        # The old watcher has exited and every owned physical file is absent: record them as deleted, as a
+        # scan would, and reuse the product removal transactions' cascades and revision contracts.
         connection.execute("""
             update library.local_track_files
-            set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true'::jsonb, true)
+            set metadata = jsonb_set(
+              jsonb_set(metadata, '{scan_cache,stale}', 'true'::jsonb, true),
+              '{scan_cache,missing_reason}', '"deleted"'::jsonb, true)
             where id = any(%s)
         """, ([row["id"] for row in files],))
+        for track_id in loose_track_ids:
+            result = connection.execute(
+                "select * from library.remove_deleted_loose_track(%s)", (track_id,),
+            ).fetchone()
+            if not result or result["removed_track_count"] != 1:
+                raise WatcherCleanupRefused(
+                    "loose_track_removal_mismatch",
+                    "Watcher fixture loose track removal failed; transaction rolled back.",
+                    removed_track_count=result["removed_track_count"] if result else None,
+                    owned_loose_tracks=len(loose_track_ids),
+                )
         for album_key in album_keys:
             result = connection.execute(
                 "select * from library.confirm_missing_album_removal(%s)", (album_key,),
             ).fetchone()
             if not result or result["removed_album_count"] != 1:
-                raise RuntimeError("Watcher fixture removal failed; transaction rolled back.")
-        return {"removed_albums": len(album_keys), "removed_files": len(files)}
+                raise WatcherCleanupRefused(
+                    "album_removal_mismatch", "Watcher fixture removal failed; transaction rolled back.",
+                    removed_album_count=result["removed_album_count"] if result else None,
+                    owned_albums=len(album_ids), locked_album_rows=len(album_keys),
+                    owned_files=len(files),
+                )
+        return {"removed_albums": len(album_keys), "removed_loose_tracks": len(loose_track_ids), "removed_files": len(files)}
+
+
+def cleanup_failure_report(error: BaseException) -> dict[str, object]:
+    """The one line the runner reports: the refused check's reason code (or the failure's kind) and its
+    counts, never a message that can carry fixture paths. The runner prints `error` and `sqlstate`."""
+    if isinstance(error, WatcherCleanupRefused):
+        return {"error": error.reason, "kind": type(error).__name__, "counts": error.counts, "sqlstate": None}
+    return {"error": type(error).__name__, "sqlstate": getattr(error, "sqlstate", None)}
 
 
 if __name__ == "__main__":
@@ -71,4 +115,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--owned-root", type=Path, required=True)
     arguments = parser.parse_args()
-    print(json.dumps(remove_watched_inventory(arguments.owned_root)))
+    try:
+        print(json.dumps(remove_watched_inventory(arguments.owned_root)))
+    except Exception as error:
+        print(json.dumps(cleanup_failure_report(error)), file=sys.stderr)
+        raise SystemExit(1) from error

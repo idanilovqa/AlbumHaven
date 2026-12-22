@@ -8,6 +8,8 @@ import { UtilityRulesTab } from '../poms/utilityRulesTab.js';
 for (const palette of ['black', 'paper', 'parchment-pine']) {
   test(`mobile date filter validates, cancels, applies and exports in ${palette}`, async ({ page, app }) => {
     const ui = new MobileSettingsFeedbackPage(page), logs = new UtilityLogHistoryTab(page);
+    // The dialog's default day is the page's today; read twice, it must not cross midnight between the reads.
+    await page.clock.setFixedTime(Date.now());
     await ui.usePalette(palette);
     await ui.openSettings();
     await ui.selectUtility('log-history');
@@ -83,14 +85,28 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await expect(search.problemFilterMenu).not.toBeVisible();
   await search.problemFilterButton.click();
   await search.filterOptionByValue('Missing year').click();
-  await expect(search.filterChipByValue('Missing year')).toBeVisible();
+  await expect(search.filterOptionByValue('Missing year')).toHaveAttribute('aria-selected', 'true');
+  await expect(search.problemFilterButton).toHaveClass(/\bis-active\b/u);
   await expect(problems.listItems.filter({ hasText: 'Collected Skies 03' })).toBeVisible();
   await expect(problems.listItems.filter({ hasText: 'Collected Skies 02' })).toHaveCount(0);
-  await search.filterChipByValue('Missing year').click();
-  await expect(search.filterChipByValue('Missing year')).toHaveCount(0);
+  if (!await search.problemFilterMenu.isVisible()) await search.problemFilterButton.click();
+  await search.filterOptionByValue('Missing year').click();
+  await expect(search.filterOptionByValue('Missing year')).toHaveAttribute('aria-selected', 'false');
+  await expect(search.problemFilterButton).not.toHaveClass(/\bis-active\b/u);
+  await search.problemFilterButton.click();
   await search.searchInput.fill('Collected Skies 02');
-  await expect(problems.listItems).toHaveCount(1);
-  await problems.listItems.click();
+  // Owner "Approve changes", 2026-12-12: the search lists the Northlight family's five copies of Collected Skies 02,
+  // one per family artist, as the related-artist rule now does; the album with the defect is Aster Lane's.
+  const familyCopies = problems.listItems.filter({ hasText: 'Collected Skies 02' });
+  await expect(problems.listItems).toHaveCount(5);
+  await expect(familyCopies).toHaveCount(5);
+  for (const artist of ['Mira Vale', 'Juniper Coast', 'The Lumen Trio', 'Aster Lane', 'Orion Field']) {
+    await expect(familyCopies.filter({ hasText: artist }), `${artist}'s copy is listed once`).toHaveCount(1);
+  }
+  const intended = familyCopies.filter({ hasText: 'Aster Lane' });
+  await intended.click();
+  await expect(problems.detailTitle).toHaveText('Collected Skies 02');
+  await expect(problems.detailArtist).toContainText('Aster Lane');
   await expect(problems.detailOpenInExplorerButton).not.toBeVisible();
   await expect(problems.excludeProblemButton).toBeDisabled();
   const first = problems.detailProblemChips.first();
@@ -122,6 +138,28 @@ test('mobile Problematic Files search, filters and exact exceptions survive relo
   await page.reload();
   await ui.selectSubsection('problem-ignores');
   await expect(rules.exclusionReason(rules.exclusionRowContaining('Collected Skies 02'))).toHaveText(reason);
+});
+
+test('mobile Problematic Files list scrolls by touch and wheel to its last entry and opens it', async ({ page, app }) => {
+  const ui = new MobileSettingsFeedbackPage(page);
+  await ui.openSettings();
+  await ui.selectUtility('problematic-files');
+  await expect(ui.problemCards.first()).toBeVisible();
+  const total = Number(await ui.problemCount.textContent());
+  expect(total, 'the list must be taller than the phone screen').toBeGreaterThan(12);
+  for (const input of ['touch', 'wheel']) {
+    const down = await ui.scrollProblemCards('down', input);
+    expect(down.seen.size, `${input}: every card is reached`).toBe(total);
+    await expect(down.edgeCard).toBeInViewport();
+    const up = await ui.scrollProblemCards('up', input);
+    expect(up.seen.size, `${input}: every card is reached back to the top`).toBe(total);
+    await expect(up.edgeCard).toBeInViewport();
+  }
+  const { edgeCard: last } = await ui.scrollProblemCards('down', 'touch');
+  const title = (await ui.problemCardTitle(last).textContent()).trim();
+  await last.click();
+  await expect(ui.detail).toBeVisible();
+  await expect(ui.problemTitle).toHaveText(title);
 });
 
 test('mobile Library Refresh reloads saved settings and remains read-only after resizing', async ({ page, app }) => {

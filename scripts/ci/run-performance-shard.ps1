@@ -11,7 +11,11 @@ param(
     [int]$VariantCount = 0,
     [int]$SourceMaxEdge = 0,
     [ValidatePattern('^\d+$')][string]$ExpectedPostgresMajor = '17',
-    [ValidateRange(1, 65535)][int]$PostgresPort = $(if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { $env:ALBUM_HAVEN_TEST_POSTGRES_PORT } else { 5432 }),
+    # 5432 is the default only on GitHub Actions; elsewhere the isolated test port must be named.
+    [ValidateRange(1, 65535)][int]$PostgresPort = $(
+        if ($env:ALBUM_HAVEN_TEST_POSTGRES_PORT) { [int]$env:ALBUM_HAVEN_TEST_POSTGRES_PORT }
+        elseif ($env:GITHUB_ACTIONS -ceq 'true') { 5432 } else { 0 }
+    ),
     [string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
     [string]$RunnerTemp = $env:RUNNER_TEMP,
     [string]$GithubEnv = $env:GITHUB_ENV,
@@ -25,8 +29,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PostgresPort -eq 0) {
+    throw 'Set ALBUM_HAVEN_TEST_POSTGRES_PORT (or pass -PostgresPort) to the isolated test PostgreSQL port. Port 5432 is the default only on GitHub Actions.'
+}
 $targetNames = @($Targets.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
+[string[]]$grepArgument = if ([string]::IsNullOrWhiteSpace($Grep)) { @() } else { @("--grep=$Grep") }
+# Hosted runs use the per-target test timeouts measured on hosted runners (tests/ci/performance-test-timeouts.json);
+# a local machine keeps the spec or default timeouts because those measurements do not describe it.
+[string[]]$measuredTimeoutArgument = if ($env:GITHUB_ACTIONS -ceq 'true') { @('--measured-test-timeouts') } else { @() }
 if ($targetNames.Count -lt 1 -or $targetNames.Count -gt 17) {
     throw 'Performance profile runner must own between one and seventeen targets.'
 }
@@ -68,6 +78,7 @@ if ($FixtureMode -eq 'preloaded-derived') {
 $bootstrap = Join-Path $RepositoryRoot 'scripts\ci\bootstrap-windows-postgres.ps1'
 $performanceRunner = Join-Path $RepositoryRoot 'scripts\run-performance-playwright.cjs'
 $foundationWriter = Join-Path $RepositoryRoot 'scripts\ci\write-foundation-version-manifest.cjs'
+$sharedAppBatchPlanner = Join-Path $RepositoryRoot 'scripts\performance-shared-app-batch.cjs'
 $prepareArtworkDiversityFixture = Join-Path $RepositoryRoot 'scripts\ci\prepare-artwork-diversity-fixture.ps1'
 $nodePath = (Get-Command node -ErrorAction Stop).Source
 $stateRoot = Join-Path $RunnerTemp "album-haven-performance-shard-$ShardName"
@@ -76,15 +87,40 @@ $foundationRoot = Join-Path $RunnerTemp 'album-haven-performance-foundations'
 $resultRoot = Join-Path $RepositoryRoot 'test-results\playwright-performance-targets'
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 $databaseMutatingTargets = @(
+    # FTC-GALLERY-STARTUP-005Q stales the relation projection before its cold start.
+    'selected-artist',
     'edit-tags-post-edit',
     'cover-lookup',
-    'notification-history'
+    # notification-history is absent: it deletes its own rows and fails on any leftover task (P9-PERFTEST-009).
+    'edit-tags-split-merge',
+    'edit-tags-api-consecutive',
+    # The cold-start target restores the deploy step's state for itself.
+    'cold-start',
+    # Seeds its loose tracks before its app starts (Add-PerformanceFixtureScenario).
+    'loose-tracks-open',
+    # A full rescan of the logical-only fixture marks its unmaterialized files missing.
+    'search-during-scan'
 )
+# Targets that reload their own fixture state on every attempt (fixtureState in run-performance-playwright.cjs).
+# A shard restore just before one of them would be a second full reload of the same database (P9-PERFTEST-008).
+$selfRestoringTargets = @('cold-start')
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
+$goldenImageTool = Join-Path $RepositoryRoot 'scripts\ci\functional-golden-image.py'
+$imageClonerUrl = $null
+$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = $null
+$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
 New-Item -ItemType Directory -Path $stateRoot, $foundationRoot, $resultRoot -Force | Out-Null
+
+function Write-ShardProgress([string]$Message) {
+    Write-Host "[performance-shard $([DateTime]::UtcNow.ToString('o'))] $Message"
+}
+
+# FTC-GALLERY-NAV-032: a gallery request on PR Gates was held 3.07 s before its handler with a silent app log.
+# On GitHub runners only, the app logs event-loop and threadpool stalls (music_app/services/stall_watch.py).
+if ($env:GITHUB_ACTIONS -eq 'true') { $env:ALBUM_HAVEN_STALL_WATCH = '1' }
 
 function Write-CiJob([string]$Target, [string]$Conclusion) {
     $targetRoot = Join-Path $resultRoot $Target
@@ -94,7 +130,7 @@ function Write-CiJob([string]$Target, [string]$Conclusion) {
         shard = $ShardName
         fixtureProfile = $FixtureProfile
         fixtureMode = $FixtureMode
-        blocking = $false
+        blocking = $true
         runAttempt = $RunAttempt
         conclusion = $Conclusion
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $targetRoot 'ci-job.json') -Encoding utf8
@@ -104,7 +140,6 @@ function Set-ClearedRuntimeSelectors {
     foreach ($key in @(
         'MUSIC_DIR',
         'MUSIC_APP_DATA_DIR',
-        'MUSIC_COVER_CACHE_PATH',
         'PLAYWRIGHT_REAL_APP_URL'
     )) {
         Set-Item -LiteralPath "Env:$key" -Value ' '
@@ -127,6 +162,10 @@ function Import-DatabaseEnvironmentExports([string]$Path) {
         }
         Set-Item -LiteralPath "Env:$name" -Value $exports[$name]
     }
+    # Harness-only: the golden image's cloner login stays in this script, out of every child's environment.
+    $clonerLine = @(Get-Content -LiteralPath $Path | Where-Object { $_ -like 'DATABASE_IMAGE_CLONER_URL=*' }) | Select-Object -Last 1
+    if (-not $clonerLine) { throw 'PostgreSQL provisioning did not export DATABASE_IMAGE_CLONER_URL.' }
+    $script:imageClonerUrl = $clonerLine.Substring('DATABASE_IMAGE_CLONER_URL='.Length)
 }
 
 function Wait-TargetPortsClear([int]$AppPort) {
@@ -208,7 +247,12 @@ function Prepare-PerformanceFixture {
     }
 
     if ($FixtureMode -in @('preloaded-release', 'preloaded-derived')) {
-        Restore-PerformanceDatabase
+        $restoresDatabase = @($targetNames | Where-Object { $databaseMutatingTargets -contains $_ }).Count -gt 0
+        if ($FixtureMode -eq 'preloaded-release' -and $restoresDatabase) {
+            Build-PerformanceImage
+        } else {
+            Restore-PerformanceDatabase
+        }
         $env:ALBUM_HAVEN_E2E_REUSE_STATE = '1'
         return
     }
@@ -227,15 +271,88 @@ function Prepare-PerformanceFixture {
     $env:ALBUM_HAVEN_E2E_REUSE_STATE = '1'
 }
 
-function Restore-PerformanceDatabase {
+# Seeds the product rows a user's own edits would have written (tests/ci/fixture-scenarios.json), before the
+# target's app starts; the target is database-mutating, so the next target gets the prepared database back.
+function Add-PerformanceFixtureScenario([string]$Scenario) {
+    $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
+    & $PythonPath $loader `
+        --fixture-root $env:ALBUM_HAVEN_FIXTURE_ROOT `
+        --profile $FixtureProfile `
+        --database-url $env:DATABASE_MIGRATOR_URL `
+        --scenario $Scenario
+    if ($LASTEXITCODE -ne 0) { throw "Fixture scenario $Scenario failed for $FixtureProfile." }
+}
+
+# Compatible targets that share one app run as one unit (P9-PERFTEST-006/007); its first member runs the unit.
+# A -Grep run selects within one target, so it runs every target alone.
+function Get-SharedAppUnits {
+    $units = @{}
+    if ($grepArgument.Count -gt 0) { return $units }
+    $plannedUnits = @(& $nodePath $sharedAppBatchPlanner "--plan=$($targetNames -join ',')")
+    if ($LASTEXITCODE -ne 0) { throw 'Shared-app unit planning failed.' }
+    foreach ($line in $plannedUnits) {
+        $members = @(([string]$line).Split(',') | Where-Object { $_ })
+        if ($members.Count -lt 2) { continue }
+        foreach ($member in $members) {
+            if ($databaseMutatingTargets -contains $member -or $selfRestoringTargets -contains $member) {
+                throw "Shared-app unit member $member changes or reloads the database."
+            }
+        }
+        $units[$members[0]] = $members
+    }
+    return $units
+}
+
+# A shared-app member passes on its own policy result (run-performance-playwright.cjs writes one per target).
+function Test-TargetPolicyPassed([string]$Target) {
+    $policyPath = Join-Path (Join-Path $resultRoot $Target) 'policy-result.json'
+    if (-not (Test-Path -LiteralPath $policyPath -PathType Leaf)) { return $false }
+    return (Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json).finalStatus -eq 'passed'
+}
+
+function Import-FixtureIntoDatabase([string]$RelationProjection) {
     $loader = Join-Path $RepositoryRoot 'scripts\ci\load-fixture-profile.py'
     & $PythonPath $loader `
         --fixture-root $env:ALBUM_HAVEN_FIXTURE_ROOT `
         --profile $FixtureProfile `
         --database-url $env:DATABASE_MIGRATOR_URL `
         --replace-existing `
+        --relation-projection $RelationProjection `
         @(if ($env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET) { '--synthetic-scale-preset', $env:ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET })
     if ($LASTEXITCODE -ne 0) { throw "Fixture restoration failed for $FixtureProfile." }
+}
+
+function Invoke-PerformanceImage([string[]]$Arguments) {
+    $output = @(& $PythonPath $goldenImageTool @Arguments "--database-url=$env:DATABASE_MIGRATOR_URL")
+    if ($LASTEXITCODE -ne 0) { throw "Golden image $($Arguments[0]) failed for $FixtureProfile." }
+    $result = [string]($output | Select-Object -Last 1)
+    Write-Host "[performance-image] $result"
+    return ($result | ConvertFrom-Json)
+}
+
+# A shard whose targets change the database loads the fixture once and freezes it as golden images
+# (scripts/ci/functional-golden-image.py); every later restore is a verified clone instead of a reload.
+function Build-PerformanceImage {
+    Import-FixtureIntoDatabase 'missing'
+    $arguments = @(
+        '--mode=build', "--cloner-url=$imageClonerUrl", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
+        "--profile=$FixtureProfile"
+    )
+    # The cold-start target starts from the deploy step's state.
+    if ($targetNames -contains 'cold-start') { $arguments += '--with-deploy-variant' }
+    $built = Invoke-PerformanceImage $arguments
+    $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$built.key
+    [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
+}
+
+function Restore-PerformanceDatabase {
+    if (-not $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) {
+        Import-FixtureIntoDatabase 'ready'
+        return
+    }
+    $key = $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY
+    [void](Invoke-PerformanceImage @('--mode=restore', "--cloner-url=$imageClonerUrl", '--variant=ready', "--expected-key=$key"))
+    [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$key"))
 }
 
 Set-Location $RepositoryRoot
@@ -258,6 +375,8 @@ $targetPortCleanupFailed = $false
 foreach ($target in $targetNames) { Write-CiJob $target 'initialized' }
 
 try {
+    $sharedAppUnits = Get-SharedAppUnits
+    $sharedAppFollowers = @($sharedAppUnits.Values | ForEach-Object { $_ | Select-Object -Skip 1 })
     $provisionArguments = @{
         Mode = 'Provision'
         ServiceName = $postgresServiceName
@@ -302,11 +421,15 @@ try {
     $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
     foreach ($target in $targetNames) {
         $targetIndex += 1
+        if ($sharedAppFollowers -contains $target) { continue }
+        $unitTargets = @(if ($sharedAppUnits.ContainsKey($target)) { $sharedAppUnits[$target] } else { $target })
         if ($restorePreparedDatabaseBeforeNextTarget) {
-            Restore-PerformanceDatabase
+            if ($selfRestoringTargets -notcontains $target) { Restore-PerformanceDatabase }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
+        $targetClock = [Diagnostics.Stopwatch]::StartNew()
+        Write-ShardProgress "target $targetIndex/$($targetNames.Count) $($unitTargets -join '+') started on port $targetPort"
         $targetFailure = $null
         $targetPortFailure = $null
         $targetExitCode = 1
@@ -315,23 +438,32 @@ try {
             if ($target -eq 'edit-tags-post-edit') {
                 Prepare-EditTagsWritableMedia
             }
+            if ($target -eq 'loose-tracks-open') {
+                Add-PerformanceFixtureScenario 'looseTracksLargeLibrary'
+            }
             $env:PLAYWRIGHT_PORT = [string]$targetPort
             $env:PLAYWRIGHT_REAL_APP_PORT = [string]$targetPort
             $env:PLAYWRIGHT_PROVIDER_PORT = [string]($targetPort + 2)
 
-            $foundationPath = Join-Path $foundationRoot "foundation-version-manifest-performance-$target.json"
-            & $nodePath $foundationWriter --profile=windows "--postgres-major=$ExpectedPostgresMajor" "--output=$foundationPath"
-            if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $target." }
+            foreach ($unitTarget in $unitTargets) {
+                $foundationPath = Join-Path $foundationRoot "foundation-version-manifest-performance-$unitTarget.json"
+                & $nodePath $foundationWriter --profile=windows "--postgres-major=$ExpectedPostgresMajor" "--output=$foundationPath"
+                if ($LASTEXITCODE -ne 0) { throw "Foundation manifest failed for $unitTarget." }
+            }
 
-            & $nodePath $performanceRunner "--test=$target" @grepArgument --headless "--browser=$Browser" --prepared-fixture "--performance-contract=$PerformanceContract"
-            $targetExitCode = $LASTEXITCODE
+            # The runner restores a target's own starting state (cold-start) and keeps the login from its children.
+            if ($env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) { $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $imageClonerUrl }
+            try {
+                & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
+                $targetExitCode = $LASTEXITCODE
+            } finally {
+                $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null
+            }
             if ($targetExitCode -eq $processCleanupFailureExitCode) {
                 $processCleanupFailed = $true
             }
-            if ($targetExitCode -ne 0) { [void]$failedTargets.Add($target) }
         } catch {
             $targetFailure = $_
-            if (-not $failedTargets.Contains($target)) { [void]$failedTargets.Add($target) }
         } finally {
             if (-not $processCleanupFailed) {
                 try {
@@ -339,11 +471,16 @@ try {
                 } catch {
                     $targetPortFailure = "target port audit: $($_.Exception.Message)"
                     $targetPortCleanupFailed = $true
-                    if (-not $failedTargets.Contains($target)) { [void]$failedTargets.Add($target) }
                 }
             }
-            $conclusion = if ($targetFailure -or $targetExitCode -ne 0 -or $targetPortFailure) { 'failure' } else { 'success' }
-            Write-CiJob $target $conclusion
+            foreach ($unitTarget in $unitTargets) {
+                $memberFailed = $targetFailure -or $targetPortFailure -or ($targetExitCode -ne 0 -and (
+                    $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
+                if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
+                $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
+                Write-CiJob $unitTarget $conclusion
+                Write-ShardProgress "target $unitTarget finished: $conclusion in $([Math]::Round($targetClock.Elapsed.TotalSeconds, 1)) s"
+            }
         }
         $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $target
         if ($processCleanupFailed) { throw "Performance target $target process cleanup is unproven; stopping remaining targets." }

@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.metadata
+import os
 import re
 import sys
 import threading
 import time
+from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 
@@ -230,9 +233,42 @@ def test_a_long_garbage_collection_on_the_loop_thread_is_not_request_work(slow_c
     assert status == 204
 
 
-def _burn_holding_the_gil(seconds: float) -> None:
+def test_a_long_garbage_collection_on_another_thread_is_not_request_work(slow_collection_graph, monkeypatch):
+    """A collection holds the GIL on whichever thread allocated, and the loop thread waits for it as long. The
+    watchdog's own sampler allocates as it formats the stack it caught: hosted Python Tests 1/3, run
+    46829023508 (396 ms) and on #171 (458 ms), failed test_many_waiting_media_edits_do_not_starve_disjoint_edit
+    with "0 ms of garbage collection on the loop thread not counted", its loop thread caught where a thread
+    hands the GIL over. Here the sampler starts the collection as it catches the loop thread, during a block of
+    the request's own that is under the limit. The block ends once the sampler has collected: a block measured in
+    CPU time alone would stretch on a loaded runner (#464 run 49863163363, Python Tests 2/8: 349 ms charged)."""
+    from tests.py import asgi_testing
+
+    collected = []
+    current_frames = sys._current_frames
+
+    def frames_then_a_collection():
+        frames = current_frames()
+        if not collected and threading.current_thread().name == asgi_testing.WATCHDOG_SAMPLER_THREAD_NAME:
+            collected.append(_timed_collection())
+        return frames
+
+    monkeypatch.setattr(asgi_testing.sys, "_current_frames", frames_then_a_collection)
+
+    async def briefly_blocking_app(_scope, _receive, send):
+        _burn_holding_the_gil(0.18, until=lambda: bool(collected))
+        while not collected:
+            await asyncio.sleep(0.005)
+        await _respond(send)
+
+    status, _headers, _body = run_asgi_request(briefly_blocking_app, "GET", "/collected-by-the-sampler")
+
+    assert collected[0] > EVENT_LOOP_STALL_LIMIT_SECONDS
+    assert status == 204
+
+
+def _burn_holding_the_gil(seconds: float, until: Callable[[], bool] = lambda: False) -> None:
     deadline = time.thread_time() + seconds
-    while time.thread_time() < deadline:
+    while time.thread_time() < deadline and not until():
         pass
 
 
@@ -351,3 +387,100 @@ def test_the_samplers_own_stack_formatting_is_not_counted_as_request_filesystem_
 
     assert counts.stat_calls == 1
     assert counts.by_thread["stat_calls"] == {"request-worker": 1}
+
+
+# This interpreter's own asyncio package, where a loop thread's frames come from.
+_ASYNCIO = os.path.dirname(asyncio.__file__) + os.sep
+
+
+def _synthetic_frame(*calls: tuple[str, str]):
+    """A frame chain of (file, function) calls, outermost first, shaped like a
+    loop thread's frames as `sys._current_frames()` returns them."""
+    frame = None
+    for line, (filename, function) in enumerate(calls, start=1):
+        frame = SimpleNamespace(
+            f_code=SimpleNamespace(co_filename=filename, co_name=function), f_lineno=line, f_back=frame,
+        )
+    return frame
+
+
+_LOOP_RUNNING = (
+    (_ASYNCIO + "base_events.py", "run_forever"),
+    (_ASYNCIO + "base_events.py", "_run_once"),
+)
+# The loop idle in GetQueuedCompletionStatus, as both hosted stalls were sampled
+# (#404 run 50487878696 at 319 ms, #486 run 50511889567 at 365 ms).
+_IDLE_IN_PROACTOR = _LOOP_RUNNING + (
+    (_ASYNCIO + "windows_events.py", "select"),
+    (_ASYNCIO + "windows_events.py", "_poll"),
+)
+_REQUEST_WORK = _LOOP_RUNNING + (
+    (_ASYNCIO + "events.py", "_run"),
+    (os.path.join("music_app", "blocking_route.py"), "blocking_handler"),
+)
+
+
+def _stalled_watchdog_with_samples(*stacks, loop_cpu_seconds: float = 0.0):
+    """A watchdog whose heartbeat is 0.6 s overdue, during which the sampler
+    caught the loop thread in each of `stacks` and the loop thread spent
+    `loop_cpu_seconds` of CPU time."""
+    from tests.py.asgi_testing import EventLoopWatchdog, _loop_thread_sample
+
+    watchdog = EventLoopWatchdog()
+    watchdog._last_beat = time.monotonic() - 0.6
+    watchdog._last_beat_cpu = time.thread_time() - loop_cpu_seconds
+    for stack in stacks:
+        watchdog._sample({watchdog._loop_thread: _loop_thread_sample(_synthetic_frame(*stack))})
+    return watchdog
+
+
+def test_a_stall_sampled_only_idle_in_the_proactor_wait_is_machine_load_not_request_work():
+    from tests.py.asgi_testing import _idle_in_proactor_poll
+
+    assert _idle_in_proactor_poll(_synthetic_frame(*_IDLE_IN_PROACTOR))
+    watchdog = _stalled_watchdog_with_samples(_IDLE_IN_PROACTOR, _IDLE_IN_PROACTOR, _IDLE_IN_PROACTOR)
+
+    watchdog._observe()
+
+    assert watchdog._worst_stall == 0.0
+
+
+def test_one_sample_of_request_work_in_an_otherwise_idle_stall_still_fails_with_its_stack():
+    from tests.py.asgi_testing import _idle_in_proactor_poll
+
+    assert not _idle_in_proactor_poll(_synthetic_frame(*_REQUEST_WORK))
+    watchdog = _stalled_watchdog_with_samples(_IDLE_IN_PROACTOR, _REQUEST_WORK, _IDLE_IN_PROACTOR)
+
+    watchdog._observe()
+
+    assert watchdog._worst_stall > EVENT_LOOP_STALL_LIMIT_SECONDS
+    assert "in blocking_handler" in "".join(watchdog._stack.format())
+
+
+def test_an_idle_sampled_stall_with_loop_thread_cpu_over_the_limit_still_fails():
+    """The sampler may have caught only the loop's return to its wait after the
+    loop thread had run for longer than the limit."""
+    watchdog = _stalled_watchdog_with_samples(_IDLE_IN_PROACTOR, loop_cpu_seconds=0.4)
+
+    watchdog._observe()
+
+    assert watchdog._worst_stall > EVENT_LOOP_STALL_LIMIT_SECONDS
+    assert "in _poll" in "".join(watchdog._stack.format())
+
+
+_APP_ASYNCIO = os.path.join(os.path.dirname(os.path.dirname(asyncio.__file__)), "music_app", "asyncio") + os.sep
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        _LOOP_RUNNING + ((_ASYNCIO + "windows_events.py", "select"), (_ASYNCIO + "windows_events.py", "recv")),
+        _REQUEST_WORK + ((_ASYNCIO + "windows_events.py", "_poll"),),
+        _LOOP_RUNNING + ((_APP_ASYNCIO + "windows_events.py", "select"), (_APP_ASYNCIO + "windows_events.py", "_poll")),
+    ],
+    ids=["another-proactor-call", "poll-called-by-request-code", "app-file-of-the-same-name"],
+)
+def test_only_the_proactor_selects_own_wait_counts_as_idle(stack):
+    from tests.py.asgi_testing import _idle_in_proactor_poll
+
+    assert not _idle_in_proactor_poll(_synthetic_frame(*stack))

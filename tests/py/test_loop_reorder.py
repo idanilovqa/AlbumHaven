@@ -57,6 +57,9 @@ def scoped_store():
         yield {'adapter':module.SavedLoopsPostgresAdapter({'ALBUM_HAVEN_APP_DATABASE_URL':url}), 'own':own,'other_actor':other_actor,'other_library':other_library,'connect':connect,'seed':seed}
     finally:
         with connect() as connection:
+            # Albums first: a library's cascade would delete them after the library row, and their delete
+            # trigger then marks Problematic Files work for a library that no longer exists.
+            for library in libraries: connection.execute('delete from library.local_albums where library_id=%s', (library,))
             for library in libraries: connection.execute('delete from library.libraries where id=%s', (library,))
             for account in accounts: connection.execute('delete from app.accounts where id=%s', (account,))
 

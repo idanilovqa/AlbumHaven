@@ -153,6 +153,36 @@ def test_versioned_live_static_assets_are_immutable(asgi_app, path):
     assert headers["cache-control"] == "public, max-age=31536000, immutable"
 
 
+LOGO = "/static/images/album-haven-cloud-vinyl.png"
+
+
+def test_the_logo_at_the_current_version_is_immutable(asgi_app):
+    status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query={"v": asgi_app.state.runtime_asset_version})
+
+    assert status == 200
+    assert headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+@pytest.mark.parametrize("path", [LOGO, "/static/css/login.css", "/static/js/login.js"])
+@pytest.mark.parametrize("token", ["rebuild-18f1a2-1", "missing"])
+def test_an_interim_or_missing_token_never_makes_a_sign_in_asset_immutable(asgi_app, path, token):
+    asgi_app.state.runtime_asset_version = token
+
+    for query in ({"v": token}, {"v": ""}, None):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", path, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
+def test_the_logo_without_the_current_version_is_never_cached(asgi_app):
+    for query in (None, {"v": ""}, {"v": "0123abcd"}):
+        status, headers, _body = run_asgi_request(asgi_app, "GET", LOGO, query=query)
+
+        assert status == 200
+        assert headers["cache-control"] == "no-store, max-age=0"
+
+
 def test_missing_runtime_javascript_stays_no_store_with_current_version(asgi_app):
     status, headers, _body = run_asgi_request(
         asgi_app,
@@ -209,8 +239,8 @@ def test_runtime_asset_version_is_refreshed_for_each_html_response(
 
     digest_calls = []
 
-    def fake_runtime_asset_version(asset_paths=None):
-        digest_calls.append(asset_paths)
+    def fake_runtime_asset_version():
+        digest_calls.append(None)
         return f"runtime-digest-{len(digest_calls)}"
 
     monkeypatch.setattr(web_asgi, "_runtime_asset_version", fake_runtime_asset_version)
@@ -243,22 +273,30 @@ def test_runtime_asset_version_is_refreshed_for_each_html_response(
     assert captured_contexts == [first_context, second_context]
 
 
-def test_runtime_asset_version_changes_for_same_size_same_timestamp_content(tmp_path):
+def test_runtime_asset_version_changes_for_same_size_same_timestamp_content(tmp_path, monkeypatch):
     from music_app.routes import web_asgi
+    from music_app.services.runtime_asset_versions import runtime_asset_version_cache
 
-    app_entry = tmp_path / "app.js"
-    runtime_bundle = tmp_path / "runtime-bundle.js"
+    static = tmp_path / "music_app" / "static"
+    (static / "js").mkdir(parents=True)
+    app_entry = static / "app.js"
+    runtime_bundle = static / "js" / "runtime-bundle.js"
     app_entry.write_bytes(b"first-app")
     runtime_bundle.write_bytes(b"bundle-one")
     fixed_mtime_ns = 1_800_000_000_000_000_000
     os.utime(app_entry, ns=(fixed_mtime_ns, fixed_mtime_ns))
     os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
-    first_version = web_asgi._runtime_asset_version((app_entry, runtime_bundle))
+    monkeypatch.setattr(web_asgi, "__file__", str(tmp_path / "music_app" / "routes" / "web_asgi.py"))
+    runtime_asset_version_cache.close()
+    try:
+        first_version = web_asgi._runtime_asset_version()
 
-    runtime_bundle.write_bytes(b"bundle-two")
-    os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
+        runtime_bundle.write_bytes(b"bundle-two")
+        os.utime(runtime_bundle, ns=(fixed_mtime_ns, fixed_mtime_ns))
 
-    assert web_asgi._runtime_asset_version((app_entry, runtime_bundle)) != first_version
+        assert web_asgi._runtime_asset_version() != first_version
+    finally:
+        runtime_asset_version_cache.close()
 
 
 def test_asgi_bootstrap_registers_waveform_route_and_application_state_registry(asgi_app):
@@ -327,12 +365,29 @@ def test_favicon_route_returns_cacheable_empty_response(asgi_app):
     assert body == b""
 
 
-def test_index_renders_shell_without_legacy_flask_route_module(asgi_app, monkeypatch):
+def test_loose_tracks_page_route_is_registered(asgi_app):
+    assert "/loose-tracks" in {route.path for route in asgi_app.routes}
+
+
+def test_legacy_root_albums_query_redirects_to_canonical_path(asgi_app):
+    status, headers, _body = run_asgi_request(
+        asgi_app,
+        "GET",
+        "/",
+        query={"surface": "albums", "q": "Broadcast", "category": "hoard"},
+    )
+
+    assert status == 307
+    assert headers["location"] == "/albums?q=Broadcast&category=hoard"
+
+
+@pytest.mark.parametrize("path", ["/", "/albums", "/loose-tracks"])
+def test_index_renders_shell_without_legacy_flask_route_module(asgi_app, monkeypatch, path):
     from music_app.routes import web_asgi
 
     def fake_build_postgres_root_startup_view(*, config, query_args, library_state):
         assert config is asgi_app.state.config
-        assert query_args.get("surface") is None
+        assert query_args.get("surface") == ("albums" if path == "/albums" else None)
         assert library_state is asgi_app.state.library_state
         return (
             {
@@ -394,7 +449,7 @@ def test_index_renders_shell_without_legacy_flask_route_module(asgi_app, monkeyp
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
     monkeypatch.setattr(web_asgi, "_build_postgres_root_startup_view", fake_build_postgres_root_startup_view)
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/")
+    status, headers, body = run_asgi_request(asgi_app, "GET", path)
 
     assert status == 200
     assert headers["cache-control"] == "no-store, max-age=0"
@@ -531,11 +586,9 @@ def test_postgres_root_startup_embedded_patch_preserves_preview_gallery(monkeypa
             *,
             query_params,
             library_state,
-            queue_projection_refresh=True,
         ):
             assert library_state is ready_library_state
             assert query_params.get("gallery_page_size") == "8"
-            assert queue_projection_refresh is False
             return preview_payload
 
         def build_root_sidebar_payload(self, *, query_params):
@@ -619,7 +672,7 @@ def test_index_fails_loudly_when_postgres_browse_is_unavailable_without_file_fal
         ValueError,
         match="Postgres runtime persistence adapter is unavailable for library_browse",
     ):
-        run_asgi_request(asgi_app, "GET", "/", query={"surface": "albums"})
+        run_asgi_request(asgi_app, "GET", "/albums")
 
 
 def test_bootstrap_data_preserves_startup_hydration_query_contract(asgi_app, monkeypatch):
@@ -683,12 +736,12 @@ def test_bootstrap_data_preserves_startup_hydration_query_contract(asgi_app, mon
     assert payload["initial_view"]["gallery_scale_percent"] == 135
     assert payload["initial_view"]["selected_artist_family_display_mode"] == "chronological"
     assert payload["bootstrap"]["startupHydration"]["endpoint"] == (
-        "/view-data?surface=albums&artist=Broadcast&family_display=chronological"
+        "/view-data?surface=albums&root_sidebar=1&artist=Broadcast&family_display=chronological"
         "&gallery_display=covers&gallery_scale_percent=135&related_artist=Stereolab&related_artist=Pram"
     )
 
 
-def test_index_selected_artist_uses_postgres_startup_preview(asgi_app, monkeypatch):
+def test_index_selected_artist_defers_gallery_until_runtime_hydration(asgi_app, monkeypatch):
     from music_app.routes import web_asgi
 
     class FakePostgresLibraryBrowseRepository:
@@ -766,13 +819,17 @@ def test_index_selected_artist_uses_postgres_startup_preview(asgi_app, monkeypat
     status, _headers, body = run_asgi_request(asgi_app, "GET", "/", query={"artist": "Broadcast"})
 
     assert status == 200
+    assert b'data-startup-progress="50"' in body
+    assert b"data-startup-preview-card" not in body
     payload = _extract_bootstrap_payload_from_shell(body)
-    assert payload["bootstrap"]["startupPreview"]["mode"] == "fresh_preview"
+    assert payload["bootstrap"]["startupPreview"]["mode"] == "empty_shell"
     assert payload["initial_view"]["selected_artist"] == "Broadcast"
-    assert [group["artist"] for group in payload["initial_view"]["family_artist_groups"]] == ["Stereolab"]
+    assert payload["initial_view"]["family_artist_groups"] == []
     assert payload["bootstrap"]["startupHydration"]["endpoint"] == (
         "/view-data?surface=albums&root_sidebar=1&artist=Broadcast"
     )
+
+
 def test_index_surface_albums_uses_postgres_root_sidebar_startup_patch(asgi_app, monkeypatch):
     from music_app.routes import web_asgi
 
@@ -837,7 +894,7 @@ def test_index_surface_albums_uses_postgres_root_sidebar_startup_patch(asgi_app,
     )
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
 
-    status, _headers, body = run_asgi_request(asgi_app, "GET", "/", query={"surface": "albums"})
+    status, _headers, body = run_asgi_request(asgi_app, "GET", "/albums")
 
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
@@ -969,7 +1026,7 @@ def test_index_surface_albums_ignores_cached_root_startup_preview_when_postgres_
         encoding="utf-8",
     )
 
-    status, _headers, body = run_asgi_request(asgi_app, "GET", "/", query={"surface": "albums"})
+    status, _headers, body = run_asgi_request(asgi_app, "GET", "/albums")
 
     assert status == 200
     payload = _extract_bootstrap_payload_from_shell(body)
@@ -1216,7 +1273,7 @@ def test_startup_sidebar_artist_links_keep_album_surface_contract():
 
     html = str(markup)
 
-    assert 'href="/?surface=albums&amp;q=dream+pop&amp;artist=Beach+House"' in html
+    assert 'href="/albums?q=dream+pop&amp;artist=Beach+House"' in html
     assert 'href="/?q=dream+pop&amp;artist=Beach+House"' not in html
 
 
@@ -1294,6 +1351,44 @@ def test_build_startup_cover_url_uses_stable_process_token_without_filesystem_ac
 
     assert startup_bootstrap.build_startup_cover_url({"cover_path": cover_path}) == expected_url
     assert startup_bootstrap.build_startup_cover_url({"cover_path": cover_path}) == expected_url
+
+
+@pytest.mark.parametrize("album, version", [
+    ({"cover_revision": "saved", "cover_file_sha256": "hashed"}, "saved"),
+    ({"cover_file_sha256": "hashed"}, "hashed"),
+    ({}, None),
+])
+def test_build_startup_cover_url_versions_by_revision_then_published_file_hash(album, version):
+    """FTC-COVERS-011: cover_revision, else the inventory's hash of the cover file, else the process token."""
+    cover_path = r"\fixture.invalidlbum-haven-e2e\Artist\Album\cover.jpg"
+    expected = version or f"process-{startup_bootstrap.COVER_CACHE_PROCESS_TOKEN}"
+
+    url = startup_bootstrap.build_startup_cover_url({"cover_path": cover_path, **album})
+
+    assert url == f"/cover?path={quote(cover_path)}&size=480&v={expected}"
+
+
+def test_album_payloads_carry_the_published_cover_file_hash_only_when_a_cover_url_needs_it():
+    """Only an album without a cover_revision carries the hash, and only its current cover's: a hash recorded
+    for an earlier cover path names other bytes. Other albums carry no field, so gallery pages do not grow."""
+    from music_app.services.library_browse_postgres import (
+        _root_album_browse_album_payloads,
+        _selected_artist_album_payloads,
+    )
+
+    def row(recorded_path, revision=None):
+        metadata = {"cover_file_hash": {"path": recorded_path, "sha256": "f" * 64}}
+        if revision:
+            metadata["cover_revision"] = revision
+        return {"album_id": 1, "album_key": "artist::album", "album_title": "Album", "artist_name": "Artist",
+                "track_count": 1, "album_cover_path": "/music/Artist/Album/cover.jpg", "album_metadata": metadata}
+
+    for build in (_root_album_browse_album_payloads, _selected_artist_album_payloads):
+        current = build([row("/music/Artist/Album/cover.jpg")], "Artist")
+        assert [album.get("cover_file_sha256") for album in current] == ["f" * 64], build.__name__
+        assert [album["cover_revision"] for album in current] == [None], "cover_revision is not filled from it"
+        for other in (row("/music/Artist/Album/folder.jpg"), row("/music/Artist/Album/cover.jpg", "saved")):
+            assert ["cover_file_sha256" in album for album in build([other], "Artist")] == [False], build.__name__
 
 
 def test_build_startup_cover_url_keeps_explicit_preview_url_authoritative(tmp_path, monkeypatch):
@@ -1535,6 +1630,67 @@ def test_asgi_unrevisioned_cover_preview_stays_in_app_data(app, asgi_app):
     assert body != cover_path.read_bytes()
     assert (app.config["DATA_DIR"] / "display-cover-cache").is_dir()
     assert not (cover_path.parent / ".album-haven").exists()
+
+
+@pytest.mark.parametrize("mode", ["album_folders", "custom"])
+def test_asgi_unrevisioned_cover_preview_honors_policy_and_reuses_cache(app, asgi_app, tmp_path, mode):
+    from music_app.services.generated_preview_storage import preview_storage_policy_from_mapping
+
+    cover_path = app.config["MUSIC_DIR"] / "Artist" / "Album" / "cover.jpg"
+    cover_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1200, 1200), "red").save(cover_path)
+    policy = preview_storage_policy_from_mapping({
+        "mode": mode, "active_root": str(tmp_path / "ssd"),
+    })
+    asgi_app.state.generated_preview_storage_policy = policy
+    recorded = []
+    asgi_app.state.generated_preview_inventory_recorder = lambda source, preview: recorded.append(
+        (source, preview)
+    )
+
+    # A cover is asked for by reference; an unnamed path is refused (500ac7e02).
+    cover_url = cover_reference_url(asgi_app, cover_path)
+    status, _headers, body = run_asgi_request(asgi_app, "GET", cover_url, query={"size": "480"})
+    assert status == 200
+    assert body != cover_path.read_bytes()
+    assert len(recorded) == 1
+    assert recorded[0][0] == cover_path
+    preview_path = recorded[0][1]
+    assert preview_path.is_relative_to(policy.write_cache_root(cover_path))
+    assert preview_path.read_bytes() == body
+    assert not (app.config["DATA_DIR"] / "display-cover-cache").exists()
+
+    status, _headers, cached_body = run_asgi_request(asgi_app, "GET", cover_url, query={"size": "480"})
+    assert status == 200
+    assert cached_body == body
+    assert len(recorded) == 1
+
+
+@pytest.mark.parametrize("mode", ["album_folders", "custom"])
+def test_asgi_unrevisioned_cover_preview_keeps_legacy_app_cache_readable(app, asgi_app, tmp_path, mode):
+    from music_app.services.covers import resolve_cover_display_variant
+    from music_app.services.generated_preview_storage import preview_storage_policy_from_mapping
+
+    cover_path = app.config["MUSIC_DIR"] / "Artist" / "Album" / "cover.jpg"
+    cover_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1200, 1200), "blue").save(cover_path)
+    legacy_preview = resolve_cover_display_variant(
+        cover_path, cache_root=app.config["DATA_DIR"] / "display-cover-cache", max_size=480,
+    )
+    policy = preview_storage_policy_from_mapping({
+        "mode": mode, "active_root": str(tmp_path / "ssd"),
+    })
+    asgi_app.state.generated_preview_storage_policy = policy
+    asgi_app.state.generated_preview_inventory_recorder = lambda *_args: pytest.fail(
+        "a legacy cache hit must not regenerate or register another preview"
+    )
+
+    status, _headers, body = run_asgi_request(
+        asgi_app, "GET", cover_reference_url(asgi_app, cover_path), query={"size": "480"},
+    )
+    assert status == 200
+    assert body == legacy_preview.read_bytes()
+    assert not policy.write_cache_root(cover_path).exists()
 
 
 def test_asgi_cover_route_probes_exact_cached_variant_off_event_loop(app, asgi_app, monkeypatch):
@@ -1875,6 +2031,7 @@ def test_app_js_loads_generated_runtime_bundle_after_bootstrap_payload_setup():
         "runtime-bundle.js",
         "login.js",
         "password-recovery.js",
+        "path-input.js",
         "account.js",
         "admin-members.js",
         "admin-server.js",
@@ -1898,7 +2055,9 @@ def test_app_js_loads_generated_runtime_bundle_after_bootstrap_payload_setup():
     }
 
 
-def test_paged_startup_preserves_complete_sidebar_and_contiguous_page():
+def test_paged_startup_sends_the_first_tree_rows_and_a_contiguous_page():
+    """The paged root's document carries the tree rows its first screen shows and marks the whole tree as
+    following (loadDeferredRootArtistTree), never a library's thousands of artists; counts stay whole."""
     groups = [{"artist": f"Artist {i}", "albums": [{"key": f"album-{i}", "tracks": [{"title": "Track"}]}]} for i in range(8)]
     sidebar = [{"artist": f"Artist {i}", "count": 1} for i in range(51)]
     page = {"next_cursor": "next", "has_more": True, "revision": "revision", "page_size": 8}
@@ -1907,7 +2066,8 @@ def test_paged_startup_preserves_complete_sidebar_and_contiguous_page():
         "artists_sidebar": sidebar, "artist_count": 51, "album_count": 123,
         "gallery_page": page, "initial_view_partial": False,
     })
-    assert preview["artists_sidebar"] == sidebar
+    assert preview["artists_sidebar"] == sidebar[:startup_bootstrap._INITIAL_VIEW_SIDEBAR_LIMIT]
+    assert preview["artists_sidebar_deferred"] is True
     assert len(preview["artist_groups"]) == len(preview["primary_artist_groups"]) == 8
     assert preview["artist_count"] == 51 and preview["album_count"] == 123
     assert preview["gallery_page"] == page

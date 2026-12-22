@@ -139,43 +139,89 @@ AlbumHavenBridge.postMessage(JSON.stringify({
 }
 
 /**
- * Copies bytes both ways between each client on a device port and a server until [cut]. A client
- * whose server cannot be reached is reset, as a request is when the network is gone.
- *
- * It owns its port from [start] until [close] returns: close stops accepting, resets every
- * connection and waits for its accept thread, then checks the port is free, so the next test's
- * relay binds it at once. A bind that still fails names the relay that held the port (CI, 0.12.201:
- * EADDRINUSE on 18765 in ReturnToAppTest).
+ * A device port owned from [start] until [close] returns. Android frees a closed listener's port only
+ * once its accept thread has left accept(), so close stops accepting, closes the clients [onClose]
+ * names, waits for that thread and checks the port is free: the next test binds it at once, with no
+ * retry. A bind that fails names the listener holding the port (CI, run 50980247423: EADDRINUSE on
+ * 18765 between ReturnToAppTest cases).
  */
-class TcpRelay : AutoCloseable {
+class PortListener(private val name: String) : AutoCloseable {
     private val listener = ServerSocket()
-    private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
     private var acceptor: Thread? = null
     private var boundPort = -1
-    private val startedBy = Thread.currentThread().stackTrace.drop(3).take(6).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+    private val startedBy = Thread.currentThread().stackTrace.drop(3).take(6)
+        .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
     val port: Int get() = listener.localPort
+    val isClosed: Boolean get() = listener.isClosed
 
-    fun start(port: Int, targetHost: String, targetPort: Int) {
+    /** Binds [port] (0 picks a free one) and hands each client to [onClient] on the accept thread. */
+    fun start(port: Int, onClient: (Socket) -> Unit) {
         listener.reuseAddress = true
         try {
             listener.bind(InetSocketAddress("127.0.0.1", port))
         } catch (failure: IOException) {
             listener.close()
-            throw IOException("Port $port is not free: ${live[port]?.describe() ?: "no relay of this run holds it"}", failure)
+            throw IOException("Port $port is not free for $name: ${live[port]?.describe() ?: "no listener of this run holds it"}", failure)
         }
         boundPort = listener.localPort
         live[boundPort] = this
-        acceptor = thread(isDaemon = true, name = "TcpRelay:$boundPort") {
+        acceptor = thread(isDaemon = true, name = "$name:$boundPort") {
             while (!listener.isClosed) {
                 val client = try {
                     listener.accept()
                 } catch (_: IOException) {
                     break
                 }
-                open += client
-                thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
+                onClient(client)
             }
         }
+    }
+
+    fun describe() = "$name started by $startedBy, listener ${if (listener.isClosed) "closed" else "open"}, " +
+        "accept thread ${acceptor?.state ?: "never started"}"
+
+    /** Returns once the port is free; fails, naming what still holds it, when it is not. */
+    override fun close() = close {}
+
+    fun close(onClose: () -> Unit) {
+        listener.close()
+        onClose()
+        val thread = acceptor
+        thread?.join(CLOSE_TIMEOUT_MS)
+        check(thread?.isAlive != true) { "$name on $boundPort did not stop: ${describe()}" }
+        if (boundPort < 0) return
+        live.remove(boundPort, this)
+        ServerSocket().use { probe ->
+            probe.reuseAddress = true
+            try {
+                probe.bind(InetSocketAddress("127.0.0.1", boundPort))
+            } catch (failure: IOException) {
+                throw IllegalStateException("Port $boundPort is still held after $name closed: ${describe()}", failure)
+            }
+        }
+    }
+
+    private companion object {
+        const val CLOSE_TIMEOUT_MS = 5_000L
+
+        /** Each port's listener from its bind until its close, to name the holder when a bind fails. */
+        val live = ConcurrentHashMap<Int, PortListener>()
+    }
+}
+
+/**
+ * Copies bytes both ways between each client on a device port and a server until [cut]. A client
+ * whose server cannot be reached is reset, as a request is when the network is gone. It owns its port
+ * as [PortListener] does: [close] returns once the port is free.
+ */
+class TcpRelay : AutoCloseable {
+    private val listener = PortListener("TcpRelay")
+    private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
+    val port: Int get() = listener.port
+
+    fun start(port: Int, targetHost: String, targetPort: Int) = listener.start(port) { client ->
+        open += client
+        thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
     }
 
     private fun connect(client: Socket, targetHost: String, targetPort: Int) {
@@ -218,33 +264,9 @@ class TcpRelay : AutoCloseable {
         socket.close()
     }
 
-    private fun describe() = "the relay started by $startedBy, listener ${if (listener.isClosed) "closed" else "open"}, " +
-        "accept thread ${acceptor?.state ?: "never started"}, ${open.size} connections open"
-
-    /** Returns once the port is free; fails, naming what still holds it, when it is not. */
-    override fun close() {
-        listener.close()
-        cut()
-        val thread = acceptor
-        thread?.join(CLOSE_TIMEOUT_MS)
-        check(thread?.isAlive != true) { "TcpRelay on $boundPort did not stop: ${describe()}" }
-        if (boundPort < 0) return
-        live.remove(boundPort, this)
-        ServerSocket().use { probe ->
-            probe.reuseAddress = true
-            try {
-                probe.bind(InetSocketAddress("127.0.0.1", boundPort))
-            } catch (failure: IOException) {
-                throw IllegalStateException("Port $boundPort is still held after its relay closed: ${describe()}", failure)
-            }
-        }
-    }
+    override fun close() = listener.close(::cut)
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000
-        const val CLOSE_TIMEOUT_MS = 5_000L
-
-        /** Each port's relay from its bind until its close, to name the holder when a bind fails. */
-        val live = ConcurrentHashMap<Int, TcpRelay>()
     }
 }

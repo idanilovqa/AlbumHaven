@@ -42,7 +42,7 @@ class DeviceOriginTest {
     fun aSecondOriginOnTheDebugPortFailsNamingTheOneThatHoldsIt() {
         DeviceOrigin().start(DeviceOrigin.DEV_PORT).use {
             val failure = runCatching { DeviceOrigin().start(DeviceOrigin.DEV_PORT) }.exceptionOrNull()
-            assertTrue("$failure", failure is IOException && failure.message.orEmpty().contains("the relay started by"))
+            assertTrue("$failure", failure is IOException && failure.message.orEmpty().contains("TcpRelay started by"))
         }
         // The failed start left nothing holding the port.
         DeviceOrigin().start(DeviceOrigin.DEV_PORT).close()

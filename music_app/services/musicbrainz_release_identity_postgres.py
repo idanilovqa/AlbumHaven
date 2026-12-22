@@ -577,7 +577,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                          "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
                         {"date": row.get("release_date"), "title": row.get("release_title"),
                          "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
-                        album_title=row.get("album_title"), tag_year=row.get("tag_year"))
+                        album_title=row.get("album_title"))
                     if years != (row.get("original_year"), row.get("edition_year"), row.get("edition_kind")):
                         changed.append({"library_id": row["library_id"], "album_key": row["album_key"],
                                         "album_id": row["album_id"], "original_year": years[0],
@@ -819,7 +819,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
     original_year, edition_year, edition_kind = album_years(
         groups.get(album.get("release_group_mbid")) if decided else None,
         releases.get(album.get("release_mbid")) if album.get("state") == "release" else None,
-        album_title=album.get("local_title"), tag_year=album.get("local_year"))
+        album_title=album.get("local_title"))
     return {"local_album_id": album.get("local_album_id"), "state": album.get("state"),
             "artist_mbid": album.get("artist_mbid"), "release_group_mbid": album.get("release_group_mbid"),
             "release_mbid": album.get("release_mbid"),
@@ -1169,7 +1169,7 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
              "secondary_types": row.get("secondary_types") or []} if row.get("first_release_date") else None,
             {"date": row.get("release_date"), "title": row.get("release_title"),
              "disambiguation": row.get("release_disambiguation")} if row.get("release_title") else None,
-            album_title=row.get("album_title"), tag_year=row.get("tag_year"))
+            album_title=row.get("album_title"))
         years.append({"library_id": row["library_id"], "album_key": row["album_key"], "original_year": original,
                       "edition_year": edition, "edition_kind": kind})
     if years:
@@ -1177,7 +1177,7 @@ def _store_manual_years(connection, album_ids: list[int]) -> None:
 
 
 _MANUAL_YEAR_SOURCES = """
-    select decision.library_id, decision.album_key, albums.title as album_title, albums.release_year as tag_year,
+    select decision.library_id, decision.album_key, albums.title as album_title,
            release_groups.first_release_date, release_groups.title as group_title, release_groups.secondary_types,
            releases.release_date, releases.title as release_title,
            releases.disambiguation as release_disambiguation
@@ -1482,7 +1482,7 @@ _YEAR_REPAIR_BATCH = """
                    where kept.library_id = decision.library_id and kept.album_key = decision.album_key) as kept,
            releases.status as release_status, releases.media as release_media,
            album_tracks.track_titles, album_tracks.mixed_discs,
-           albums.release_year as tag_year, decision.original_year, decision.edition_year, decision.edition_kind,
+           decision.original_year, decision.edition_year, decision.edition_kind,
            groups.title as group_title, groups.secondary_types, groups.first_release_date,
            releases.title as release_title, releases.release_date, releases.disambiguation as release_disambiguation
     from library.local_album_musicbrainz_releases decision

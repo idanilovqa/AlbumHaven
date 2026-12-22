@@ -181,10 +181,14 @@ class ReturnToAppTest {
             waitForPage(scenario)
             var firstFrameBack: Pair<Boolean, Boolean>? = null
             val black = watchForBlack(forMs = 3_000) { firstFrameBack = firstFrameBack(scenario) }
-            assertFalse("The picture never holds a tap", firstFrameBack!!.second)
             waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
             black.join()
             black.assertNone()
+            // A hidden picture holds no tap whatever its clickable flag, which a picture taken down
+            // resets (CI, run 51022548035: the page drew 167 ms after the picture showed, before the
+            // first frame back). Only a picture on screen in that frame could hold one.
+            val (shown, clickable) = firstFrameBack!!
+            assertFalse("The picture never holds a tap (first frame back: shown=$shown clickable=$clickable)", shown && clickable)
             assertEquals(1, documents.get())
         }
     }

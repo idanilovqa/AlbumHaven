@@ -346,23 +346,20 @@ def _first(cursor):
 
 
 def gallery_projection_context(connection):
-    """The local library's gallery generation, publication count (0416) and lagging-header marker (0461), one keyed
-    statement; None without its projection state row.
+    """The local library's gallery generation and publication count (0416), one keyed statement; None without its
+    projection state row.
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
     return _first(connection.execute("""
         select state.library_id, state.generation, state.publication_revision,
-          (select marker.lowest_generation from library.gallery_header_generations marker
-            where marker.library_id = state.library_id and marker.builder_version = %(builder_version)s
-          ) as header_generation,
           to_regclass('library.gallery_membership_headers') is not null as incremental_membership
         from app.bootstrap_owners owner
         join library.libraries library on library.owner_account_id = owner.account_id
           and library.name = 'Local Library' and library.library_kind = 'local'
         join library.gallery_projection_state state on state.library_id = library.id
         where owner.owner_key = 'local-bootstrap-owner'
-    """, {"builder_version": BUILDER_VERSION}))
+    """))
 
 
 def gallery_tree_revision(connection, context):
@@ -371,18 +368,20 @@ def gallery_tree_revision(connection, context):
     already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
     behind (the tree then serves the last published list), and once when the catch-up or the full relation
     publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
-
-    The lag comes with the context: the lowest source generation of the running builder's headers, which the
-    header triggers keep by key (0461). Only the catch-up cursor is read here, by its key (0344)."""
+    Keyed reads: the current builder's lowest header generation, which the header triggers keep (0461), and the
+    library's catch-up cursor (0344)."""
     if not context.get("incremental_membership"):
         return str(context["generation"])
-    lowest = context.get("header_generation")
-    behind = lowest is not None and lowest < context["generation"]
-    if not behind:
-        behind = _first(connection.execute(
-            "select 1 as behind from library.gallery_membership_catch_up where library_id = %(library_id)s",
-            context)) is not None
-    return f"{context['generation']}-behind" if behind else str(context["generation"])
+    row = _first(connection.execute("""
+        select exists (
+          select 1 from library.gallery_header_generations
+          where library_id = %(library_id)s and builder_version = %(builder_version)s
+            and lowest_generation < %(generation)s
+        ) or exists (
+          select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
+        ) as behind
+    """, {**context, "builder_version": BUILDER_VERSION})) or {}
+    return f"{context['generation']}-behind" if row.get("behind") else str(context["generation"])
 
 
 def _ready_header(connection, context, view_state, *, include_sidebar=True):

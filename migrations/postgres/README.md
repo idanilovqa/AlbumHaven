@@ -1031,8 +1031,9 @@ Migration `0461_mark_lagging_gallery_headers.sql` adds
 `library.gallery_header_generations`: per library and builder version, the
 lowest `source_generation` among that version's membership headers. Row
 triggers on `library.gallery_membership_headers` keep each version's row
-current through the new index `(library_id, builder_version,
-source_generation)`, one index row per header write; a header of one version
+current through the new index `(library_id, builder_version)`, which reads
+that version's headers (at most one per gallery scope) per header write and
+leaves `source_generation` out so publications stay HOT updates; a header of one version
 never changes another version's row. `/status` now reads whether a published
 artist tree lags the gallery generation from the running builder's row, by
 key, instead of reading every header of the library. The running builder's

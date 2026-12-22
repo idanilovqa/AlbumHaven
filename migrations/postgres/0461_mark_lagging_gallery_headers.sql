@@ -11,7 +11,10 @@
 --
 -- Row triggers on the headers keep it current. Every insert, delete, or source_generation or builder_version
 -- update re-reads the lowest generation of the written header's version through
--- gallery_membership_header_generation_idx, one index row, and writes or removes that version's row. A header of
+-- gallery_membership_header_generation_idx (library_id, builder_version): the version's headers, at most one per
+-- gallery scope, never per album or artist. The index leaves source_generation out, so a publication that moves a
+-- header's generation stays a HOT update and the key checks of the rows it writes find one header version. It then
+-- writes or removes that version's row. A header of
 -- another version never touches the running builder's row. Every header writer (patch_gallery_membership)
 -- already holds the library's gallery_projection_state row FOR UPDATE, so writers of one library are serialized
 -- and the triggers take no new lock; they lock the row themselves anyway, in a statement before the read, so a
@@ -71,7 +74,7 @@ begin
 end $grant$;
 
 create index if not exists gallery_membership_header_generation_idx on library.gallery_membership_headers
-  (library_id, builder_version, source_generation);
+  (library_id, builder_version);
 
 create or replace function library.mark_gallery_header_generation(target_library_id bigint, target_version text)
 returns void language plpgsql security definer set search_path = pg_catalog as $$
@@ -80,9 +83,8 @@ declare
 begin
   perform 1 from library.gallery_projection_state where library_id = target_library_id for update;
   if not found then return; end if;
-  select header.source_generation into lowest from library.gallery_membership_headers header
-  where header.library_id = target_library_id and header.builder_version = target_version
-  order by header.source_generation limit 1;
+  select min(header.source_generation) into lowest from library.gallery_membership_headers header
+  where header.library_id = target_library_id and header.builder_version = target_version;
   if lowest is null then
     delete from library.gallery_header_generations
     where library_id = target_library_id and builder_version = target_version;

@@ -330,6 +330,9 @@
         ]
       ]
     },
+    "library.gallery_header_generations": {
+      "kind": "aggregate"
+    },
     "library.gallery_membership_catch_up": {
       "kind": "aggregate"
     },

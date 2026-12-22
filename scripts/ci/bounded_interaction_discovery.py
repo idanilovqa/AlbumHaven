@@ -1614,7 +1614,8 @@ def _invoked_arguments(node: ast.Call, targets: list[Definition], definition: De
     arguments = []
     for target in targets:
         called = _called_parameters(target)
-        for parameter in called:
+        # Sorted here and below: a set's order follows the hash seed, and the discovery must not change between runs.
+        for parameter in sorted(called):
             argument = _argument_for(node, target, parameter)
             if argument is not None:
                 arguments.append(argument)
@@ -1694,7 +1695,7 @@ def _loop_calls(definition: Definition, index: Index) -> list[tuple[ast.Call, li
         # A callable argument the callee calls through its parameter
         # (`revert(config, load_keys=load_ignored_keys)`) runs here too.
         for target in list(targets):
-            for parameter in _called_parameters(target):
+            for parameter in sorted(_called_parameters(target)):
                 argument = _argument_for(node, target, parameter)
                 if argument is not None:
                     targets.extend(resolve(_callable_target(argument)))
@@ -1772,7 +1773,7 @@ def _option_arguments(
     unpacked = [keyword.value for keyword in node.keywords if keyword.arg is None]
     sought = [
         (mapping, parameter)
-        for parameter in called
+        for parameter in sorted(called)
         if parameter in _parameter_names(target) and _argument_for(node, target, parameter) is None
         for mapping in unpacked
     ]
@@ -1780,13 +1781,13 @@ def _option_arguments(
     kwarg = target.node.args.kwarg
     for parameter, keys in options.items():
         if kwarg is not None and parameter == kwarg.arg:
-            for key in keys:
+            for key in sorted(keys):
                 named = [keyword.value for keyword in node.keywords if keyword.arg == key]
                 values.extend(named)
                 if not named:
                     sought.extend((mapping, key) for mapping in unpacked)
         elif (argument := _argument_for(node, target, parameter)) is not None:
-            sought.extend((argument, key) for key in keys)
+            sought.extend((argument, key) for key in sorted(keys))
     parameters: list[tuple[Definition, str, str]] = []
     for mapping, key in sought:
         found, sources = _option_sources(mapping, definition, key, set())
@@ -1809,7 +1810,7 @@ def _compute_called_parameters(modules: list[Module], index: Index) -> None:
             resolve = _resolver(definition, index)
             for node, _ in _facts(definition).calls:
                 for target in resolve(node.func, call=node):
-                    for parameter in called.get(id(target.node), ()):
+                    for parameter in sorted(called.get(id(target.node), ())):
                         argument = _argument_for(node, target, parameter)
                         if isinstance(argument, ast.Name) and argument.id in parameters and argument.id not in own:
                             own.add(argument.id)

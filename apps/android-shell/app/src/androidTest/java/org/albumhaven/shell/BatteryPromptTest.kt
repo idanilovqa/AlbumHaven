@@ -34,6 +34,7 @@ import java.util.regex.Pattern
  * background, the library offers once to set Battery to Unrestricted; any answer is final, and an
  * offer left unanswered comes back on the next library view.
  */
+@BatteryJob
 @RunWith(AndroidJUnit4::class)
 class BatteryPromptTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -50,12 +51,17 @@ class BatteryPromptTest {
 
     @After
     fun tearDown() {
-        origin?.close()
-        setUnrestricted(false)
+        try {
+            origin?.close()
+        } finally {
+            origin = null
+            setUnrestricted(false)
+        }
     }
 
     /** Proves the manifest's permission: without it Android shows no question for this app at all. */
     @Test
+    @NetworkDownloadsJob
     fun androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny() {
         askAndroid()
         answerAndroid(DENY)
@@ -157,10 +163,10 @@ class BatteryPromptTest {
     @Test
     fun theSignInPageIsNotTheLibrary() {
         assumeBridge()
-        origin = DeviceOrigin { request ->
+        serve(DeviceOrigin { request ->
             if (request.url.encodedPath == "/login") DeviceOrigin.html(DeviceOrigin.LIBRARY_PAGE)
             else MockResponse.Builder().code(302).addHeader("Location", "/login").build()
-        }.start(DeviceOrigin.DEV_PORT)
+        })
         launch { scenario ->
             assertNoOffer(scenario)
             assertTrue(onActivity(scenario) { it.findViewById<WebView>(R.id.shell_web_view).url }.orEmpty().endsWith("/login"))
@@ -169,8 +175,14 @@ class BatteryPromptTest {
 
     private fun withLibrary(body: () -> Unit) {
         assumeBridge()
-        origin = DeviceOrigin { DeviceOrigin.html(DeviceOrigin.LIBRARY_PAGE) }.start(DeviceOrigin.DEV_PORT)
+        serve(DeviceOrigin { DeviceOrigin.html(DeviceOrigin.LIBRARY_PAGE) })
         body()
+    }
+
+    /** The test's one origin on the debug build's port; tearDown closes it. */
+    private fun serve(next: DeviceOrigin) {
+        check(origin == null) { "A second origin would leave the first holding ${DeviceOrigin.DEV_PORT}" }
+        origin = next.start(DeviceOrigin.DEV_PORT)
     }
 
     private fun assumeBridge() = assumeTrue(

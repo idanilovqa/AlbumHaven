@@ -53,6 +53,16 @@ def library_state():
     return {}
 
 
+@pytest.fixture(autouse=True)
+def card_preview_downloads_end_with_their_test(monkeypatch):
+    """A finished lookup stores its cards' previews in the background. Each test gets that worker to itself and ends
+    it, so no download of a made-up cover is still running when the next test forbids or counts connections."""
+    executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="test-cover-preview")
+    monkeypatch.setattr(cover_lookup_runtime, "_REMOTE_PREVIEW_PREPARATION_EXECUTOR", executor)
+    yield
+    executor.shutdown(wait=True, cancel_futures=True)
+
+
 class _KeyedAlbumsRepository:
     """A committed selection's albums, read back by key (design slice 3)."""
 

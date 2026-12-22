@@ -6,6 +6,7 @@ import pytest
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import PoolTimeout
+from psycopg_pool.base import AttemptWithBackoff
 
 from music_app.services import postgres_connections
 
@@ -265,6 +266,19 @@ def driver(monkeypatch):
 _URL = "postgresql://album_haven_app@127.0.0.1/pool_contract"
 
 
+# The outage tests' give-up time, and an outage longer than it.
+_GIVE_UP_SECONDS = 0.3
+_OUTAGE_SECONDS = 0.8
+
+
+@pytest.fixture
+def short_outage(monkeypatch):
+    """A failure counts as current for _GIVE_UP_SECONDS instead of 5 s. The pool's own first retry would wait a
+    minute, so within these tests only a checkout that starts a new attempt can reconnect it."""
+    monkeypatch.setattr(postgres_connections, "_RECONNECT_GIVE_UP_SECONDS", _GIVE_UP_SECONDS)
+    monkeypatch.setattr(AttemptWithBackoff, "INITIAL_DELAY", 60.0)
+
+
 def _checkout(timeout=None):
     with postgres_connections.pooled_connection(_URL, checkout_timeout_seconds=timeout) as connection:
         return connection
@@ -339,8 +353,8 @@ def test_losing_the_last_connection_to_an_outage_fails_checkouts_at_once(driver)
     assert time.perf_counter() - started < 0.5
 
 
-def test_a_slow_healthy_first_connection_is_waited_for(driver):
-    driver.delay = 5.5
+def test_a_slow_healthy_first_connection_is_waited_for(driver, short_outage):
+    driver.delay = _OUTAGE_SECONDS  # longer than a failed attempt is retried
 
     assert _checkout() == driver.connections[0]
 
@@ -354,9 +368,9 @@ def test_creating_a_lease_never_waits_only_entering_it_does(driver):
 
 
 @pytest.mark.parametrize("requests_during_outage", [True, False])
-def test_checkouts_recover_within_seconds_of_the_database_returning(driver, requests_during_outage):
+def test_checkouts_recover_within_seconds_of_the_database_returning(driver, short_outage, requests_during_outage):
     driver.refusing = True
-    outage_ends = time.perf_counter() + 8
+    outage_ends = time.perf_counter() + _OUTAGE_SECONDS
     with pytest.raises(psycopg.OperationalError):
         _checkout()
     while time.perf_counter() < outage_ends:
@@ -379,7 +393,21 @@ def test_checkouts_recover_within_seconds_of_the_database_returning(driver, requ
             time.sleep(0.05)
 
 
-def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver):
+def test_a_pool_ends_its_attempts_once_the_database_refused_them_for_the_give_up_time(driver, short_outage):
+    # An attempt still backing off counts as one of the pool's connections: one that never ended would keep the pool
+    # from opening another until its own next retry, minutes after the database returned.
+    driver.refusing = True
+    with pytest.raises(psycopg.OperationalError):
+        _checkout()
+
+    pool = postgres_connections._pools[(_URL, "default")]
+    _wait_until(lambda: pool.get_stats()["pool_size"] == 0)
+    attempts = driver.attempts
+    time.sleep(_GIVE_UP_SECONDS)
+    assert driver.attempts == attempts, "nothing retries once the pool gave up and no request asks"
+
+
+def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver, short_outage):
     with postgres_connections.pooled_connection(_URL) as only:
         driver.refusing = True
 
@@ -393,7 +421,7 @@ def test_a_full_queue_of_timed_out_waiters_cannot_block_reconnection(driver):
         for waiter in waiters:
             waiter.join(5)
         only.close()
-    time.sleep(8)  # longer than the pool keeps retrying by itself
+    time.sleep(_OUTAGE_SECONDS)  # longer than the pool keeps retrying by itself
 
     driver.refusing = False
     recovered_by = time.perf_counter() + 4
@@ -611,7 +639,10 @@ def test_startup_warm_up_runs_each_workloads_statements_on_every_warm_connection
         assert first_request in [connection for name, connection, _read_only in executed if name == "browse"]
 
 
-def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transaction_open(driver):
+def test_a_failing_warm_statement_never_fails_the_prewarm_or_leaves_a_transaction_open(driver, monkeypatch):
+    # The warm-up retries a connection that stays cold until this ends, once per browse pool (two of them).
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 0.3)
+
     def failing(connect):
         with connect(_URL):
             raise psycopg.errors.UndefinedTable("relation does not exist")
@@ -646,6 +677,8 @@ def test_a_request_arriving_mid_warm_up_stops_its_remaining_reads(driver, monkey
 
     monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
     monkeypatch.setattr(postgres_connections, "_FOREGROUND_WAIT_SECONDS", 0.3)
+    # Every warm-up of a connection is interrupted, so each of the two browse pools retries until this ends.
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 0.3)
     reads = []
 
     def warm(connect):
@@ -740,11 +773,13 @@ def test_a_request_counts_as_in_flight_from_arrival_until_its_response_starts():
 def test_a_new_connection_is_lent_at_once_and_warmed_only_once_it_sits_idle(driver, monkeypatch):
     # 11-28: warming inside the pool's connect step held the first selected-artist request for a cold read.
     monkeypatch.setattr(postgres_connections, "POOL_MIN_CONNECTIONS", 2)
-    monkeypatch.setitem(postgres_connections._connection_warmers, (_URL, "browse"), lambda connect: time.sleep(1.0))
+    leased = threading.Event()  # no warm-up ends before the lease: one inside the connect step would hold it
+    monkeypatch.setitem(postgres_connections._connection_warmers, (_URL, "browse"), lambda connect: leased.wait(5))
     started = time.perf_counter()
 
     with postgres_connections.pooled_connection(_URL, workload="browse"):
         assert time.perf_counter() - started < 0.5
+        leased.set()
     browse = postgres_connections._pools[(_URL, "browse")]
     _wait_until(lambda: len(browse._pool) >= 2 and all(
         getattr(connection, "_album_haven_warmed", False) for connection in browse._pool), timeout=10)

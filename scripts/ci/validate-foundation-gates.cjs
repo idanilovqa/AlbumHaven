@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
+const { listPlaywrightTests } = require('./playwright-list.cjs');
+const { discoverNodeTestFiles } = require('./run-node-tests.cjs');
 
 const MINIMUM_PYTEST_CASES = 3037;
 const MINIMUM_PYTEST_MODULES = 147;
@@ -15,64 +16,14 @@ function jobSource(workflow, jobName, nextJobName) {
   return workflow.slice(start, end);
 }
 
-function discoverNodeTestFiles(repoRoot) {
-  const testRoot = path.join(repoRoot, 'tests', 'js');
-  const visit = (directory) => fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) return visit(entryPath);
-    return entry.isFile() && entry.name.endsWith('.test.js') ? [entryPath] : [];
-  });
-  return visit(testRoot)
-    .map((filePath) => path.relative(repoRoot, filePath).replaceAll('\\', '/'))
-    .sort();
-}
-
-function runNodeTests(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const testFiles = discoverNodeTestFiles(repoRoot);
-  if (testFiles.length === 0) throw new Error('Node test discovery is empty');
-  const result = spawnSyncFn(process.execPath, [
-    '--test',
-    '--test-concurrency=1',
-    ...testFiles,
-  ], {
-    cwd: repoRoot,
-    env: process.env,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`Node test process terminated by ${result.signal}`);
-  return Number(result.status || 0);
-}
-
 function parsePlaywrightList(output) {
   return String(output || '').split(/\r?\n/).filter(
     (line) => /^\s*(?:\[[^\]]+\]\s+›\s+)?[^:]+:\d+:\d+\s+›\s+.+/.test(line),
   );
 }
 
-function discoverComponentCases(repoRoot, options = {}) {
-  const spawnSyncFn = options.spawnSyncFn || spawnSync;
-  const cliPath = path.join(repoRoot, 'node_modules', '@playwright', 'test', 'cli.js');
-  const result = spawnSyncFn(process.execPath, [
-    cliPath,
-    'test',
-    '--list',
-    '--reporter=line',
-    `--config=${COMPONENT_CONFIG}`,
-  ], {
-    cwd: repoRoot,
-    env: { ...process.env, ALBUM_HAVEN_PLAYWRIGHT_INVENTORY_DISCOVERY: '1' },
-    encoding: 'utf8',
-    stdio: 'pipe',
-    windowsHide: true,
-  });
-  if (result.error || result.signal || result.status !== 0) {
-    const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
-    throw new Error(`Playwright component discovery failed${detail ? `: ${detail}` : ''}`);
-  }
-  return parsePlaywrightList(result.stdout);
+function discoverComponentCases(repoRoot) {
+  return parsePlaywrightList(listPlaywrightTests(repoRoot, COMPONENT_CONFIG));
 }
 
 // The test-data matrix contract checks case names; this count stops the
@@ -379,11 +330,9 @@ function parsePytestJunit(xml) {
 
 module.exports = {
   discoverComponentCases,
-  discoverNodeTestFiles,
   parsePlaywrightList,
   parsePytestCollectionOutput,
   parsePytestJunit,
-  runNodeTests,
   validateComponentDiscovery,
   validateDependencyContract,
   validatePytestCollection,
@@ -407,10 +356,6 @@ if (require.main === module) {
         JSON.parse(fs.readFileSync(path.join(repoRoot, TEST_DATA_MATRIX), 'utf8')),
       ));
     }
-    if (process.argv.includes('--run-node-tests')) {
-      const status = runNodeTests(repoRoot);
-      if (status !== 0) process.exitCode = status;
-    }
     const collectionArg = process.argv.find((arg) => arg.startsWith('--pytest-collection='));
     if (collectionArg) {
       const collectionPath = collectionArg.slice('--pytest-collection='.length);
@@ -433,7 +378,7 @@ if (require.main === module) {
     if (errors.length > 0) {
       for (const error of errors) process.stderr.write(`${error}\n`);
       process.exitCode = 1;
-    } else if (!process.argv.includes('--run-node-tests')) {
+    } else {
       process.stdout.write('foundation gates validated\n');
     }
   } catch (error) {

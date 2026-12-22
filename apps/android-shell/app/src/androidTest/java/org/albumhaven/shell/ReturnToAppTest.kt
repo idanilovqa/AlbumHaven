@@ -17,6 +17,7 @@ import androidx.webkit.WebViewFeature
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -33,6 +34,7 @@ import kotlin.concurrent.thread
  * it was left. The resume watchdog replaced a page that did not answer in time and loaded it again
  * past its copy, under the Connecting screen.
  */
+@ShellJob
 @RunWith(AndroidJUnit4::class)
 class ReturnToAppTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -99,14 +101,26 @@ class ReturnToAppTest {
         }
     }
 
-    /** A page that takes 2.5 s to wake has the page as left over it until it draws: never black. */
+    /**
+     * A page that takes 2.5 s to wake has the page as left over it until it draws (owner,
+     * 2026-12-19): never black. The WebView can draw what it last drew while the page's script is
+     * busy, so black alone is no evidence; the picture must not come down before the page wakes.
+     */
     @Test
     fun aPageSlowToWakeShowsThePageAsLeftUntilItDraws() {
         wakesAfterMs = 2_500
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
             val black = watchForBlack(forMs = 5_000) { leaveAndReturn(scenario, ::dropWhatThePageDrew) }
-            waitUntil("the page drawn again", timeoutMs = 8_000) { !read(scenario) { it.lastScreen.isVisible } }
+            var uncoveredAsleepAtMs: Long? = null
+            val back = System.currentTimeMillis()
+            waitUntil("the page awake", timeoutMs = 8_000, everyMs = 20) {
+                val (awake, covered) = read(scenario) { (it.web.title == "woke") to it.lastScreen.isVisible }
+                if (!awake && !covered && uncoveredAsleepAtMs == null) uncoveredAsleepAtMs = System.currentTimeMillis() - back
+                awake
+            }
+            assertNull("The picture came down ${uncoveredAsleepAtMs} ms after the return, before the page woke", uncoveredAsleepAtMs)
+            waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
             black.join()
             black.assertNone()
             // It woke within the watchdog's 5 s: the same document, never loaded again.
@@ -157,17 +171,25 @@ class ReturnToAppTest {
 
     /**
      * Owner report (2026-12-13, 0.12.32): a return still flashed black before the page, because
-     * Android drops what the page drew while the app is away. The first frame back shows the page
-     * as left, which never holds a tap, and gives way to the page within a second.
+     * Android drops what the page drew while the app is away. A return shows the page as left, which
+     * never holds a tap, until the page draws, within a second and a half; the screen is never black.
+     * A page drawn before the first frame back takes the picture down in that frame: the screen
+     * shows the page, so the picture's visibility alone is no evidence (CI, 0.12.198).
      */
     @Test
     fun aReturnShowsThePageAsLeftUntilItDrawsAndTapsReachThePage() {
         ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
             waitForPage(scenario)
-            val firstFrameBack = firstFrameBack(scenario)
-            assertEquals("The first frame back shows the page as left, never the black canvas", true, firstFrameBack.first)
-            assertFalse("The picture never holds a tap", firstFrameBack.second)
+            var firstFrameBack: Pair<Boolean, Boolean>? = null
+            val black = watchForBlack(forMs = 3_000) { firstFrameBack = firstFrameBack(scenario) }
             waitUntil("the page drawn again", timeoutMs = 1_500, everyMs = 20) { !read(scenario) { it.lastScreen.isVisible } }
+            black.join()
+            black.assertNone()
+            // A hidden picture holds no tap whatever its clickable flag, which a picture taken down
+            // resets (CI, run 51022548035: the page drew 167 ms after the picture showed, before the
+            // first frame back). Only a picture on screen in that frame could hold one.
+            val (shown, clickable) = firstFrameBack!!
+            assertFalse("The picture never holds a tap (first frame back: shown=$shown clickable=$clickable)", shown && clickable)
             assertEquals(1, documents.get())
         }
     }
@@ -333,7 +355,7 @@ class ReturnToAppTest {
          * A library page that handshakes, reports a copy of its last view, and, when [answers],
          * reports alive after drawing, as android-bridge-client.js does. Silent, it stands for a
          * page that has not woken. Shown again, its script holds its thread for [wakesAfterMs], so
-         * nothing of it draws until then.
+         * nothing of it draws until then; then its title is "woke".
          */
         fun page(answers: Boolean, wakesAfterMs: Int) ="""<!doctype html><title>Library</title><body style="background:#2a6;min-height:100vh">Library
 <script>
@@ -355,6 +377,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   const until = Date.now() + $wakesAfterMs;
   while (Date.now() < until) {}
+  if ($wakesAfterMs > 0) document.title = 'woke';
 });
 send('bridge.handshake', { protocolMin: 1, protocolMax: 1 });
 </script>"""

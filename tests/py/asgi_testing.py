@@ -91,6 +91,15 @@ def _loop_thread_sample(frame) -> tuple[traceback.StackSummary, str | None]:
     return _light_stack(frame), reason
 
 
+def _describe_reasons(reasons: list[str | None]) -> str:
+    """How many samples of a stall were request work, importing or idle."""
+    if not reasons:
+        return "none taken"
+    counts = {label: sum(1 for reason in reasons if reason == kind)
+              for label, kind in (("request work", None), (_IMPORTING, _IMPORTING), (_IDLE, _IDLE))}
+    return ", ".join(f"{count} {label}" for label, count in counts.items() if count)
+
+
 class _StackSampler:
     """One process-wide thread samples the loop thread's stack for every active
     watchdog. A thread per request would make concurrent requests start and
@@ -161,6 +170,9 @@ class EventLoopWatchdog:
         self._last_beat_collections = _LOOP_COLLECTIONS.totals(self._loop_thread)
         self._worst_stall = 0.0
         self._worst_stall_collection = 0.0
+        # The worst stall's loop-thread CPU (garbage collection taken out) and its samples' reasons.
+        self._worst_stall_cpu = 0.0
+        self._worst_stall_reasons: list[str | None] = []
         self._stack: traceback.StackSummary | None = None
         # The stacks sampled during each stall, keyed by the beat it started at,
         # each with why it is not request work (`_IMPORTING`, `_IDLE`) or None.
@@ -188,7 +200,8 @@ class EventLoopWatchdog:
                 f"the request blocked the event loop for {self._worst_stall * 1000:.0f} ms "
                 f"(limit {EVENT_LOOP_STALL_LIMIT_SECONDS * 1000:.0f} ms; "
                 f"{self._worst_stall_collection * 1000:.0f} ms of garbage collection on the loop thread "
-                f"not counted); loop thread stack while blocked:\n"
+                f"not counted); loop thread CPU {self._worst_stall_cpu * 1000:.0f} ms; "
+                f"samples: {_describe_reasons(self._worst_stall_reasons)}; loop thread stack while blocked:\n"
                 f"{''.join(self._stack.format()) if self._stack else '<not sampled>'}"
             )
         return False
@@ -202,9 +215,10 @@ class EventLoopWatchdog:
         stall = now - self._last_beat - _HEARTBEAT_SECONDS - collection_wall
         with self._samples_lock:
             samples = self._samples.pop(self._last_beat, [])
+        loop_cpu = now_cpu - self._last_beat_cpu - collection_cpu
         if stall > EVENT_LOOP_STALL_LIMIT_SECONDS:
             reasons = {reason for _stack, reason in samples}
-            loop_cpu_under_limit = now_cpu - self._last_beat_cpu - collection_cpu < EVENT_LOOP_STALL_LIMIT_SECONDS
+            loop_cpu_under_limit = loop_cpu < EVENT_LOOP_STALL_LIMIT_SECONDS
             if reasons == {_IMPORTING}:
                 stall = 0.0
             elif (not samples or reasons == {_IDLE}) and loop_cpu_under_limit:
@@ -212,6 +226,8 @@ class EventLoopWatchdog:
         if stall > self._worst_stall:
             self._worst_stall = stall
             self._worst_stall_collection = collection_wall
+            self._worst_stall_cpu = loop_cpu
+            self._worst_stall_reasons = [reason for _stack, reason in samples]
             reported = [stack for stack, reason in samples if reason is None] or [
                 stack for stack, reason in samples if reason == _IDLE
             ]

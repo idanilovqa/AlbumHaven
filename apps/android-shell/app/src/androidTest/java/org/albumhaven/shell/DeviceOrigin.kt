@@ -16,6 +16,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 /**
@@ -56,7 +57,13 @@ class DeviceOrigin(private val ahpc: FakeAhpcServer? = null, private val pages: 
             }
         }
         server.start(InetAddress.getByName("127.0.0.1"), 0)
-        relay.start(port, "127.0.0.1", server.port)
+        try {
+            relay.start(port, "127.0.0.1", server.port)
+        } catch (failure: Throwable) {
+            // Started halfway, no test owns it to close: nothing of it outlives this call.
+            server.close()
+            throw failure
+        }
         return this
     }
 
@@ -72,9 +79,13 @@ class DeviceOrigin(private val ahpc: FakeAhpcServer? = null, private val pages: 
         fake.reconnect()
     }
 
+    /** Returns once [DEV_PORT] or its own port is free again ([TcpRelay.close]). */
     override fun close() {
-        relay.close()
-        server.close()
+        try {
+            relay.close()
+        } finally {
+            server.close()
+        }
     }
 
     /** Relays one socket's controls to [ahpc] and sends back what it answers; a superseded socket is ignored. */
@@ -128,39 +139,107 @@ AlbumHavenBridge.postMessage(JSON.stringify({
 }
 
 /**
- * Copies bytes both ways between each client on a device port and a server until [cut]. A client
- * whose server cannot be reached is reset, as a request is when the network is gone.
+ * A device port owned from [start] until [close] returns. Android frees a closed listener's port only
+ * once its accept thread has left accept(), so close stops accepting, closes the clients [onClose]
+ * names, waits for that thread and checks the port is free: the next test binds it at once, with no
+ * retry. A bind that fails names the listener holding the port (CI, run 50980247423: EADDRINUSE on
+ * 18765 between ReturnToAppTest cases).
  */
-class TcpRelay : AutoCloseable {
+class PortListener(private val name: String) : AutoCloseable {
     private val listener = ServerSocket()
-    private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
+    private var acceptor: Thread? = null
+    private var boundPort = -1
+    private val startedBy = Thread.currentThread().stackTrace.drop(3).take(6)
+        .joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
     val port: Int get() = listener.localPort
+    val isClosed: Boolean get() = listener.isClosed
 
-    fun start(port: Int, targetHost: String, targetPort: Int) {
+    /** Binds [port] (0 picks a free one) and hands each client to [onClient] on the accept thread. */
+    fun start(port: Int, onClient: (Socket) -> Unit) {
         listener.reuseAddress = true
-        listener.bind(InetSocketAddress("127.0.0.1", port))
-        thread(isDaemon = true, name = "TcpRelay") {
+        try {
+            listener.bind(InetSocketAddress("127.0.0.1", port))
+        } catch (failure: IOException) {
+            listener.close()
+            throw IOException("Port $port is not free for $name: ${live[port]?.describe() ?: "no listener of this run holds it"}", failure)
+        }
+        boundPort = listener.localPort
+        live[boundPort] = this
+        acceptor = thread(isDaemon = true, name = "$name:$boundPort") {
             while (!listener.isClosed) {
                 val client = try {
                     listener.accept()
                 } catch (_: IOException) {
                     break
                 }
-                thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
+                onClient(client)
             }
         }
     }
 
+    fun describe() = "$name started by $startedBy, listener ${if (listener.isClosed) "closed" else "open"}, " +
+        "accept thread ${acceptor?.state ?: "never started"}"
+
+    /** Returns once the port is free; fails, naming what still holds it, when it is not. */
+    override fun close() = close {}
+
+    fun close(onClose: () -> Unit) {
+        listener.close()
+        onClose()
+        val thread = acceptor
+        thread?.join(CLOSE_TIMEOUT_MS)
+        check(thread?.isAlive != true) { "$name on $boundPort did not stop: ${describe()}" }
+        if (boundPort < 0) return
+        live.remove(boundPort, this)
+        ServerSocket().use { probe ->
+            probe.reuseAddress = true
+            try {
+                probe.bind(InetSocketAddress("127.0.0.1", boundPort))
+            } catch (failure: IOException) {
+                throw IllegalStateException("Port $boundPort is still held after $name closed: ${describe()}", failure)
+            }
+        }
+    }
+
+    private companion object {
+        const val CLOSE_TIMEOUT_MS = 5_000L
+
+        /** Each port's listener from its bind until its close, to name the holder when a bind fails. */
+        val live = ConcurrentHashMap<Int, PortListener>()
+    }
+}
+
+/**
+ * Copies bytes both ways between each client on a device port and a server until [cut]. A client
+ * whose server cannot be reached is reset, as a request is when the network is gone. It owns its port
+ * as [PortListener] does: [close] returns once the port is free.
+ */
+class TcpRelay : AutoCloseable {
+    private val listener = PortListener("TcpRelay")
+    private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
+    val port: Int get() = listener.port
+
+    fun start(port: Int, targetHost: String, targetPort: Int) = listener.start(port) { client ->
+        open += client
+        thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
+    }
+
     private fun connect(client: Socket, targetHost: String, targetPort: Int) {
         val upstream = Socket()
+        open += upstream
+        // Accepted as close ran: close's cut may have missed both.
+        if (listener.isClosed) {
+            reset(client)
+            reset(upstream)
+            return
+        }
         try {
             upstream.connect(InetSocketAddress(targetHost, targetPort), CONNECT_TIMEOUT_MS)
         } catch (_: IOException) {
             reset(client)
+            reset(upstream)
             return
         }
-        open += client
-        open += upstream
         pipe(client, upstream)
         pipe(upstream, client)
     }
@@ -185,10 +264,7 @@ class TcpRelay : AutoCloseable {
         socket.close()
     }
 
-    override fun close() {
-        listener.close()
-        cut()
-    }
+    override fun close() = listener.close(::cut)
 
     private companion object {
         const val CONNECT_TIMEOUT_MS = 10_000

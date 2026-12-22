@@ -25,8 +25,15 @@ const ARTIFACT_ORIGIN = 'https://albumhaven.org';
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const PROMOTE_WORKFLOW = '.github/workflows/android-promote.yml';
 // The gate passes when the classifier skipped the Android jobs, so each must also have succeeded.
-const PIPELINE_REQUIRED_JOBS = Object.freeze([
-  'Cloud Verification Gate', 'Android Build, Lint and Unit Tests', 'Android Instrumentation (API 29)',
+const PIPELINE_REQUIRED_JOBS = Object.freeze(['Cloud Verification Gate', 'Android Build, Lint and Unit Tests']);
+// The instrumentation job's legs (tests/ci/android-connected-jobs.json); before they were split, one job.
+const INSTRUMENTATION_JOB_SETS = Object.freeze([
+  Object.freeze([
+    'Android Instrumentation (API 29 playback)', 'Android Instrumentation (API 29 network and downloads)',
+    'Android Instrumentation (API 36 shell and update)', 'Android Instrumentation (API 36 battery)',
+    'Android Instrumentation (API 36 real server)',
+  ]),
+  Object.freeze(['Android Instrumentation (API 29)']),
 ]);
 const MIN_ANDROID_API = 29;
 const MAX_VERSION_CODE = 2_100_000_000;
@@ -204,7 +211,7 @@ function checkStableRelease({ release, releaseVersion, owner, sourceTree, releas
 
 /**
  * A commit's complete pipeline: a successful PR Gates run for exactly that head in this
- * repository whose Cloud Verification Gate and both Android jobs succeeded. The gate fails in
+ * repository whose Cloud Verification Gate, Android build job and every instrumentation leg succeeded. The gate fails in
  * focused, skipped-test, draft and fork runs, so a green gate is the authoritative full-pipeline
  * conclusion; the Android jobs prove that run built and tested the sources promotion builds.
  */
@@ -220,10 +227,11 @@ async function findCompletePipelineRun({ listRuns, listJobs, repository, commit 
   runs.sort((left, right) => right.id - left.id);
   for (const run of runs) {
     const jobs = await listJobs(run);
-    if (PIPELINE_REQUIRED_JOBS.every((name) => {
+    const succeeded = (name) => {
       const named = jobs.filter((job) => job.name === name);
       return named.length === 1 && named[0].conclusion === 'success';
-    })) {
+    };
+    if (PIPELINE_REQUIRED_JOBS.every(succeeded) && INSTRUMENTATION_JOB_SETS.some((names) => names.every(succeeded))) {
       return { runId: run.id, runAttempt: run.run_attempt, url: run.html_url };
     }
   }
@@ -300,6 +308,20 @@ function parseSignerDigest(text) {
   const digests = [...text.matchAll(/^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})\s*$/gm)];
   if (digests.length !== 1) fail('APK has no single signer certificate digest');
   return digests[0][1];
+}
+
+/**
+ * The update certificate a release build compiled in, from its generated BuildConfig.java, which
+ * must be the channel's: an empty or misnamed Gradle property builds an app that never offers an update.
+ */
+function checkCompiledCertificate(buildConfig, expected) {
+  if (!SHA256_HEX.test(String(expected))) fail('Expected signing certificate is not configured');
+  const values = [...buildConfig.matchAll(/\bUPDATE_CERTIFICATE_SHA256 = "([^"]*)";/g)];
+  if (values.length !== 1) fail('BuildConfig has no single update certificate');
+  const compiled = values[0][1];
+  if (compiled === '') fail('The release APK was built without an update certificate, so it would never offer an update');
+  if (compiled !== expected) fail('The release APK trusts another update certificate than the channel signing certificate');
+  return compiled;
 }
 
 function isHttpsUrl(value) {
@@ -511,13 +533,18 @@ function cli(argv = process.argv.slice(2), env = process.env) {
       { mode: 0o600 });
     return;
   }
+  if (command === 'compiled-certificate') {
+    checkCompiledCertificate(fs.readFileSync(options['build-config'], 'utf8'), options.certificate);
+    return;
+  }
   if (command === 'keygen') {
     process.stdout.write(`${generateRecipientKey(options['private-key'])}\n`);
     return;
   }
   if (command !== 'finalize') {
     fail('Usage: android-promotion.cjs finalize --plan=FILE --apk=FILE --badging=FILE --certs=FILE --out=DIR'
-      + ' | encrypt --in=FILE --out=FILE | decrypt --in=FILE --out=FILE | keygen --private-key=FILE');
+      + ' | encrypt --in=FILE --out=FILE | decrypt --in=FILE --out=FILE | keygen --private-key=FILE'
+      + ' | compiled-certificate --build-config=FILE --certificate=SHA256');
   }
   const promotion = finalizePromotion({
     plan: JSON.parse(fs.readFileSync(options.plan, 'utf8')),
@@ -536,8 +563,10 @@ module.exports = {
   CHANNELS,
   ENCRYPTION_INFO,
   ENCRYPTION_MAGIC,
+  INSTRUMENTATION_JOB_SETS,
   MANIFEST_KEYS,
   apkName,
+  checkCompiledCertificate,
   checkStableRelease,
   changedPaths,
   ciGateFor,

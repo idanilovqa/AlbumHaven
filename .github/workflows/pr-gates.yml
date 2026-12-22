@@ -270,7 +270,7 @@ jobs:
 
   # Named for its first emulator: android-promote and its tests look the job up by this name.
   test_android_instrumentation:
-    name: Android Instrumentation (API 29)
+    name: Android Instrumentation (${{ matrix.title }})
     needs:
       - review_scope
       - review_prerequisites
@@ -278,10 +278,22 @@ jobs:
       - codex_review
     if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 15
     permissions:
       contents: read
-    # The real server the API 36 emulator's real-server cases play from, with a synthetic library.
+    # One leg per emulator job in tests/ci/android-connected-jobs.json (owner-approved, questions 52
+    # and 53). Each leg selects its tests by a filter annotation (CiJobs.kt) and fails when a test it
+    # selects has no result in a flavor (scripts/ci/android_connected_job.py).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { job: api29-playback, title: API 29 playback, api: 29 }
+          - { job: api29-network-downloads, title: API 29 network and downloads, api: 29 }
+          - { job: api36-shell-update, title: API 36 shell and update, api: 36 }
+          - { job: api36-battery, title: API 36 battery, api: 36 }
+          - { job: api36-real-server, title: API 36 real server, api: 36 }
+    # The real server the real-server leg's cases play from, with a synthetic library.
     services:
       postgres:
         image: postgres:17
@@ -294,6 +306,10 @@ jobs:
     env:
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
+      REAL_SERVER_LEG: ${{ matrix.job == 'api36-real-server' }}
+      # The update cases run first on this leg's fresh emulator, so they never lean on state another
+      # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
+      UPDATE_LEG: ${{ matrix.job == 'api36-shell-update' }}
     steps:
       # The head commit android-promote builds, as in test_android.
       - name: Checkout the pull request head
@@ -302,11 +318,26 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
+      - name: Every Android test belongs to a leg
+        run: python3 scripts/ci/android_connected_job.py coverage
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+
+      # Debug builds compile the debug key's certificate in as their update certificate when Gradle
+      # configures. On a fresh runner that key exists only once a build has made it, so the first build
+      # had none, no updater and no "Check for update" (ShellSmokeTest#incompatibleWebShowsUpdateRequired).
+      # The runner sets XDG_CONFIG_HOME, so Android's tools default to $XDG_CONFIG_HOME/.android, not
+      # ~/.android (run 51011928997). One folder, named for every later step, serves keytool, Gradle and
+      # the emulator's AVD alike.
+      - name: Create the debug signing key before Gradle reads it
+        run: |
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+          mkdir -p "$HOME/.android"
+          test -f "$HOME/.android/debug.keystore" || keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android -alias AndroidDebugKey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -326,7 +357,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: ShellSmokeTest on an API 29 emulator
+      - name: The leg's cases on an API 29 emulator
+        if: ${{ matrix.api == 29 }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -337,55 +369,84 @@ jobs:
           working-directory: apps/android-shell
           script: |
             bash ../../scripts/ci/android-emulator-heap.sh 512m
-            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.PlaybackNotificationTest,org.albumhaven.shell.NetworkChangePlaybackTest,org.albumhaven.shell.MediaStoreDownloadsTest,org.albumhaven.shell.ShellSmokeTest#outdatedWebViewFailsClosedWithoutLoadingTheSite,org.albumhaven.shell.BatteryPromptTest#androidsOwnQuestionSetsUnrestrictedOnAllowAndNothingOnDeny
-            ./gradlew --no-daemon --console=plain :playback-engine:connectedDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765
-
-      # The next emulator's run replaces these.
-      - name: Keep the API 29 reports
-        if: ${{ always() }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/reports/api-29"
-          cp -r apps/android-shell/app/build/reports/androidTests apps/android-shell/app/build/outputs/androidTest-results "$RUNNER_TEMP/reports/api-29/" 2>/dev/null || true
+            python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}"
 
       # The in-app update replaces this debug build with the same build at a higher version code.
       - name: Build the in-app update's installed and offered APKs
+        if: ${{ env.UPDATE_LEG == 'true' }}
         working-directory: apps/android-shell
         run: |
           mkdir -p "$RUNNER_TEMP/update-e2e"
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/installed.apk"
+          # Without a compiled update certificate the installed build has no updater, and its page never
+          # gets updates.state (run 50984342845). Name what Gradle compiled and what the key holds.
+          compiled=$(grep -ho 'UPDATE_CERTIFICATE_SHA256 = "[^"]*"' app/build/generated/source/buildConfig/stable/debug/org/albumhaven/shell/BuildConfig.java)
+          echo "installed build: $compiled"
+          env | grep -E '^(ANDROID|XDG_CONFIG_HOME)' | sort
+          ls -la "$ANDROID_USER_HOME"
+          keytool -list -v -keystore "$ANDROID_USER_HOME/debug.keystore" -storepass android | grep -E 'Alias name|SHA256:'
+          case "$compiled" in *'"'[0-9a-f]*'"') ;; *) echo "::error::The installed update APK was built without an update certificate"; exit 1;; esac
           ./gradlew --no-daemon --console=plain assembleStableDebug -PalbumHavenDevOrigin=http://127.0.0.1:18765 -PalbumHavenVersionCode=2 -PalbumHavenVersionName=0.10.1
           cp app/build/outputs/apk/stable/debug/app-stable-debug.apk "$RUNNER_TEMP/update-e2e/offered.apk"
 
+      # The API 29 image's WebView predates the bridge, so the cases that need the page run on API 36.
+      # The shell leg first runs the in-app update with Android's real package replacement.
+      - name: The leg's cases on an API 36 emulator
+        if: ${{ matrix.api == 36 && env.REAL_SERVER_LEG != 'true' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          # Rendered inside the guest: with swiftshader_indirect, one of qemu's host RenderThreads
+          # segfaults (SEGV_MAPERR) about one run in three while the WebView draws, and the emulator ends.
+          emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim
+          working-directory: apps/android-shell
+          # A slow software-rendered System UI must not cover the app with "isn't responding".
+          script: |
+            adb shell settings put global hide_error_dialogs 1
+            status=0; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}" || status=$?; exit "$status"
+        env:
+          # A failed update case keeps its full logs and job state here.
+          UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
+
       - name: Set up Python for the real server
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
           enable-cache: false
 
       - name: Set up Node.js for the web side
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
 
       - name: Install the real server and web test dependencies
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         run: |
           uv pip install --system --compile-bytecode --python "${{ env.pythonLocation }}" -r requirements-runtime.txt
           npm ci
 
       - name: Set up pinned Chrome for the web side
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         id: handover_chrome
         uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: "151.0.7922.138"
 
       - name: Provision the real server's disposable database roles
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         env:
           PGPASSWORD: isolated-android-admin
         run: |
@@ -403,6 +464,7 @@ jobs:
       # only from a secure origin. Only the debug build the real-server cases install trusts the CA.
       # The emulator reaches it at 10.0.2.2:18765 (RealServerPhone), the web side at 127.0.0.1:18765.
       - name: Start the real server with the synthetic handover library
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         run: |
           tls="$RUNNER_TEMP/test-server-tls"
           bash scripts/ci/make-test-server-certificate.sh "$tls"
@@ -416,40 +478,31 @@ jobs:
 
       # Records how the API 36 emulator's process ends if it does (scripts/ci/android-real-server-e2e.sh).
       - name: Install strace
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         run: command -v strace || sudo apt-get install -y --no-install-recommends strace
 
-      # The API 29 image's WebView predates the bridge, so the cases that need the page run here:
-      # leaving for system Settings, the in-app update with Android's real package replacement, and
-      # the real-server cases (scripts/ci/android-real-server-e2e.sh).
-      - name: WebView and in-app update cases on an API 36 emulator
+      # The real-server cases, one class per Gradle run (scripts/ci/android-real-server-e2e.sh); the guard
+      # reads every class's results.
+      - name: Real-server cases on an API 36 emulator
+        if: ${{ env.REAL_SERVER_LEG == 'true' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           target: google_apis
           arch: x86_64
           disable-animations: true
-          # Rendered inside the guest: with swiftshader_indirect, one of qemu's host RenderThreads
-          # segfaults (SEGV_MAPERR) about one run in three while the WebView draws, and the emulator ends.
           emulator-options: -no-window -gpu guest -no-snapshot -noaudio -no-boot-anim
           working-directory: apps/android-shell
-          # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ShellSmokeTest#handshakeNegotiatesOverRealBridge,org.albumhaven.shell.ShellSmokeTest#incompatibleWebShowsUpdateRequired,org.albumhaven.shell.ShellSmokeTest#connectionFailureRecoversThroughRetry,org.albumhaven.shell.ShellSmokeTest#activityRecreationKeepsThePageAndRenegotiates,org.albumhaven.shell.ShellSmokeTest#savedStateStaysSmallAfterALongHistory,org.albumhaven.shell.ShellSmokeTest#externalNavigationLeavesTheWebViewOnItsOrigin,org.albumhaven.shell.LeaveForSettingsTest,org.albumhaven.shell.BatteryPromptTest
-            # A comma-separated class list runs only its first entry, so the return cases run on their own.
-            ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest connectedSandboxDebugAndroidTest -PalbumHavenDevOrigin=http://127.0.0.1:18765 -Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.ReturnToAppTest
-            cp -r app/build/outputs/androidTest-results "$RUNNER_TEMP/reports/api-36-webview"
-            python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk"
-            bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem"
+            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
-          # A failed update case keeps its full logs and job state here.
-          UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
 
       # An emulator that ends mid-run leaves its own crash reports; its output is in the step's log, and
       # how its process ended (a signal, a crash, a kill) is in the runner's kernel log and journal.
-      - name: Keep the emulators' crash reports
+      - name: Keep the emulator's crash reports
         if: ${{ always() }}
         run: |
           mkdir -p "$RUNNER_TEMP/reports/emulator"
@@ -465,16 +518,11 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-instrumentation-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-instrumentation-reports-${{ matrix.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/reports/api-29/
-            ${{ runner.temp }}/reports/api-36-webview/
-            ${{ runner.temp }}/reports/api-36-real-server/
-            ${{ runner.temp }}/reports/api-36-update/
-            ${{ runner.temp }}/reports/emulator/
+            ${{ runner.temp }}/reports/
             ${{ runner.temp }}/real-server.log
             apps/android-shell/app/build/reports/androidTests/
-            apps/android-shell/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
           retention-days: 14
 

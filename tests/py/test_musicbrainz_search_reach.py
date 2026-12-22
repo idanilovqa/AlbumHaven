@@ -443,6 +443,16 @@ def test_more_songs_are_sampled_only_when_the_first_led_to_no_release():
     assert len(client.asked) == 4
 
 
+def test_two_versions_of_one_song_swapped_leave_the_release_the_albums():
+    # Three remixes of one song: the tags number two of them the other way round.
+    names = ["Copper Tide (Kiln Remix)", "Copper Tide (Moss Remix)", "Copper Tide (Fern Remix)", *SONGS[1:6]]
+    seconds = [216, 287, 480, 364, 332, 321, 274, 378]
+    swapped = _release(89, "Tide Remixed", [names[1], names[0], *names[2:]], [287, 216, *seconds[2:]])
+    result, _found_release = identity._recording_sample_release(
+        _album("Remix Subscription", names, seconds), _Mirror(Client([swapped]), 60), {})
+    assert result["release_mbid"] == swapped["id"]
+
+
 def test_every_song_in_order_at_other_lengths_is_another_recording():
     # A concert of the whole album: the same songs, most of them a minute longer.
     concert = _release(88, "Evening at the Weir", SONGS, [s + 60 for s in SECONDS])

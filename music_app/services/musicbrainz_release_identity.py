@@ -1407,12 +1407,12 @@ def _titles_in_place(album: dict[str, object], remote_tracks: list[dict[str, obj
 
 
 def _lengths_near_in_place(album: dict[str, object], remote_tracks: list[dict[str, object]]) -> bool:
-    """Four in five of the lengths both sides know within 15 s, place by place: the same recordings, however
-    ripped; none known is no difference."""
+    """Two in three of the lengths both sides know within 15 s, place by place: the same recordings, however
+    ripped, two versions of a song swapped or not; none known is no difference."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
     gaps = [abs(float(local["duration_seconds"]) - float(remote["length"]) / 1000)
             for local, remote in zip(tracks, remote_tracks) if local.get("duration_seconds") and remote.get("length")]
-    return sum(gap <= 15 for gap in gaps) >= 0.8 * len(gaps)
+    return 3 * sum(gap <= 15 for gap in gaps) >= 2 * len(gaps)
 
 
 def _release_titles_in_place(album: dict[str, object], release: dict[str, object]) -> int:

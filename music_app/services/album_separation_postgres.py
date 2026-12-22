@@ -92,10 +92,10 @@ def refresh_album_separation_parts(connection, library_id: int, album_ids: Itera
     return store_album_separation_parts(connection, library_id, rows)
 
 
-def store_album_separation_parts(connection, library_id: int, rows: Iterable[Mapping[str, object]]) -> tuple[str, ...]:
-    """Make the stored parts of the albums in `rows` (separation_tracks_sql, in its order) equal the folder
-    rule's decision; returns the album keys whose rows changed. Nothing is written, and no statement sent,
-    when none of them separates or had parts."""
+def decide_album_separation(rows: Iterable[Mapping[str, object]]):
+    """The folder rule's decision for the albums in `rows` (separation_tracks_sql), nothing written: the tracks
+    by family, the families with stored parts, the decided part rows ({album_keys, folders, indexes, counts}) and
+    the track moves that put each family's tracks on its parts' albums."""
     tracks_by_album: dict[str, list[Mapping[str, object]]] = defaultdict(list)
     stored_keys: list[str] = []
     # In the read's order, which an aggregate the relation pass reads it through need not keep.
@@ -122,7 +122,14 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
                 decided["folders"].append(folder)
                 decided["indexes"].append(index)
                 decided["counts"].append(len(parts))
-    moves = _part_moves(tracks_by_album, decided)
+    return tracks_by_album, stored_keys, decided, _part_moves(tracks_by_album, decided)
+
+
+def store_album_separation_parts(connection, library_id: int, rows: Iterable[Mapping[str, object]]) -> tuple[str, ...]:
+    """Make the stored parts of the albums in `rows` (separation_tracks_sql, in its order) equal the folder
+    rule's decision; returns the album keys whose rows changed. Nothing is written, and no statement sent,
+    when none of them separates or had parts."""
+    _tracks, stored_keys, decided, moves = decide_album_separation(rows)
     if not stored_keys and not decided["album_keys"] and not moves:
         return ()
     with connection.cursor(row_factory=dict_row) as cursor:

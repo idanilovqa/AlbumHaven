@@ -325,7 +325,7 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 /* Compact with progress: as tall as a compact alert, as wide as its container (the table it reports on). The title
    and the progress label share the message line at the left and the bar runs the full inner width under them. The
    bar adds no width of its own (contain: inline-size). */
-.on-page-alert--compact:has(> .on-page-alert__content > .on-page-alert__progress) { width: 100%; }
+.on-page-alert--compact:has(> .on-page-alert__content > .on-page-alert__progress) { box-sizing: border-box; width: 100%; }
 .on-page-alert--compact .on-page-alert__content:has(> .on-page-alert__progress) {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

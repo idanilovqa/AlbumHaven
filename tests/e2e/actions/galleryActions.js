@@ -1369,10 +1369,13 @@ export class GalleryActions {
         scrollActions += 1;
       };
       await wheel();
+      // 'superseded' means a data re-render (for example a post-save gallery refresh) committed after scrollState was
+      // read and moved the gallery itself; the traversal loop then measures again from the committed position.
       await this.galleryPage.waitForGalleryScrollMovement(scrollState.scrollTop, scrollDirection, {
         deadline,
         timeout: Math.max(1, deadline - Date.now()),
         previousMaxScrollTop: scrollState.maxScrollTop,
+        priorRenderGeneration: scrollState.renderGeneration,
         onExtentExpanded: wheel,
       });
     };
@@ -2206,6 +2209,10 @@ export class GalleryActions {
       hasMore: Boolean(state.view?.gallery_page?.has_more),
       pageCursor: String(state.view?.gallery_page?.next_cursor || ''),
       pageRevision: String(state.view?.gallery_page?.revision || ''),
+      // The latest completed render's generation, read with scrollTop: a later data re-render is a new generation.
+      renderGeneration: Number.isFinite(globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration)
+        ? globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__.latestRender.renderGeneration
+        : null,
     }));
     const observation = this.galleryPage.productionViewObserver.read();
     if (observation.latestGalleryPageError) {

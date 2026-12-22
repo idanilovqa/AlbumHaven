@@ -2717,6 +2717,8 @@ def configure_isolated_environment(
         "LASTFM_SESSION": "",
         "LASTFM_SESSION_KEY": "",
         "LASTFM_USERNAME": "",
+        # Password screening reads the fixture's range, never the public Pwned Passwords service.
+        "ALBUM_HAVEN_HIBP_RANGE_URL_TEMPLATE": f"http://127.0.0.1:{provider_port}/range/{{}}",
         # Provider payloads use a public-looking hostname so production candidate
         # sanitization is exercised. The fixture-owned proxy keeps those external
         # HTTP reads on loopback without adding an application test branch.
@@ -5050,6 +5052,17 @@ class _ProviderFixtureServer(ThreadingHTTPServer):
         return evidence
 
 
+_HIBP_RANGE_PREFIX = re.compile(r"[0-9A-F]{5}")
+
+
+def hibp_range_fixture_body() -> bytes:
+    """A padded Pwned Passwords range answer that marks no password as breached.
+
+    Every entry is padding (count 0), so the answer matches no password whatever its suffix.
+    """
+    return "\r\n".join(f"{index:035X}:0" for index in range(16)).encode("ascii")
+
+
 class _ProviderFixtureHandler(BaseHTTPRequestHandler):
     server: _ProviderFixtureServer
 
@@ -5104,6 +5117,11 @@ class _ProviderFixtureHandler(BaseHTTPRequestHandler):
             self._send_json(
                 self.server.snapshot_cover_lookup_evidence(),
                 include_body=include_body,
+            )
+            return
+        if len(parts) == 2 and parts[0] == "range" and _HIBP_RANGE_PREFIX.fullmatch(parts[1]):
+            self._send_payload(
+                hibp_range_fixture_body(), "text/plain", include_body=include_body
             )
             return
         if parts in (["duckduckgo-search"], ["bing-search"]):

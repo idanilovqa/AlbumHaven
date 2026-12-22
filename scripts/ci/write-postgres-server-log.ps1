@@ -1,27 +1,50 @@
 #Requires -Version 5.1
 <#
-Prints the CI Postgres server's checkpoint, wait and error lines in a collapsed log group (FTC-GALLERY-NAV-032:
-a gallery request on PR Gates was held 3.07 s before its handler, and the Postgres log was not kept).
+Prints a CI Postgres server's checkpoint, wait, crash and error lines in a collapsed log group (FTC-GALLERY-NAV-032:
+a gallery request on PR Gates was held 3.07 s before its handler, and the Postgres log was not kept; FTC-COVERS-028:
+a killed server process showed only as "recovery mode" in the app log). Without -DataDirectory it reads the runner's
+service; with it, a server pg_ctl started from that data directory (a functional lane's base backup), plus the
+-ServerLogFile pg_ctl wrote before the logging collector took over.
 GitHub runners only: on a developer's machine the service is their own server, so this prints nothing.
 #>
 param(
-    [ValidatePattern('^\d+$')][string]$PostgresMajor = '17'
+    [ValidatePattern('^\d+$')][string]$PostgresMajor = '17',
+    [string]$DataDirectory = '',
+    [string]$ServerLogFile = '',
+    [string]$Label = ''
 )
 
 if ($env:GITHUB_ACTIONS -ne 'true') { return }
 $serviceName = "postgresql-x64-$PostgresMajor"
-Write-Host '::group::Postgres server log: checkpoints, waits and errors'
+$title = if ($Label) { $Label } elseif ($DataDirectory) { 'pg_ctl server' } else { "service $serviceName" }
+Write-Host "::group::Postgres server log ($title): checkpoints, waits, crashes and errors"
 try {
-    $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
-    $dataDir = if ($service -and $service.PathName -match '-D\s+"([^"]+)"') { $Matches[1] } else { '' }
-    $logDir = if ($dataDir) { Join-Path $dataDir 'log' } else { '' }
-    if (-not $logDir -or -not (Test-Path -LiteralPath $logDir -PathType Container)) {
-        Write-Host "No server log directory for service $serviceName."
+    if (-not $DataDirectory) {
+        $service = Get-CimInstance Win32_Service -Filter "Name='$serviceName'"
+        $DataDirectory = if ($service -and $service.PathName -match '-D\s+"([^"]+)"') { $Matches[1] } else { '' }
+    }
+    $logDir = if ($DataDirectory) { Join-Path $DataDirectory 'log' } else { '' }
+    $files = @()
+    $notBefore = [datetime]::MinValue
+    if ($ServerLogFile -and (Test-Path -LiteralPath $ServerLogFile -PathType Leaf)) {
+        $startLog = Get-Item -LiteralPath $ServerLogFile
+        $files += $startLog
+        # pg_ctl creates it as the server starts; older files in log\ are the service's, copied by the base backup.
+        $notBefore = $startLog.CreationTime
+    }
+    if ($logDir -and (Test-Path -LiteralPath $logDir -PathType Container)) {
+        $files += @(Get-ChildItem -LiteralPath $logDir -File | Where-Object { $_.LastWriteTime -ge $notBefore })
+    }
+    if ($files.Count -eq 0) {
+        Write-Host "No server log for $title."
         return
     }
-    Get-ChildItem -LiteralPath $logDir -File | Sort-Object LastWriteTime | ForEach-Object {
+    $files | Sort-Object LastWriteTime | ForEach-Object {
         Write-Host "== $($_.Name)"
-        Get-Content -LiteralPath $_.FullName | Select-String -Pattern 'checkpoint|still waiting|deadlock|WARNING|ERROR|FATAL|PANIC' |
+        # "server process (PID n) was terminated / exited", "terminating any other active server processes",
+        # "all server processes terminated; reinitializing" and "database system was interrupted" are LOG lines.
+        Get-Content -LiteralPath $_.FullName |
+            Select-String -Pattern 'checkpoint|still waiting|deadlock|server process|terminat|reinitializ|database system was|WARNING|ERROR|FATAL|PANIC' |
             Select-Object -Last 400 | ForEach-Object { Write-Host $_.Line }
     }
 } catch {

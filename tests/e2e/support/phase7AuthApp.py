@@ -18,7 +18,11 @@ import threading
 from typing import Any, Callable
 from time import monotonic
 
-from isolatedLibraryApp import configure_isolated_environment, ProviderFixtureService
+from isolatedLibraryApp import (
+    configure_isolated_environment,
+    hibp_range_fixture_body,
+    ProviderFixtureService,
+)
 from isolatedPostgres import (
     IsolatedDatabaseOwnershipLock,
     prepare_app_to_serve,
@@ -173,7 +177,7 @@ class _SMTPServer(_CaptureRequestDrain, socketserver.ThreadingTCPServer):
 class _ControlHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path.startswith("/range/"):
-            body = ("0" * 35 + ":1\r\n").encode("ascii")
+            body = hibp_range_fixture_body()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))

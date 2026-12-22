@@ -3,6 +3,9 @@
 ## 0.12.196 - 2026-12-21
 
 - Test harness only, no change to the app (owner-approved question 48). Every watcher spec's fixture cleanup now stops the app before it deletes the watched media, then removes the owned inventory and starts the replacement app. Before, the deletion happened under the running watcher, which started a targeted reconciliation that the stop then cut off, and the inventory cleanup refused what it left (FTC-PREVIEW-STORAGE-001/002 in #456 run 50880356922). A failed stop is reported with the other cleanup failures, and the media and inventory are still removed. No case, budget, timeout or assertion changed.
+- FTC-COVERS-046 (owner-approved question 54): Album Details' summary reads the cover image and the empty or missing box in one page read. Before, a background cover that arrived between two reads left a state-qualified locator matching nothing, and the read waited out the whole test. The background cover fetch is unchanged, and so is every assertion.
+- The event-loop stall message (owner-approved question 61) now also gives the loop thread's CPU time and how many samples were request work, importing or idle, so a failure shows which rule it met. No limit or rule changed.
+- The 15,000-album journal replay test (owner-approved question 56) names its slowest batch when it breaks the 15 s limit: its index, the batches around it, the saves' lock waits that ended in it, and whether the latest checkpoint or any autovacuum or autoanalyze fell inside it. It reads these only after the replay, outside the measured batches; the limit is unchanged.
 
 ## 0.12.199 - 2026-12-21
 

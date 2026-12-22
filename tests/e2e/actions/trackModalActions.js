@@ -233,13 +233,12 @@ export class TrackModalActions {
   }
 
   async readSummary() {
-    const albumCoverImage = this.trackModal.detailedCoverImage;
     const subtitle = await this.trackModal.mobilePage?.isVisible?.()
       ? this.trackModal.mobileSummary
       : this.trackModal.subtitle;
     // The cover can arrive while this runs (FTC-COVERS-046), so both cover states come from one page read.
     // parity-check: allow-read-only-measurement-evaluate -- atomic decoded visible album-cover state only
-    const { coverLoaded, coverPlaceholderVisible } = await albumCoverImage.page().evaluate((selectors) => {
+    const { coverLoaded, coverPlaceholderVisible } = await this.trackModal.detailedCoverImage.page().evaluate((selectors) => {
       const shown = (element) => Boolean(element)
         && element.getBoundingClientRect().width > 0
         && element.getBoundingClientRect().height > 0
@@ -252,12 +251,11 @@ export class TrackModalActions {
           && image.getBoundingClientRect().width > 0
           && image.getBoundingClientRect().height > 0
         )),
-        coverPlaceholderVisible: shown(document.querySelector(selectors.coverPlaceholder))
-          || Array.from(document.querySelectorAll(selectors.missingArtbox)).some(shown),
+        // Matches the empty box and the missing one alike.
+        coverPlaceholderVisible: Array.from(document.querySelectorAll(selectors.missingArtbox)).some(shown),
       };
     }, {
       coverImage: this.trackModal.detailedCoverImageSelector,
-      coverPlaceholder: this.trackModal.coverPlaceholderSelector,
       missingArtbox: this.trackModal.missingArtboxSelector,
     });
     return {

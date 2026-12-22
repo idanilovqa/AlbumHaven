@@ -527,14 +527,6 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
 
     let resolvePrependAnchor;
     let rejectPrependAnchor;
-    let prependRequested = false;
-    const markPrependRequest = request => {
-      const url = new URL(request.url());
-      if (url.pathname === '/view-data'
-        && url.searchParams.get('gallery_page_direction') === 'previous') {
-        prependRequested = true;
-      }
-    };
     const prependAnchorAtResponse = new Promise((resolve, reject) => {
       resolvePrependAnchor = resolve;
       rejectPrependAnchor = reject;
@@ -567,7 +559,6 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       }, { scrollSelector: '#albums-scroll', cardSelector: '.album-card[data-gallery-card-key]' });
       resolvePrependAnchor(anchor);
     };
-    page.on('request', markPrependRequest);
     page.on('response', capturePrependAnchor);
     const prependTimeout = setTimeout(() => {
       rejectPrependAnchor(new Error('Timed out waiting for a previous-page request'));
@@ -643,25 +634,12 @@ test('FTC-GALLERY-NAV-031 Artist Tree jump stays local when mounted and supports
       capMs: PREPEND_DRIFT_SAMPLE_CAP_MS,
       maxSamples: PREPEND_DRIFT_MAX_SAMPLES,
     }).catch(error => ({ samplerError: String(error?.message || error) }));
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      // No wheel once the previous page is requested: its response records the album that must not move,
-      // and a later wheel would move it (FTC-GALLERY-NAV-031). The request can start during the check below.
-      if (prependRequested) break;
-      const box = await ui.galleryScroll.boundingBox();
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.wheel(0, -Math.max(500, Math.floor(box.height * 1.5)));
-      await page.waitForTimeout(40);
-      if (prependRequested) break;
-      // parity-check: allow-read-only-measurement-evaluate -- stop after reaching production's previous-page buffer
-      const reachedTopBuffer = await ui.galleryScroll.evaluate(element => (
-        element.scrollTop <= element.clientHeight * 2
-      ));
-      if (reachedTopBuffer) break;
-    }
-      [retainedAnchor] = await Promise.all([prependAnchorAtResponse, previousResponse]);
+    // The response below records the album that must not move, so no wheel may land once its page is requested.
+    [retainedAnchor] = await Promise.all([
+      prependAnchorAtResponse, previousResponse, galleryActions.galleryPage.wheelUpUntilPreviousPageRequested(),
+    ]);
     } finally {
       clearTimeout(prependTimeout);
-      page.off('request', markPrependRequest);
       page.off('response', capturePrependAnchor);
     }
     expect(retainedAnchor?.cardKey, 'Previous-page request must retain a visible album anchor').toBeTruthy();

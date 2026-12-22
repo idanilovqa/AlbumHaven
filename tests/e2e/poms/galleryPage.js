@@ -166,6 +166,52 @@ export function hasSettledVirtualGalleryMeasurement(args = {}) {
     && Math.abs(Number(latestMeasurement?.scrollTop || 0) - gallery.scrollTop) <= 2;
 }
 
+// Follows the wheels of a scroll toward the previous gallery page, one at a time (FTC-GALLERY-NAV-031). The grid's
+// scroll listener starts that page's request, so this listener, added after it, sees each scroll once the app has
+// decided. It only reads: `expectWheel` names the position the next wheel must reach.
+export function watchPreviousPageWheels({ galleryScrollSelector }) {
+  const gallery = document.querySelector(galleryScrollSelector);
+  const lastSequence = () => Number(globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.events?.at(-1)?.sequence || 0);
+  const watch = {
+    previousCursor: String(state.view?.gallery_page?.previous_cursor || ''),
+    targetScrollTop: null,
+    appliedSequence: 0,
+    expectWheel(distance) {
+      watch.targetScrollTop = Math.max(0, gallery.scrollTop - distance);
+      watch.appliedSequence = null;
+    },
+    stop() { gallery.removeEventListener('scroll', onScroll); },
+  };
+  const onScroll = () => {
+    if (watch.appliedSequence === null && gallery.scrollTop <= watch.targetScrollTop + 2) {
+      watch.appliedSequence = lastSequence();
+    }
+  };
+  gallery.addEventListener('scroll', onScroll, { passive: true });
+  return watch;
+}
+
+// False while the last wheel's scroll is not applied, or no request has started and the app may still start one
+// from it: the scroll's render, its settle timer (which draws held pages and may request the next) and the
+// measurement after that are all still due. Then 'requested' or 'settled', read in one page turn.
+export function readPreviousPageWheelOutcome({ galleryScrollSelector, watch }) {
+  if (watch.appliedSequence === null) return false;
+  const inFlight = typeof rootGalleryPageRequest === 'undefined' ? null : rootGalleryPageRequest;
+  if (String(inFlight?.cursor || '') === watch.previousCursor
+    || String(state.view?.gallery_page?.previous_cursor || '') !== watch.previousCursor) return 'requested';
+  const gallery = document.querySelector(galleryScrollSelector);
+  const { latestScroll, latestRender, latestMeasurement, lastByType } = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  const generation = Number(latestRender?.renderGeneration || 0);
+  const settled = latestMeasurement?.changed === false
+    && Number(latestMeasurement.renderGeneration || 0) === generation
+    && Number(lastByType?.['measure-completed']?.sequence || 0) > watch.appliedSequence
+    && Number(latestScroll?.renderGeneration || 0) === generation
+    && Number(latestScroll?.renderRafOwner || 0) === Number(latestRender?.renderRafOwner || 0)
+    && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
+    && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2;
+  return settled ? 'settled' : false;
+}
+
 function readDecodedProductionCardWindow(args = {}) {
   const minimumDecodedCount = Math.max(1, Math.floor(Number(args.minimumDecodedCount) || 1));
   const galleryScroll = document.querySelector(args.galleryScrollSelector);
@@ -1835,6 +1881,32 @@ export class GalleryPage extends BasePage {
       virtualSectionSelector: '#artist-groups [data-virtual-section-key]',
       sectionHeadingSelector: '#artist-groups .artist-name',
     });
+  }
+
+  // Wheels up until the app has requested the previous gallery page. Only one wheel is ever outstanding: the next
+  // is sent only after the last one's scroll has settled without starting that request, so no wheel can land after
+  // it and move the album its response must keep in place (FTC-GALLERY-NAV-031).
+  async wheelUpUntilPreviousPageRequested({ maxWheels = 40, timeout = 10000 } = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- watch native wheel scrolls without changing the page
+    const watch = await this.page.evaluateHandle(watchPreviousPageWheels, { galleryScrollSelector: this.galleryScrollSelector });
+    const readOutcome = async () => {
+      const outcome = await this.page.waitForFunction(
+        readPreviousPageWheelOutcome, { galleryScrollSelector: this.galleryScrollSelector, watch }, { timeout },
+      );
+      try { return await outcome.jsonValue(); } finally { await outcome.dispose(); }
+    };
+    for (let wheels = 0; await readOutcome() !== 'requested'; wheels += 1) {
+      if (wheels === maxWheels) throw new Error(`No previous gallery page was requested after ${maxWheels} settled wheels.`);
+      const box = await this.galleryScroll.boundingBox();
+      await this.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      const distance = Math.max(500, Math.floor(box.height * 1.5));
+      // parity-check: allow-read-only-measurement-evaluate -- name the position the next native wheel must reach
+      await watch.evaluate((current, delta) => current.expectWheel(delta), distance);
+      await this.page.mouse.wheel(0, -distance);
+    }
+    // parity-check: allow-read-only-measurement-evaluate -- remove the passive scroll listener
+    await watch.evaluate(current => current.stop());
+    await watch.dispose();
   }
 
   async waitForGalleryScrollMovement(previousScrollTop, direction, options = {}) {

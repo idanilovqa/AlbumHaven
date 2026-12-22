@@ -1,0 +1,180 @@
+"""The background pass that decides album separation again for the albums 0464's triggers queued.
+
+A scan, watcher pass or save that changes a track's album, title, disc, number or length, or a file's place or
+presence, queues the album (library.album_separation_due); so do a MusicBrainz decision or Discogs lookup of the
+family, and a rating or artist identity of a family that has parts. A Full Rescan that changes nothing queues
+nothing; a first build queues every album once; startup, a library-wide marker and a journal replay never do.
+
+The pass takes the queued albums by key, ``BATCH_ALBUMS`` at a time, each batch one short transaction under the
+publication locks: it decides their families (album_separation_postgres), publishes the albums whose parts
+changed, and clears the rows it took and the rows its own moves queued. A row another writer queued again
+meanwhile (a newer marked_xid) stays for the next batch. A family MusicBrainz or Discogs is still working on is
+set waiting, which the pass does not read: the end of that matching job, or a new decision, makes it due again.
+Between batches the pass steps aside for requests in flight, as the relation journal drain does.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable, Mapping
+from threading import Lock
+from typing import Any
+
+from music_app.services.runtime_shutdown import create_daemon_executor
+
+_LOGGER = logging.getLogger(__name__)
+
+BATCH_ALBUMS = 100
+JOB_KIND = "album.separation_drain"
+REASON = "album_separation_drain"
+# On unless set to 0 (tests: a pass queued by one test's scan must not run inside another's measurement).
+ENABLED_KEY = "ALBUM_HAVEN_ALBUM_SEPARATION_PASS_ENABLED"
+
+_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-album-separation")
+_QUEUED_LOCK = Lock()
+_QUEUED: set[str] = set()
+
+_TAKE_SQL = """
+    select album_id, marked_xid::text as marked_xid,
+           (select count(*) from library.album_separation_due waiting_count
+            where waiting_count.library_id = %(library_id)s and not waiting_count.waiting) as remaining
+    from library.album_separation_due due
+    where due.library_id = %(library_id)s and not due.waiting
+    order by due.album_id
+    limit %(limit)s
+"""
+# The rows the batch took, unless queued again since, and the rows this transaction's own moves queued.
+_CLEAR_SQL = """
+    delete from library.album_separation_due due
+    where due.library_id = %(library_id)s
+      and ((due.album_id, due.marked_xid::text) in (
+             select * from unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]))
+           or due.marked_xid = pg_current_xact_id())
+      and not (due.album_id = any(%(waiting_ids)s::bigint[]))
+"""
+# A family still being matched: out of the pass's reads until its job ends or a decision changes.
+_WAIT_SQL = """
+    update library.album_separation_due due set waiting = true
+    where due.library_id = %(library_id)s and due.album_id = any(%(waiting_ids)s::bigint[])
+      and (due.marked_xid::text = any(%(marked_xids)s::text[]) or due.marked_xid = pg_current_xact_id())
+"""
+_FAMILY_ALBUMS_SQL = """
+    select id from library.local_albums
+    where library_id = %(library_id)s and split_part(album_key, '::part::', 1) = any(%(base_keys)s::text[])
+"""
+_CHANGED_ALBUMS_SQL = """
+    select id from library.local_albums where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
+"""
+
+
+def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = BATCH_ALBUMS,
+                refresh=None, publish=None) -> dict[str, int] | None:
+    """One batch in one transaction, committed here; its counts, or None when no album is due (or the library
+    is not ready to publish, which leaves the rows for a later pass)."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services.album_separation_postgres import refresh_album_separation_parts
+    from music_app.services.scoped_relation_projection import (
+        _CONTEXT, _first_row, publish_affected_relation_projection)
+
+    refresh = refresh or refresh_album_separation_parts
+    publish = publish or publish_affected_relation_projection
+    connection.execute(relations.inventory_publication_advisory_lock_sql())
+    connection.execute(relations.relation_projection_advisory_lock_sql())
+    context = _first_row(connection.execute(_CONTEXT))
+    if context is None:
+        connection.rollback()
+        return None
+    library_id = int(context["library_id"])
+    taken = connection.execute(_TAKE_SQL, {"library_id": library_id, "limit": int(limit)}).fetchall()
+    if not taken:
+        connection.rollback()
+        return None
+    album_ids = [int(row["album_id"]) for row in taken]
+    marked_xids = [str(row["marked_xid"]) for row in taken]
+    outcome: dict[str, object] = {}
+    try:
+        changed = refresh(connection, library_id, album_ids, config, outcome)
+        if changed:
+            published = [int(row["id"]) for row in connection.execute(
+                _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
+            publish(connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config,
+                    context=context)
+    except relations.RelationReconciliationRequired:
+        connection.rollback()
+        _LOGGER.info("Album separation waits for the relation index; the queued albums stay queued.")
+        return None
+    waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items() if reason == "waiting")
+    waiting_ids = [int(row["id"]) for row in connection.execute(
+        _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys}).fetchall()] if waiting_keys else []
+    parameters = {"library_id": library_id, "album_ids": album_ids, "marked_xids": marked_xids,
+                  "waiting_ids": waiting_ids}
+    connection.execute(_CLEAR_SQL, parameters)
+    if waiting_ids:
+        connection.execute(_WAIT_SQL, parameters)
+    connection.commit()
+    return {"albums": len(album_ids), "changed": len(changed), "waiting": len(waiting_ids),
+            "remaining": max(int(taken[0]["remaining"]) - len(album_ids), 0)}
+
+
+def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[str, int]], None] = lambda _step: None,
+          checkpoint: Callable[[], None] = lambda: None, limit: int = BATCH_ALBUMS) -> dict[str, int]:
+    """Every due album, batch by batch on one connection, stepping aside between batches; the totals."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services.foreground_requests import step_aside
+
+    connector = connect or relations._connect
+    totals = {"albums": 0, "changed": 0, "batches": 0}
+    with connector(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+        while (step := drain_batch(connection, config, limit=limit)) is not None:
+            totals["albums"] += step["albums"]
+            totals["changed"] += step["changed"]
+            totals["batches"] += 1
+            report({**step, "done": totals["albums"]})
+            checkpoint()
+            step_aside()
+    return totals
+
+
+def _enabled(config: Mapping[str, object]) -> bool:
+    return str(config.get(ENABLED_KEY, os.environ.get(ENABLED_KEY, "1"))).strip().casefold() not in {"0", "false", "no"}
+
+
+def queue_drain(config: Mapping[str, object]) -> None:
+    """Queue the pass: one keyed job upsert in worker mode (a waiting job absorbs this request), else this
+    process's single thread, once per database while one waits. Constant work."""
+    from music_app.worker import enqueue, web_runs_background
+
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+    if not database_url or config.get("SHARED_LIBRARY_BROWSE_ONLY") or not _enabled(config):
+        return
+    if not web_runs_background(config):
+        try:
+            enqueue(config, JOB_KIND, dedupe_key="local")
+        except Exception:
+            _LOGGER.warning("The album separation pass could not be queued for the worker.", exc_info=True)
+        return
+    with _QUEUED_LOCK:
+        if database_url in _QUEUED:
+            return
+        _QUEUED.add(database_url)
+    _EXECUTOR.submit(_drain_in_process, dict(config), database_url)
+
+
+def _drain_in_process(config: dict[str, object], database_url: str) -> None:
+    with _QUEUED_LOCK:
+        _QUEUED.discard(database_url)  # from now on a request queues another pass for albums queued meanwhile
+    try:
+        drain(config)
+    except Exception:
+        _LOGGER.warning("The album separation pass failed; the next publication queues it again.", exc_info=True)
+
+
+def run_drain_job(context: Any) -> None:
+    """The worker's pass (worker mode), its progress on the job row."""
+    drain(context.config, checkpoint=context.checkpoint,
+          report=lambda step: context.progress(albums_done=step["done"], albums_total=step["done"] + step["remaining"]))
+
+
+def wait_for_background_work(timeout: float = 600) -> None:
+    """Tests: wait until a queued in-process pass has finished."""
+    _EXECUTOR.submit(lambda: None).result(timeout=timeout)

@@ -56,7 +56,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
         def publish(_connection, **values):
             published.append(values)
 
-        def stop_after_two(_connection, library_id, ids):
+        def stop_after_two(_connection, library_id, ids, _config):
             batches.append(ids)
             if len(batches) == 3:
                 raise KeyboardInterrupt  # The run is stopped: the third batch rolls back.
@@ -73,7 +73,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
 
         resumed = []
         backfill.apply(connection, {}, report=lambda _line: None, batch_albums=50, publish=publish,
-                       refresh=lambda c, lib, ids: resumed.append(ids) or refresh_album_separation_parts(c, lib, ids))
+                       refresh=lambda c, lib, ids, config: resumed.append(ids) or refresh_album_separation_parts(c, lib, ids, config))
         assert resumed[0][0] > batches[1][-1], "the stopped run resumes after its last committed batch"
         state = connection.execute("select * from library.album_regroup_backfill_state where library_id = %s",
                                    (library_id,)).fetchone()

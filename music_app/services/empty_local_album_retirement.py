@@ -71,6 +71,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_release_unlinks",
         # The user's choice to keep an Edit Tags merge as one album (0429).
         "library.album_keep_together",
+        # The join album separation remembers for the family (0464), remade by the pass.
+        "library.album_separation_joins",
     }
 )
 

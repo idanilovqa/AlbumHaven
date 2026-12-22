@@ -44,6 +44,8 @@ _SAFE_PYTEST_ENV = {
     "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "0",
     # So must the Series tree's background pass (statement counters count every thread).
     "ALBUM_HAVEN_SERIES_TREE_PASS_ENABLED": "0",
+    # And the album separation pass (0464): tests that need it drain it on their own thread.
+    "ALBUM_HAVEN_ALBUM_SEPARATION_PASS_ENABLED": "0",
     # Its one-time walk of the library roots must not race other tests' database resets either.
     "ALBUM_HAVEN_FOLDER_FILE_COUNT_BACKFILL_ENABLED": "0",
     "ALBUM_HAVEN_EMPTY_ALBUM_RETIREMENT_ENABLED": "0",

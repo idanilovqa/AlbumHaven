@@ -27,10 +27,12 @@ def _rows(releases=(), *, live_disc=1, part_key=None):
     return rows
 
 
-def _decision(pairs, *, source="musicbrainz", release="r1", album_key=BASE, quality="reordered", release_tracks=20):
+def _decision(pairs, *, source="musicbrainz", release="r1", album_key=BASE, quality="reordered", release_tracks=20,
+              delta=None):
+    """A stored decision; each pair's length difference is `delta` (None: a length unknown)."""
     return {"source": source, "album_key": album_key, "release": release, "quality": quality,
-            "pairs": [{"disc_number": disc, "track_number": number, "release_disc": rdisc, "release_position": rpos}
-                      for disc, number, rdisc, rpos in pairs],
+            "pairs": [{"disc_number": disc, "track_number": number, "release_disc": rdisc, "release_position": rpos,
+                       "length_delta_s": delta} for disc, number, rdisc, rpos in pairs],
             "release_tracks": release_tracks}
 
 
@@ -68,7 +70,7 @@ def test_the_parts_decisions_on_one_release_together_join_the_family_again():
 def test_a_compilation_holding_more_tracks_than_the_family_does_not_glue_two_albums_numbered_alike():
     """A 19-song tag album of two albums, each numbered from 1, on a 20-song compilation: the stored pairs name
     local places both folders hold, so two folders' tracks take one release track and the folder rule decides."""
-    compilation = _decision([(1, n, 1, n) for n in range(1, 11)], quality="order_exact", release_tracks=20)
+    compilation = _decision([(1, n, 1, n) for n in range(1, 11)], quality="order_exact", release_tracks=20, delta=0.5)
     assert _split(_rows([compilation])) == (2, 10)
     assert _split(_rows([_decision([], quality="order_exact", release_tracks=20)])) == (2, 10)
 
@@ -107,15 +109,72 @@ def test_musicbrainz_comes_first_and_discogs_answers_only_when_musicbrainz_names
     assert _split(_base_and_part(*discogs)) == (0, 10)
 
 
-def test_a_joined_family_matched_whole_stays_joined_when_the_release_pairs_each_folders_track():
-    """No join, match, split loop: matched whole after a join, both folders' tracks at each place are paired,
-    each to its own release track, so the family stays one album."""
-    whole = _decision([(1, n, 1, n) for n in range(1, 10)] + [(1, n, 2, n) for n in range(1, 11)])
-    assert _split(_rows([whole])) == (0, 0)
+def _whole(delta, *, release="r1"):
+    """The unsplit album matched whole: both folders' tracks at each place, each paired to its own disc's track."""
+    return _decision([(1, n, 1, n) for n in range(1, 10)] + [(1, n, 2, n) for n in range(1, 11)], delta=delta,
+                     release=release)
+
+
+def test_two_folders_numbered_from_1_that_are_discs_1_and_2_of_one_release_stay_one_album():
+    assert _split(_rows([_whole(0.4)])) == (0, 0)
+
+
+def test_pairs_by_position_alone_never_hold_two_albums_numbered_alike_together():
+    assert _split(_rows([_whole(None)])) == (2, 10), "no lengths: which folder's track each pair names is unknown"
+    assert _split(_rows([_whole(25.0)])) == (2, 10), "lengths that disagree are no evidence"
+
+
+def test_a_single_tracks_pair_whose_lengths_disagree_does_not_count():
+    assert _split(_base_and_part(_base_pairs(delta=40.0), _part_pairs(delta=40.0)))[0] == 2
+    assert _split(_base_and_part(_base_pairs(delta=1.0), _part_pairs())) == (0, 10), "an unknown length still counts"
+
+
+def _published(rows, outcome):
+    """What one publication leaves: the rows of the next read (the join record written, parts as decided)."""
+    joined = outcome.get("joins", {}).get(BASE)
+    record = {"source": joined[0], "release": joined[1], "files_signature": joined[2]} if joined else None
+    return [{**row, "joined": record if joined else row.get("joined")} for row in rows]
+
+
+def test_the_loop_ends_split_parts_matched_joined_matched_whole_then_nothing_changes():
+    """The parts' decisions on one release join them; the join is remembered; the album matched whole then pairs
+    only one folder, and two more publications decide one album and move nothing."""
+    outcome = {}
+    rows = [{**row, "stored": True} for row in _base_and_part(_base_pairs(delta=0.5), _part_pairs(delta=0.5))]
+    assert len(decide_album_separation(rows, outcome)[3]) == 10 and BASE in outcome["joins"]
+    record = _published(rows, outcome)[0]["joined"]
+    rejoined = [{**row, "current_key": BASE, "album_id": 5, "joined": record}
+                for row in _rows([_base_pairs(delta=0.5)])]  # the rematch pairs only the Remaster folder
+    for _ in range(2):
+        outcome = {}
+        _tracks, stored, decided, moves = decide_album_separation(rejoined, outcome)
+        assert (decided["album_keys"], moves, outcome["joins"], outcome["unjoins"]) == ([], [], {}, [])
+
+
+def test_a_join_record_lapses_when_the_files_or_the_release_decision_change():
+    record = {"source": "musicbrainz", "release": "r1",
+              "files_signature": "0" * 40}  # the files it was joined with are not these
+    rows = [{**row, "joined": record} for row in _rows([_base_pairs(delta=0.5)])]
+    outcome = {}
+    assert len(set(decide_album_separation(rows, outcome)[2]["indexes"])) == 2 and outcome["unjoins"] == [BASE]
+    from music_app.services.album_separation_postgres import files_signature
+
+    current = files_signature([row for row in rows if row["folder"] is not None])
+    other_release = [{**row, "joined": {**record, "files_signature": current}}
+                     for row in _rows([_base_pairs(delta=0.5, release="r2")])]
+    assert len(set(decide_album_separation(other_release)[2]["indexes"])) == 2
+
+
+def test_parts_whose_user_choices_differ_stay_separate_albums():
+    rows = [{**row, "stored": True, "choices_differ": True}
+            for row in _base_and_part(_base_pairs(delta=0.5), _part_pairs(delta=0.5))]
+    outcome = {}
+    _tracks, stored, decided, moves = decide_album_separation(rows, outcome)
+    assert (stored, decided["album_keys"], moves, outcome["held"]) == ([], [], [], {BASE: "choices"})
 
 
 def test_one_pair_for_two_folders_tracks_at_a_place_pairs_neither():
-    one_each = _decision([(1, n, 1, n) for n in range(1, 11)], release_tracks=40)
+    one_each = _decision([(1, n, 1, n) for n in range(1, 11)], release_tracks=40, delta=0.5)
     assert _split(_rows([one_each])) == (2, 10)
 
 

@@ -160,8 +160,7 @@ def dry_run(connection, *, report: Callable[[str], None], batch_albums: int = BA
     return {"total": total, "changed": changed}
 
 
-def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, object]], now: datetime,
-                   reason: str = REASON) -> None:
+def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, object]], now: datetime) -> None:
     """Queue MusicBrainz matching for these albums only: their artists' jobs (matching runs per artist) and an
     album job for an album with no local artist, in the caller's transaction."""
     from music_app.services.musicbrainz_release_identity_postgres import (
@@ -171,11 +170,11 @@ def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, ob
     artist_ids = sorted({int(album["artist_id"]) for album in albums if album.get("artist_id") is not None})
     album_ids = sorted({int(album["id"]) for album in albums if album.get("artist_id") is None})
     if artist_ids:
-        connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(reason=reason, observed_at=now, force=True,
+        connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(reason=REASON, observed_at=now, force=True,
                                                             local_artist_ids=artist_ids))
     if album_ids:
         connection.execute(_QUEUE_ALBUM_JOBS_SQL, {"library_id": library_id, "album_ids": album_ids,
-                                                   "job_kind": JOB_KIND, "reason": reason, "now": now})
+                                                   "job_kind": JOB_KIND, "reason": REASON, "now": now})
 
 
 def apply(connection, config, *, report: Callable[[str], None], batch_albums: int = BATCH_ALBUMS,

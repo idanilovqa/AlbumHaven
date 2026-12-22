@@ -1,0 +1,363 @@
+{
+  "schemaVersion": 1,
+  "savedBy": {
+    "source": "tests/ci/ci-times-fallback.json",
+    "measuredFrom": "pr-gates runs 51022548035, 51035660632, 51058187926, 51068145093, 51074597324, 51077114128, 51135583709, 51138201776 (2026-12-22)",
+    "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally."
+  },
+  "units": {
+    "performance:album-title-search": [
+      13.9,
+      16.0,
+      14.6,
+      12.4,
+      17.0
+    ],
+    "performance:all-artists": [
+      7.9,
+      9.1,
+      6.5,
+      6.2,
+      7.7
+    ],
+    "performance:app-open-all-artists": [
+      7.9,
+      9.1,
+      6.5,
+      6.2,
+      7.7
+    ],
+    "performance:artist-family": [
+      19.3,
+      18.9,
+      20.2,
+      18.1,
+      22.2
+    ],
+    "performance:artist-tree-scroll-navigation#back-and-scroll": [
+      285.5,
+      260.6,
+      270.5,
+      263.5,
+      278.4
+    ],
+    "performance:artist-tree-scroll-navigation#mobile-pinch": [
+      42.5,
+      37.8,
+      39.8,
+      39.2,
+      41.3
+    ],
+    "performance:artist-tree-scroll-navigation#native-response-overlap": [
+      28.6,
+      23.2,
+      26.1,
+      25.3,
+      43.8
+    ],
+    "performance:artist-tree-scroll-navigation#native-scroll-stability": [
+      37.5,
+      31.3,
+      32.7,
+      32.6,
+      37.4
+    ],
+    "performance:artist-tree-scroll-navigation#presentation-anchor": [
+      36.4,
+      34.5,
+      34.8,
+      35.4,
+      36.1
+    ],
+    "performance:artist-tree-scroll-navigation#search-home-anchor": [
+      12.5,
+      11.5,
+      11.8,
+      11.7,
+      12.2
+    ],
+    "performance:artist-tree-scroll-navigation#start": [
+      4.1,
+      4.7,
+      4.5,
+      4.6,
+      5.4
+    ],
+    "performance:cold-start": [
+      243.5,
+      146.4,
+      238.4,
+      236.1,
+      239.9
+    ],
+    "performance:cover-lookup": [
+      17.9,
+      30.7,
+      43.8,
+      18.5,
+      23.1
+    ],
+    "performance:edit-tags-api-consecutive": [
+      82.0,
+      44.9,
+      56.2,
+      54.0,
+      59.3
+    ],
+    "performance:edit-tags-post-edit": [
+      109.8,
+      84.4,
+      111.3,
+      93.9,
+      117.3
+    ],
+    "performance:edit-tags-split-merge": [
+      38.6,
+      58.1,
+      51.1,
+      44.0,
+      51.9
+    ],
+    "performance:gallery-artwork-diversity": [
+      111.2,
+      123.5,
+      106.2,
+      135.8,
+      131.9
+    ],
+    "performance:gallery-source-switch": [
+      28.0,
+      34.4,
+      26.9,
+      24.6,
+      31.1
+    ],
+    "performance:gapless-playback": [
+      134.9,
+      75.4,
+      132.9,
+      113.5,
+      104.3
+    ],
+    "performance:idle-memory": [
+      41.9,
+      41.6,
+      37.6,
+      31.5,
+      40.8
+    ],
+    "performance:loose-tracks-open": [
+      25.8,
+      37.4,
+      36.2,
+      27.3,
+      38.4
+    ],
+    "performance:notification-history": [
+      33.9,
+      35.4,
+      36.9,
+      35.5,
+      39.5
+    ],
+    "performance:paired-search-calibration": [
+      6.8,
+      7.9,
+      6.5,
+      6.2,
+      7.7
+    ],
+    "performance:playback-start": [
+      132.8,
+      134.9,
+      132.8,
+      113.5,
+      104.2
+    ],
+    "performance:problematic-files-focused": [
+      132.8,
+      130.8,
+      127.4,
+      128.4,
+      136.4
+    ],
+    "performance:root-album-browse": [
+      7.9,
+      9.1,
+      6.5,
+      6.2,
+      7.7
+    ],
+    "performance:scan-add-album": [
+      54.2,
+      55.5,
+      43.9,
+      59.0,
+      55.0
+    ],
+    "performance:scan-cached": [
+      51.1,
+      54.7,
+      39.3,
+      61.0,
+      53.5
+    ],
+    "performance:scan-cold": [
+      72.7,
+      70.2,
+      74.7,
+      69.7,
+      64.6
+    ],
+    "performance:scan-error": [
+      121.7,
+      122.0,
+      84.3,
+      133.7,
+      124.9
+    ],
+    "performance:scan-health": [
+      48.2,
+      88.5,
+      45.5,
+      59.4,
+      49.8
+    ],
+    "performance:scan-metadata": [
+      56.7,
+      58.4,
+      44.4,
+      62.8,
+      59.8
+    ],
+    "performance:scan-page": [
+      73.5,
+      82.6,
+      59.8,
+      81.9,
+      78.1
+    ],
+    "performance:search-all-artists": [
+      19.3,
+      18.9,
+      20.2,
+      18.1,
+      22.2
+    ],
+    "performance:search-browse": [
+      15.4,
+      20.6,
+      18.9,
+      15.6,
+      18.9
+    ],
+    "performance:search-during-scan": [
+      34.2,
+      16.8,
+      22.7,
+      22.6,
+      22.3
+    ],
+    "performance:selected-artist": [
+      72.3,
+      117.3,
+      104.2,
+      81.7,
+      102.0
+    ],
+    "performance:track-title-search": [
+      15.9,
+      20.0,
+      14.5,
+      13.0,
+      17.9
+    ],
+    "performance:utility-problematic-files": [
+      76.3,
+      74.4,
+      66.3,
+      67.7,
+      65.7
+    ],
+    "performance:utility-rules": [
+      6.8,
+      7.9,
+      6.5,
+      6.2,
+      7.7
+    ]
+  },
+  "setups": {
+    "performance:gallery-artwork-diversity:prepare:built": [
+      189.3,
+      241.3,
+      177.2,
+      470.6,
+      429.5
+    ],
+    "performance:job": [
+      113.0,
+      122.0,
+      110.0,
+      102.0,
+      97.0
+    ],
+    "performance:playback-media:prepare:built": [
+      83.9,
+      67.1,
+      61.1,
+      78.4,
+      67.8
+    ],
+    "performance:scan-library:prepare:built": [
+      49.9,
+      71.9,
+      43.5,
+      55.6,
+      52.8
+    ],
+    "performance:synthetic-large-library:prepare:built": [
+      234.5,
+      227.9,
+      170.8,
+      157.1,
+      235.0
+    ],
+    "performance:synthetic-production-library:prepare:built": [
+      595.6,
+      501.1,
+      471.4,
+      567.9,
+      367.4
+    ],
+    "performance:synthetic-production-library:prepare:prepared": [
+      254.2,
+      177.7,
+      174.1,
+      175.9,
+      249.3
+    ],
+    "performance:synthetic-production-library:prepare:raw": [
+      253.0,
+      232.4,
+      299.1,
+      257.0,
+      348.5
+    ],
+    "performance:synthetic-production-library:restore": [
+      16.4,
+      14.6,
+      14.6,
+      14.6,
+      17.2
+    ],
+    "performance:utility-problematic-files:prepare:built": [
+      74.6,
+      72.5,
+      60.8,
+      72.4,
+      70.5
+    ]
+  },
+  "plan": null
+}

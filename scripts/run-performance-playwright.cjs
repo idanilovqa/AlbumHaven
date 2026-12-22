@@ -474,6 +474,76 @@ const PERFORMANCE_TARGETS = {
       'cards: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
       'covers: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
     ],
+    // Where the CI planner may cut this target into parts, each part in its own job with its own app
+    // start (scripts/ci/pack-performance-shards.cjs planPerformance). Groups run in this order and a group is never cut.
+    split: {
+      reason: 'ScrollNavigation\'s first test measures the HTML reload gate\'s first-load root response '
+        + '(rootHtmlResponseMs) after the ten Back cases have warmed the same app, so Desktop Back, Mobile Back '
+        + 'and ScrollNavigation stay one group, in this order. A cut is allowed only before a group marked '
+        + 'cutBefore: native-response-overlap waits for a hydrated gallery and its first refresh before it '
+        + 'measures, and its checks are orderings without a time budget. A new cut point is proved by a '
+        + 'focused heavy-gate run that compares its first test with the uncut times first.',
+      groups: [
+        {
+          name: 'back-and-scroll',
+          specs: ['artistTreeDesktopBack.spec.js', 'artistTreeMobileBack.spec.js', 'artistTreeScrollNavigation.spec.js'],
+          cases: [
+            'desktop Cards › desktop Scroll, album, Close retains the jumped-to position',
+            'desktop Cards › desktop Scroll, ordinary scroll, album, Close retains the departure position',
+            'desktop Covers › desktop Scroll, album, Close retains the jumped-to position',
+            'desktop Covers › desktop Scroll, ordinary scroll, album, Close retains the departure position',
+            'mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page',
+            'mobile Cards › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
+            'mobile Covers › long-press Scroll, album, Back restores an artist beyond the first root page',
+            'mobile Covers › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
+            'mobile Rows › long-press Scroll, album, Back restores an artist beyond the first root page',
+            'mobile Rows › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
+            'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
+            'root continuation starts eight viewports early and never reaches a hard stop during its real request',
+            'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
+          ],
+        },
+        {
+          name: 'native-response-overlap',
+          cutBefore: true,
+          specs: ['galleryNativeResponseOverlap.spec.js'],
+          cases: [
+            'real continuation response during held touch keeps gallery coordinates stable',
+            'full preserve-scroll response during wheel sequence keeps gallery coordinates stable',
+            'real continuation response during wheel sequence keeps gallery coordinates stable',
+          ],
+        },
+        {
+          name: 'native-scroll-stability',
+          specs: ['galleryNativeScrollStability.spec.js'],
+          cases: [
+            'mobile Cards › native touch swipes track the commanded gesture without reverse movement or layout jitter',
+            'mobile Covers › native touch swipes track the commanded gesture without reverse movement or layout jitter',
+            'mobile Rows › native touch swipes track the commanded gesture without reverse movement or layout jitter',
+            'desktop Cards › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
+            'desktop Covers › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
+          ],
+        },
+        {
+          name: 'presentation-anchor',
+          specs: ['galleryPresentationAnchor.spec.js'],
+          cases: ['Mobile Cards, covers and rows retain the jumped-to release', 'Desktop Cards and covers retain the jumped-to release'],
+        },
+        {
+          name: 'search-home-anchor',
+          specs: ['gallerySearchHomeAnchor.spec.js'],
+          cases: ['search and Home destinations do not rebound after settling'],
+        },
+        {
+          name: 'mobile-pinch',
+          specs: ['mobileGalleryPinch.spec.js'],
+          cases: [
+            'cards: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
+            'covers: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
+          ],
+        },
+      ],
+    },
     measurementExpected: false,
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',

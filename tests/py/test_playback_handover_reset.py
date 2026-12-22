@@ -69,6 +69,13 @@ def test_reset_refuses_while_the_account_still_has_a_socket(served):
     assert served.reset.reset(ACCOUNT) == {"released": 1}
 
 
+def test_reset_waits_for_a_socket_that_closes_after_its_page(served):
+    served.on_loop(lambda: served.hub.remember_release(ACCOUNT, LIBRARY, "client-a", b"a"))
+    served.on_loop(lambda: served.hub.register(ACCOUNT, "client-a", _send))
+    served.loop.call_soon_threadsafe(served.loop.call_later, 0.2, served.hub.unregister, _send)
+    assert served.reset.reset(ACCOUNT) == {"released": 1}
+
+
 def test_reset_before_the_app_serves_holds_nothing():
     assert PlaybackHandoverReset(PlaybackHandoverHub()).reset(ACCOUNT) == {"released": 0}
 

@@ -388,8 +388,8 @@ export const test = base.extend({
     await use();
     invocationMarks.markInvocation('worker-fixtures-end');
   }, { scope: 'worker', auto: true }],
-  // The built-in browser, marked when a test first needs it and when its last user releases it (Playwright closes
-  // it next). Overriding it launches nothing new: a case that never uses it still launches none.
+  // The built-in browser, marked when it is launched (at worker start: the auto readiness fixture below needs it)
+  // and when its last user releases it (Playwright closes it next). The override changes nothing about either.
   browser: [async ({ browser }, use) => {
     invocationMarks.markInvocation('browser-launched');
     await use(browser);

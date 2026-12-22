@@ -12,6 +12,9 @@ import asyncio
 from typing import Any
 
 RESET_TIMEOUT_SECONDS = 5
+# A closed page's socket leaves the hub when the app has read its close, a moment after the page has closed.
+DRAIN_SECONDS = 2
+DRAIN_STEP_SECONDS = 0.05
 
 
 class HandoverBusy(RuntimeError):
@@ -35,7 +38,8 @@ class PlaybackHandoverReset:
         return served
 
     def reset(self, account_id: int) -> dict[str, int]:
-        """Forgets the account's released holders. Refuses while the account has a socket or a press in flight."""
+        """Forgets the account's released holders. Refuses while the account still has a socket or a press in
+        flight once the drain time has passed."""
         if self._loop is None:
             return {"released": 0}  # The app has served nothing yet, so the hub holds nothing.
         return asyncio.run_coroutine_threadsafe(self._reset(int(account_id)), self._loop).result(
@@ -43,8 +47,12 @@ class PlaybackHandoverReset:
 
     async def _reset(self, account_id: int) -> dict[str, int]:
         hub = self._hub
-        if any(key[0] == account_id for key in (*hub._sockets, *hub._asks, *hub._asked)):
-            raise HandoverBusy(f"account {account_id} still has a playback socket or a press in flight")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + DRAIN_SECONDS
+        while any(key[0] == account_id for key in (*hub._sockets, *hub._asks, *hub._asked)):
+            if loop.time() >= deadline:
+                raise HandoverBusy(f"account {account_id} still has a playback socket or a press in flight")
+            await asyncio.sleep(DRAIN_STEP_SECONDS)
         released = [key for key in hub._released if key[0] == account_id]
         for key in released:
             del hub._released[key]

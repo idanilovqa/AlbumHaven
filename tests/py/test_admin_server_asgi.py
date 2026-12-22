@@ -144,6 +144,33 @@ def test_preview_storage_get_returns_owner_state_and_server_suggestion(tmp_path)
     assert payload["total_count"] == 12
     assert payload["suggested_path"].endswith("Documents\\Album Haven\\Generated Previews")
     assert repository.calls == [("load",)]
+    assert payload["failure_reason"] is None
+
+
+# Owner (2026-12-05): got "Move album previews failed. Your attention needed" - "what is it?". The state says in
+# plain words why the last file failed, without the raw error's paths, so the notice can tell the owner.
+def test_preview_storage_get_says_in_plain_words_why_the_last_file_failed(tmp_path):
+    cases = [
+        ("[WinError 2] The system cannot find the file specified: 'C:\\\\a\\\\x.jpg'", "the file was not found"),
+        ("[Errno 2] No such file or directory: '/a/x.jpg'", "the file was not found"),
+        ("[WinError 3] The system cannot find the path specified: 'D:\\\\x'", "its folder was not found"),
+        ("[WinError 5] Access is denied: 'C:\\\\x'", "Album Haven was not allowed to change it"),
+        ("[WinError 32] The process cannot access the file because it is being used by another process",
+         "another program had it open"),
+        ("[Errno 28] No space left on device", "the drive is full"),
+        ("A different file already exists at the preview destination.", "a different file is already in the new folder"),
+        ("Published preview failed checksum verification.", "the copy did not match the original"),
+        ("something unexpected", "an unexpected error"),
+    ]
+    for error, reason in cases:
+        state = _state(operation_state="completed_with_failures", requested_mode="custom", requested_root="P",
+                       failed_count=1, failure_summary=[{"item_id": 9, "error": "older"}, {"item_id": 7, "error": error}])
+        app, _repository, _worker = _app(tmp_path, state)
+
+        status, payload = _request(app, "GET", "/admin/server/preview-storage")
+
+        assert status == 200
+        assert payload["failure_reason"] == reason, error
 
 
 def test_preview_storage_put_requires_confirmation_and_uses_revision(tmp_path):
@@ -304,3 +331,68 @@ def test_preview_storage_cancel_and_retry_wake_worker(tmp_path):
     assert ("cancel", operation_id) in repository.calls
     assert ("retry_failed", operation_id) in repository.calls
     assert worker.wakes == 2
+
+
+class RecoveryRepository:
+    def __init__(self, enabled=True, fail=False):
+        self.enabled, self.fail, self.saved = enabled, fail, []
+
+    def automatic_recovery_enabled(self):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        return self.enabled
+
+    def save_automatic_recovery(self, enabled):
+        if self.fail:
+            raise RuntimeError("database unavailable")
+        self.saved.append(enabled)
+        self.enabled = enabled
+        return enabled
+
+
+def _recovery_app(tmp_path: Path, repository, supervisor_status=None):
+    from types import SimpleNamespace
+
+    app, _repository, _worker = _app(tmp_path)
+    app.state.library_watch_recovery_repository = repository
+    app.state.library_watch_supervisor = (
+        SimpleNamespace(status=supervisor_status) if supervisor_status else None
+    )
+    return app
+
+
+def test_library_watch_recovery_reports_the_switch_and_watcher_status(tmp_path):
+    app = _recovery_app(tmp_path, RecoveryRepository(enabled=False), "recovering")
+
+    status, body = asyncio.run(_request_async(app, "GET", "/admin/server/library-watch-recovery"))
+
+    assert status == 200
+    assert body == {"automatic_recovery": False, "watcher_status": "recovering"}
+
+
+def test_library_watch_recovery_saves_only_a_boolean_switch(tmp_path):
+    repository = RecoveryRepository()
+    app = _recovery_app(tmp_path, repository)
+
+    for payload in ({}, {"automatic_recovery": "no"}, {"automatic_recovery": False, "extra": 1}):
+        status, _body = asyncio.run(_request_async(app, "PUT", "/admin/server/library-watch-recovery", payload))
+        assert status == 400
+    status, body = asyncio.run(
+        _request_async(app, "PUT", "/admin/server/library-watch-recovery", {"automatic_recovery": False})
+    )
+
+    assert status == 200
+    assert body == {"automatic_recovery": False, "watcher_status": "not_supervised"}
+    assert repository.saved == [False]
+
+
+def test_library_watch_recovery_reports_an_unavailable_database_plainly(tmp_path):
+    app = _recovery_app(tmp_path, RecoveryRepository(fail=True))
+
+    get_status, get_body = asyncio.run(_request_async(app, "GET", "/admin/server/library-watch-recovery"))
+    put_status, put_body = asyncio.run(
+        _request_async(app, "PUT", "/admin/server/library-watch-recovery", {"automatic_recovery": True})
+    )
+
+    assert (get_status, get_body) == (503, {"detail": "The library watcher setting is temporarily unavailable."})
+    assert (put_status, put_body) == (503, {"detail": "The library watcher setting could not be saved."})

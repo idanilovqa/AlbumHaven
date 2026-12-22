@@ -24,13 +24,30 @@ ALBUM = "Saved Album"
 
 @pytest.fixture
 def library(watcher_repair_inventory):
+    """The save leases from the app's connection pool, as production's adapter does, so the drain it queues
+    inherits pooled connections, not a fresh connection per call. R4 polls over one connection opened here,
+    before any save, so neither a connection opened after the commit nor one per poll counts as gap
+    (12-08: on a loaded Windows machine fresh opens took 100-220 ms each and made most of the R4 gap)."""
+    from music_app.services import postgres_connections
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+
     fixture = watcher_repair_inventory
+    fixture.adapter = PostgresScanCacheAdapter(fixture.config)
     fixture.tracks = [fixture.entry(f"Owner/{ALBUM}/{number:02}.flac", album=ALBUM) for number in (1, 2, 3)]
     fixture.seed(*fixture.tracks)
-    return fixture
+    with isolatedPostgres._connect(fixture.setup_url) as poll_connection:
+        poll_connection.autocommit = True
+        fixture.poll_connection = poll_connection
+        yield fixture
+    # A queued drain may still hold a lease: the next test's baseline reset must find no pooled backend.
+    isolatedPostgres.quiesce_background_executors()
+    postgres_connections.close_pools()
 
 
-def _rows(fixture, sql, params=()):
+def _rows(fixture, sql, params=(), *, connection=None):
+    if connection is not None:
+        cursor = connection.execute(sql, params)
+        return cursor.fetchall() if cursor.description is not None else []
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         cursor = connection.execute(sql, params)
         return cursor.fetchall() if cursor.description is not None else []
@@ -232,6 +249,24 @@ def _assert_never_analysed(fixture):
     never = _rows(fixture, """select relname, reltuples from pg_class
         where oid = any(array[%s, %s, %s, %s]::regclass[])""", INVENTORY_TABLES)
     assert all(row["reltuples"] == -1 for row in never), f"The tables were analysed: {never}."
+
+
+@pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])
+def test_live_a_blank_album_title_never_reaches_the_same_release_lookup(library, blank, monkeypatch):
+    """The same-release lookup names a non-blank title (local_albums_semantic_identity_key's partial condition),
+    which matches what it matched before only while the destination title is never blank. A blank album title
+    makes the files non-album tracks instead, and no album row takes a blank title."""
+    from music_app.services import scan_cache_persistence
+
+    def refuse(**_kwargs):
+        raise AssertionError("A blank destination title reached the structural album save.")
+
+    monkeypatch.setattr(scan_cache_persistence, "_persist_structural_album_tag_edit_sql", refuse)
+    _hold_background_owners(monkeypatch)
+    _rename(library, blank)
+
+    assert ALBUM not in _album_titles(library)
+    assert not _rows(library, "select id from library.local_albums where nullif(btrim(title), '') is null")
 
 
 SIZE_GROWTH_ROWS = 25
@@ -481,14 +516,35 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                   select library_id from library.local_tracks where id = source.track_id)
                  and tracks.track_key = {track_key}
                 where source.id = %(file)s""", {"count": count, "file": source["file_id"]})
-        if analyse:
-            # Statistics, as production's tables have after autovacuum; (d) also runs without them.
-            connection.execute("analyze " + ", ".join(INVENTORY_TABLES))
+    if analyse:
+        _vacuum_and_analyse(fixture)
     _finish_live_reconciliation(fixture.config)
 
 
+def _vacuum_and_analyse(fixture):
+    """The inventory tables as production's are after autovacuum: analysed and vacuumed. VACUUM marks the pages
+    the seed filled all-visible, so an index-only scan skips their heap. Left to autovacuum (its insert threshold),
+    that vacuum lands before or after a measured save at random, and the save's heap reads differ by about 50 rows
+    between the two (930 rows read at 2,001 albums after it, 963 at 6,001 before it)."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.autocommit = True  # VACUUM runs outside a transaction.
+        connection.execute("vacuum (analyze) " + ", ".join(INVENTORY_TABLES))
+
+
+# The inventory tables, whose size is the library's, and the albums' featured artists.
+INDEX_READ_TABLES = (*(table.removeprefix("library.") for table in INVENTORY_TABLES), "local_album_featured_artists")
+
+
 def _rows_read(fixture):
-    """Rows read per table so far, once every backend's pending statistics have flushed."""
+    """Rows and index entries read per table so far, once every backend's pending statistics have flushed.
+
+    An idle backend that flushed under a second ago holds its pending statistics for up to 10 s (Postgres's
+    PGSTAT_IDLE_INTERVAL), longer than this poll waits. Shared-pool connections (a gallery preparation's lease)
+    stay idle, so their reads could land in a later save's window, or a save's own pooled reads after it.
+    Closing the pools ends those backends, and a backend flushes its statistics when it exits."""
+    from music_app.services import postgres_connections
+
+    postgres_connections.close_pools()
     previous = None
     for _ in range(60):
         with isolatedPostgres._connect(fixture.setup_url) as reader:
@@ -496,6 +552,13 @@ def _rows_read(fixture):
             current = {row["relname"]: int(row["read"]) for row in reader.execute(
                 """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
                    from pg_stat_user_tables where schemaname in ('library', 'app', 'ops')""").fetchall()}
+            # Index entries read too: a range walked in an index and filtered before the heap (a bitmap scan
+            # on a library_id prefix) reads the library without fetching its rows. Only the inventory's tables:
+            # journal and change-log indexes keep dead entries a vacuum removes.
+            current.update({f"{row['relname']} (index entries)": int(row["read"]) for row in reader.execute(
+                """select relname, coalesce(sum(idx_tup_read), 0)::bigint as read
+                   from pg_stat_user_indexes where schemaname = 'library' and relname = any(%s::text[])
+                   group by relname""", (list(INDEX_READ_TABLES),)).fetchall()})
         if current == previous:
             return current
         previous = current
@@ -530,11 +593,11 @@ def _gallery_state(fixture, label):
               "select scope_key, album_key from library.gallery_membership_entries order by 1, 2 limit 20")))
 
 
-def _scopes_showing(fixture, title):
+def _scopes_showing(fixture, title, *, connection=None):
     return {row["scope_key"] for row in _rows(fixture, """
         select distinct entries.scope_key from library.gallery_membership_entries entries
         join library.local_albums albums on albums.album_key = entries.album_key
-        where albums.title = %s""", (title,))}
+        where albums.title = %s""", (title,), connection=connection)}
 
 
 @pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
@@ -564,16 +627,19 @@ R4_GAP_BOUND = 1.0
 
 def _seconds_until_shown(fixture, scopes, title, *, timeout=10):
     """Seconds from now until every one of ``scopes`` shows the album titled ``title`` and the journal is
-    empty (or the timeout)."""
+    empty (or the timeout), polled over the fixture's one connection."""
+    connection = fixture.poll_connection
     began = time.perf_counter()
-    while not (scopes <= _scopes_showing(fixture, title) and _journal_rows(fixture) == 0) and (
+    while not (scopes <= _scopes_showing(fixture, title, connection=connection)
+               and _journal_rows(fixture, connection=connection) == 0) and (
             time.perf_counter() - began < timeout):
         time.sleep(0.005)
     return time.perf_counter() - began
 
 
-def _journal_rows(fixture):
-    return _rows(fixture, "select count(*) as n from library.local_relation_dirty_albums")[0]["n"]
+def _journal_rows(fixture, *, connection=None):
+    return _rows(fixture, "select count(*) as n from library.local_relation_dirty_albums",
+                 connection=connection)[0]["n"]
 
 
 def _lower_one_header(fixture):
@@ -622,7 +688,7 @@ def test_live_a_save_shows_in_a_header_behind_the_journal_after_its_drain(librar
     assert gap < R4_GAP_BOUND, f"The header behind the journal showed the edit after {gap * 1000:.0f} ms."
 
 
-def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(library, monkeypatch):
+def test_live_the_owners_drain_catches_every_header_up_and_empties_the_journal(library, monkeypatch):
     queued = _hold_background_owners(monkeypatch)
     _publish_custom_scopes(library)
     with isolatedPostgres._connect(library.setup_url) as connection:
@@ -635,6 +701,10 @@ def test_live_the_owners_drain_realigns_every_header_and_empties_the_journal(lib
     # The journal owner's drain the save queued, as queue_journaled_relation_drain schedules it.
     assert any(kwargs.get("incremental_membership") for kwargs in queued), "The save queued no journaled drain."
     queued.run_owners()
+    # A header behind the change log's coverage catches up in the background, batch by batch (0344).
+    from music_app.services import gallery_membership_catch_up
+
+    gallery_membership_catch_up.wait_for_background_work()
 
     current = _generation(library)
     assert set(_headers(library).values()) == {current}, f"A header stayed behind after the owner's drain: {_headers(library)}."

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -82,6 +83,55 @@ test('only stable APK sources under the Android project call for a new stable AP
   ];
   assert.deepEqual(promotion.stableApkSources([...other, ...sources]), sources);
   assert.deepEqual(promotion.stableApkSources(other), []);
+});
+
+function gitRepository() {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'android-promotion-git-'));
+  temporaryDirectories.push(cwd);
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  const commit = (files, message) => {
+    for (const [name, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, name), text);
+    }
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  return { cwd, git, commit };
+}
+
+test('stable APK changes come from the clone: every changed path since the stable tag, with no cap', () => {
+  const { cwd, git, commit } = gitRepository();
+  commit({ 'apps/android-shell/app/src/main/java/Shell.kt': 'v1', 'apps/android-shell/app/src/main/java/Old.kt': 'old' }, 'stable');
+  git('tag', '-a', 'android/stable/27', '-m', 'stable 27');
+  // More changed paths than GitHub's compare API ever lists (300).
+  commit(Object.fromEntries(Array.from({ length: 320 }, (_, index) => [`music_app/file_${index}.py`, 'x'])), 'web');
+  const head = commit({ 'apps/android-shell/app/src/androidTest/java/ShellSmokeTest.kt': 'test' }, 'device test');
+
+  const stable = promotion.commitOf('refs/tags/android/stable/27', { cwd });
+  assert.equal(stable, git('rev-parse', 'android/stable/27^{commit}'), 'an annotated tag resolves to its commit');
+  const changed = promotion.changedPaths(stable, head, { cwd });
+  assert.equal(changed.length, 321);
+  assert.deepEqual(promotion.stableApkSources(changed), []);
+
+  git('mv', 'apps/android-shell/app/src/main/java/Old.kt', 'apps/android-shell/app/src/main/java/New.kt');
+  git('commit', '-q', '-m', 'rename');
+  const renamed = git('rev-parse', 'HEAD');
+  assert.deepEqual(promotion.stableApkSources(promotion.changedPaths(stable, renamed, { cwd })), [
+    'apps/android-shell/app/src/main/java/New.kt',
+    'apps/android-shell/app/src/main/java/Old.kt',
+  ], 'a rename names both its old and new path');
+});
+
+test('stable APK changes fail loudly when the clone cannot compare them', () => {
+  const { cwd, commit } = gitRepository();
+  const head = commit({ 'version.py': '1' }, 'only');
+  assert.throws(() => promotion.commitOf('refs/tags/android/stable/27', { cwd }), /refs\/tags\/android\/stable\/27 is not a commit in this clone/);
+  assert.throws(() => promotion.changedPaths(head, 'f'.repeat(40), { cwd }), /f{40} is not a commit in this clone/);
 });
 
 test('the latest version tag is the channel tag with the highest version code', () => {
@@ -208,6 +258,19 @@ test('a forced stable gate needs the owner, a printable reason and a commit on m
     [{ runId: 0 }, /run/],
   ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), message, JSON.stringify(patch));
   assert.throws(() => promotion.forcedGateFor('sandbox', forcedInput()), /only for stable/);
+});
+
+test('Android Auto Stable may force a release merged without a passed pipeline, and only with its own reason', () => {
+  const bot = { actor: 'github-actions[bot]', triggeringActor: 'github-actions[bot]' };
+  const reason = `${promotion.AUTO_STABLE_FORCE_PREFIX}v0.12.3: #252 merged without a passed PR Gates pipeline`;
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ ...bot, reason })),
+    { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11 });
+  for (const patch of [
+    { ...bot, reason: '#252 admin-merged' },
+    { actor: 'github-actions[bot]', triggeringActor: 'collaborator', reason },
+    { actor: 'collaborator', triggeringActor: 'collaborator', reason },
+  ]) assert.throws(() => promotion.forcedGateFor('stable', forcedInput(patch)), /owner or Android Auto Stable/, JSON.stringify(patch));
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, mainStatus: 'diverged' })), /not on main/);
 });
 
 function release(overrides = {}) {
@@ -589,13 +652,23 @@ test('a published release asks main for a stable promotion only when its APK sou
   const decide = jobBlock(workflow, 'decide');
   assert.match(decide, /\n {4}concurrency:\n {6}group: android-auto-stable\n {6}cancel-in-progress: false\n/);
   assert.match(decide, /permissions:\n {6}actions: write\n {6}contents: read\n {6}pull-requests: read\n {4}steps:/);
-  // It decides from the merged pull request's head and the last stable promotion, and never forces.
+  // It decides from the merged pull request's head and the last stable promotion. A head with a
+  // passed pipeline is promoted as is; without one, the release commit is promoted forced, with
+  // the automatic reason only Android Auto Stable may give (owner, December 5, 2026).
   assert.ok(decide.includes('candidate.merged_at && candidate.merge_commit_sha === commit'));
-  assert.ok(decide.includes('promotion.latestVersionTag(') && decide.includes('promotion.stableApkSources(changed)'));
+  assert.ok(decide.includes('promotion.latestVersionTag('));
+  // The stable tag and the head are compared in a full clone: GitHub's compare API lists changed
+  // files on its first page only, which broke every check past 100 commits (December 19, 2026).
+  assert.match(decide, /\n {10}fetch-depth: 0\n/);
+  assert.ok(decide.includes("promotion.commitOf(`refs/tags/${latest}`)")
+    && decide.includes('promotion.stableApkSources(promotion.changedPaths(stableCommit, head))'));
+  assert.doesNotMatch(decide, /compareCommits/);
   assert.ok(decide.includes("workflow_id: 'pr-gates.yml', head_sha: head, event: 'pull_request', status: 'success'"));
   assert.ok(decide.includes("workflow_id: 'android-promote.yml', ref: 'main', inputs: { commit: head, channel: 'stable' }"));
+  assert.ok(decide.includes('commit, channel: \'stable\',\n')
+    && decide.includes('force_reason: `${promotion.AUTO_STABLE_FORCE_PREFIX}${tag}:'));
   assert.doesNotMatch(decide.slice(decide.indexOf('script: |')), /\$\{\{/, 'no expression is interpolated into the script');
-  assert.doesNotMatch(workflow, /secrets\.|environment:|force_reason|contents: write|sandbox/);
+  assert.doesNotMatch(workflow, /secrets\.|environment:|contents: write|sandbox/);
   for (const uses of workflow.match(/uses: [^\n]+/g)) assert.match(uses, /^uses: [\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, uses);
 });
 

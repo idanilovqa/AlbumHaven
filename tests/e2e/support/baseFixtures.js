@@ -53,6 +53,7 @@ import {
 } from '../poms/index.js';
 import { installContextRequestInterceptionGuard } from './requestInterceptionGuard.js';
 import { createManagedAppLifecycle } from '../helpers/managedAppLifecycle.js';
+import { launchOwnedChrome } from '../helpers/ownedChromeLaunch.cjs';
 import { LibraryRootsActions } from '../actions/libraryRootsActions.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
 import { observePlaybackPcmTraffic } from '../helpers/gaplessPlaybackHelpers.js';
@@ -62,6 +63,7 @@ import { createWorkerAuthentication } from '../../../scripts/playwright-worker-a
 import { createAppearancePreferenceIsolation } from '../helpers/appearancePreferenceIsolation.js';
 import { withArtistTreePreference } from './artistTreeStorageState.js';
 import { createLayoutPreferenceIsolation, restoreLayoutPreferencesAfterTest } from '../helpers/layoutPreferenceIsolation.js';
+import { openWorkerAccountReset } from '../helpers/workerAccountReset.js';
 
 export const PHONE_USER_AGENT = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 
@@ -361,6 +363,16 @@ const functionalBrowserWarmupFixtures = (
 );
 
 export const test = base.extend({
+  // First, and with no dependencies, so it captures before anything acts and restores after every
+  // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
+  workerAccountReset: [async ({}, use, testInfo) => {
+    const reset = openWorkerAccountReset(testInfo);
+    try {
+      await use();
+    } finally {
+      if (reset) process.stdout.write(`[worker-account-reset] ${JSON.stringify(reset.restore())}\n`);
+    }
+  }, { auto: true }],
   layoutPreferenceIsolation: async ({ page }, use, testInfo) => {
     const isolation = createLayoutPreferenceIsolation(page);
     try { await use(isolation); } finally {
@@ -624,15 +636,15 @@ export const test = base.extend({
   // whole CSS pixels and then scales them, so no line can sit on whole device pixels; a real scale lays them out
   // on device pixels, as a 125% display does.
   nativeDeviceScaleSession: async ({ playwright, browserName, channel, launchOptions, headless, freshBrowserSession }, use, testInfo) => {
-    const browsers = [];
+    const closers = [];
     try {
       await use({
         async create(deviceScaleFactor) {
-          const browser = await playwright[browserName].launch({
+          const { browser, close } = await launchOwnedChrome(playwright[browserName], {
             ...launchOptions, channel, headless,
             args: [...(launchOptions?.args || []), `--force-device-scale-factor=${deviceScaleFactor}`],
           });
-          browsers.push(browser);
+          closers.push(close);
           const session = await freshBrowserSession.create({ browser, deviceScaleFactor });
           return {
             ...session,
@@ -645,7 +657,7 @@ export const test = base.extend({
         },
       });
     } finally {
-      await Promise.allSettled(browsers.map(browser => browser.close()));
+      await Promise.allSettled(closers.map(close => close()));
     }
   },
 

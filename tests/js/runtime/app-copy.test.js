@@ -6,12 +6,35 @@ const test = require('node:test');
 
 const { createAppCopyClient } = require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'app-copy.js'));
 
+// The app bar's notice as index.html renders it: worded for the server unavailable, with both
+// wordings as data attributes for app-copy.js to choose from.
+const NOTICE_WORDS = {
+  'data-server-full': "Can't reach the server. Showing your library as last seen, changes are off until it answers",
+  'data-server-short': 'Server unavailable',
+  'data-offline-full': "You're offline. Showing your library as last seen, changes are off until you reconnect",
+  'data-offline-short': 'Offline',
+};
+function createNotice() {
+  const attributes = { ...NOTICE_WORDS, 'data-reason': 'server' };
+  const texts = { full: { textContent: NOTICE_WORDS['data-server-full'] }, short: { textContent: NOTICE_WORDS['data-server-short'] } };
+  return {
+    hidden: true,
+    texts,
+    getAttribute: name => attributes[name] ?? null,
+    setAttribute: (name, value) => { attributes[name] = String(value); },
+    querySelector: selector => ({
+      '.app-bar-offline__full .offline-notice__text': texts.full,
+      '.app-bar-offline__short .offline-notice__text': texts.short,
+    })[selector] || null,
+  };
+}
+
 function setup({
   marker = null, account = 'acct-a', answer = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ account }) }),
   androidShell = true, secure = true, workers = true, controlled = false, onLine = true, viewMissing = false, unanswered = false,
 } = {}) {
   const listeners = new Map();
-  const notice = { hidden: true };
+  const notice = createNotice();
   const timers = [];
   const posted = [];
   const reported = [];
@@ -42,10 +65,7 @@ function setup({
     getElementById: id => (id === 'app-copy-offline-notice' ? notice : null),
     addEventListener: (name, listener) => listeners.set(`document:${name}`, listener),
   };
-  const client = createAppCopyClient({
-    document,
-    window: { isSecureContext: secure, addEventListener: (name, listener) => listeners.set(`window:${name}`, listener) },
-    navigator: workers ? {
+  const navigator = workers ? {
       onLine,
       serviceWorker: {
         controller: controlled ? {} : null,
@@ -54,7 +74,11 @@ function setup({
         // Settles once a worker runs, which in these tests is as soon as one is registered.
         get ready() { return env.registered.length ? Promise.resolve(registration) : new Promise(() => {}); },
       },
-    } : {},
+    } : {};
+  const client = createAppCopyClient({
+    document,
+    window: { isSecureContext: secure, addEventListener: (name, listener) => listeners.set(`window:${name}`, listener) },
+    navigator,
     location,
     fetch: async (url, options) => { env.probes += 1; env.lastProbe = { url, options }; return answer(url); },
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); return timers.length; },
@@ -66,7 +90,7 @@ function setup({
   const shell = { report: async stored => { reported.push(stored); } };
   const settle = () => new Promise(resolve => setTimeout(resolve, 5));
   const hide = () => { document.visibilityState = 'hidden'; listeners.get('document:visibilitychange')(); };
-  return { client, env, listeners, notice, timers, posted, reported, registration, shell, document, location, settle, hide };
+  return { client, env, listeners, notice, navigator, timers, posted, reported, registration, shell, document, location, settle, hide };
 }
 
 test('a page loaded from the network is not a copy and asks nothing of the server', async () => {
@@ -139,12 +163,13 @@ test('IAR-005: unreachable, the copy is read-only with its notice until the serv
   assert.equal(reconciled, 0);
   assert.ok(timers.length >= 1);
 
-  // The server is asked again every 2.5 s, not after a growing wait; each check is
-  // given up after 4 s. The next one that succeeds needs no reload.
+  // The server is asked again every 2.5 s, not after a growing wait; each check is given up
+  // after the one 10 s no-answer threshold (owner, 2026-12-06). The next one that succeeds needs
+  // no reload.
   await timers.at(-1).callback();
-  const retries = timers.filter(timer => timer.delay !== 4000).map(timer => timer.delay);
+  const retries = timers.filter(timer => timer.delay !== 10000).map(timer => timer.delay);
   assert.deepEqual(retries, [2500, 2500]);
-  assert.ok(timers.some(timer => timer.delay === 4000), 'each check has a 4 s limit');
+  assert.ok(timers.some(timer => timer.delay === 10000), 'each check has a 10 s limit');
   online = true;
   listeners.get('window:online')();
   await settle();
@@ -159,6 +184,57 @@ test('a server error is treated as not answering yet', async () => {
   const { client, settle } = setup({ marker: 'cache', answer: async () => ({ ok: false, status: 503, type: 'basic' }) });
   await settle();
   assert.equal(client.isReadOnly(), true);
+});
+
+// Owner (2026-12-05), of a server answering slowly at 100% CPU: "it is not offline". The server's
+// own 5xx (its JSON 503 included) keeps the copy read-only and asks again, without the line. Owner
+// (2026-12-06): a check that fails to connect or meets a gateway failure (502, a gateway's 503 page,
+// 504, 524, 530) shows it.
+const html = { get: name => (name === 'Content-Type' ? 'text/html' : null) };
+const jsonHeaders = { get: name => (name === 'Content-Type' ? 'application/json' : null) };
+for (const [name, answer, offline] of [
+  ["the server's own 500", async () => ({ ok: false, status: 500, type: 'basic' }), false],
+  ["the server's own 503", async () => ({ ok: false, status: 503, type: 'basic', headers: jsonHeaders }), false],
+  ["a gateway's 503 page", async () => ({ ok: false, status: 503, type: 'basic', headers: html }), true],
+  ['a gateway timeout (504)', async () => ({ ok: false, status: 504, type: 'basic' }), true],
+  ['a gateway timeout (524)', async () => ({ ok: false, status: 524, type: 'basic' }), true],
+  ['a gateway that could not connect (530)', async () => ({ ok: false, status: 530, type: 'basic' }), true],
+  ['a network failure', async () => { throw new TypeError('Failed to fetch'); }, true],
+]) {
+  test(`an account check answered by ${name} ${offline ? 'shows' : 'never shows'} the line`, async () => {
+    const { client, notice, timers, settle } = setup({ androidShell: false, marker: 'cache', answer });
+    await settle();
+    assert.equal(client.isReadOnly(), true);
+    assert.equal(notice.hidden, !offline);
+    assert.ok(timers.some(timer => timer.delay === 2500), 'asked again');
+  });
+}
+
+// Owner (2026-12-06): no answer for 10 s, confirmed by the next check getting none either, is the
+// server unavailable; one check with no answer is not.
+test('an account check with no answer for 10 s shows the line only once the next check gets none either', async () => {
+  const rejects = [];
+  const { client, env, notice, timers, settle } = setup({
+    androidShell: false, marker: 'cache',
+    answer: () => new Promise((_resolve, reject) => { rejects.push(reject); }),
+  });
+  const giveUp = async () => {
+    await settle();
+    const limit = timers.filter(timer => timer.delay === 10000).at(-1);
+    assert.ok(limit, 'the check has a 10 s limit');
+    limit.callback();
+    assert.equal(env.lastProbe.options.signal.aborted, true);
+    rejects.at(-1)(new DOMException('The operation was aborted.', 'AbortError'));
+    await settle();
+  };
+  await giveUp();
+  assert.ok(timers.some(timer => timer.delay === 2500), 'asked again');
+  assert.equal(client.isReadOnly(), true);
+  assert.equal(notice.hidden, true, 'one silent check is not yet the server unavailable');
+
+  timers.filter(timer => timer.delay === 2500).at(-1).callback();
+  await giveUp();
+  assert.equal(notice.hidden, false, 'the second silent check confirms it');
 });
 
 test('IAR-006: a copy for a signed-out session or another account is deleted and the page reloads', async () => {
@@ -346,7 +422,7 @@ test('bounded interaction: an unreachable copy retries one account check per tic
       });
       assert.equal(client.isReadOnly(), true);
       assert.deepEqual(env.readOnlyCalls, [true], 'the read-only state is set once, not per retry');
-      assert.equal(timers.filter(timer => timer.delay !== 4000).at(-1).delay, 2500, 'retries stay at 2.5 s, never a growing wait');
+      assert.equal(timers.filter(timer => timer.delay !== 10000).at(-1).delay, 2500, 'retries stay at 2.5 s, never a growing wait');
       assert.equal(env.lastProbe.url, '/app-copy/account');
       assert.equal(session.reconciled, 0);
       return { requests: probes.slice(before), metrics };
@@ -428,4 +504,40 @@ test('a page started from the copy keeps its line after the server answers until
   client.setServerUnreachable(false);
 
   assert.equal(notice.hidden, false, 'its own account check is still on its way');
+});
+
+// Owner (2026-12-06): "it would be better if message can distinguish between server is unavailable
+// and offline". The device without a network says Offline; an online device the server does not
+// answer says Server unavailable, and the line follows the device's network as it changes.
+test('the line says Offline for the device offline and Server unavailable for a server an online device cannot reach', async () => {
+  const offline = setup({ androidShell: false, marker: 'cache', onLine: false, answer: () => new Promise(() => {}) });
+  assert.equal(offline.notice.hidden, false);
+  assert.equal(offline.notice.getAttribute('data-reason'), 'offline');
+  assert.equal(offline.notice.texts.full.textContent, "You're offline. Showing your library as last seen, changes are off until you reconnect");
+  assert.equal(offline.notice.texts.short.textContent, 'Offline');
+
+  const down = setup({ androidShell: false, marker: 'cache', answer: async () => { throw new TypeError('Failed to fetch'); } });
+  await down.settle();
+  assert.equal(down.notice.hidden, false);
+  assert.equal(down.notice.getAttribute('data-reason'), 'server');
+  assert.equal(down.notice.texts.full.textContent, "Can't reach the server. Showing your library as last seen, changes are off until it answers");
+  assert.equal(down.notice.texts.short.textContent, 'Server unavailable');
+});
+
+test('a shown line changes its words when the device loses or regains its network', async () => {
+  const { notice, navigator, settle, listeners } = setup({
+    androidShell: false, marker: 'cache', answer: async () => { throw new TypeError('Failed to fetch'); },
+  });
+  await settle();
+  assert.equal(notice.texts.short.textContent, 'Server unavailable');
+
+  navigator.onLine = false;
+  listeners.get('window:offline')();
+  assert.equal(notice.getAttribute('data-reason'), 'offline');
+  assert.equal(notice.texts.short.textContent, 'Offline');
+
+  navigator.onLine = true;
+  listeners.get('window:online')();
+  assert.equal(notice.getAttribute('data-reason'), 'server');
+  assert.equal(notice.texts.short.textContent, 'Server unavailable');
 });

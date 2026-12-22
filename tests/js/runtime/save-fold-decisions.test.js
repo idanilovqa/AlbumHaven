@@ -27,7 +27,7 @@ function page({ cards, revision = 7, stored = [], overrides = {} }) {
     ]),
     buildOptimisticUpdatedAlbumsFromEdits: () => [{ name: 'edited' }],
     applyUpdatedAlbumsToCurrentView: (albums, options) => applied.push(options.tagEdits),
-    mergeViewPayload() {}, synchronizeCurrentViewAlbumIndex() {}, showRepairAlert() {}, renderView() {},
+    mergeViewPayload() {}, synchronizeCurrentViewAlbumIndex() {}, showRepairAlert() {}, showToast() {}, renderView() {},
     ...overrides,
   };
   vm.createContext(context);
@@ -159,6 +159,26 @@ test('FTC-TAGS-039 a save whose fold decision failed folds its copy at once from
   assert.deepEqual(shownAlbums(), ['Twin'], 'the completion refresh does not bring the folded copy back');
 });
 
+// FTC-TAGS-031P (owner, 2026-12-11): a refused check replaced the running save's message, whose result the
+// owner then never saw. The warning is its own notice; the save's alert keeps its progress.
+test('FTC-TAGS-031P a refused fold check leaves the save\'s progress message and warns on its own', async () => {
+  const running = 'Updating 5 tracks in “Ремиксы”.';
+  let saveAlert = running;
+  const toasts = [];
+  const view = page({ cards: [], overrides: {
+    fetch: () => Promise.resolve({ ok: false, json: async () => ({ ok: false, code: 'outdated' }) }),
+    showRepairAlert: (message) => { saveAlert = message; },
+    showToast: (message, variant) => toasts.push([message, variant]),
+  } });
+  view.state.view = { artist_groups: [{ artist: 'Artist', albums: [card('Copy', ['c1'])] }] };
+  const save = view.start(album('Copy', ['c1']), { c1: { album: 'Ремиксы' } });
+  save.follow();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(saveAlert, running, 'the save keeps its progress message');
+  assert.deepEqual(toasts, [['The fold couldn’t be checked, so that copy keeps its card for now.', 'warning']]);
+});
+
 test('a save with a decision keeps it over committed folds', async () => {
   const twin = card('Twin', ['t1']);
   const copy = card('Copy', ['c1']);
@@ -237,4 +257,19 @@ test('a failed save can be ended by its fail handle alone', () => {
   const { fail } = view.start(album('Original', ['1']), { 1: { album: 'Renamed' } });
   fail();
   assert.equal(JSON.parse(view.storage.get('albumHaven.savingTagEdits')).length, 0);
+});
+
+// Owner (2026-12-04): the device keeps at most 200 saves in progress; past it the oldest goes first.
+test('the device keeps the 200 newest saves in progress, the oldest going first', () => {
+  const now = Date.now();
+  const stored = Array.from({ length: 200 }, (_, index) => ({
+    id: `kept-${index}`, at: now - 60_000 + index, album: album(`Album ${index}`, [`p${index}`]), updates: {},
+  }));
+  const view = page({ cards: [], stored });
+  view.start(album('Newest', ['new']), { new: { album: 'Newest' } });
+  const kept = JSON.parse(view.storage.get('albumHaven.savingTagEdits'));
+  assert.equal(kept.length, 200);
+  assert.equal(kept.some((save) => save.id === 'kept-0'), false, 'the oldest save went');
+  assert.ok(kept.some((save) => save.id === 'kept-1'));
+  assert.ok(kept.some((save) => save.album.name === 'Newest'));
 });

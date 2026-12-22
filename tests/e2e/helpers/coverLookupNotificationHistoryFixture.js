@@ -221,3 +221,23 @@ export async function clearCoverLookupNotificationHistory() {
     where task_key like '${TASK_PREFIX}%';
   `);
 }
+
+// Every cover-lookup task row, owned or not: the count the benchmark must leave behind.
+export async function countCoverLookupTasks() {
+  return Number(await executeFixtureSql('select count(*) from ops.cover_lookup_tasks;'));
+}
+
+// notification-history is not a database-mutating shard target (P9-PERFTEST-009): the next target reuses its
+// database without a restore, so the benchmark fails when it leaves an owned row or any new task behind.
+export async function expectCoverLookupTasksRestored(baselineCount) {
+  const ownedCount = Number(await executeFixtureSql(`
+    select count(*) from ops.cover_lookup_tasks where task_key like '${TASK_PREFIX}%';
+  `));
+  const totalCount = await countCoverLookupTasks();
+  if (ownedCount !== 0 || totalCount !== baselineCount) {
+    throw new Error(
+      `notification-history left cover-lookup task rows behind: ${ownedCount} owned, `
+      + `${totalCount} in total against ${baselineCount} before the benchmark.`,
+    );
+  }
+}

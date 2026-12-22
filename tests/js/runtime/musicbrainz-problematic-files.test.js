@@ -375,6 +375,7 @@ function loadGalleryStatus({ owner = true, artists = [] } = {}) {
   let renders = 0;
   const context = {
     console,
+    ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     state: { status: { allowed_actions: owner ? { 'catalogue.enrichment.request': true } : {} } },
     virtualGrid: { render: () => { renders += 1; } },
     fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ artists }) }; },
@@ -542,6 +543,7 @@ test('Gallery country pills show the full country name, not the ISO code', () =>
   vm.runInContext(read('music_app/static/js/runtime/markup-format-helpers.js'), context);
   vm.runInContext(read('music_app/static/js/runtime/gallery-main-components.js'), context);
 
+  // The country sits on the header's first line, beside the artist name (owner 2026-12-01).
   const html = context.buildGalleryArtistMetadataHtml({ country: 'AT', genres: ['black metal'] });
   assert.match(html, /ui-metadata-pill--country">Austria</);
   assert.match(context.buildGalleryArtistMetadataHtml({ country: 'GB', genres: [] }), />United Kingdom</);

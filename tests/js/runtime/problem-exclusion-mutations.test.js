@@ -932,3 +932,128 @@ test('a Rules load merged with a queued rule keeps the server order', () => {
   assert.deepEqual(Array.from(rule.file_items, (item) => item.row_key), SERVER_ORDERED_FILE_KEYS);
   assert.equal(rule.file_items[4].pending, true);
 });
+
+// A held exclusion (the server answers "pending" and applies it later, ignored_repair_intents.drain): once it
+// is applied, the index serves the album's row from before it, marked pending, until it evaluates the album.
+// A read in that window must not bring the excluded album back, as a settled save's does not
+// (FTC-UTIL-PROBLEMS-001, FTC-UTIL-PROBLEMS-017).
+function heldExclusionHelpers(answers) {
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const helpers = loadMutationHelpers({
+    isUtilityModalOpen() { return false; },
+    // The follow-up search and Artist page stay unsent: each read here is the one the test answers.
+    scheduleBrowserTimeout() { return 0; },
+    clearBrowserTimeout() {},
+    async fetch(url, options) {
+      requested.push(String(url));
+      if (options?.method === 'POST') {
+        const payload = JSON.parse(options.body);
+        if (String(url).endsWith('/revert')) return json({ ok: true, reverted_row_key: payload.row_key });
+        return json({ ok: true, applied_items: payload.items, removed_legacy_row_keys: [], status: 'pending' });
+      }
+      return json(answers.shift());
+    },
+  });
+  helpers.context.fetchRetryingPendingProjection = (url, options) => helpers.context.fetch(url, options);
+  const album = albumFixture();
+  album.problem_reasons = ['Undecoded characters'];
+  album.issue_count = 1;
+  album.track_problem_rows = [album.track_problem_rows[1]];
+  helpers.context.state.utility.problematicFiles = [album];
+  return { ...helpers, album, requested };
+}
+
+const listedKeys = (items) => Array.from(items || [], (item) => item.key);
+
+test('a held exclusion stays out of reads that serve its album from before it was applied', async () => {
+  const answers = [];
+  const { context, album } = heldExclusionHelpers(answers);
+  const other = { key: 'other', name: 'Other', track_paths: ['C:\\Music\\Other\\01.flac'], problem_reasons: ['Missing year'] };
+  await context.queueProblemExclusionCreate({ album, items: [albumItem()] });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), []);
+
+  // Still held: the server lays the kept intent over the album, which leaves the complete list.
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), ['other']);
+
+  // Applied, not evaluated yet: the index serves the album's earlier row.
+  const before = { ...album, pending: true };
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [before, other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), ['other'],
+    'the excluded album does not come back from its pending row');
+  context.state.utility.searchQuery = '?';
+  const query = context.problematicServerQuery();
+  context.state.utility.problematicServerSearchRequestToken = 1;
+  answers.push({ items: [before], has_more: false });
+  await context.searchProblematicFilesOnServer(query);
+  assert.deepEqual(listedKeys(context.state.utility.problematicServerSearchItems), [],
+    'nor from a search that serves its pending row');
+
+  // Evaluated: the complete list without the album ends the kept answer.
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0);
+});
+
+test('reverting an exclusion lets its album come back from a pending row', async () => {
+  const answers = [];
+  const { context, album } = heldExclusionHelpers(answers);
+  await context.queueProblemExclusionCreate({ album, items: [albumItem()] });
+  await context.queueProblemExclusionRevert(albumItem());
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [{ ...album, pending: true }] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), [album.key]);
+});
+
+test('a rejected exclusion keeps no answer over later reads', async () => {
+  const { context, album } = heldExclusionHelpers([]);
+  context.fetch = async () => ({ ok: false, status: 500, async json() { return { ok: false, error: 'no' }; } });
+  await context.queueProblemExclusionCreate({ album, items: [albumItem()] });
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0);
+});
+
+test('an exclusion stored at once ends its kept answer as a save does', async () => {
+  const answers = [];
+  const { context, album } = heldExclusionHelpers(answers);
+  const post = context.fetch;
+  context.fetch = async (url, options) => {
+    const response = await post(url, options);
+    if (options?.method !== 'POST') return response;
+    const body = await response.json();
+    return { ...response, async json() { return { ...body, status: 'applied' }; } };
+  };
+  await context.queueProblemExclusionCreate({ album, items: [albumItem()] });
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0);
+});
+
+test('a pending row read while the exclusion request is out does not end its hold', async () => {
+  const answers = [];
+  const { context, album } = heldExclusionHelpers(answers);
+  const post = deferred();
+  const respond = context.fetch;
+  context.fetch = (url, options) => (options?.method === 'POST' ? post.promise.then(() => respond(url, options))
+    : respond(url, options));
+  const completion = context.queueProblemExclusionCreate({ album, items: [albumItem()] });
+
+  // An earlier change to the album, not evaluated yet: its pending row is not this exclusion applied.
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [{ ...album, pending: true }] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), []);
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [] });
+  await context.loadProblematicFiles(true, { render: false });
+
+  post.resolve();
+  await completion;
+  // Kept by the server: the hold outlasts the read that leaves the album out, until its pending row.
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [] });
+  await context.loadProblematicFiles(true, { render: false });
+  answers.push({ ok: true, complete: true, has_more: false, problematic_files: [{ ...album, pending: true }] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listedKeys(context.state.utility.problematicFiles), [],
+    'the album stays excluded once the server applies the kept exclusion');
+});

@@ -22,6 +22,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-TAGS-031P';
 const UNRELATED_SEARCH_ARTIST = 'Ария';
@@ -58,7 +59,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     tagEditorActions,
     trackModalActions,
   }) => {
-    test.setTimeout(20 * 60 * 1000);
+    test.setTimeout(performanceTestTimeout(20 * 60 * 1000));
     requirePostgresRuntimeEnv('the repeated Edit Tags split-and-merge benchmark');
 
     const saves = [];

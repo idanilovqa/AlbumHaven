@@ -22,7 +22,6 @@ const formerLocalRealTargetNames = new Set([
   'root-album-browse',
   'app-open-all-artists',
   'problematic-files-focused',
-  'rules-focused',
 ]);
 const dedicatedProblematicTargetNames = new Set([
   'utility-problematic-files',
@@ -45,10 +44,10 @@ function extractPythonFunction(source, functionName) {
   return nextDefinition === -1 ? remainder : remainder.slice(0, nextDefinition + 1);
 }
 
-test('all 11 former local-real targets reference their selected discoverable cloud fixture specs', () => {
+test('all 10 former local-real targets reference their selected discoverable cloud fixture specs', () => {
   const targets = readPerformanceTargets().filter((target) => formerLocalRealTargetNames.has(target.name));
 
-  assert.equal(targets.length, 11);
+  assert.equal(targets.length, 10);
   for (const target of targets) {
     const usesDedicatedProblematicProfile = dedicatedProblematicTargetNames.has(target.name);
     assert.equal(
@@ -68,7 +67,7 @@ test('all 11 former local-real targets reference their selected discoverable clo
         assert.equal(ownedCase.config, 'playwright.utility-problematic-files.config.cjs', identity);
         assert.equal(ownedCase.project, 'utility-problematic-files', identity);
         assert.match(ownedCase.test, /^tests\/e2e\/utilityProblematicFiles\//, identity);
-      } else if (target.name === 'utility-rules' || target.name === 'rules-focused') {
+      } else if (target.name === 'utility-rules') {
         assert.equal(ownedCase.config, 'playwright.synthetic-large-library.config.cjs', identity);
         assert.equal(ownedCase.project, 'synthetic-large-library', identity);
         assert.match(ownedCase.test, /^tests\/e2e\/syntheticLargeLibrary\//, identity);

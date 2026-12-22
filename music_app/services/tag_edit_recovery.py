@@ -31,6 +31,7 @@ def reconcile_tag_edit_intents(
             changes = _normalized_changes(intent.get("changes"))
             observed: dict[str, dict[str, str]] = {}
             field_states: list[str] = []
+            states_by_path: dict[str, set[str]] = {}
             for change in changes:
                 path = change["path"]
                 old_values = change["old_values"]
@@ -65,6 +66,7 @@ def reconcile_tag_edit_intents(
                         field_states.append("old")
                     else:
                         field_states.append("external")
+                    states_by_path.setdefault(path, set()).add(field_states[-1])
 
             if "external" in field_states:
                 resolution_status = "reconciled_external"
@@ -85,6 +87,18 @@ def reconcile_tag_edit_intents(
                 resolution_status = "completed"
                 resolved_values = _physical_values(changes, "requested_values")
                 exception_source = "requested_values"
+                last_error = None
+            elif _is_partial_save(changes, states_by_path):
+                # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): some files hold the edit and the others their old
+                # values, in an edit that keeps every track in its album: the save the owner accepts as partial.
+                resolution_status = "completed"
+                resolved_values = {
+                    change["path"]: _physical_values([change], (
+                        "requested_values" if states_by_path[change["path"]] == {"requested"} else "old_values"
+                    ))[change["path"]]
+                    for change in changes
+                }
+                exception_source = "old_values"
                 last_error = None
             else:
                 resolution_status = "rolled_back"
@@ -114,6 +128,16 @@ def reconcile_tag_edit_intents(
             mark_recovery_failed(intent_id, exc)
             summary["failed"] += 1
     return summary
+
+
+def _is_partial_save(changes: list[dict[str, object]], states_by_path: dict[str, set[str]]) -> bool:
+    """Each file wholly edited or wholly old, and no field that places a track in its album."""
+    from music_app.services.edit_workflows import ALBUM_IDENTITY_EDIT_FIELDS
+
+    return (
+        all(len(states) == 1 for states in states_by_path.values())
+        and not any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(change["requested_values"]) for change in changes)
+    )
 
 
 def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
@@ -226,6 +250,37 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
     recoverable_intents: list[dict[str, object]] = []
     file_cache: dict[str, dict[str, object]] = {}
     preflight_failures = 0
+    # EDIT-TAGS-PARTIAL-SAVE (owner, 2026-12-08): a partial save stopped before its record dropped the files it
+    # could not save. A recorded file that is missing from disk, inside the configured roots, held no edit: it
+    # leaves the record, and recovery completes the files that are there.
+    unsaved_paths: list[str] = []
+    try:
+        changes = _normalized_changes(claimed_intent.get("changes"))
+    except Exception:
+        changes = []
+    for change in changes:
+        raw_path = str(change["path"])
+        if (
+            resolve_media_path_within_roots(raw_path, root_paths, require_file=False, require_exists=False)
+            is not None
+            and resolve_media_path_within_roots(raw_path, root_paths) is None
+        ):
+            unsaved_paths.append(raw_path)
+    if unsaved_paths and len(unsaved_paths) == len(changes):
+        repository.mark_terminal(
+            str(claimed_intent.get("id") or "").strip(),
+            status="rolled_back",
+            last_error="Every file of this tag edit is missing.",
+            unsaved_paths=unsaved_paths,
+        )
+        return {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
+    # The record drops them in the statement that finishes it.
+    narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
+    if unsaved_paths:
+        claimed_intent = {
+            **claimed_intent,
+            "changes": [change for change in claimed_intent["changes"] if change["path"] not in unsaved_paths],
+        }
     for intent in [claimed_intent]:
         intent_id = str(intent.get("id") or "").strip()
         try:
@@ -238,7 +293,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             if any(path not in file_cache for path in resolved_recovery_paths):
                 raise RuntimeError("Postgres inventory is missing a selected tag edit recovery file.")
         except Exception as exc:
-            repository.mark_recovery_failed(intent_id, exc)
+            repository.mark_recovery_failed(intent_id, exc, **narrowing)
             preflight_failures += 1
             continue
         recoverable_intents.append(intent)
@@ -249,7 +304,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             intent_id,
             exc_info=(type(error), error, getattr(error, "__traceback__", None)),
         )
-        repository.mark_recovery_failed(intent_id, error)
+        repository.mark_recovery_failed(intent_id, error, **narrowing)
 
     def persist_resolution(
         *,
@@ -305,6 +360,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             exception_updates=exception_updates,
             status=status,
             last_error=last_error,
+            **narrowing,
         )
         persist_structural_tag_edit_for_config(
             config,

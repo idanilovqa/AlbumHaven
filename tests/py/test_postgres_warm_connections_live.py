@@ -14,14 +14,13 @@ import pytest
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import (
     _dedicated_database_urls_or_skip,
-    _drop_application_schemas,
     _finish_live_startup,
 )
 
 # Pool key suffix (workload, then a nested lease's depth) -> connections it keeps.
 _WARM_POOLS = {
     ("browse",): 2, ("default",): 2, ("cover-references",): 2, ("cover_inventory",): 2, ("track-references",): 2,
-    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1,
+    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1, ("playback",): 1,
 }
 
 
@@ -44,8 +43,7 @@ def warm_app_config(monkeypatch, tmp_path):
     from tests.py.asgi_testing import create_test_asgi_app
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
     monkeypatch.setattr(app_config.Config, "ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
     app = create_test_asgi_app(tmp_path / "app", monkeypatch)
@@ -126,13 +124,15 @@ def test_live_warm_up_runs_every_first_request_read_on_each_kept_connection_befo
         if key[0] == "session":
             continue  # Checked below: it replaces the connection the warm-up returned in the background.
         assert len(connections) >= _WARM_POOLS[key], key
+        if key[0] == "playback":
+            continue  # Kept open so a press never pays for connecting; its keyed reads need no warm-up.
         for connection in connections:
             statements = executed[id(connection)]
             assert any(listed[key[0]] in statement for statement in statements), (key, statements)
 
-    # The first request borrows a connection that already ran its reads.
+    # The first request borrows a connection that already ran its reads: the one its lease wraps (owner, 12-09).
     with postgres_connections.pooled_connection(runtime_url, workload="browse") as first_request:
-        assert id(first_request) in {id(connection) for connection in kept[("browse",)]}
+        assert id(first_request._connection) in {id(connection) for connection in kept[("browse",)]}
 
     # Idle past several idle periods: every warm pool still holds its minimum, and nothing more.
     time.sleep(1.5)

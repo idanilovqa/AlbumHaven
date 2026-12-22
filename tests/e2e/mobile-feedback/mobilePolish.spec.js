@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/mobileFeedbackTest.js';
 import { MobilePolishPage } from '../poms/mobilePolishPage.js';
+import { resizeViewport } from '../helpers/viewportResize.js';
 
 test('phone menus are exclusive, search is joined, gallery pinch and first-touch panel scrolling work', async ({ page, app, snapshot }) => {
   const phone = new MobilePolishPage(page);
@@ -63,13 +64,13 @@ test('Admin is a readable phone table and header Back exits the hierarchy after 
     await expect(edit).toHaveCSS('text-decoration-line', 'none');
     await expect(edit).toHaveCSS('outline-style', 'solid');
     await expect(edit).toHaveCSS('outline-width', '2px');
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await resizeViewport(page, { width: 1280, height: 900 });
     await phone.userActions.press('Enter');
     await expect(edit).toBeFocused();
     await expect(edit).toHaveCSS('text-decoration-line', 'none');
     await expect(edit).toHaveCSS('outline-style', 'solid');
     await expect(edit).toHaveCSS('outline-width', '2px');
-    await page.setViewportSize({ width: 390, height: 844 });
+    await resizeViewport(page, { width: 390, height: 844 });
     await phone.userActions.click();
     await phone.memberMenu.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await phone.expectPermissionContrast();

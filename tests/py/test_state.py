@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import threading
 import time
 from pathlib import Path
@@ -44,7 +45,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "IMAGE_EXTENSIONS": {".jpg", ".jpeg", ".png"},
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "SUPPORTED_EXTENSIONS": {".mp3", ".flac"},
@@ -316,6 +316,67 @@ def test_automatic_write_guard_preserves_user_origin_for_same_art_upgrade(
     assert captured["reject_if_user_controlled"] is False
     assert captured["expected_cover_selection_origin"] == "user"
     assert captured["expected_cover_revision"] == expected_revision
+
+
+def test_same_art_upgrade_of_a_chosen_file_writes_cover_jpg_and_keeps_the_choice(
+    tmp_path: Path,
+    monkeypatch,
+):
+    """Owner 2026-12-07, FTC-COVERS-019: "overwrite cover.jpg (previous cover.jpg gets backed up) and replace"."""
+    from PIL import Image
+
+    from music_app.services.cover_workflow import write_prepared_remote_cover_bytes
+
+    folder = tmp_path / "Artist" / "Album"
+    folder.mkdir(parents=True)
+    chosen = folder / "front.png"
+    Image.new("RGB", (64, 64), "green").save(chosen)
+    chosen_bytes = chosen.read_bytes()
+    cover_path = folder / "cover.jpg"
+    Image.new("RGB", (64, 64), "blue").save(cover_path)
+    previous_cover_bytes = cover_path.read_bytes()
+    upgraded = io.BytesIO()
+    Image.new("RGB", (128, 128), "green").save(upgraded, format="JPEG")
+    upgraded_bytes = upgraded.getvalue()
+    captured = {}
+
+    def write_action():
+        return write_prepared_remote_cover_bytes(folder, upgraded_bytes)
+
+    write_action.selected_cover_path = cover_path
+    write_action.user_selected_cover_path = chosen
+    write_action.provisional_cover_revision = hashlib.sha256(upgraded_bytes).hexdigest()
+    write_action.preserve_user_ownership = True
+    write_action.expected_cover_revision = hashlib.sha256(chosen_bytes).hexdigest()
+    write_action.prepared_cover_bytes = upgraded_bytes
+
+    def persist(_config, track_paths, selected_cover_path, **kwargs):
+        captured.update(selected_cover_path=selected_cover_path, **kwargs)
+        return kwargs["commit_guard"](lambda: None) or {"album_rows_updated": 1, "track_file_rows_updated": 1}
+
+    monkeypatch.setattr(cover_refresh_execution, "persist_cover_selection_in_shared_transaction", persist)
+    monkeypatch.setattr(
+        cover_refresh_execution,
+        "images_are_visually_similar",
+        lambda existing_path, raw_bytes: Path(existing_path) == chosen and raw_bytes == upgraded_bytes,
+        raising=False,
+    )
+    guard = cover_refresh_execution._build_automatic_cover_write_guard(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://same-art-upgrade"},
+        folder=folder,
+        track_paths={str(folder / "song.mp3")},
+    )
+
+    assert guard(write_action, cover_selection_origin="automatic") == cover_path
+    assert chosen.read_bytes() == chosen_bytes
+    assert cover_path.read_bytes() == upgraded_bytes
+    assert (folder / "cover-existing-1.jpg").read_bytes() == previous_cover_bytes
+    assert captured["selected_cover_path"] == cover_path
+    assert captured["cover_selection_origin"] == "user"
+    assert captured["expected_cover_selection_origin"] == "user"
+    assert captured["expected_cover_revision"] == hashlib.sha256(chosen_bytes).hexdigest()
+    # The written cover.jpg held other art: the album's second-artbox guard judges what it replaces.
+    assert captured["replacement_is_same_art"] is False
 
 
 def test_automatic_write_guard_rolls_back_cover_and_new_reserve_when_commit_fails(
@@ -882,7 +943,7 @@ def test_watcher_cover_refresh_waits_out_a_long_scan_and_runs_when_it_ends(
         refreshed.append(set(kwargs["get_state"]()["file_cache"]))
         return {"changed": False, "failed": 0}
 
-    def finish_scan(state, _config, _logger, *, force):
+    def finish_scan(state, _config, _logger, *, force, request_relation_catch_up=None):
         state["scan_in_progress"] = False
         state["scan_generation"] = 5
 
@@ -1342,53 +1403,6 @@ def test_hydrate_library_state_worker_uses_explicit_dependencies_without_flask_c
     assert logger.exception_messages == []
 
 
-def test_hydrate_library_state_worker_prewarms_root_browse_payload_when_background_startup_skips_utility_prewarm(config, logger, monkeypatch):
-    library_state = {"hydrate_in_progress": True, "last_error": None, "albums": ["album-1"]}
-    captured = []
-
-    def fake_hydrate_library_state_for_config(state_arg, config_arg, **kwargs):
-        captured.append(("hydrate", state_arg, config_arg, kwargs))
-        return True
-
-    def fake_prewarm_root_browse_payload_for_state(state_arg, config_arg, logger_arg):
-        captured.append(("prewarm", state_arg, config_arg, logger_arg))
-
-    monkeypatch.setattr(
-        state_module,
-        "hydrate_library_state_for_config",
-        fake_hydrate_library_state_for_config,
-    )
-    monkeypatch.setattr(
-        state_module,
-        "_prewarm_root_browse_payload_for_state",
-        fake_prewarm_root_browse_payload_for_state,
-    )
-
-    state_module._hydrate_library_state_worker(
-        library_state,
-        config,
-        logger,
-        ensure_relations=False,
-        validate_cache=False,
-        enable_prewarm=False,
-    )
-
-    assert captured == [
-        (
-            "hydrate",
-            library_state,
-            config,
-            {
-                "ensure_relations": False,
-                "validate_cache": False,
-                "logger_for_prewarm": None,
-            },
-        ),
-        ("prewarm", library_state, config, logger),
-    ]
-    assert library_state["hydrate_in_progress"] is False
-
-
 def test_hydrate_library_state_worker_records_and_logs_exceptions_without_flask_context(config, logger, monkeypatch):
     library_state = {"hydrate_in_progress": True, "last_error": None}
 
@@ -1480,31 +1494,6 @@ def test_request_library_hydration_retries_after_a_failed_background_attempt(con
     library_state["hydration_attempted_at"] -= state_module._HYDRATION_RETRY_SECONDS
     assert state_module.request_library_hydration_for_state(library_state, config, logger) is False
     assert len(executor.queued) == 1
-
-
-def test_hydrate_worker_reports_a_failed_prewarm_without_failing_the_published_hydration(config, logger, monkeypatch):
-    library_state = {"hydrate_in_progress": True, "hydration_settled": False, "last_error": None, "albums": ["album-1"]}
-    monkeypatch.setattr(state_module, "hydrate_library_state_for_config", lambda *_args, **_kwargs: True)
-
-    def fail_prewarm(*_args):
-        # The inventory is published before the prewarm starts.
-        assert library_state["hydration_settled"] is True
-        assert library_state["hydrate_in_progress"] is False
-        raise RuntimeError("view payload failed")
-
-    monkeypatch.setattr(state_module, "_prewarm_root_browse_payload_for_state", fail_prewarm)
-
-    state_module._hydrate_library_state_worker(
-        library_state,
-        config,
-        logger,
-        ensure_relations=False,
-        validate_cache=False,
-        enable_prewarm=False,
-    )
-
-    assert library_state["last_error"] is None
-    assert logger.exception_messages == [("Root browse prewarm failed after library hydration", ())]
 
 
 def test_request_library_hydration_retries_after_persistence_adapter_was_unavailable(config, logger, monkeypatch):
@@ -2256,7 +2245,7 @@ def test_start_background_refresh_for_state_submits_explicit_worker_dependencies
 def test_refresh_library_worker_uses_explicit_dependencies_without_flask_context(config, logger, library_state, monkeypatch):
     calls = []
 
-    def fake_refresh_library_for_state(library_state, config, logger, *, force=False):
+    def fake_refresh_library_for_state(library_state, config, logger, *, force=False, request_relation_catch_up=None):
         calls.append(
             {
                 "library_state": library_state,
@@ -2522,7 +2511,8 @@ def test_postgres_scan_publication_waits_for_gallery_projection(config, monkeypa
 
 def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(config, monkeypatch):
     """FTC-OPS-016: a startup preparation still running when a quick scan ended had read the library before the
-    scan, and the sidebar refreshed at the scan's end never showed the new artist."""
+    scan, and the sidebar refreshed at the scan's end never showed the new artist. The end catches the gallery
+    headers up by key (owner, 12-04), after the scan's relations."""
     from music_app.services import gallery_projection_postgres
 
     events = []
@@ -2534,10 +2524,10 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
             events.append(("progress", dict(library_state)))
             return {"artist_count": 3}
 
-    library_state = {"scan_generation": 7}
+    library_state = {"scan_generation": 7, "relation_projection_ready": True}
     publication_state = {"file_cache": {"kept.flac": {}}, "scan_root_identity": "root"}
     monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
-    monkeypatch.setattr(gallery_projection_postgres, "ensure_gallery_projection_ready",
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
                         lambda selected_config: events.append(("gallery", selected_config)))
 
     state_module.finish_quick_scan_for_state(
@@ -2551,6 +2541,65 @@ def test_a_quick_scans_end_makes_the_gallery_scopes_current_after_its_relations(
     assert events[2] == ("gallery", config)
     assert publication_state["relations_total"] == publication_state["relations_processed"] == 3
     assert publication_state["relations_in_progress"] is False
+
+
+def test_a_quick_scans_end_leaves_the_relations_step_to_the_owner_that_holds_it(config, monkeypatch):
+    """FTC-RELATIONS-RETRY-001: with the relations not ready, the start-up retry owns the relations step. A quick
+    scan ending then must not report it finished: the page refreshed on that edge before the relations existed,
+    and missed the retry's own short busy window. The scan's drain runs without writing the step."""
+    from music_app.services import gallery_projection_postgres
+
+    progress_callbacks = []
+
+    class Adapter:
+        def finish_quick_scan(self, *, progress, **_options):
+            progress_callbacks.append(progress)
+            return {"artist_count": 3}
+
+    retry_step = {
+        "relations_in_progress": True,
+        "relations_phase": "Retrying artist relations in 10 s",
+        "relations_source": "startup",
+        "relations_processed": 0,
+        "relations_total": 0,
+    }
+    library_state = {"scan_generation": 7, "relation_projection_ready": False, **retry_step}
+    publication_state = {"file_cache": {}, "scan_root_identity": "root"}
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan", lambda _config: None)
+
+    state_module.finish_quick_scan_for_state(
+        library_state, config, expected_scan_generation=7, publication_state=publication_state,
+        previous_file_cache={},
+    )
+
+    assert progress_callbacks == [None]
+    assert {key: library_state[key] for key in retry_step} == retry_step
+    assert not any(key.startswith("relations_") for key in publication_state)
+
+
+def test_a_quick_scans_end_does_not_report_relations_ready_when_they_were_parked_while_it_ran(config, monkeypatch):
+    """An owner may take the relations step while the scan runs (the reconciliation owner parks the index): the
+    scan's end then reads the readiness again and leaves the step to that owner."""
+    from music_app.services import gallery_projection_postgres
+
+    library_state = {"scan_generation": 7, "relation_projection_ready": True}
+
+    class Adapter:
+        def finish_quick_scan(self, **_options):
+            library_state["relation_projection_ready"] = False
+            return {"artist_count": 3}
+
+    publication_state = {"file_cache": {}, "scan_root_identity": "root"}
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan", lambda _config: None)
+
+    state_module.finish_quick_scan_for_state(
+        library_state, config, expected_scan_generation=7, publication_state=publication_state,
+        previous_file_cache={},
+    )
+
+    assert not any(key.startswith("relations_") for key in publication_state)
 
 
 @pytest.mark.parametrize("guarded", [False, True])
@@ -6217,6 +6266,34 @@ def test_relation_projection_rebuild_scheduler_repeats_for_request_arriving_duri
     assert len(submitted) == 1
 
 
+def test_cover_commit_gives_up_on_a_runtime_lock_held_elsewhere_without_committing(monkeypatch):
+    # The committing thread already holds the album's database and folder locks; waiting
+    # forever here kept Cover Look Up on "Saving" (owner 2026-11-18).
+    monkeypatch.setattr(state_module, "COVER_COMMIT_RUNTIME_LOCK_WAIT_SECONDS", 0.05)
+    library_state = {"scan_generation": 4, "scan_in_progress": True}
+    committed = []
+    with state_module._CACHE_LOCK:
+        with pytest.raises(state_module.RuntimeStateBusy):
+            state_module.run_authoritative_cover_commit_for_state(
+                library_state, lambda: committed.append(True),
+            )
+    assert committed == []
+    assert library_state == {"scan_generation": 4, "scan_in_progress": True}
+    assert state_module._CACHE_LOCK.acquire(blocking=False)
+    state_module._CACHE_LOCK.release()
+
+
+def test_bounded_projection_invalidation_gives_up_on_a_held_runtime_lock(config):
+    library_state = {"inventory_mutation_revision": 3}
+    with state_module._CACHE_LOCK:
+        with pytest.raises(state_module.RuntimeStateBusy):
+            state_module.invalidate_targeted_library_projections(
+                library_state, config, revision=9, affected_album_keys=("album",),
+                lock_timeout_seconds=0.05,
+            )
+    assert library_state == {"inventory_mutation_revision": 3}
+
+
 @pytest.mark.parametrize("outcome", ["not initialized", "refused", "database error"])
 def test_queued_relation_replay_leaves_albums_journaled_or_hands_failures_to_the_owner(monkeypatch, outcome):
     """A save never initializes the index; a replay that fails goes to the reconciliation owner's backoff."""
@@ -6606,3 +6683,105 @@ def test_cancelling_a_scan_stops_only_the_automatic_lookup(covers_run_mode, look
     # The app reads as idle at once, so Full Rescan is offered right after a cancel.
     assert library_state["covers_in_progress"] is (not lookup_cancelled)
     assert library_state["cover_generation"] == (8 if lookup_cancelled else 7)
+
+
+def test_a_quick_scans_end_publishes_the_cue_sources_its_walk_found(config, monkeypatch):
+    """A forced startup scan with a stored cache ends as a quick scan: the CUE sheets its walk found (a sheet
+    beside an unchanged .wav) are published as a full scan publishes them, before the gallery scopes."""
+    from music_app.services import gallery_projection_postgres
+
+    events = []
+    candidate = SimpleNamespace(root_id="new-arrivals")
+
+    class Adapter:
+        def finish_quick_scan(self, **_options):
+            events.append("finish")
+            return {"artist_count": 1}
+
+        def reconcile_cue_sources(self, **kwargs):
+            events.append(("cue", kwargs["root_id"], kwargs["candidates"]))
+
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    monkeypatch.setattr(gallery_projection_postgres, "refresh_gallery_after_quick_scan",
+                        lambda _config: events.append("gallery"))
+
+    state_module.finish_quick_scan_for_state(
+        {"scan_generation": 7}, config, expected_scan_generation=7,
+        publication_state={"file_cache": {}, "scan_root_identity": "root", "_cue_source_candidates": (candidate,)},
+        previous_file_cache={},
+    )
+
+    assert events == ["finish", ("cue", "new-arrivals", (candidate,)), "gallery"]
+
+
+def test_startup_republishes_only_the_albums_whose_stored_credits_lost_their_characters(config, monkeypatch):
+    """A "??" credit stored by reader 6 is re-derived from the stored text, never by a file read or a scan, and only
+    its files are republished through the targeted (journaled, per-album) publication, each root once."""
+    def stored(path, root_id, credit, title="Song"):
+        return {"path": path, "library_root_id": root_id, "album": "Album", "album_artist": "Album Artist",
+                "artist": credit, "artists": [credit], "title": title, "metadata_schema_version": 6,
+                "release_date": None, "compilation_tag": None}
+
+    candidates = {
+        "C:/main/lost.mp3": stored("C:/main/lost.mp3", "main", "??"),
+        "C:/new/lost.mp3": stored("C:/new/lost.mp3", "new", "??; Guest"),
+        # Flagged by its title only: the upgrade changes no credit, so it is not republished.
+        "C:/main/title.mp3": stored("C:/main/title.mp3", "main", "Album Artist", title="??"),
+    }
+    published = []
+
+    class Adapter:
+        def load_lost_text_candidate_entries(self):
+            return dict(candidates)
+
+        def persist_targeted_inventory_mutation(self, *, root_id, active_file_entries, rebase_under_lock):
+            # Under the inventory lock the latest stored entries are re-derived, so a newer write is never undone.
+            latest = {path: candidates[path] for path in active_file_entries}
+            published.append((root_id, rebase_under_lock(latest)))
+            return {"inventory_mutation_revision": len(published), "affected_album_keys": ["album artist::album"]}
+
+    logs = []
+    runtime = SimpleNamespace(config=config, logger=SimpleNamespace(info=lambda *args: logs.append(args)))
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+
+    assert state_module.repair_lost_text_credits_on_startup(runtime) == 2
+
+    assert [(root_id, sorted(entries)) for root_id, entries in published] == [
+        ("main", ["C:/main/lost.mp3"]), ("new", ["C:/new/lost.mp3"]),
+    ]
+    assert published[0][1]["C:/main/lost.mp3"]["artists"] == ["Album Artist"]
+    assert published[1][1]["C:/new/lost.mp3"]["artists"] == ["Guest"]
+    assert all(entry["metadata_schema_version"] == 9 for _root, entries in published for entry in entries.values())
+    assert logs and "2" in " ".join(str(part) for part in logs[-1])
+
+
+def test_startup_credit_repair_does_nothing_once_the_stored_credits_are_readable(config, monkeypatch):
+    class Adapter:
+        def load_lost_text_candidate_entries(self):
+            return {}
+
+        def persist_targeted_inventory_mutation(self, **_kwargs):
+            raise AssertionError("nothing to republish")
+
+    monkeypatch.setattr(state_module, "select_scan_cache_adapter", lambda _config: Adapter())
+    runtime = SimpleNamespace(config=config, logger=SimpleNamespace(info=lambda *args: None))
+
+    assert state_module.repair_lost_text_credits_on_startup(runtime) == 0
+
+
+def test_startup_persistence_recovery_runs_the_credit_repair_and_survives_its_failure(monkeypatch, config):
+    logged = []
+    runtime = SimpleNamespace(config=config, logger=SimpleNamespace(exception=logged.append, info=lambda *a: None))
+    monkeypatch.setattr("music_app.services.tag_edit_recovery.reconcile_unfinished_tag_edit_intents_on_startup",
+                        lambda _app: None)
+    monkeypatch.setattr(state_module, "_migrate_startup_album_exclusions", lambda _app: None)
+
+    def failing_repair(app):
+        assert app is runtime
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(state_module, "repair_lost_text_credits_on_startup", failing_repair)
+
+    state_module.recover_runtime_library_persistence_on_startup(runtime)
+
+    assert logged == ["Repairing stored credits with lost characters failed."]

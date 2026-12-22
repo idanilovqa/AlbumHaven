@@ -57,6 +57,7 @@ export class CoverLookup extends BasePage {
     this.deleteConfirmDialog = this.deleteConfirm.getByRole('dialog');
     this.deleteConfirmButton = this.deleteConfirm.getByRole('button', { name: 'Delete', exact: true });
     this.deleteFailureAlerts = page.locator('.toast, [role="alert"]').filter({ hasText: /delete|failed/i });
+    this.errorToasts = page.locator('#toast-layer .toast.is-error');
     this.activeLocalCoverCard = this.modalBody
       .locator('[data-select-local-cover][data-cover-lookup-local-active]')
       .first();
@@ -92,6 +93,9 @@ export class CoverLookup extends BasePage {
     this.notificationClearedToast = page
       .locator(this.toastSelector)
       .filter({ hasText: 'Notification cleared.' });
+    this.searchAlreadyFinishedToast = page
+      .locator(this.toastSelector)
+      .filter({ hasText: 'This search had already finished.' });
     this.toolbarRight = page.locator(this.toolbarRightSelector);
     this.coverLookupStartedToastMessage = this.coverLookupStartedToast.locator('.on-page-alert__message');
   }
@@ -526,6 +530,8 @@ export class CoverLookup extends BasePage {
     return '.cover-lookup-art-name';
   }
 
+  // The card's select target: the Select label on local cards, the card name on remote cards, which carry a
+  // provider badge instead of a Select word (owner 2026-11-19). The badge itself opens its popover, never a selection.
   get localCoverActionWithinCardSelector() {
     return '.cover-lookup-art-action-label';
   }
@@ -554,6 +560,10 @@ export class CoverLookup extends BasePage {
     return '.cover-lookup-art-source';
   }
 
+  localCoverCardByReference(reference) {
+    return this.modalBody.locator(`[data-select-local-cover="${reference}"]`);
+  }
+
   localCoverImageWithin(card) {
     return card.locator(this.localCoverImageWithinCardSelector).first();
   }
@@ -563,7 +573,8 @@ export class CoverLookup extends BasePage {
   }
 
   localCoverActionWithin(card) {
-    return card.locator(this.localCoverActionWithinCardSelector).first();
+    const label = card.locator(this.localCoverActionWithinCardSelector);
+    return label.or(card.locator(':scope:not(:has(.cover-lookup-art-action-label)) .cover-lookup-art-name')).first();
   }
 
   localCoverDeleteWithin(card) {
@@ -693,6 +704,8 @@ export class CoverLookup extends BasePage {
           localPlaceholders: count('[data-cover-lookup-loading-section="local"]'),
           remote: count('[data-select-remote-cover]'),
           remotePlaceholders: count('[data-cover-lookup-loading-section="remote"]'),
+          // COVER-LOOKUP-INSTANT-01: candidates not known yet wait under POSSIBLE MATCHES, one placeholder each.
+          matchPlaceholders: count('.cover-lookup-results [data-cover-lookup-loading-section="possible-matches"]'),
           loadingLines: count('.cover-lookup-task-loading-line'),
           emptyLocal: Array.from(body.querySelectorAll('.cover-lookup-empty'))
             .some(element => element.textContent.includes('No local cover art')),
@@ -839,7 +852,12 @@ export class CoverLookup extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- record every rendered LOCAL frame without driving app state.
     return this.page.evaluateHandle((selectors) => {
       let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
+      // Stopping waits for the next painted frame, whose sample runs first: a state painted only after the
+      // last command (a synchronous render, say) is still recorded.
+      const observation = {
+        samples: [],
+        stop: () => new Promise((resolve) => requestAnimationFrame(() => { running = false; resolve(); })),
+      };
       const text = (element) => String(element?.textContent || '').replace(/\s+/g, ' ').trim();
       const sample = () => {
         const modal = document.getElementById('cover-lookup-modal');
@@ -897,7 +915,12 @@ export class CoverLookup extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- record rendered suggestion and selection frames only.
     return this.page.evaluateHandle((selectors) => {
       let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
+      // Stopping waits for the next painted frame, whose sample runs first: a state painted only after the
+      // last command (a synchronous render, say) is still recorded.
+      const observation = {
+        samples: [],
+        stop: () => new Promise((resolve) => requestAnimationFrame(() => { running = false; resolve(); })),
+      };
       const frame = () => {
         if (!running) return;
         const modal = document.querySelector(selectors.modal);
@@ -920,7 +943,12 @@ export class CoverLookup extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
     return this.page.evaluateHandle((selectors) => {
       let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
+      // Stopping waits for the next painted frame, whose sample runs first: a state painted only after the
+      // last command (a synchronous render, say) is still recorded.
+      const observation = {
+        samples: [],
+        stop: () => new Promise((resolve) => requestAnimationFrame(() => { running = false; resolve(); })),
+      };
       const frame = () => {
         if (!running) return;
         const titles = Array.from(document.querySelectorAll(selectors.card))
@@ -937,8 +965,8 @@ export class CoverLookup extends BasePage {
   async finishFrameObservation(handle) {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- stop and read a frame observer.
-      return await handle.evaluate((observation) => {
-        observation.stop();
+      return await handle.evaluate(async (observation) => {
+        await observation.stop();
         return observation.samples;
       });
     } finally {
@@ -960,90 +988,12 @@ export class CoverLookup extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- record the rendered notification card text per frame.
     return this.page.evaluateHandle((selectors) => {
       let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
-      const frame = () => {
-        if (!running) return;
-        const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
-          String(item.querySelector(selectors.title)?.textContent || '').includes(selectors.taskTitle)
-        ));
-        const status = String(card?.textContent || '').replace(/\s+/g, ' ').trim();
-        if (observation.samples.at(-1) !== status) observation.samples.push(status);
-        requestAnimationFrame(frame);
+      // Stopping waits for the next painted frame, whose sample runs first: a state painted only after the
+      // last command (a synchronous render, say) is still recorded.
+      const observation = {
+        samples: [],
+        stop: () => new Promise((resolve) => requestAnimationFrame(() => { running = false; resolve(); })),
       };
-      requestAnimationFrame(frame);
-      return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector, taskTitle });
-  }
-
-  // UI-3 / COV-004: which REMOTE cards are suggested (green) and which are selected (blue) in every painted frame.
-  async startRemoteSuggestionObservation() {
-    // parity-check: allow-read-only-measurement-evaluate -- record rendered suggestion and selection frames only.
-    return this.page.evaluateHandle((selectors) => {
-      let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
-      const frame = () => {
-        if (!running) return;
-        const modal = document.querySelector(selectors.modal);
-        if (modal && !modal.hidden && !modal.hasAttribute('data-awaiting-identity')) {
-          const cards = Array.from(document.querySelectorAll(`${selectors.body} [data-select-remote-cover]`));
-          const ids = (className) => cards.filter(card => card.classList.contains(className))
-            .map(card => String(card.getAttribute('data-select-remote-cover') || ''));
-          const entry = { suggested: ids('is-suggested'), active: ids('is-active'), remote: cards.length };
-          if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(entry)) observation.samples.push(entry);
-        }
-        requestAnimationFrame(frame);
-      };
-      requestAnimationFrame(frame);
-      return observation;
-    }, { modal: this.modalSelector, body: this.modalBodySelector });
-  }
-
-  // NEW-LOOKUP-CARD: the notification titles in drawer order, in every painted frame.
-  async startDrawerOrderObservation() {
-    // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
-    return this.page.evaluateHandle((selectors) => {
-      let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
-      const frame = () => {
-        if (!running) return;
-        const titles = Array.from(document.querySelectorAll(selectors.card))
-          .filter(card => card.getClientRects().length)
-          .map(card => String(card.querySelector(selectors.title)?.textContent || '').trim());
-        if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(titles)) observation.samples.push(titles);
-        requestAnimationFrame(frame);
-      };
-      requestAnimationFrame(frame);
-      return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector });
-  }
-
-  async finishFrameObservation(handle) {
-    try {
-      // parity-check: allow-read-only-measurement-evaluate -- stop and read a frame observer.
-      return await handle.evaluate((observation) => {
-        observation.stop();
-        return observation.samples;
-      });
-    } finally {
-      await handle.dispose();
-    }
-  }
-
-  // UI-032: the album-name link's hover presentation.
-  readAlbumDetailsLinkStyle() {
-    // parity-check: allow-read-only-measurement-evaluate -- read the hovered link's computed style only.
-    return this.albumDetailsLink.evaluate((link) => {
-      const style = getComputedStyle(link);
-      return { background: style.backgroundColor, decoration: style.textDecorationLine };
-    });
-  }
-
-  // Records the album's notification card text in every painted frame, so a brief wrong label is caught.
-  async startTaskStatusObservation(taskTitle) {
-    // parity-check: allow-read-only-measurement-evaluate -- record the rendered notification card text per frame.
-    return this.page.evaluateHandle((selectors) => {
-      let running = true;
-      const observation = { samples: [], stop: () => { running = false; } };
       const frame = () => {
         if (!running) return;
         const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
@@ -1068,8 +1018,8 @@ export class CoverLookup extends BasePage {
   async finishLocalCoverOrderObservation(handle) {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- stop and read the rendered LOCAL order observer.
-      return await handle.evaluate((observation) => {
-        observation.stop();
+      return await handle.evaluate(async (observation) => {
+        await observation.stop();
         observation.observer.disconnect();
         return observation.samples;
       });
@@ -1221,6 +1171,45 @@ export class CoverLookup extends BasePage {
     return this.taskCardByTitle(taskTitle).locator('img.cover-lookup-task-cover').first();
   }
 
+  // A card's art slot: its cover image, or the shared Album Artbox's compact missing-art disc.
+  get taskArtSlotWithinCardSelector() {
+    return '.cover-lookup-task-cover';
+  }
+
+  get taskMissingArtDiscClass() {
+    return 'album-artbox-compact';
+  }
+
+  // What each rendered notification card shows where its art goes (NOTIF-ART-01): 'image' for a decoded, shown
+  // cover, 'missing-disc' for the drawn crossed disc, 'blank' for anything else (an empty, failed or pending box).
+  readTaskCardArtSlots() {
+    // parity-check: allow-read-only-measurement-evaluate -- every rendered notification card's art slot as painted
+    return this.page.locator(this.taskCardSelector).evaluateAll((cards, selectors) => cards.map((card) => {
+      const title = String(card.querySelector(selectors.title)?.textContent || '').trim();
+      const slots = Array.from(card.querySelectorAll(selectors.slot));
+      if (slots.length !== 1) return { title, kind: 'blank', slots: slots.length };
+      const [slot] = slots;
+      const rect = slot.getBoundingClientRect();
+      const style = getComputedStyle(slot);
+      const shown = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && Number(style.opacity) > 0;
+      if (slot instanceof HTMLImageElement) {
+        const decoded = slot.complete && slot.naturalWidth > 0;
+        const visualState = slot.getAttribute('data-cover-visual-state');
+        const ready = visualState !== 'pending' && slot.getAttribute('aria-hidden') !== 'true';
+        return { title, kind: decoded && ready && shown ? 'image' : 'blank', decoded, visualState, shown };
+      }
+      const disc = getComputedStyle(slot, '::before');
+      const mask = String(disc.maskImage || disc.webkitMaskImage || 'none');
+      const drawn = slot.classList.contains(selectors.discClass) && disc.content !== 'none'
+        && mask !== 'none' && parseFloat(disc.width) > 0 && parseFloat(disc.height) > 0;
+      return { title, kind: drawn && shown ? 'missing-disc' : 'blank', className: String(slot.className || ''), shown };
+    }), {
+      title: this.taskTitleWithinCardSelector,
+      slot: this.taskArtSlotWithinCardSelector,
+      discClass: this.taskMissingArtDiscClass,
+    });
+  }
+
   async readTaskClearHoverStyle(taskTitle) {
     // parity-check: allow-read-only-measurement-evaluate -- wait for the control's finite hover transitions before comparing its computed styles
     return this.taskClearButtonByTitle(taskTitle).evaluate(async (element) => {
@@ -1288,6 +1277,36 @@ export class CoverLookup extends BasePage {
 
   artCardCheck(card) {
     return card.locator('.cover-lookup-art-check');
+  }
+
+  artCardNameWithin(card) {
+    return card.locator(this.remoteCoverNameWithinCardSelector);
+  }
+
+  artCardActionLabelWithin(card) {
+    return card.locator(this.localCoverActionWithinCardSelector);
+  }
+
+  get artCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card .cover-lookup-art-name');
+  }
+
+  get greyedArtCardNames() {
+    return this.modalBody.locator('.cover-lookup-art-card[aria-disabled="true"] .cover-lookup-art-name');
+  }
+
+  get selectionLimitedArtCards() {
+    return this.modalBody.locator('.cover-lookup-art-card.is-selection-limited');
+  }
+
+  /** Every selected card, numbered or checkmarked. */
+  get activeArtCards() {
+    return this.modalBody.locator('.cover-lookup-art-card.is-active');
+  }
+
+  /** The first card on the page that can be selected. */
+  get firstSelectableArtCard() {
+    return this.modalBody.locator('.cover-lookup-art-card[data-cover-selection-key]').first();
   }
 
   /**

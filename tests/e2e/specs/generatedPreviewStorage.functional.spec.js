@@ -7,6 +7,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
   expectTimingBudget,
@@ -14,6 +15,9 @@ import {
 } from '../helpers/timingBudget.js';
 import { InvitationPage, LoginPage, MembersPage } from '../phase7/poms/authPages.js';
 import { AdminServerPage } from '../poms/adminServer.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'Generated Preview Storage Artist';
 const ALBUM = 'Generated Preview Storage Album';
@@ -37,7 +41,21 @@ const PNG_BLUE = Buffer.from(
 
 test.use({ authenticateFreshBrowserSession: false });
 
-function hashTree(root) {
+// Windows keeps the name of a folder the move removed while another process (a scanner, the watcher) still holds
+// it open, and refuses to list it (EPERM) until the last handle closes (run 47590615519). Such a folder is
+// delete-pending: it is read as moved only after it is proven to disappear on its own.
+async function listUnlessMoved(directory) {
+  try { return fs.readdirSync(directory, { withFileTypes: true }); } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    if (error.code !== 'EPERM' || process.platform !== 'win32') throw error;
+  }
+  await expect.poll(() => {
+    try { fs.statSync(directory); return 'still present'; } catch (error) { return error.code; }
+  }, { message: 'a folder Windows refused to list should be delete-pending, so it disappears' }).toBe('ENOENT');
+  return [];
+}
+
+async function hashTree(root) {
   if (!fs.existsSync(root)) return {};
   const result = {};
   // Read during a move, a preview can leave after its folder was listed, and the move then removes its emptied
@@ -45,31 +63,31 @@ function hashTree(root) {
   const unlessMoved = (read) => {
     try { return read(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
-  const visit = (directory) => {
-    for (const entry of unlessMoved(() => fs.readdirSync(directory, { withFileTypes: true })) || []) {
+  const visit = async (directory) => {
+    for (const entry of await listUnlessMoved(directory)) {
       const candidate = path.join(directory, entry.name);
-      if (entry.isDirectory()) visit(candidate);
+      if (entry.isDirectory()) await visit(candidate);
       else if (entry.isFile()) {
         const bytes = unlessMoved(() => fs.readFileSync(candidate));
         if (bytes) result[path.relative(root, candidate).split(path.sep).join('/')] = createHash('sha256').update(bytes).digest('hex');
       }
     }
   };
-  visit(root);
+  await visit(root);
   return result;
 }
 
-function hashAlbumFolderCaches(root) {
+async function hashAlbumFolderCaches(root) {
   const result = {};
-  const visit = (directory) => {
+  const visit = async (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const candidate = path.join(directory, entry.name);
       if (entry.name !== '.album-haven') {
-        visit(candidate);
+        await visit(candidate);
         continue;
       }
-      for (const [relativePath, hash] of Object.entries(hashTree(candidate))) {
+      for (const [relativePath, hash] of Object.entries(await hashTree(candidate))) {
         if (relativePath in result && result[relativePath] !== hash) {
           throw new Error(`Generated preview key collision: ${relativePath}`);
         }
@@ -77,7 +95,7 @@ function hashAlbumFolderCaches(root) {
       }
     }
   };
-  visit(root);
+  await visit(root);
   return result;
 }
 
@@ -231,7 +249,7 @@ test(
         );
         fs.mkdirSync(path.dirname(preexistingPreview), { recursive: true });
         fs.writeFileSync(preexistingPreview, Buffer.from('pre-feature-preview'));
-        const initialHashes = hashTree(albumCacheRoot);
+        const initialHashes = await hashTree(albumCacheRoot);
         expect(Object.keys(initialHashes).length).toBeGreaterThanOrEqual(150);
         testArtifacts.queueJsonAttachment('generated-preview-storage-initial-hashes.json', initialHashes);
       });
@@ -239,7 +257,7 @@ test(
       let initialHashes;
       await stepLogger.step('Relocate to custom storage while foreground interactions retain hard ceilings', async () => {
         const albumCacheRoot = path.join(fixture.albumDirectory, '.album-haven');
-        initialHashes = hashTree(albumCacheRoot);
+        initialHashes = await hashTree(albumCacheRoot);
         if (fs.existsSync(customRoot)) fs.rmSync(customRoot, { recursive: true });
         // Owner (11-10): a move with a failed file has not switched yet, and Settings must say so. A different file
         // already at one preview's destination is the one failure the move refuses.
@@ -259,7 +277,7 @@ test(
           (state) => state.operation_state === 'running' && Number(state.completed_count) > 0,
           'the preview move should be under way',
         );
-        const notYetMoved = Object.keys(hashTree(albumCacheRoot))
+        const notYetMoved = Object.keys(await hashTree(albumCacheRoot))
           .filter((relative) => relative.startsWith('cover_variants/') && !relative.includes('f'.repeat(40)))
           .sort();
         expect(notYetMoved.length).toBeGreaterThanOrEqual(3);
@@ -280,6 +298,18 @@ test(
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
         let searchSubmittedAt = 0;
+        // Q46 (owner, 2026-12-21), diagnostic only: when the search's own answer arrived inside the measured
+        // interval, so a slow reading tells server time from browser time. A passive listener; the interval, its
+        // ends and the budget are unchanged.
+        let searchAnswerArrivedAt = null;
+        const recordSearchAnswer = (response) => {
+          const url = new URL(response.url());
+          if (searchAnswerArrivedAt === null && searchSubmittedAt > 0 && url.pathname === '/view-data'
+            && url.searchParams.get('q') === ARTIST && !isSearchLooseTracksPrefetchUrl(url)) {
+            searchAnswerArrivedAt = performance.now();
+          }
+        };
+        page.on('response', recordSearchAnswer);
         await searchToolbarActions.search(ARTIST, {
           submitWithEnter: true,
           recordSubmissionBoundary() {
@@ -293,6 +323,12 @@ test(
         // parity-check: allow-read-only-measurement-evaluate -- wait for the rendered image to decode
         await cover.evaluate(waitForDisplayedImageDecode);
         const firstDecodedCoverMs = performance.now() - searchSubmittedAt;
+        page.off('response', recordSearchAnswer);
+        console.log(`[preview-relocation-search-timing] ${JSON.stringify({
+          galleryReadyMs: Math.round(galleryReadyMs),
+          firstDecodedCoverMs: Math.round(firstDecodedCoverMs),
+          searchAnswerArrivedMs: searchAnswerArrivedAt === null ? null : Math.round(searchAnswerArrivedAt - searchSubmittedAt),
+        })}`);
         const galleryReady = expectTimingBudget(
           expect,
           galleryReadyMs,
@@ -335,13 +371,19 @@ test(
         // notification will lead the user to that server setting page", and a pop-up alert so the owner notices.
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
-        await expect(adminServer.moveFailedToast).toBeVisible({ timeout: 10_000 });
+        // Owner (2026-12-05, "what is it?"): the pop-up and the notification say why it failed and what to do.
+        await expect(adminServer.moveFailedToast).toContainText(
+          'Move album previews failed. 1 file could not be moved to the new previews folder (a different file is '
+            + 'already in the new folder). The switch to the new folder happens after it is retried. '
+            + 'Open Settings › Server and choose Retry failed files.',
+          { timeout: 10_000 },
+        );
         await coverLookupActions.openDrawer();
         const attention = adminServer.moveAttention;
         await expect(attention).toBeVisible();
         await expect(attention).toContainText('Move album previews failed');
-        await expect(attention).toContainText('Your attention is needed');
-        await expect(attention).toContainText('1 file failed');
+        await expect(attention).toContainText('1 file failed: a different file is already in the new folder');
+        await expect(attention).toContainText('Retry in Server settings');
         await attention.click();
         await expect(page).toHaveURL(/\/admin\/server$/);
         await expect(adminServer.heading).toBeVisible();
@@ -381,7 +423,7 @@ test(
         expect(completed.failed_count).toBe(0);
         expect({ rechecked: completed.rechecked_count, regenerateLater: completed.regenerate_later_count })
           .toEqual({ rechecked: 1, regenerateLater: 1 });
-        expect(hashTree(path.join(customRoot, 'v1'))).toMatchObject(initialHashes);
+        expect(await hashTree(path.join(customRoot, 'v1'))).toMatchObject(initialHashes);
         await page.goto('/admin/server');
         await expect(adminServer.mode('custom')).toBeChecked();
         await expect(adminServer.counts).toContainText('cleaned up 1 cache folders');
@@ -389,7 +431,7 @@ test(
         delete initialHashes[lateRelative];
         await expect(adminServer.counts).toContainText(/ moved · 1 re-checked · 1 to be regenerated · 0 failed · cleaned up 1 cache folders$/);
         await expect(adminServer.failure).toBeHidden();
-        expect(hashTree(albumCacheRoot)).toEqual({});
+        expect(await hashTree(albumCacheRoot)).toEqual({});
         testArtifacts.queueJsonAttachment('generated-preview-storage-relocation-performance.json', {
           galleryReady,
           firstDecodedCover,
@@ -413,7 +455,7 @@ test(
         await coverLookupActions.readDisplayedImageEvidence(cover, 'custom-storage cover');
         const productionSource = await cover.getAttribute('data-production-cover-src');
         await generateVariants(page, productionSource, Array.from({ length: 80 }, (_, index) => 300 + index));
-        initialHashes = hashTree(path.join(customRoot, 'v1'));
+        initialHashes = await hashTree(path.join(customRoot, 'v1'));
 
         const started = await selectStorage(page, { mode: 'album_folders' });
         expect(['queued', 'running']).toContain(started.operation_state);
@@ -426,7 +468,7 @@ test(
           'reverse preview relocation should recover after restart',
         );
         expect(completed.failed_count).toBe(0);
-        expect(hashAlbumFolderCaches(fixture.mediaRoot)).toMatchObject(initialHashes);
+        expect(await hashAlbumFolderCaches(fixture.mediaRoot)).toMatchObject(initialHashes);
         // The worker clears the old cache just after it publishes the completed state.
         await expect.poll(() => hashTree(path.join(customRoot, 'v1')), {
           timeout: 30000,
@@ -493,8 +535,39 @@ test(
       originalFailure = error;
       throw error;
     } finally {
-      if (fs.existsSync(customRoot)) fs.rmSync(customRoot, { recursive: true });
-      if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
+      const cleanupFailures = [];
+      // A failed step can leave the move writing into the custom root; it is removed once the move has stopped.
+      if (originalFailure && !page.isClosed()) {
+        try {
+          await waitForStorageState(
+            page,
+            (state) => !['queued', 'running', 'cancel_requested'].includes(state.operation_state),
+            'the preview move should stop before its storage is removed',
+          );
+        } catch (error) {
+          cleanupFailures.push(error);
+        }
+      }
+      // Stop the app before its watched media and preview storage are removed: a removal the running watcher
+      // sees starts a targeted reconciliation that shutdown then cuts off. The fixture's own cleanup removes
+      // the owned inventory and starts the replacement app.
+      if (fixture) {
+        try {
+          await managedAppLifecycle.stop();
+        } catch (error) {
+          cleanupFailures.push(error);
+        }
+      }
+      try {
+        if (fs.existsSync(customRoot)) fs.rmSync(customRoot, { recursive: true });
+      } catch (error) {
+        cleanupFailures.push(error);
+      }
+      const failure = cleanupFailures.length
+        ? new AggregateError([...(originalFailure ? [originalFailure] : []), ...cleanupFailures], 'Preview storage scenario or its cleanup failed.')
+        : originalFailure;
+      if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure: failure });
+      else if (failure) throw failure;
     }
   },
 );

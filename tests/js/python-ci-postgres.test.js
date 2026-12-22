@@ -22,7 +22,7 @@ test('Python CI provisions and tears down an exact disposable PostgreSQL 17 data
   const job = jobSource('test_python', 'e2e_production_parity');
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /needs:\s*[\s\S]*?- review_scope[\s\S]*?- review_prerequisites[\s\S]*?- pr_agent_review[\s\S]*?- codex_review/);
-  assert.match(job, /if:\s*\$\{\{[^\r\n]*!cancelled\(\) && needs\.review_prerequisites\.result == 'success'[^\r\n]*pipeline_mode == 'full'[^\r\n]*github\.event\.pull_request\.head\.repo\.full_name == github\.repository[^\r\n]*\}\}/);
+  assert.match(job, /if:\s*\$\{\{[^\r\n]*!cancelled\(\) && needs\.review_prerequisites\.result == 'success'[^\r\n]*run_python == 'true'[^\r\n]*github\.event\.pull_request\.head\.repo\.full_name == github\.repository[^\r\n]*\}\}/);
   assert.doesNotMatch(job, /ALBUM_HAVEN_FIXTURES_TOKEN/);
   assert.match(job, /-Mode\s+Provision/);
   assert.match(job, /-Mode\s+Teardown/);
@@ -47,9 +47,13 @@ test('bootstrap checks native command exit codes without promoting stderr notice
 });
 
 test('bootstrap reuses a ready PostgreSQL server only after verifying its process and data directory', () => {
-  const start = bootstrap.indexOf('function Assert-ProvisionPreflight');
-  const end = bootstrap.indexOf('\nfunction ', start + 1);
+  // The service start and readiness wait (Wait-ServiceReady, also -Mode Ready) and the identity checks after it.
+  const start = bootstrap.indexOf('function Wait-ServiceReady');
+  const provision = bootstrap.indexOf('function Assert-ProvisionPreflight');
+  const end = bootstrap.indexOf('\nfunction ', provision + 1);
   const preflight = bootstrap.slice(start, end);
+  assert.ok(start > 0 && bootstrap.indexOf('\nfunction ', start + 1) === provision - 1, 'the preflight follows the wait directly');
+  assert.match(bootstrap.slice(provision, end), /^function Assert-ProvisionPreflight\(\[object\]\$Contract\) \{\r?\n\s+Wait-ServiceReady \$Contract/);
 
   assert.ok(preflight.indexOf('& $ready') < preflight.indexOf('Set-Service'));
   assert.match(preflight, /if\s*\(-not\s+\$alreadyReady\)\s*\{[\s\S]*?Set-Service[\s\S]*?Start-Service/i);
@@ -85,4 +89,22 @@ test('schema-only bootstrap skips only fixture loading and preserves migrations 
   assert.match(bootstrap, /not has_database_privilege\(current_user,current_database\(\),'temporary'\)/i);
   assert.doesNotMatch(bootstrap, /AppendAllLines/);
   assert.match(bootstrap, /\[IO\.StreamWriter\]::new\([\s\S]*?\$GithubEnv[\s\S]*?\$true/);
+});
+
+test('Python CI copies the pristine contract database from the migrated one instead of migrating it again', () => {
+  const job = jobSource('test_python', 'e2e_production_parity');
+  const pristine = job.slice(job.indexOf('- name: Provision pristine PostgreSQL'), job.indexOf('- name: Write Python foundation version manifest'));
+  assert.ok(job.indexOf('-DatabaseSuffix "py_${{') < job.indexOf('- name: Provision pristine PostgreSQL'));
+  assert.match(pristine, /-TemplateDatabaseSuffix\s+"py_\$\{\{\s*github\.run_id\s*\}\}_\$\{\{\s*github\.run_attempt\s*\}\}"/);
+  assert.match(pristine, /-AppPrivilegeMode\s+Inherited/);
+
+  const provision = bootstrap.slice(bootstrap.indexOf('function Invoke-Provision'), bootstrap.indexOf('function Invoke-Teardown'));
+  assert.match(bootstrap, /\$AppPrivilegeMode -cne 'Inherited'[\s\S]*?throw 'Template database suffix is invalid\.'/);
+  assert.match(provision, /create database \$\(\$names\.Database\) template \$\(\$template\.Database\)/);
+  assert.match(provision, /reassign owned by \$\(\$template\.Roles\.migrator\) to \$\(\$names\.Roles\.migrator\); alter database \$\(\$template\.Database\) owner to \$\(\$template\.Roles\.migrator\)/);
+  assert.match(provision, /alter default privileges for role/);
+  assert.match(provision, /The template database does not carry this checkout''s migrations\./);
+  // The probes still run on a copy, and the sequences they advance are put back afterwards.
+  assert.ok(provision.indexOf('$restoreSequencesSql = ') < provision.indexOf('$names.Roles.migrator $names.Database $migratorProbeSql'));
+  assert.ok(provision.indexOf('$readonlyProbeSql') < provision.lastIndexOf('$restoreSequencesSql'));
 });

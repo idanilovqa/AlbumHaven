@@ -7,6 +7,9 @@ import importlib.util
 import pytest
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 @pytest.fixture
 def suggestions():
     name = 'music_app.services.problem_suggestions'
@@ -344,6 +347,7 @@ def test_alias_proposals_survive_initial_detail_and_mutation_refresh(boundary, m
         expected_connection = connection
     else:
         payload = repository.build_problematic_album_payload_by_track_paths({row['file_private_path']})
-        expected_connection = None
+        # The aliases are read by key on a browse lease of their own (owner, 12-04).
+        expected_connection = connection
     assert any(proposal['field'] == 'artist' and proposal['corrected'] == 'Canonical Artist' for proposal in payload['suggested_edits'])
     assert alias_reads == [expected_connection]

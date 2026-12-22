@@ -7,6 +7,9 @@ import pytest
 from music_app.services import library_browse_postgres as browse
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 def _row(*, compact=False):
     path = r"D:\Music\Artist\Album\01 - Track.flac"
     entry = {

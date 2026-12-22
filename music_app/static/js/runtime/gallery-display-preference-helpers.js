@@ -116,6 +116,11 @@ function setCombineSimilarArtistsPreference(artist, enabled) {
     ...(state.gallery.combineSimilarArtistsByArtist || {}),
     [key]: Boolean(enabled),
   };
+  // The changed choice moves last, so the oldest choices are the first to go.
+  state.gallery.combineSimilarArtistsOrder = [
+    ...(state.gallery.combineSimilarArtistsOrder || []).filter(artist => artist !== key),
+    key,
+  ];
   persistCombineSimilarArtistsPreferences();
 }
 

@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 
 export function evaluateMountedAlbumWindowTransition({
   editedAlbumNames,
@@ -663,7 +664,8 @@ export class GalleryActions {
       const activeLink = document.querySelector(selectors.activeSidebarLinkSelector);
       const activeText = (activeLink?.textContent || '').trim();
       const hasMatchingHeading = headings.includes(selectors.expectedArtist);
-      const hasArtistParam = location.search.includes(`artist=${encodeURIComponent(selectors.expectedArtist)}`);
+      // The address may spell a space as + (the server's /albums redirect) or %20; read the parameter, not its spelling.
+      const hasArtistParam = new URLSearchParams(location.search).get('artist') === selectors.expectedArtist;
       const hasMatchingSidebarSelection = activeText.includes(selectors.expectedArtist);
       const hasDerivedSearchSelection = Boolean(location.search.includes(`q=${encodeURIComponent(selectors.queryValue)}`) && hasMatchingHeading);
       // A deferred artist page shows its heading before its albums; the gallery is shown once cards render.
@@ -1367,10 +1369,13 @@ export class GalleryActions {
         scrollActions += 1;
       };
       await wheel();
+      // 'superseded' means a data re-render (for example a post-save gallery refresh) committed after scrollState was
+      // read and moved the gallery itself; the traversal loop then measures again from the committed position.
       await this.galleryPage.waitForGalleryScrollMovement(scrollState.scrollTop, scrollDirection, {
         deadline,
         timeout: Math.max(1, deadline - Date.now()),
         previousMaxScrollTop: scrollState.maxScrollTop,
+        priorRenderGeneration: scrollState.renderGeneration,
         onExtentExpanded: wheel,
       });
     };
@@ -1421,9 +1426,11 @@ export class GalleryActions {
         if (lastViewportState.attached) {
           const targetDirection = Number(lastViewportState.scrollDirection || direction) < 0 ? -1 : 1;
           const scrollState = await this.readGalleryScrollState();
+          // The boundary comes from the target's own snapshot; the wheel starts from the fresh position.
+          const targetGallery = lastViewportState.gallery;
           const reachedBoundary = targetDirection > 0
-            ? scrollState.scrollTop >= scrollState.maxScrollTop - 2
-            : scrollState.scrollTop <= 2;
+            ? targetGallery.scrollTop >= targetGallery.maxScrollTop - 2
+            : targetGallery.scrollTop <= 2;
           if (reachedBoundary) {
             if (await reconcileBoundary(targetDirection, scrollState)) continue;
             break;
@@ -1463,9 +1470,12 @@ export class GalleryActions {
 
     }
     if (lastViewportState?.attached && !lastViewportState.intersects) {
+      // The card's and the gallery's geometry where the traversal stopped, so a hosted failure names its cause.
+      const finalScrollState = await this.readGalleryScrollState();
       throw new Error(
         `Expected album "${albumName}" under heading "${artistName}" to intersect the gallery `
-        + `after ${scrollActions} scroll actions.`,
+        + `after ${scrollActions} scroll actions (target ${JSON.stringify(lastViewportState)}; `
+        + `gallery ${JSON.stringify(finalScrollState)}).`,
       );
     }
     throw new Error(
@@ -1826,6 +1836,7 @@ export class GalleryActions {
   async openAlbumContextMenu(albumName) {
     const card = this.galleryPage.albumCard.cardByAlbumName(albumName).first();
     await expect(card).toBeVisible();
+    await this.revealInGalleryByWheel(card);
     // The menu closes on any scroll, so a gallery still settling its position after a navigation can
     // close it right away; the right-click is repeated until the menu stays open.
     await expect(async () => {
@@ -2198,6 +2209,10 @@ export class GalleryActions {
       hasMore: Boolean(state.view?.gallery_page?.has_more),
       pageCursor: String(state.view?.gallery_page?.next_cursor || ''),
       pageRevision: String(state.view?.gallery_page?.revision || ''),
+      // The latest completed render's generation, read with scrollTop: a later data re-render is a new generation.
+      renderGeneration: Number.isFinite(globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration)
+        ? globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__.latestRender.renderGeneration
+        : null,
     }));
     const observation = this.galleryPage.productionViewObserver.read();
     if (observation.latestGalleryPageError) {
@@ -2404,6 +2419,34 @@ export class GalleryActions {
       String(expected.artist || '').trim(),
       String(expected.album || '').trim(),
     ).count();
+  }
+
+  /** Records every painted frame of the gallery's place and header until `finish` checks them. */
+  async startPaintedPlacementRecorder() {
+    return startFrameStateRecorder(this.galleryPage.page, this.galleryPage.galleryPlacementProbes, { afterPaint: true });
+  }
+
+  /**
+   * The first painted frame of an artist's newly selected gallery shows it from the top, under that artist's
+   * own header: never the previous gallery's place under another section's header (FTC-ALBUM-DETAILS-021).
+   */
+  async expectSelectedGalleryFirstPaintedAtTop(recorder, artist) {
+    const frames = await recorder.finish();
+    const header = (frame) => String(frame.state.context?.text || '');
+    const shownBefore = header(frames[0]);
+    const firstNew = frames.find((frame) => frame.state.scroller?.clientHeight > 0
+      && header(frame) && header(frame) !== shownBefore);
+    const timeline = frames.map((frame) => `${frame.at} ms top ${frame.state.scroller?.scrollTop} of a `
+      + `${frame.state.scroller?.clientHeight} px view: "${header(frame)}"`).join('; ');
+    if (!firstNew) {
+      // The gallery already showed this artist: no new gallery was painted.
+      expect(shownBefore, `no painted frame changed the gallery header (${timeline})`).toContain(artist);
+      return;
+    }
+    expect(header(firstNew), `the first painted frame of the new gallery names its artist (${timeline})`)
+      .toContain(artist);
+    expect(firstNew.state.scroller.scrollTop, `the first painted frame of the new gallery is at its top (${timeline})`)
+      .toBe(0);
   }
 
   async expectAlbumAbsentFromSettledGallery(expected) {

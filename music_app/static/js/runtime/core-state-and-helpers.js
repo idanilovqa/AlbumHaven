@@ -34,6 +34,7 @@ const state = {
     activeFullSource: '',
       activeAlt: '',
     activePreloader: null,
+    openingPreview: null,
       activeSourceTimeoutId: null,
       fullSizeRetryAttempted: false,
       fullSizeRetryNonce: 0,
@@ -45,6 +46,7 @@ const state = {
     activeViewRequestUrl: '',
     activeViewRequestPush: false,
     activeViewRequestStartupRefresh: false,
+    activeViewRequestBackgroundRefresh: false,
     activeViewRequestStartupHydrationTier: '',
     viewStateRevision: 0,
     pendingViewRequest: null,
@@ -74,17 +76,13 @@ const state = {
     pendingTrackModalLoadAlbumKey: '',
     pendingTrackModalLoadToken: 0,
     trackModalCoverLightboxGallery: true,
-    ignoreOverlayCloseUntil: 0,
     pendingSidebarRevealArtist: '',
     pendingSidebarSelectedArtist: '',
     pendingSidebarAllArtistsActive: false,
     artistsDrawerOpen: false,
     artistTreeFolded: null,
-    pendingAppRefocusSuppression: false,
-    suppressNextViewportClick: false,
-    suppressClickSequenceUntil: 0,
-    refocusHoverIntentCount: 0,
-    refocusLastHoverIntentKey: '',
+    libraryNavigationMode: 'artists',
+    customCollectionArtworkByName: {},
     preSearchView: null,
     preSearchViewOrigin: '',
     pageEntryBrowseContextPending: (() => {
@@ -114,6 +112,7 @@ const state = {
     showNonAlbumTracks: false,
     menuOpen: false,
     combineSimilarArtistsByArtist: {},
+    combineSimilarArtistsOrder: [],
     displayPreferences: {
       defaultGalleryDisplayMode: 'cards',
       defaultGalleryScalePercent: 100,
@@ -240,6 +239,8 @@ const state = {
       lastLoopGroupClickAt: 0,
       loopsLoaded: false,
       loopsLoading: false,
+      loopsLoadingShown: false,
+      loopsLoadBackground: false,
       loopsLoadPromise: null,
     logHistory: [],
     selectedLogHistoryId: '',
@@ -297,6 +298,9 @@ const state = {
     selectedTrack: null,
     // What the player shows: the current song once it sounds (resolveShownPlayerTrack).
     shown: null,
+    // A reloaded page's saved place for its restored song, held until that song's stream opens: the engine
+    // knows the place only from then, and a Play before it starts the song there (restoreSavedPlayer).
+    restoredPlace: null,
     streaming: {
       mode: 'stopped',
       generation: 0,
@@ -330,6 +334,8 @@ const state = {
       },
     },
     current: null,
+    // The song the server last found no file for: the player shows it as unplayable.
+    unplayableTrackPath: '',
     playbackQueue: null,
     lastKnownWasPlaying: false,
     appearance: {
@@ -373,6 +379,8 @@ const state = {
     anchorPath: '',
     dragSelecting: false,
     dragAnchorPath: '',
+    dragBasePaths: null,
+    dragMoved: false,
     dragHoverPath: '',
     values: {},
   },
@@ -398,6 +406,7 @@ const state = {
     appliedTaskUpdateSignatures: {},
     modal: {
       album: null,
+      collectionName: '',
       taskId: '',
       remoteCover: null,
       localCovers: [],
@@ -407,6 +416,15 @@ const state = {
       pendingLocalRef: '',
       pendingPastedImageId: '',
       selectedRemoteId: '',
+      orderedCoverSelections: [],
+      orderedSelectionMode: false,
+      orderedCoversRevision: 0,
+      currentCoverToken: '',
+      orderedCoverMutationId: '',
+      orderedCoverBaseline: '[]',
+      orderedSelectionLoaded: false,
+      savedCoverCardsPending: false,
+      suppressOrderedSelectionClickKey: '',
       possibleMatches: [],
       candidateSnapshot: null,
       candidateGeneration: '',
@@ -576,18 +594,41 @@ function renderSidebar() {
   const el = document.getElementById('sidebar-list');
   const v = state.view;
   if (!el) return;
+  // The tree follows the main panel (owner 2026-11-18); a switch redraws the tree itself.
+  if (typeof syncLibraryNavigationToMainPanel === 'function' && syncLibraryNavigationToMainPanel()) return;
+  // The Custom Collections tree follows the current search (owner 2026-11-17).
+  if (typeof syncCustomCollectionSearchIndicator === 'function') void syncCustomCollectionSearchIndicator();
+  // The gallery's artist or search names the tab while no page is open (owner 2026-11-17).
+  if (typeof syncAlbumHavenDocumentTitle === 'function') syncAlbumHavenDocumentTitle();
+  if (state.ui.libraryNavigationMode === 'custom-collections') {
+    if (typeof customCollectionCatalogUrl === 'function' && typeof setLibraryNavigationMode === 'function'
+        && el.dataset.customCollectionsSearch !== customCollectionCatalogUrl().search) {
+      void setLibraryNavigationMode('custom-collections');
+    }
+    return;
+  }
   const sidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride) ? state.gallery.sidebarArtistsOverride : null;
   const sidebarShowAllArtistsOverride = Object.prototype.hasOwnProperty.call(state.gallery, 'sidebarShowAllArtistsOverride')
     ? state.gallery.sidebarShowAllArtistsOverride
     : null;
+  // While the library's tree waits for its first publication (awaitFirstArtistTreePublication), the rows the
+  // page already has stay clickable, the start-up preview's or a selected page's own artist (FTC-GALLERY-STARTUP-008P,
+  // FTC-GALLERY-PUBLICATION-001), and placeholder rows stand under them for the rest until the published tree
+  // replaces them (owner, question 36). A search tree lists its own matches.
+  const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
     || Boolean(state.ui.pendingSidebarAllArtistsActive)
   );
-  // A scan page or library-wide Loose Tracks is the page: no tree row is the current selection.
-  const selectionSuppressed = Boolean(state.ui.scanPageReturnContext || state.ui.looseTracksNavigationActive);
+  // A scan page, library-wide Loose Tracks or a collection page is the page: no Artists tree row is the current
+  // selection. Derived from the page, never stored (audit 2026-11-18).
+  const selectionSuppressed = Boolean(
+    state.ui.scanPageReturnContext
+    || state.ui.looseTracksNavigationActive
+    || (typeof libraryLooseTracksPageOpen === 'function' && libraryLooseTracksPageOpen()),
+  );
   const effectiveView = selectionSuppressed
     ? {
       ...v,
@@ -629,9 +670,10 @@ function renderSidebar() {
     view: effectiveView,
     usingSidebarOverride: Boolean(sidebarOverride && sidebarOverride.length),
     showAllArtistsOverride: sidebarOverride ? sidebarShowAllArtistsOverride : null,
-    selectedArtistOverride: effectiveView.selected_artist,
+    selectedArtistOverride: selectionSuppressed ? '' : effectiveView.selected_artist,
     allArtistsActiveOverride: effectiveAllArtistsActive,
     virtualWindow,
+    treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
   const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
@@ -639,7 +681,7 @@ function renderSidebar() {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    el.innerHTML = buildSidebarHtml(v, sidebarArtists, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, sidebarArtists, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
@@ -654,6 +696,9 @@ function renderSidebar() {
   scheduleBrowserAnimationFrame(() => {
     const activeLink = el.querySelector('.artist-link.active');
     if (activeLink instanceof HTMLElement) {
+      // Resolve after the new rows exist: a short search tree is not scrollable, so the container picked
+      // before the render (the outer sidebar) is the wrong one once the full tree replaces it.
+      const scrollContainer = resolveSidebarScrollContainer(el);
       if (!(scrollContainer instanceof HTMLElement)) return;
       const activeRect = activeLink.getBoundingClientRect();
       // Folded trees have zero-size rows; keep the reveal for their visible layout.
@@ -849,6 +894,8 @@ function renderLibraryLoader(data = {}, options = {}) {
   // NEW-005 (owner): while a search runs, the side panel never shows the previous search's tree (leaving Loose
   // Tracks briefly showed the old selected artist). The tree shows again once it has rendered the new results.
   holdSearchPendingRail(searching);
+  // Owner 2026-11-22: whichever tree is shown says "Searching" while a search runs, instead of keeping the old results.
+  document.getElementById('artist-tree-expanded')?.classList?.toggle('is-search-loading', searching);
   document.getElementById('shell-main-surface')?.classList.toggle('has-library-loader', shouldShow);
   // SMALL-12: a source switch that loads its albums keeps the Gallery header, already showing the new count.
   document.querySelector?.('[data-gallery-bar-instance="gallery"]')?.toggleAttribute('data-kept-over-library-loader',
@@ -865,10 +912,12 @@ function renderLibraryLoader(data = {}, options = {}) {
   setDomPropertyIfChanged(backButton, 'hidden', false);
   setDomPropertyIfChanged(phaseGuide, 'hidden', !scanPageVisible);
   setDomPropertyIfChanged(browseButton, 'hidden', !canBrowseScanned);
+  // Only Browse's own load blocks it (owner, OPS-014): a background view request in flight (a live-scan
+  // refresh, a next page) never greys it out, because Browse interrupts that request.
   setDomPropertyIfChanged(
     browseButton,
     'disabled',
-    Boolean(canBrowseScanned && (state.busy || state.ui.browseScannedResultsLoading)),
+    Boolean(canBrowseScanned && state.ui.browseScannedResultsLoading),
   );
   setDomPropertyIfChanged(browseButton, 'textContent', 'Browse Library');
   if (cancelButton) {
@@ -928,7 +977,8 @@ function renderLibraryLoader(data = {}, options = {}) {
     ? 'Your local library is ready.'
     : (scanPageVisible && (Boolean(data.scan_in_progress) || relBusy || coverBusy)
       ? (coverBusy && !data.scan_in_progress ? (data.covers_phase === 'preparing' ? 'Preparing cover search' : 'Fetching covers')
-        : isRelationsOnlyRun(data) ? 'Refreshing artist relations' : 'Scanning the library')
+        : isRelationsOnlyRun(data) ? (data.relations_source === 'gallery' ? 'Updating the gallery' : 'Refreshing artist relations')
+        : 'Scanning the library')
       : (lines[0]?.title || 'Loading library'));
   status.textContent = lines[0]?.detail || 'Preparing scan...';
   if (scanSummary) scanSummary.textContent = status.textContent;

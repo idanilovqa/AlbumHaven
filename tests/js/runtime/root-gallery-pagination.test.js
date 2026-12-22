@@ -8,15 +8,15 @@ const source = fs.readFileSync(path.resolve(__dirname, '../../../music_app/stati
 // The visible-artist lookup a refresh falls back to when no album anchor is captured.
 const galleryMainSource = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/js/runtime/gallery-main-interactions.js'), 'utf8');
 function fixture({ mobile = false } = {}) {
-  const pending = [], renders = [], timers = [];
+  const pending = [], renders = [], timers = [], retries = [];
   const scroll = { scrollTop: 0, clientHeight: 500, scrollHeight: 1000 };
   const semanticScrollAnchor = { albumKey: 'a1', offset: 24, scrollLeft: 0, scrollTop: 400 };
   const state = { ui: {}, busy: false, view: { query: '', selected_artist: '', surface_request: 'albums', artist_count: 6045, album_count: 20000, artists_sidebar: [{ artist: 'A', count: 5 }], artist_groups: [{ artist: 'A', albums: [{ key: 'a1' }] }], gallery_page: { next_cursor: 'page-1', revision: 'r1', has_more: true, page_size: 8 } } };
-  const context = vm.createContext({ state, URL, URLSearchParams, AbortController, console, window: { innerWidth: mobile ? 390 : 1024, location: { href: 'https://localhost/', assign() {} }, matchMedia: query => ({ matches: mobile && /max-width/.test(query) }) }, document: { documentElement: { clientWidth: mobile ? 390 : 1024 }, getElementById: id => id === 'albums-scroll' ? scroll : null }, virtualGrid: { captureScrollAnchor: () => semanticScrollAnchor, getUserScrollIntentGeneration: () => 7 }, buildApiUrl: () => '/view-data?surface=albums', getAlbumCardRenderKey: album => album.key, applyViewPayload: data => { state.view = { ...state.view, ...data }; }, renderArtistGroups: options => renders.push(options), scheduleBrowserAnimationFrame: callback => timers.push(callback), showToast() {}, fetch: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolveResponse: resolve, resolve: data => resolve({ ok: true, status: 200, json: async () => data }), reject })) });
+  const context = vm.createContext({ state, URL, URLSearchParams, AbortController, console, window: { innerWidth: mobile ? 390 : 1024, location: { href: 'https://localhost/', assign() {} }, matchMedia: query => ({ matches: mobile && /max-width/.test(query) }) }, document: { documentElement: { clientWidth: mobile ? 390 : 1024 }, getElementById: id => id === 'albums-scroll' ? scroll : null }, virtualGrid: { captureScrollAnchor: () => semanticScrollAnchor, getUserScrollIntentGeneration: () => 7 }, buildApiUrl: () => '/view-data?surface=albums', getAlbumCardRenderKey: album => album.key, applyViewPayload: data => { state.view = { ...state.view, ...data }; }, renderArtistGroups: options => renders.push(options), scheduleBrowserAnimationFrame: callback => timers.push(callback), scheduleBrowserTimeout: (callback, delayMs) => retries.push({ callback, delayMs }), showToast() {}, fetch: (url, options) => new Promise((resolve, reject) => pending.push({ url, options, resolveResponse: resolve, resolve: data => resolve({ ok: true, status: 200, json: async () => data }), reject })) });
   loadPendingProjectionFetch(context);
   vm.runInContext(galleryMainSource, context);
   vm.runInContext(source, context);
-  return { context, state, scroll, pending, renders, timers, semanticScrollAnchor };
+  return { context, state, scroll, pending, renders, timers, retries, semanticScrollAnchor };
 }
 const page = (groups, extra = {}) => ({ artist_groups: groups, gallery_page: { next_cursor: null, revision: 'r1', has_more: false, page_size: 50 }, ...extra });
 test('root page appends split artist albums without duplicates and preserves authoritative sidebar/totals', async () => {
@@ -119,6 +119,7 @@ test('catalog revision mismatch keeps mounted page and refuses mixed snapshots',
 test('failed continuation keeps cards and releases request for later user retry', async () => {
   const f = fixture(); const first = f.context.loadNextRootGalleryPage(); f.pending[0].reject(new Error('offline'));
   assert.equal(await first, false); assert.equal(f.renders.length, 0);
+  assert.deepEqual(f.retries.map(retry => retry.delayMs), [2000]);
   const second = f.context.loadNextRootGalleryPage(); assert.equal(f.pending.length, 2); f.pending[1].resolve(page([])); await second;
 });
 test('explicit navigation aborts continuation without taking foreground request slot', async () => {
@@ -631,4 +632,62 @@ test('the startup continuation waits for the first idle period after the initial
   idle[0].callback();
   assert.equal(f.pending.length, 1, 'the idle release requests the continuation at once');
   assert.match(f.pending[0].url, /gallery_cursor=page-1/);
+});
+test('the startup idle release fetches the whole artist tree the root page arrived without', async () => {
+  const f = fixture(); f.scroll.scrollHeight = 5000;
+  const idle = [], drawn = [];
+  f.context.window.requestIdleCallback = (callback) => { idle.push(callback); return idle.length; };
+  f.context.buildApiUrl = (view, options = {}) => `/view-data?surface=albums${options.payloadTier ? `&payload_tier=${options.payloadTier}` : ''}`;
+  f.context.renderSidebar = () => drawn.push(f.state.view.artists_sidebar.length);
+  f.state.ui.rootArtistTreeDeferred = true;
+  f.state.view.artists_sidebar_deferred = true;
+  f.context.holdRootGalleryContinuationUntilIdle();
+  assert.equal(f.pending.length, 0, 'nothing is asked for before the first screen is up');
+  idle[0]();
+  const treeRequests = f.pending.filter(({ url }) => /payload_tier=artist_tree/.test(url));
+  assert.equal(treeRequests.length, 1);
+  const tree = Array.from({ length: 6045 }, (_, index) => ({ artist: `Artist ${index}`, count: 1 }));
+  treeRequests[0].resolve({ artists_sidebar: tree, artist_count: 6045 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.view.artists_sidebar.length, 6045);
+  assert.deepEqual(drawn, [6045], 'the tree is drawn once, with every artist');
+  assert.equal(f.state.ui.rootArtistTreeDeferred, false);
+  assert.equal(f.state.view.artists_sidebar_deferred, false, 'the view no longer claims a deferred tree');
+  assert.equal(await f.context.loadDeferredRootArtistTree(), undefined);
+  assert.equal(f.pending.filter(({ url }) => /payload_tier=artist_tree/.test(url)).length, 1, 'asked for once');
+});
+test('a search shown before the whole tree arrives keeps its own tree and gets the whole tree back when cleared', async () => {
+  const f = fixture();
+  f.context.renderSidebar = () => assert.fail('a search tree is its response\'s own');
+  f.state.ui.rootArtistTreeDeferred = true;
+  const request = f.context.loadDeferredRootArtistTree();
+  f.state.view.query = 'broad';
+  f.state.view.artists_sidebar_deferred = true;
+  f.state.ui.preSearchView = {
+    selected_artist: '', artists_sidebar: [{ artist: 'A', count: 5 }], artist_count: 2, artists_sidebar_deferred: true,
+  };
+  f.pending[0].resolve({ artists_sidebar: [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], artist_count: 2 });
+  await request;
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.view.artists_sidebar)), [{ artist: 'A', count: 5 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.state.ui.preSearchView.artists_sidebar)),
+    [{ artist: 'A', count: 5 }, { artist: 'Z', count: 1 }], 'the tree a cleared search restores');
+  assert.equal(f.state.view.artists_sidebar_deferred, false);
+  assert.equal(f.state.ui.preSearchView.artists_sidebar_deferred, false);
+});
+test('a failed artist tree read is asked for again, one request at a time', async () => {
+  const f = fixture();
+  f.context.renderSidebar = () => {};
+  f.state.ui.rootArtistTreeDeferred = true;
+  const first = f.context.loadDeferredRootArtistTree();
+  await f.context.loadDeferredRootArtistTree();
+  assert.equal(f.pending.length, 1, 'one tree request in flight');
+  f.pending[0].resolveResponse({ ok: false, status: 500, json: async () => ({ error: 'boom' }) });
+  await assert.rejects(first, /boom/);
+  assert.equal(f.state.ui.rootArtistTreeDeferred, true, 'still owed');
+  const retry = f.context.loadDeferredRootArtistTree();
+  assert.equal(f.pending.length, 2);
+  f.pending[1].resolve({ artists_sidebar: [{ artist: 'A', count: 5 }, { artist: 'B', count: 1 }], artist_count: 2 });
+  await retry;
+  assert.equal(f.state.ui.rootArtistTreeDeferred, false);
+  assert.equal(f.state.view.artists_sidebar.length, 2);
 });

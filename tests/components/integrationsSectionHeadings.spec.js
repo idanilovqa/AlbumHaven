@@ -7,8 +7,8 @@ const STYLES = ['runtime/base-layout.css', 'button-component.css', 'runtime/util
 const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js'];
 // Each tab opens with its first section heading; the tab name is never a separate title line.
 const TABS = {
-  // Owner (11-29): Move policy, Library data corrections and Album ratings are regular sections.
-  library: { headings: ['Library', 'Move policy', 'Library data corrections', 'Album ratings'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
+  // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
+  library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
   lastfm: { headings: ['Scrobbling', 'Playback statistics'], labels: [] },
   foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },

@@ -45,7 +45,9 @@ from music_app.services.generated_preview_storage import (
     preview_storage_policy_from_mapping,
     validate_custom_root,
 )
+from music_app.services.generated_preview_relocation import preview_move_failure_reason
 from music_app.services.generated_preview_storage_postgres import PreviewStorageConflict
+from music_app.services.library_watch_recovery_postgres import LibraryWatchRecoveryRepository
 from music_app.services.library_roots import configured_library_root_paths_snapshot
 
 
@@ -119,6 +121,8 @@ _ADMIN_ACTIONS = (
     "system.preview_storage.manage",
     "system.preview_storage.cancel",
     "system.preview_storage.retry",
+    "system.library_watch_recovery.read",
+    "system.library_watch_recovery.manage",
 )
 
 _PREVIEW_STORAGE_ACTIVE_STATES = frozenset({"queued", "running", "cancel_requested"})
@@ -132,6 +136,64 @@ async def admin_server(request: Request) -> Response:
         allowed_actions=_allowed_actions(request),
         can_browse_server_folders=_can_browse_server_folders(request),
     )
+
+
+@router.get("/admin/server/library-watch-recovery")
+async def get_library_watch_recovery(request: Request) -> Response:
+    try:
+        enabled = await run_in_threadpool(
+            _recovery_settings_repository(request).automatic_recovery_enabled
+        )
+    except Exception:
+        return JSONResponse(
+            {"detail": "The library watcher setting is temporarily unavailable."},
+            status_code=503,
+        )
+    return await run_in_threadpool(_recovery_settings_response, request, enabled)
+
+
+@router.put("/admin/server/library-watch-recovery")
+async def update_library_watch_recovery(request: Request) -> Response:
+    payload = await _bounded_json_object(request)
+    if (
+        payload is None
+        or set(payload) != {"automatic_recovery"}
+        or not isinstance(payload.get("automatic_recovery"), bool)
+    ):
+        return JSONResponse({"detail": "Library watcher request was invalid."}, status_code=400)
+    try:
+        enabled = await run_in_threadpool(
+            _recovery_settings_repository(request).save_automatic_recovery,
+            payload["automatic_recovery"],
+        )
+    except Exception:
+        return JSONResponse(
+            {"detail": "The library watcher setting could not be saved."},
+            status_code=503,
+        )
+    return await run_in_threadpool(_recovery_settings_response, request, enabled)
+
+
+def _recovery_settings_repository(request: Request):
+    repository = getattr(request.app.state, "library_watch_recovery_repository", None)
+    return repository or LibraryWatchRecoveryRepository(_app_config(request))
+
+
+def _recovery_settings_response(request: Request, enabled: bool) -> JSONResponse:
+    supervisor = getattr(request.app.state, "library_watch_supervisor", None)
+    if supervisor is not None:
+        watcher_status = supervisor.status
+    else:
+        from music_app.worker import background_mode
+
+        config = _app_config(request)
+        if background_mode(config) == "worker":
+            from music_app.worker.status import worker_library_watch_status
+
+            watcher_status = worker_library_watch_status(config)  # the worker hosts the watcher (slice 5)
+        else:
+            watcher_status = "not_supervised"
+    return JSONResponse({"automatic_recovery": enabled, "watcher_status": watcher_status})
 
 
 def _can_browse_server_folders(request: Request) -> bool:
@@ -720,9 +782,11 @@ def _same_preview_storage_location(
 def _preview_storage_response(
     state: Mapping[str, object], *, status_code: int = 200, unchanged: bool = False
 ) -> JSONResponse:
+    failures = list(state.get("failure_summary") or [])[:20]
     payload = {
         **dict(state),
-        "failure_summary": list(state.get("failure_summary") or [])[:20],
+        "failure_summary": failures,
+        "failure_reason": preview_move_failure_reason(failures[-1].get("error")) if failures else None,
         "suggested_path": str(
             Path.home() / "Documents" / "Album Haven" / "Generated Previews"
         ),

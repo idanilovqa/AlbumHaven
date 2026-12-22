@@ -95,3 +95,18 @@ def test_live_the_lookup_reads_the_store_through_its_indexes(store):
     for index in ("non_album_track_rows_search_folded_trgm", "non_album_track_rows_search_plain_trgm",
                   "non_album_track_rows_scope_keys"):
         assert index in plan, plan
+
+
+def test_live_a_searching_loose_tracks_read_reads_only_what_the_indexes_match(store, monkeypatch):
+    """Search latency (owner, 12-01): a search's Loose Tracks read took 1.2-2.4 s reading the library-wide list for
+    0 tracks. It reads only the candidates the store's indexes can match; an unsearched read keeps the list."""
+    from music_app.services import loose_track_store
+
+    whole_list = loose_track_store.read_candidates
+    monkeypatch.setattr(loose_track_store, "read_candidates",
+                        lambda *_a, **_k: pytest.fail("a search read the library-wide list"))
+    assert _library_read_matches(store, "rarity") is True
+    assert _library_read_matches(store, "Nothing Here") is False
+
+    monkeypatch.setattr(loose_track_store, "read_candidates", whole_list)
+    assert _library_read_matches(store, "") is True

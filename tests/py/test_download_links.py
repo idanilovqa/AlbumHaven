@@ -20,7 +20,7 @@ from music_app.services.foobar_integrations import resolve_foobar_reference_asse
 from music_app.services.private_route_boundary import _is_public, install_private_route_boundary
 from tests.e2e.support import isolatedPostgres
 from tests.py.android_attestation_testing import NOW
-from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
 AUTH = {"hmac": {"secret": "0123456789abcdef0123456789abcdef", "key_version": 7}}
 SESSION = "s" * 43
@@ -265,8 +265,7 @@ def test_a_server_without_a_policy_secret_issues_and_honours_no_links():
 @pytest.fixture
 def database(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         with isolatedPostgres._connect(setup_url) as connection:
             owner = connection.execute("select account_id from app.bootstrap_owners").fetchone()["account_id"]

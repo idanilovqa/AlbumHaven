@@ -1,6 +1,7 @@
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
+const { launchOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
 
 const root = path.resolve(__dirname, '../..');
 
@@ -84,7 +85,7 @@ async function assertMobileRowMenuContinuity(browser, deviceScaleFactor) {
   // Native scaling also exercises device-rounded CSS border widths; context
   // emulation alone changes image density but misses the reported edge step.
   const executablePath = String(process.env.PLAYWRIGHT_CHROME_EXECUTABLE || '').trim();
-  const nativeBrowser = await browser.browserType().launch({
+  const { browser: nativeBrowser, close } = await launchOwnedChrome(browser.browserType(), {
     headless: true,
     ...(executablePath ? { executablePath } : { channel: 'chrome' }),
     args: [`--force-device-scale-factor=${deviceScaleFactor}`],
@@ -106,7 +107,7 @@ async function assertMobileRowMenuContinuity(browser, deviceScaleFactor) {
         await expect(page.getByRole('button', { name: 'Actions for fixture user' })).toBeFocused();
       } finally { await page.close(); }
     }
-  } finally { await nativeBrowser.close(); }
+  } finally { await close(); }
 }
 
 module.exports = { MOBILE_ROW_MENU_SCALES, assertMobileRowMenuContinuity };

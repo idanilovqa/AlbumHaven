@@ -162,6 +162,13 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       playbackBytesPerSecond = 0;
     },
     /**
+     * The connection weakens or recovers: the playback socket delivers [bytesPerSecond] from now on.
+     * Only a relay started with a `playbackBytesPerSecond` throttles its playback socket.
+     */
+    setPlaybackBytesPerSecond(bytesPerSecond) {
+      playbackBytesPerSecond = bytesPerSecond;
+    },
+    /**
      * Refuses new connections and freezes the open ones without closing them, as a laptop's Wi-Fi
      * going off does: the page sees no close, its sockets just stop delivering.
      */

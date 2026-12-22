@@ -24,3 +24,19 @@ def test_cache_write_work_queued_before_counting_is_drained_not_counted(monkeypa
         time.sleep(0.5)
 
     assert counts.stat_calls == 0
+
+def test_a_slow_test_report_inside_the_counting_window_is_not_counted(monkeypatch):
+    """The slow-test watchdog formats an overdue test's stack, and linecache stats every source file in
+    it: a 99 s contract reported at 60 s counted stat_calls=22, 16 of them on the watchdog ("Dummy-1")."""
+    from tests.py import slow_test_report
+
+    counts = OperationCounts()
+    with count_filesystem_and_media(monkeypatch, counts):
+        # Make the running test overdue now, and wait for the real watchdog to report it.
+        monkeypatch.setitem(slow_test_report._current, "started", time.monotonic() - slow_test_report.REPORT_AFTER_SECONDS - 1)
+        deadline = time.monotonic() + 10 * slow_test_report._POLL_SECONDS
+        while not slow_test_report._current["reported"] and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    assert slow_test_report._current["reported"]
+    assert counts.stat_calls == 0, counts.__dict__.get("by_thread")

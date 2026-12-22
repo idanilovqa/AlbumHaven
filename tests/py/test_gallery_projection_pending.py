@@ -8,6 +8,9 @@ from music_app.services import library_browse_postgres as browse
 from tests.py.test_library_browse_postgres import _EmptyAlbumRatingsService
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 @pytest.mark.parametrize("params", [{"gallery_page_size": "8"}, {"gallery_page_size": "50", "category": "hoard"}])
 def test_pending_gallery_queues_exact_scope_without_membership_work(monkeypatch, params):
     calls, queued = [], []
@@ -136,6 +139,9 @@ def test_custom_gallery_scope_is_prepared_without_common_scope_work(monkeypatch)
         def _load_relation_alias_maps(self, **_kwargs):
             return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
 
+        def _load_keyed_alias_maps(self, query="", *, connection):
+            return {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+
         def _load_missing_album_rows(self, **_kwargs):
             return []
 
@@ -222,7 +228,7 @@ class _SnapshotConnection:
 
 
 def _pending_repository(monkeypatch, config, *, generation=2):
-    context = {"library_id": 1, "generation": generation}
+    context = {"library_id": 1, "generation": generation, "publication_revision": 1}
     repository = browse.PostgresLibraryBrowseRepository(
         config, connect=lambda _: _SnapshotConnection(), album_ratings_service=_EmptyAlbumRatingsService())
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: context)

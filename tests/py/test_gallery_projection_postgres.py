@@ -8,6 +8,12 @@ from unittest.mock import Mock
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from tests.py.test_root_gallery_pagination import (
+    LONG_ARTIST_THEN_SHORT_ONES, long_artist_then_short_rows, walk_from_anchor,
+)
+
+
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
 
 
 def membership(artist, key, *, year=2000):
@@ -26,6 +32,22 @@ def test_gallery_snapshot_excludes_blank_album_identity():
     assert snapshot["ordered"] == []
     assert snapshot["sidebar"] == []
     assert snapshot["album_count"] == 0
+
+
+def test_background_gallery_snapshot_steps_aside_for_requests_and_request_snapshot_never_pauses(monkeypatch):
+    """FTC-TAGS-032P: start-up's whole-library scope preparation beside the first saves held them up to 800 ms."""
+    rows = [membership(f"Artist {index}", f"album-{index}") for index in range(1000)]
+    request_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
+    pauses = []
+    monkeypatch.setattr(browse.foreground_requests, "pause_every", pauses.append)
+    background_snapshot = browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {}, cooperative=True)
+
+    assert background_snapshot == request_snapshot
+    # Each whole-library loop (membership rows, composite owners, occurrences) counts its rows from 1.
+    assert pauses == [*range(1, 1001)] * 3
+    pauses.clear()
+    browse._prepare_root_gallery_snapshot(copy.deepcopy(rows), [], {}, {})
+    assert pauses == []
 
 
 def test_gallery_snapshot_matches_full_root_split_and_shared_owner_membership():
@@ -256,6 +278,67 @@ def test_gallery_page_reads_only_the_ready_header_revision():
     assert page[0]["album_key"] == "album"
     assert len(connection.occurrence_params) >= 3
     assert all(params["revision"] == "a" * 64 for params in connection.occurrence_params)
+
+
+class _OrdinalOccurrences:
+    """One stored snapshot's ordinal occurrences, answering the ordinal page's reads in Python."""
+
+    def __init__(self, snapshot):
+        self.snapshot, self.ordered = snapshot, snapshot["ordered"]
+
+    def execute(self, sql, params=None):
+        normalized = " ".join(sql.split()).lower()
+        if "from library.gallery_projection_snapshots" in normalized:
+            return _Rows([{key: self.snapshot[key] for key in ("revision", "sidebar", "album_count")}
+                          | {"occurrence_count": len(self.ordered)}])
+        if "relation_alias_fingerprint" in normalized:
+            return _Rows([{"alias_to_canonical": {}}])
+        if "select min(ordinal) as ordinal" in normalized:
+            return _Rows([{"ordinal": next(index for index, item in enumerate(self.ordered)
+                                           if item["artist_name"] == params["anchor_artist"])}])
+        if "select min(ordinal) as first_ordinal" in normalized:
+            artist = self.ordered[params["ordinal"]]["artist_id"]
+            ordinals = [index for index, item in enumerate(self.ordered) if item["artist_id"] == artist]
+            return _Rows([{"first_ordinal": ordinals[0], "end_ordinal": ordinals[-1] + 1}])
+        if "select payload from library.gallery_projection_occurrences" in normalized:
+            return _Rows([{"payload": item} for item in self.ordered[params["offset"]:params["end"]]])
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+class _Rows:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+
+@pytest.mark.parametrize("size", range(2, 13))
+@pytest.mark.parametrize("anchor", [artist for artist, _ in LONG_ARTIST_THEN_SHORT_ONES])
+def test_ordinal_previous_pages_from_an_anchored_page_meet_it_without_a_gap(anchor, size):
+    from music_app.services import gallery_projection_postgres as projection
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, {})
+    connection = _OrdinalOccurrences(snapshot)
+    shown = walk_from_anchor(lambda params: projection.load_gallery_projection_page(
+        connection, {}, params, context={"library_id": 1, "generation": 2}), size, anchor)
+    assert shown == [item["album_key"] for item in snapshot["ordered"]]
+
+
+def test_an_ordinal_previous_cursor_whose_end_is_not_its_page_boundary_is_refused():
+    from music_app.services import gallery_projection_postgres as projection
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, {})
+    connection, context = _OrdinalOccurrences(snapshot), {"library_id": 1, "generation": 2}
+    anchored = projection.load_gallery_projection_page(
+        connection, {}, {"gallery_page_size": "5", "gallery_anchor_artist": "F Target"}, context=context)
+    _, revision, offset, _, end = browse._root_gallery_cursor_token(anchored[3]["previous_cursor"])
+    for forged in (end + 1, len(snapshot["ordered"]), end - 1):
+        with pytest.raises(ValueError, match="Invalid gallery cursor"):
+            projection.load_gallery_projection_page(connection, {}, {
+                "gallery_page_size": "5", "gallery_page_direction": "previous",
+                "gallery_cursor": browse._root_gallery_cursor(revision, offset, end=forged)}, context=context)
 
 
 @pytest.mark.parametrize(
@@ -499,33 +582,6 @@ def test_startup_cancellation_after_gallery_ready_skips_settings_prewarm(monkeyp
     repository_type.assert_not_called()
 
 
-def test_old_schema_context_uses_accurate_fallback():
-    from music_app.services import gallery_projection_postgres as projection
-    calls = []
-    class Connection:
-        def execute(self, sql):
-            calls.append(sql)
-            assert "to_regclass" in sql
-            return SimpleNamespace(fetchone=lambda: {"installed": False})
-    assert projection.load_gallery_projection_page(Connection(), {}, {}) is None
-    assert len(calls) == 1
-
-
-def test_pre_staging_projection_schema_uses_accurate_fallback():
-    from music_app.services import gallery_projection_postgres as projection
-
-    calls = []
-
-    class Connection:
-        def execute(self, sql):
-            calls.append(sql)
-            row = {"installed": True} if len(calls) == 1 else {"compatible": False}
-            return SimpleNamespace(fetchone=lambda: row)
-
-    assert projection.load_gallery_projection_page(Connection(), {}, {}) is None
-    assert len(calls) == 2
-
-
 def test_active_scan_can_render_last_compatible_gallery_snapshot():
     from music_app.services import gallery_projection_postgres as projection
 
@@ -613,6 +669,7 @@ def test_gallery_preparation_cancellation_contract(monkeypatch, cancel_at):
     repository = SimpleNamespace(
         _connect_to_database=Connection,
         _load_relation_alias_maps=lambda **kwargs: {"alias_to_canonical": {}},
+        _load_keyed_alias_maps=lambda query="", *, connection: {"alias_to_canonical": {}},
         _load_missing_album_rows=lambda **kwargs: [],
     )
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", lambda *args, **kwargs: repository)
@@ -705,6 +762,9 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
     def forbidden(*args, **kwargs):
         pytest.fail("ready page recomputed whole membership or alias readiness")
     monkeypatch.setattr(repository, "_load_relation_alias_maps", forbidden)
+    # The page reads its artists' aliases by key (owner, 12-04); these artists have none.
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps",
+                        lambda _query="", *, connection: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(browse, "_prepare_root_gallery_snapshot", forbidden)
     missing_calls = []
     def load_missing(*, album_keys, connection):
@@ -813,10 +873,11 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
         connect=lambda _url: Connection(),
         album_ratings_service=_EmptyAlbumRatingsService(),
     )
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda _connection: {"library_id": 1})
     monkeypatch.setattr(
         projection,
         "load_gallery_projection_sidebar",
-        lambda _connection, _state: (
+        lambda _connection, _state, **_kwargs: (
             [
                 {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
@@ -896,6 +957,9 @@ def test_pending_relation_rebuild_publishes_last_families_then_rebuilt_families(
             pass
 
         def _load_relation_alias_maps(self, connection=None):
+            return dict(store.aliases)
+
+        def _load_keyed_alias_maps(self, query="", *, connection):
             return dict(store.aliases)
 
         def _load_missing_album_rows(self, connection=None):
@@ -1083,8 +1147,8 @@ def test_full_relation_publication_reads_missing_albums_once_for_every_header(mo
             loads.append(connection)
             return []
 
-    monkeypatch.setattr(gallery, "gallery_projection_context", lambda _c: {"library_id": 1, "generation": 4})
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _c: True)
+    monkeypatch.setattr(gallery, "gallery_projection_context",
+                        lambda _c: {"library_id": 1, "generation": 4, "incremental_membership": True})
     monkeypatch.setattr(gallery, "_refresh_all_stray_duplicate_ownership", lambda _c: None)
     monkeypatch.setattr(browse, "PostgresLibraryBrowseRepository", Repository)
     monkeypatch.setattr(browse, "_root_browse_alias_to_canonical", lambda aliases: aliases)

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "enforced": false,
+  "enforcedNote": "Report-only. Run 47655908468 (PR #275) showed every invocation writing about 36 tables and many shared fixture files, measured from the clone, so they include the harness's per-start seeding and app start-up. Enforcing needs the P9-CI-011 owns data on every row and a per-case baseline after app readiness (P9-CI-031's long-lived app); then the remaining shared writes are listed here and enforced is set to true.",
+  "media": [
+    {
+      "glob": "**/.album-haven/cover_variants/**",
+      "reason": "Display-size cover variants the app writes beside an album's cover the first time it is shown, on any case; idempotent cache."
+    }
+  ],
+  "tables": {
+    "app.account_sessions": {
+      "ops": ["insert", "update"],
+      "reason": "Worker sign-in and the per-request session activity timestamp, on every case."
+    },
+    "app.security_audit_events": {
+      "ops": ["insert"],
+      "reason": "Login audit of the worker sign-in (music_app/services/auth_audit_postgres.py:168)."
+    },
+    "library.cover_references": {
+      "ops": ["insert"],
+      "reason": "CoverReferenceBoundary mints a missing reference for any response that names a cover (music_app/services/cover_reference_boundary.py:479-489, cover_references.py:116); idempotent, first time only."
+    },
+    "library.track_references": {
+      "ops": ["insert"],
+      "reason": "CoverReferenceBoundary mints a missing reference for any response that names a track (cover_reference_boundary.py:479-489, track_references.py:38,152); idempotent, first time only."
+    }
+  }
+}

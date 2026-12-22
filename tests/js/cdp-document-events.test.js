@@ -88,6 +88,26 @@ test('same-document, subframe, canceled navigation, and nonreplacement statuses 
   assert.match(h.observer.read().latestFullPayloadError, /Request failed/);
 });
 
+test('a root continuation the page cancels itself is no gallery failure; an uncanceled failure still is', async () => {
+  const h = await setup();
+  const continuation = 'http://app/view-data?surface=albums&gallery_page_size=50&gallery_cursor=next&omit_sidebar=1';
+  h.start('canceled', 'old', continuation);
+  h.session.emit('Network.loadingFailed', { requestId: 'canceled', errorText: 'net::ERR_ABORTED', canceled: true });
+  assert.equal(h.observer.read().latestGalleryPageError, null);
+  assert.equal(h.observer.read().latestFullPayloadError, null);
+  assert.equal(h.observer.read().galleryBusy, false);
+  h.start('dropped', 'old', continuation);
+  h.session.emit('Network.loadingFailed', { requestId: 'dropped', errorText: 'net::ERR_EMPTY_RESPONSE', canceled: false });
+  assert.match(h.observer.read().latestGalleryPageError, /Request failed/);
+});
+
+test('a canceled first gallery page still fails the observation', async () => {
+  const h = await setup();
+  h.start('first', 'old', 'http://app/view-data?surface=albums&gallery_page_size=50');
+  h.session.emit('Network.loadingFailed', { requestId: 'first', errorText: 'net::ERR_ABORTED', canceled: true });
+  assert.match(h.observer.read().latestGalleryPageError, /Request failed/);
+});
+
 test('redirected view response uses final request identity and body', async () => {
   const h = await setup(); h.start('redirect', 'old');
   h.session.emit('Network.requestWillBeSent', { requestId: 'redirect', frameId: 'main', loaderId: 'old',

@@ -73,6 +73,11 @@ export function readAppliedGalleryProjectionSnapshot(target = {}) {
   };
 }
 
+// True once the requested movement from priorPosition has settled in a committed render. With a finite
+// priorRenderGeneration (the latest completed render's generation when priorPosition was read), it returns
+// 'superseded' instead of waiting forever when a committed render of another generation (a data re-render such as a
+// post-save gallery refresh) has moved the gallery on its own so the movement from the stale priorPosition is not
+// met: the caller measures again from the committed position. The settled criteria are the same either way.
 export function hasSettledVirtualGalleryRender(args = {}) {
   const gallery = document.querySelector(args.galleryScrollSelector);
   if (!(gallery instanceof HTMLElement)) return false;
@@ -81,9 +86,10 @@ export function hasSettledVirtualGalleryRender(args = {}) {
   const movement = gallery.scrollTop - priorPosition;
   const hasRequestedMovement = expectedDirection > 0 ? movement > 1 : movement < -1;
   const maxScrollTop = Math.max(0, gallery.scrollHeight - gallery.clientHeight);
+  let movementMet = true;
   if (Number.isFinite(args.targetScrollTop)) {
     const target = Math.max(0, Math.min(maxScrollTop, args.targetScrollTop));
-    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) return false;
+    if (expectedDirection > 0 ? gallery.scrollTop < target : gallery.scrollTop > target) movementMet = false;
   }
   const reachedRequestedBoundary = expectedDirection > 0
     ? gallery.scrollTop >= maxScrollTop - 2
@@ -93,18 +99,23 @@ export function hasSettledVirtualGalleryRender(args = {}) {
     && Number.isFinite(args.previousMaxScrollTop)
     && maxScrollTop > args.previousMaxScrollTop + 2
     && Math.abs(movement) <= 1;
-  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) return false;
+  if (!hasRequestedMovement && !reachedRequestedBoundary && !hasCommittedExtentGrowth) movementMet = false;
   const diagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
   const latestScroll = diagnostics?.latestScroll;
   const latestRender = diagnostics?.latestRender;
   const scrollRenderOwner = Number(latestScroll?.renderRafOwner || 0);
   const completedRenderOwner = Number(latestRender?.renderRafOwner || 0);
-  return scrollRenderOwner > 0
+  const renderGeneration = Number(latestRender?.renderGeneration || 0);
+  const renderCommitted = scrollRenderOwner > 0
     && completedRenderOwner === scrollRenderOwner
-    && Number(latestRender?.renderGeneration || 0)
-      === Number(latestScroll?.renderGeneration || 0)
+    && renderGeneration === Number(latestScroll?.renderGeneration || 0)
     && Math.abs(Number(latestScroll?.scrollTop || 0) - gallery.scrollTop) <= 2
     && Math.abs(Number(latestRender?.viewportTop || 0) - gallery.scrollTop) <= 2;
+  if (!renderCommitted) return false;
+  if (movementMet) return true;
+  return Number.isFinite(args.priorRenderGeneration) && renderGeneration !== args.priorRenderGeneration
+    ? 'superseded'
+    : false;
 }
 
 export function hasSettledVirtualGalleryMeasurement(args = {}) {
@@ -116,6 +127,15 @@ export function hasSettledVirtualGalleryMeasurement(args = {}) {
   const latestMeasurement = diagnostics?.latestMeasurement;
   const renderGeneration = Number(latestRender?.renderGeneration || 0);
   const scrollRenderOwner = Number(latestScroll?.renderRafOwner || 0);
+  if (args.atCurrentWidth) {
+    // A new gallery width is laid out a frame or two after the resize (a ResizeObserver, then an animation frame),
+    // and that layout moves the scroll position to keep the top card in place. Until the grid has applied a layout
+    // at the gallery's current width and measured it since, that move is still to come.
+    const resize = diagnostics?.lastByType?.['resize-applied'];
+    const measured = diagnostics?.lastByType?.['measure-completed'];
+    if (!resize || Number(resize.layoutWidth) !== Math.max(1, gallery.clientWidth - 4)
+      || !(Number(measured?.sequence || 0) > Number(resize.sequence || 0))) return false;
+  }
   return Boolean(latestMeasurement)
     && latestMeasurement.changed === false
     && scrollRenderOwner > 0
@@ -227,11 +247,13 @@ function readDecodedProductionCardWindow(args = {}) {
         && windowState.decodedCards.length + windowState.terminalCount === windowState.candidateCount);
 }
 
+// With `sources`, it lists every visible decoded cover's URL and the page time of the read instead, for
+// diagnostics read right after a measurement.
 function hasFirstDecodedVisibleGalleryCover(args = {}) {
   const galleryScroll = document.querySelector(args.galleryScrollSelector);
-  if (!(galleryScroll instanceof HTMLElement)) return false;
+  if (!(galleryScroll instanceof HTMLElement)) return args.sources ? { readAt: performance.now(), sources: [] } : false;
   const galleryBounds = galleryScroll.getBoundingClientRect();
-  return [...document.querySelectorAll(args.cardSelector)].some((card) => {
+  const isVisibleDecoded = (card) => {
     const bounds = card.getBoundingClientRect();
     const image = card.querySelector(args.coverImageSelector);
     return image instanceof HTMLImageElement
@@ -243,7 +265,13 @@ function hasFirstDecodedVisibleGalleryCover(args = {}) {
       && bounds.left < galleryBounds.right
       && bounds.bottom > galleryBounds.top
       && bounds.top < galleryBounds.bottom;
-  });
+  };
+  const cards = [...document.querySelectorAll(args.cardSelector)];
+  if (!args.sources) return cards.some(isVisibleDecoded);
+  return {
+    readAt: performance.now(),
+    sources: cards.filter(isVisibleDecoded).map((card) => card.querySelector(args.coverImageSelector).currentSrc),
+  };
 }
 
 export { hasFirstDecodedVisibleGalleryCover, readDecodedProductionCardWindow };
@@ -259,16 +287,23 @@ export class GalleryPage extends BasePage {
     this.libraryLoaderStatus = page.locator(this.libraryLoaderStatusSelector);
     this.libraryLoaderTitle = page.locator(this.libraryLoaderTitleSelector);
     this.artistHeadings = page.locator(this.artistHeadingSelector);
+    this.artistSections = page.locator(this.artistSectionSelector);
+    this.albumOpenTriggers = page.locator('#albums-scroll .album-card .album-open-trigger');
     this.sectionLabels = page.locator(this.sectionLabelSelector);
     this.emptyFamilySelection = page.locator('[data-gallery-empty-selection]');
     // The device copy (instant return): its marker says whether the page came from the server or the
     // copy, and the notice shows while the copy is read-only.
     this.appCopyMarker = page.locator('meta[name="album-haven-app-copy"]');
     this.appCopyOfflineNotice = page.locator('#app-copy-offline-notice');
+    // Its full line (the desktop's) and short line (the phone's), worded "Offline" for the device
+    // offline and "Server unavailable" for a server an online device cannot reach (owner, 2026-12-06).
+    this.appCopyNoticeFullText = this.appCopyOfflineNotice.locator('.app-bar-offline__full .offline-notice__text');
+    this.appCopyNoticeShortText = this.appCopyOfflineNotice.locator('.app-bar-offline__short .offline-notice__text');
     // A view the server could not be reached for: its OfflineNotice in place of the albums, and the
     // line ending a kept gallery that cannot load more.
     this.unreachable = page.locator('[data-gallery-unreachable] [data-offline-notice]');
-    // v004: the centered message's "Offline" title (with the small cloud) and its detail line.
+    // v004: the centered message's "Offline" or "Server unavailable" title (with the small cloud) and
+    // its detail line.
     this.unreachableTitle = this.unreachable.locator('.offline-notice__title');
     this.unreachableDetail = this.unreachable.locator('.offline-notice__text');
     this.galleryEndOffline = page.locator('#gallery-end-offline');
@@ -399,6 +434,14 @@ export class GalleryPage extends BasePage {
 
   get galleryScrollSelector() {
     return '#albums-scroll';
+  }
+
+  /** What a painted frame shows of the gallery: its scroll place and the header naming the shown section. */
+  get galleryPlacementProbes() {
+    return {
+      scroller: { selector: this.galleryScrollSelector, properties: ['scrollTop', 'clientHeight'] },
+      context: { selector: '[data-gallery-bar-instance="gallery"] .gallery-bar__context', text: true },
+    };
   }
 
   get allArtistsActiveSelector() {
@@ -608,6 +651,53 @@ export class GalleryPage extends BasePage {
     }, reference);
   }
 
+  // Page-clock record of the reference anchor card and its artist header on every animation frame while the
+  // artist tree's edge moves (owner 2026-12-07): card top and width, header top, all against the gallery top.
+  async startArtistTreeReflowObservation(reference) {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the production gallery geometry on the page clock without touching application state
+    return this.galleryScroll.evaluateHandle((scroll, reference) => {
+      const samples = [];
+      let frame = 0;
+      let stopped = false;
+      const read = () => {
+        const viewport = scroll.getBoundingClientRect();
+        const card = Array.from(scroll.querySelectorAll(`.album-card[data-gallery-card-key]`))
+          .find((candidate) => candidate.getAttribute('data-gallery-card-key') === reference.anchorCardKey);
+        const header = card?.closest('[data-virtual-section-key]')?.querySelector('.family-artist-header');
+        const cardBounds = card?.getBoundingClientRect();
+        return {
+          transitioning: Boolean(document.getElementById('shell-navigation-rail')?.classList.contains('is-transitioning')),
+          cardTop: cardBounds ? cardBounds.top - viewport.top : null,
+          cardWidth: cardBounds ? cardBounds.width : null,
+          headerTop: header ? header.getBoundingClientRect().top - viewport.top : null,
+        };
+      };
+      const sample = () => {
+        if (stopped) return;
+        const value = read();
+        if (value.transitioning) samples.push(value);
+        frame = requestAnimationFrame(sample);
+      };
+      const start = read();
+      frame = requestAnimationFrame(sample);
+      return {
+        start,
+        stop() {
+          stopped = true;
+          cancelAnimationFrame(frame);
+          return { start, samples, end: read() };
+        },
+      };
+    }, reference);
+  }
+
+  async finishArtistTreeReflowObservation(observation) {
+    // parity-check: allow-read-only-measurement-evaluate -- stop the page-clock geometry sampler and return its record
+    const record = await observation.evaluate((handle) => handle.stop());
+    await observation.dispose();
+    return record;
+  }
+
   async readRenderedAlbumCardTrackCounts(artistName) {
     const section = this.sectionByArtistHeading(artistName);
     const renderedCards = section.locator(this.albumCardWithinSectionSelector);
@@ -779,6 +869,52 @@ export class GalleryPage extends BasePage {
         // parity-check: allow-read-only-measurement-evaluate -- stop the card timing observer and return its page-clock record
         try {
           return await observation.evaluate((owned) => owned.finish());
+        } finally {
+          await observation.dispose();
+        }
+      },
+    };
+  }
+
+  get galleryAlbumCardSelector() {
+    return '#artist-groups .album-card';
+  }
+
+  // FTC-LIVE-UPDATES-001: the wall-clock time (Date.now(), comparable with the test's) at which the gallery first
+  // shows a card for every name in [shown] and none for any name in [hidden]; 0 until then.
+  async startGalleryCardsSettledTiming({ shown, hidden }) {
+    // parity-check: allow-read-only-measurement-evaluate -- observe the gallery for when its cards show and hide the named albums
+    const observation = await this.page.evaluateHandle((settings) => {
+      let settledAt = 0;
+      const settled = () => {
+        const titles = [...document.querySelectorAll(settings.cardSelector)].map((card) => card.textContent || '');
+        return settings.shown.every((name) => titles.some((text) => text.includes(name)))
+          && settings.hidden.every((name) => !titles.some((text) => text.includes(name)));
+      };
+      const observer = new MutationObserver(() => {
+        if (!settledAt && settled()) {
+          settledAt = Date.now();
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      return {
+        read: () => settledAt,
+        stop() {
+          observer.disconnect();
+          return settledAt;
+        },
+      };
+    }, { shown, hidden, cardSelector: this.galleryAlbumCardSelector });
+    return {
+      async settledAt() {
+        // parity-check: allow-read-only-measurement-evaluate -- read the gallery observer's settled time
+        return observation.evaluate((owned) => owned.read());
+      },
+      async stop() {
+        // parity-check: allow-read-only-measurement-evaluate -- stop the gallery observer and return its settled time
+        try {
+          return await observation.evaluate((owned) => owned.stop());
         } finally {
           await observation.dispose();
         }
@@ -1146,6 +1282,13 @@ export class GalleryPage extends BasePage {
         if (!(galleryBounds.width > 0 && galleryBounds.height > 0)) {
           throw new Error('Expected the gallery scroll surface to be visible.');
         }
+        // The gallery geometry the card was measured against. The virtual grid moves its scroll position in a
+        // later frame after a render (row measurement, then the reset to the top or the anchor restore), so a
+        // scroll position read separately can belong to another layout than the card's direction.
+        const gallery = {
+          scrollTop: galleryScroll.scrollTop,
+          maxScrollTop: Math.max(0, galleryScroll.scrollHeight - galleryScroll.clientHeight),
+        };
         if (!(cardBounds.width > 0 && cardBounds.height > 0)) {
           return {
             attached: true,
@@ -1153,6 +1296,7 @@ export class GalleryPage extends BasePage {
             intersects: false,
             offscreen: true,
             scrollDirection: 0,
+            gallery,
           };
         }
         const intersects = detailsAction
@@ -1180,6 +1324,7 @@ export class GalleryPage extends BasePage {
           intersects,
           offscreen: !intersects,
           scrollDirection,
+          gallery,
         };
       },
       { galleryScrollSelector: this.galleryScrollSelector, detailsAction, titleSelector },
@@ -1380,8 +1525,16 @@ export class GalleryPage extends BasePage {
       || (pendingPayloadRead && !liveProjectionReady)
       || (observationChanged && !liveProjectionReady)
       || domChanged;
+    // A target artist with no group at all (an excluded release's only owner) leaves no target
+    // evidence; the complete response's own artists then prove which surface was applied.
+    const surfaceArtists = canonicalEvidence.observedArtists.length || !canonicalEvidence.canonicalInventoryComplete
+      ? canonicalEvidence.observedArtists
+      : ['artist_groups', 'primary_artist_groups', 'family_artist_groups'].flatMap((field) => (
+        (Array.isArray(payload?.[field]) ? payload[field] : [])
+          .map((group) => String(group?.artist || group?.artist_display || '').trim())
+      )).filter(Boolean);
     const canonicalApplied = canonicalEvidence.canonicalReadyMatch || liveProjectionReady || hasAppliedCanonicalArtistSurface(
-      canonicalEvidence.observedArtists,
+      surfaceArtists,
       finalAttachedArtists,
       {
         loaderVisible,
@@ -1532,14 +1685,94 @@ export class GalleryPage extends BasePage {
     });
   }
 
-  async waitForFirstDecodedVisibleCover(options = {}) {
-    await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
-      timeout: options.timeout || 10000,
-    }, {
+  firstDecodedVisibleCoverSelectors() {
+    return {
       cardSelector: this.albumCard.cardSelector,
       coverImageSelector: this.albumCard.coverImageWithinCardSelector,
       galleryScrollSelector: this.galleryScrollSelector,
+    };
+  }
+
+  // The gallery has applied a /view-data answer at least as new as this library revision (a save's
+  // inventory_mutation_revision), so work started now is not overtaken by that save's refresh.
+  async waitForAppliedInventoryRevision(revision, options = {}) {
+    await this.waitForPageCondition((expected) => (
+      typeof state !== 'undefined'
+      && Number(state.ui?.appliedViewInventoryMutationRevision || 0) >= expected
+    ), { timeout: options.timeout || 30000 }, Number(revision));
+  }
+
+  // Every animation frame from now on, whether the gallery scroll surface is on screen and where it is
+  // scrolled; only changes are kept. stop() returns them, the first being the state when sampling started.
+  async startScrollSurfaceFrames() {
+    // parity-check: allow-read-only-measurement-evaluate -- sample the gallery scroll surface per animation frame
+    const observation = await this.page.evaluateHandle((selector) => {
+      const startedAt = performance.now();
+      const frames = [];
+      let running = true;
+      const read = () => {
+        const scroll = document.querySelector(selector);
+        const box = scroll instanceof HTMLElement ? scroll.getBoundingClientRect() : null;
+        return {
+          shown: Boolean(box && !scroll.hidden && box.width > 0 && box.height > 0),
+          top: scroll instanceof HTMLElement ? Math.round(scroll.scrollTop) : null,
+        };
+      };
+      const sample = () => {
+        if (!running) return;
+        const frame = read();
+        const last = frames.at(-1);
+        if (!last || last.shown !== frame.shown || last.top !== frame.top) {
+          frames.push({ at: Math.round(performance.now() - startedAt), ...frame });
+        }
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return { finish() { running = false; return frames; } };
+    }, this.galleryScrollSelector);
+    return {
+      // parity-check: allow-read-only-measurement-evaluate -- stop the sampler and read its frames
+      stop: () => observation.evaluate((sampler) => sampler.finish()),
+    };
+  }
+
+  async waitForFirstDecodedVisibleCover(options = {}) {
+    await this.waitForPageCondition(hasFirstDecodedVisibleGalleryCover, {
+      timeout: options.timeout || 10000,
+    }, this.firstDecodedVisibleCoverSelectors());
+  }
+
+  // The visible decoded covers' URLs, read with the same visibility rule as the wait above.
+  async readDecodedVisibleCovers() {
+    // parity-check: allow-read-only-measurement-evaluate -- lists the covers the first-decoded wait accepts
+    return this.page.evaluate(hasFirstDecodedVisibleGalleryCover, {
+      ...this.firstDecodedVisibleCoverSelectors(),
+      sources: true,
     });
+  }
+
+  // The browser's own record of when it painted the first of `sources` (gallery covers carry elementtiming), in ms
+  // after navigation start: { url, renderTime } or null.
+  async readFirstGalleryCoverPaint(sources) {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the browser's buffered element paint timings
+    return this.page.evaluate((coverSources) => new Promise((resolve) => {
+      if (!PerformanceObserver.supportedEntryTypes?.includes('element')) {
+        resolve(null);
+        return;
+      }
+      const entries = [];
+      const observer = new PerformanceObserver((list) => entries.push(...list.getEntries()));
+      observer.observe({ type: 'element', buffered: true });
+      setTimeout(() => {
+        entries.push(...observer.takeRecords());
+        observer.disconnect();
+        const [first] = entries
+          .filter((entry) => entry.identifier === 'gallery-cover' && entry.renderTime > 0
+            && coverSources.includes(entry.url))
+          .sort((left, right) => left.renderTime - right.renderTime);
+        resolve(first ? { url: new URL(first.url).pathname, renderTime: Math.round(first.renderTime) } : null);
+      }, 50);
+    }), sources);
   }
 
   async waitForRootGalleryBoundaryProgress(previous, options = {}) {
@@ -1582,40 +1815,106 @@ export class GalleryPage extends BasePage {
     const deadline = options.deadline ?? Date.now() + (options.timeout || 5000);
     let previousMaxScrollTop = options.previousMaxScrollTop;
     const allowExtentExpansion = typeof options.onExtentExpanded === 'function';
+    const detectsSupersedingRender = Number.isFinite(options.priorRenderGeneration);
+    let priorRenderGeneration = options.priorRenderGeneration;
     while (true) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('Gallery scroll movement exceeded its original deadline.');
-      await this.waitForPageCondition(hasSettledVirtualGalleryRender, {
-        timeout: remaining,
-      }, {
+      const settleArgs = {
         expectedDirection: Number(direction || 1),
         galleryScrollSelector: this.galleryScrollSelector,
         priorPosition: Number(previousScrollTop || 0),
         targetScrollTop: options.targetScrollTop,
         previousMaxScrollTop,
         allowExtentExpansion,
-      });
+        priorRenderGeneration: detectsSupersedingRender ? priorRenderGeneration : undefined,
+      };
+      try {
+        if (detectsSupersedingRender) {
+          // The settled-or-superseded outcome is read from the waited predicate's own value.
+          const outcome = await this.page.waitForFunction(hasSettledVirtualGalleryRender, settleArgs, { timeout: remaining });
+          const value = await outcome.jsonValue();
+          await outcome.dispose();
+          if (value === 'superseded') return 'superseded';
+        } else {
+          await this.waitForPageCondition(hasSettledVirtualGalleryRender, { timeout: remaining }, settleArgs);
+        }
+      } catch (error) {
+        if (error?.name !== 'TimeoutError') throw error;
+        // FTC-GALLERY-NAV-036 diagnosis: name what moved the gallery, or what kept it from settling.
+        error.message += ` Gallery from scrollTop ${previousScrollTop}: ${JSON.stringify(await this.readGalleryScrollMovementDiagnostics())}`;
+        throw error;
+      }
       if (!allowExtentExpansion) return;
       // parity-check: allow-read-only-measurement-evaluate -- inspect committed extent; native input is the only scroll mutation.
       const geometry = await this.galleryScroll.evaluate(element => ({
         scrollTop: element.scrollTop,
         maxScrollTop: Math.max(0, element.scrollHeight - element.clientHeight),
+        renderGeneration: globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__?.latestRender?.renderGeneration ?? null,
       }));
       if (Number(direction || 1) <= 0
         || Math.abs(geometry.scrollTop - previousScrollTop) > 1
         || geometry.maxScrollTop <= previousMaxScrollTop + 2
         || geometry.scrollTop >= geometry.maxScrollTop - 2) return;
       previousMaxScrollTop = geometry.maxScrollTop;
+      // The committed extent growth is this traversal's own render: the next wheel is measured against it.
+      if (detectsSupersedingRender && Number.isFinite(geometry.renderGeneration)) {
+        priorRenderGeneration = geometry.renderGeneration;
+      }
       if (Date.now() >= deadline) throw new Error('Gallery scroll movement exceeded its original deadline.');
       await options.onExtentExpanded();
     }
   }
 
+  // The gallery's geometry, its root page state and the virtual grid's latest diagnostic events.
+  async readGalleryScrollMovementDiagnostics() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the gallery geometry and the grid's own diagnostic log
+    return this.page.evaluate((selector) => {
+      const gallery = document.querySelector(selector);
+      const grid = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+      const event = (entry) => entry && {
+        type: entry.type,
+        sequence: entry.sequence,
+        epoch: Math.round(Number(entry.epoch || 0)),
+        renderGeneration: entry.renderGeneration,
+        scrollTop: entry.scrollTop,
+        viewportTop: entry.viewportTop,
+      };
+      return {
+        scrollTop: gallery?.scrollTop,
+        scrollHeight: gallery?.scrollHeight,
+        clientHeight: gallery?.clientHeight,
+        now: Math.round(performance.timeOrigin + performance.now()),
+        galleryPage: typeof state === 'undefined' ? null : state.view?.gallery_page ?? null,
+        latestScroll: event(grid?.latestScroll),
+        latestRender: event(grid?.latestRender),
+        events: (grid?.events || []).slice(-40).map(event),
+        // The latest deferral, resize and anchor restore, which a burst of renders can push out of the list.
+        latest: Object.fromEntries([
+          'group-update-deferred', 'resize-deferred', 'resize-applied', 'artist-tree-settlement-deferred',
+          'scroll-anchor-restored', 'scroll-restore-settled', 'stabilization-scroll-reapplied',
+          'scroll-jump', 'measure-completed',
+        ].map((type) => {
+          const entry = grid?.lastByType?.[type];
+          return [type, entry && {
+            ...event(entry),
+            ...Object.fromEntries(['from', 'albumKey', 'sectionOccurrenceKey', 'offsetTop', 'capturedScrollTop',
+              'phaseBefore', 'phaseAfter', 'sectionTop', 'caller', 'changed', 'topSpacerHeight',
+              'layoutWidthBefore', 'layoutWidth', 'columnsBefore', 'columns', 'cardTrackWidthBefore', 'cardTrackWidth',
+              'touchGestureActive'].filter(key => key in entry).map(key => [key, entry[key]])),
+          }];
+        })),
+      };
+    }, this.galleryScrollSelector);
+  }
+
+  // `atCurrentWidth`: after a viewport resize, also wait for the layout at the gallery's new width.
   async waitForVirtualGalleryMeasurementSettled(options = {}) {
     await this.waitForPageCondition(hasSettledVirtualGalleryMeasurement, {
       timeout: options.timeout || 5000,
     }, {
       galleryScrollSelector: this.galleryScrollSelector,
+      atCurrentWidth: options.atCurrentWidth === true,
     });
   }
 

@@ -26,6 +26,7 @@ def test_mobile_defaults_are_independent_from_desktop():
 
 @pytest.mark.parametrize('changes', [
     {}, {'capabilities': ['admin']}, {'mobileGridColumns': True}, {'mobileGridColumns': 4},
+    {'trackTableScalePercent': 99}, {'trackTableScalePercent': 161}, {'trackTableScalePercent': 1.3},
     {'galleryDisplayPreferences': {'defaultGalleryDisplayMode': 'list'}},
     {'gallerySources': {'main_library': True, 'new_arrivals': True, 'hoard': 1}},
     {'combineSimilarArtists': {'Northlight': 'true'}},
@@ -38,6 +39,8 @@ def test_invalid_or_authorization_shaped_changes_are_rejected(changes):
 
 def test_valid_changes_are_partial_preference_families():
     assert normalize_changes({'mobileGridColumns': 3}) == {'mobileGridColumns': 3}
+    assert normalize_changes({'trackTableScalePercent': 160}) == {'trackTableScalePercent': 160}
+    assert default_preferences('mobile')['trackTableScalePercent'] == 100
     with pytest.raises(ValueError):
         normalize_profile('other-account')
 

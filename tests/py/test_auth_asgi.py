@@ -385,11 +385,11 @@ def test_get_login_renders_approved_v007_semantic_controls_and_assets(auth_asgi)
     rendered = body.decode()
 
     assert status == 200
-    assert '<meta name="viewport" content="width=device-width, initial-scale=1">' in rendered
+    assert '<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">' in rendered
     assert 'class="login-glow"' in rendered
-    assert 'src="/static/images/album-haven-cloud-vinyl.png"' in rendered
-    assert 'href="/static/css/login.css"' in rendered
-    assert 'src="/static/js/login.js"' in rendered
+    assert 'src="/static/images/album-haven-cloud-vinyl.png?v=' in rendered
+    assert 'href="/static/css/login.css?v=' in rendered
+    assert 'src="/static/js/login.js?v=' in rendered
     assert '<label for="login-username">Username</label>' in rendered
     assert 'id="login-username"' in rendered and 'autocomplete="username"' in rendered
     assert '<label for="login-password">Password</label>' in rendered
@@ -1729,6 +1729,7 @@ def test_logout_requires_session_bound_csrf_revokes_and_clears_cookies(auth_asgi
 
     assert status == 303 and body == b""
     assert dict(response_headers)["location"] == "/login"
+    assert dict(response_headers)["clear-site-data"] == '"cache"', "privately cached covers leave with the session"
     revoked = app.state.auth_session_service.revoked
     assert revoked[0][0] == SESSION
     assert str(getattr(revoked[0][1], "value", revoked[0][1])) == "logout"
@@ -2039,3 +2040,36 @@ def test_sign_out_forgets_the_last_played_record_and_never_fails_for_it(auth_asg
     asyncio.run(auth_asgi._forget_last_played(SimpleNamespace(state=SimpleNamespace(), app=None), {}))
 
     assert forgotten == [("owner", "db")]
+
+
+def test_every_sign_in_asset_carries_the_live_token_and_is_cached_until_the_next_deploy(auth_asgi, asgi_app):
+    from pathlib import Path
+    from urllib.parse import parse_qsl, urlsplit
+
+    from music_app.services.runtime_asset_versions import runtime_asset_version_cache
+    from tests.py.asgi_testing import run_asgi_request
+
+    app, _, _ = _app(auth_asgi)
+    status, _, body = _request(app, "GET")
+    live = runtime_asset_version_cache.get(Path(auth_asgi.__file__).resolve().parents[1] / "static")
+    assets = [urlsplit(url) for url in re.findall(r'(?:href|src)="(/static/[^"]*)"', body.decode())]
+
+    assert status == 200
+    assert live != "missing" and not live.startswith("rebuild-")
+    assert app.state.runtime_asset_version == live
+    assert sorted(asset.path for asset in assets) == [
+        "/static/css/button-component.css",
+        "/static/css/login.css",
+        "/static/css/runtime/alert-components.css",
+        "/static/css/scrollbar.css",
+        "/static/css/startup-progress.css",
+        "/static/images/album-haven-cloud-vinyl.png",
+        "/static/js/login.js",
+        "/static/js/startup-progress.js",
+    ]
+    assert asgi_app.state.runtime_asset_version == live
+    for asset in assets:
+        assert parse_qsl(asset.query, keep_blank_values=True) == [("v", live)], asset.path
+        asset_status, headers, _ = run_asgi_request(asgi_app, "GET", asset.path, query={"v": live})
+        assert asset_status == 200, asset.path
+        assert headers["cache-control"] == "public, max-age=31536000, immutable", asset.path

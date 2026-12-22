@@ -305,7 +305,12 @@ test('a source switched off on an artist page leaves its artist out of the tree 
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
   await app.artist('Mira Vale').click();
   await expect(app.galleryContextName).toHaveText('Mira Vale');
-  await app.setSource('Main Library', false);
+  // The switch's refresh, and the tree that follows it while the tree is still being built, keep Sources open.
+  let refreshed = app.waitForArtistPageSourceRefresh();
+  await app.switchSource('Main Library', false);
+  await refreshed();
+  await app.expectSourcesMenuOpen();
+  await app.closeSourcesMenu();
   // The gallery stays on the artist and says why it is empty.
   await expect(app.galleryContextName).toHaveText('Mira Vale');
   await expect(app.sourceFilterEmpty.getByRole('status')).toHaveText('No albums in the selected sources');
@@ -314,7 +319,11 @@ test('a source switched off on an artist page leaves its artist out of the tree 
   await expect.poll(() => app.treeArtistNames()).toEqual(['Echo Harbor']);
   await expect(app.selectedTreeArtist).toHaveCount(0);
   await app.closeArtistRail.click();
-  await app.setSource('Main Library', true);
+  refreshed = app.waitForArtistPageSourceRefresh();
+  await app.switchSource('Main Library', true);
+  await refreshed();
+  await app.expectSourcesMenuOpen();
+  await app.closeSourcesMenu();
   await expect(app.galleryCards.getByRole('button', { name: 'First Light', exact: true })).toBeVisible();
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);

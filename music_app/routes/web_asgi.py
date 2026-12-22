@@ -73,7 +73,7 @@ from music_app.services.startup_bootstrap import (
 )
 from music_app.services.system_open import open_in_system_file_explorer
 from music_app.services import state as state_service
-from music_app.services.view_payloads import build_news_payload
+from music_app.services.view_payloads import apply_news_surface, build_news_payload
 from version import RELEASE_VERSION
 
 _IMMUTABLE_COVER_MAX_AGE = 31536000
@@ -196,26 +196,10 @@ def _template_url_for(request: Request, name: str, **path_params: object) -> str
     return str(request.url_for(name, **path_params))
 
 
-def _runtime_asset_version(asset_paths: tuple[Path, ...] | None = None) -> str:
-    if asset_paths is None:
-        static_root = Path(__file__).resolve().parent.parent / "static"
-        def build_version():
-            return _runtime_asset_version((
-                static_root / "app.js",
-                *sorted((static_root / "js").rglob("*.js")),
-                *sorted((static_root / "css").rglob("*.css")),
-            ))
-        return runtime_asset_version_cache.get(static_root, build_version)
-    digest = hashlib.sha256()
-    try:
-        for asset_path in asset_paths:
-            digest.update(asset_path.name.encode("utf-8"))
-            with asset_path.open("rb") as asset_file:
-                for chunk in iter(lambda: asset_file.read(64 * 1024), b""):
-                    digest.update(chunk)
-    except OSError:
-        return "missing"
-    return digest.hexdigest()[:20]
+def _runtime_asset_version() -> str:
+    """The current asset digest: hashed at start-up, then only the files that changed."""
+    # abspath, not resolve: no file-system call on the request path.
+    return runtime_asset_version_cache.get(Path(os.path.abspath(__file__)).parent.parent / "static")
 
 
 def _template_response(request: Request, context: dict[str, object]) -> Response:
@@ -1026,6 +1010,10 @@ async def favicon() -> Response:
     return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _live_events_head(request: Request) -> int | None:
+    """Read before the view is built, so a change committed meanwhile is still replayed."""
+    broker = getattr(request.app.state, "library_change_broker", None)
+    return broker.head if broker is not None else None
 def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, object], user_agent: object) -> Any:
     """A gallery address naming no source opens with the Sources selection the account saved."""
     if (
@@ -1075,6 +1063,7 @@ async def index(request: Request) -> Response:
     query_raw = query_args.get("q", "").strip()
     selected_artist = query_args.get("artist", "").strip()
     refreshed = query_args.get("refreshed") == "1"
+    live_events_head = _live_events_head(request)
     bootstrap_payload, payload_elapsed_ms, startup_preview = await run_in_threadpool(
         _build_bootstrap_payload,
         query_args=query_args,
@@ -1087,6 +1076,7 @@ async def index(request: Request) -> Response:
         request_started_epoch_ms=request_started_epoch_ms,
         defer_selected_artist_startup=True,
     )
+    bootstrap_payload["bootstrap"]["liveEventsHead"] = live_events_head
     bootstrap_elapsed_ms = round((time.perf_counter() - request_started_at) * 1000, 2)
     initial_view = bootstrap_payload.get("initial_view") or {}
     if (
@@ -1200,27 +1190,44 @@ async def loose_tracks_page(request: Request) -> Response:
     return await index(request)
 
 
-@router.get("/news", response_class=HTMLResponse)
-async def news_center(request: Request) -> Response:
+def _build_news_page_payload(request: Request) -> dict[str, object]:
+    """The News page over Home's Postgres payload, also while a scan runs; the in-memory Home only without Postgres."""
     query_args = request.query_params
     config = _app_config(request)
-    route_logger = _app_logger(request)
     library_state = _library_state(request)
-    payload = await run_in_threadpool(
-        build_news_payload,
+    if library_browse_postgres_is_effective(config):
+        repository = PostgresLibraryBrowseRepository(config)
+        try:
+            home_payload = repository.build_home_payload(query_params=query_args, library_state=library_state)
+        except GalleryProjectionPending:
+            # A page cannot answer "retry": read the root without the unpublished projection.
+            home_payload = repository.build_home_payload(
+                query_params=query_args, library_state=library_state, projected=False,
+            )
+        return apply_news_surface(home_payload, tab=query_args.get("tab"), source=query_args.get("source"))
+    return build_news_payload(
         query_args=query_args,
         tab=query_args.get("tab"),
         source=query_args.get("source"),
         config=config,
-        logger=route_logger,
+        logger=_app_logger(request),
         library_state=library_state,
     )
+
+
+@router.get("/news", response_class=HTMLResponse)
+async def news_center(request: Request) -> Response:
+    live_events_head = _live_events_head(request)
+    config = _app_config(request)
+    library_state = _library_state(request)
+    payload = await run_in_threadpool(_build_news_page_payload, request)
     bootstrap_payload = {
         "bootstrap": {
             "appName": config.get("APP_NAME", "Album Haven"),
             "appVersion": config.get("APP_VERSION", RELEASE_VERSION),
             "requestSurface": "news",
             "resolvedSurface": "news",
+            "liveEventsHead": live_events_head,
             "loadedFromCache": False,
             "initialPayloadTier": "full",
             "partialView": False,
@@ -1279,6 +1286,7 @@ async def bootstrap_data(request: Request) -> JSONResponse:
     query_raw = query_args.get("q", "").strip()
     selected_artist = query_args.get("artist", "").strip()
     refreshed = query_args.get("refreshed") == "1"
+    live_events_head = _live_events_head(request)
     bootstrap_payload, _payload_elapsed_ms, _startup_preview = await run_in_threadpool(
         _build_bootstrap_payload,
         query_args=query_args,
@@ -1290,6 +1298,7 @@ async def bootstrap_data(request: Request) -> JSONResponse:
         refreshed=refreshed,
         request_started_epoch_ms=request_started_epoch_ms,
     )
+    bootstrap_payload["bootstrap"]["liveEventsHead"] = live_events_head
     return JSONResponse(bootstrap_payload)
 
 

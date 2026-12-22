@@ -83,9 +83,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
   } = loadAuthority();
   const contract = loadPerformanceTimesContract();
   const approved = {
+    // Owner-approved (2026-12-16): once no request hashed the asset tree, the root HTML measured
+    // 54-142 ms on hosted html-reload gates, depending on the runner; 150 ms target, 50 ms grace.
     'artist-tree-scroll-navigation.rootHtmlResponseMs': {
-      local: [1000, 400, 1400],
-      ci: [1000, 400, 1400],
+      local: [150, 50, 200],
+      ci: [150, 50, 200],
     },
     'artist-tree-scroll-navigation.jumpAlignedMs': {
       local: [800, 400, 1200],
@@ -193,6 +195,15 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
+    // P9-PERFTEST-004: selected-artist's own ids, thresholds identical to the all-artists ids it borrowed.
+    'selected-artist.coldHomeMs': {
+      local: [800, 400, 1200],
+      ci: [800, 400, 1200],
+    },
+    'selected-artist.albumDetailsCloseMs': {
+      local: [100, 200, 300],
+      ci: [100, 200, 300],
+    },
     'notification-history.drawerOpenMs': {
       local: [500, 200, 700],
       ci: [500, 200, 700],
@@ -240,6 +251,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     'search-during-scan.scanSearchMs': {
       local: [550, 200, 750],
       ci: [550, 200, 750],
+    },
+    // The owner's during-scan search budget (12-01): an exact artist search during a full rescan.
+    'search-during-scan.scanArtistSearchMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
     },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],

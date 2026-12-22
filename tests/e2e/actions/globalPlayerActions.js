@@ -267,6 +267,37 @@ export class GlobalPlayerActions {
     expect(geometry.titleCoveredByOverlay, 'the rest of the player is dimmed under the overlay').toBe(true);
   }
 
+  /**
+   * Owner 2026-12-09: a song whose file was removed. The player's own message (the overlay label that also
+   * says "Playing in another tab") reads "Playback unavailable for this track" over the song, no waveform box
+   * or time shows, Play is disabled, and no playback toast stands in for the message.
+   */
+  async expectUnplayableTrackMessage({ title }) {
+    const player = this.globalPlayer;
+    await expect(player.elsewhereOverlay).toBeVisible();
+    await expect(player.elsewhereOverlay).toHaveText('Playback unavailable for this track');
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeHidden();
+    await expect(player.waveformCanvas).toBeHidden();
+    await expect(player.time).toBeHidden();
+    await expect(player.playButton).toBeVisible();
+    await expect(player.playButton).toBeDisabled();
+    await expect(player.playButton).toHaveCSS('opacity', '0.38');
+    await expect(player.playbackErrorToasts).toHaveCount(0);
+  }
+
+  /** A playable song after an unplayable one: its waveform box shows again and Play is enabled. */
+  async expectPlayableTrackRestored({ path, title }) {
+    const player = this.globalPlayer;
+    await this.waitForCurrentTrack({ path, trackTitle: title });
+    await expect(player.elsewhereOverlay).toBeHidden();
+    await expect(player.title).toContainText(title);
+    await expect(player.timelineWrap).toBeVisible();
+    await expect(player.waveformCanvas).toBeVisible({ timeout: 30000 });
+    await expect(player.playButton).toBeEnabled();
+    await expect(player.playbackErrorToasts).toHaveCount(0);
+  }
+
   async pauseAndReadListenCheckpoint() {
     const player = this.globalPlayer;
     await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
@@ -288,6 +319,23 @@ export class GlobalPlayerActions {
     await expect(player.playButton).toHaveAttribute('aria-label', 'Play');
     await this.waitForPlaybackState({ paused: true });
     return { request: checkpoint.request().postDataJSON(), entry: result.entry };
+  }
+
+  // Offline, Pause shows Play at once, and its listen checkpoint cannot be answered: it fails once sent, after the
+  // page has kept the listen. A reload sent before that lets the checkpoint go out during the page's unload, which
+  // Chromium's offline emulation does not hold back (FTC-PLAYBACK-LASTFM-018, run 47671112641).
+  async pauseOfflineAndWaitForUnsentListenCheckpoint() {
+    const player = this.globalPlayer;
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
+    const checkpoint = player.page.waitForEvent('requestfailed', (request) => (
+      request.method() === 'POST'
+      && new URL(request.url()).pathname === '/playback/session/complete'
+      && request.postDataJSON()?.finalized === true
+      && request.postDataJSON()?.completion_reason === 'paused'
+    ));
+    await player.playButton.click();
+    await expect(player.playButton).toHaveAttribute('aria-label', 'Play', { timeout: 500 });
+    expect((await checkpoint).failure()?.errorText).toBe('net::ERR_INTERNET_DISCONNECTED');
   }
 
   async waitForFullTrackTiming(options = {}) {
@@ -424,6 +472,19 @@ export class GlobalPlayerActions {
   async waitForRenderedWaveform(options = {}) {
     const selector = this.globalPlayer.waveformCanvasSelector;
     const expectedPath = String(options.path || '');
+    try {
+      await this.waitForRenderedWaveformCondition(selector, expectedPath, options);
+    } catch (error) {
+      const shown = await this.globalPlayer.readWaveformState();
+      throw new Error(
+        `No waveform was drawn for ${JSON.stringify(expectedPath)}; the player shows ${JSON.stringify(shown)}.`,
+        { cause: error },
+      );
+    }
+    return this.globalPlayer.readRenderedWaveformCheckpoint();
+  }
+
+  async waitForRenderedWaveformCondition(selector, expectedPath, options) {
     await this.globalPlayer.waitForPageCondition(({ canvasSelector, path }) => {
       const canvas = document.querySelector(canvasSelector);
       const compactPeaks = state.player?.waveform?.compactPeaks;
@@ -446,7 +507,6 @@ export class GlobalPlayerActions {
       }
       return false;
     }, { timeout: options.timeout || 60000 }, { canvasSelector: selector, path: expectedPath });
-    return this.globalPlayer.readRenderedWaveformCheckpoint();
   }
 
   async waitForWaveformPlayheadAt(seconds, options = {}) {

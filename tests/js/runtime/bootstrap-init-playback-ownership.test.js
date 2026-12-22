@@ -16,6 +16,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   const unloadOrder = [];
   const calls = {
     initPlaybackOwnershipCoordinator: 0,
+    startup: [],
     prepareIdleStreamingPlayback: 0,
     visibilitychange: null,
     loopExpiryReconciles: 0,
@@ -91,10 +92,6 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
       return view;
     },
     applyViewPayload() {},
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return false;
     },
@@ -103,7 +100,9 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
       beginInitialRefresh() {},
       markInitialRender() {},
     },
-    renderView() {},
+    renderView() { calls.startup.push('render'); },
+    // Owner 2026-12-05: the Custom Collections catalog loads in the background once the gallery has painted.
+    prefetchCustomCollectionCatalogWhenIdle() { calls.startup.push('collections-catalog'); },
     updateStatusIndicator(data) { initialStatus = data; },
     renderLibraryLoader(data) {
       initialLoaderState = data;
@@ -118,14 +117,15 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     persistPlayerStateForUnload(reason) {
       unloadOrder.push(`persist:${reason}`);
@@ -159,7 +159,6 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
       calls.stopStreamingPlayback.push(reason);
       return Promise.resolve();
     },
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {
       calls.initPlaybackOwnershipCoordinator += 1;
     },
@@ -193,6 +192,7 @@ for (const unloadBeforeIdle of [false, true]) test(`bootstrap idle playback prep
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(calls.initPlaybackOwnershipCoordinator, 1);
+  assert.deepEqual(calls.startup, ['render', 'collections-catalog']);
 
   assert.equal(calls.prepareIdleStreamingPlayback, 0, 'audio engine must not block initial rendering');
   assert.equal(typeof idleWarmup, 'function');
@@ -329,10 +329,6 @@ test('bootstrap init rebuilds startup hydration endpoint from resolved gallery p
     buildApiUrl(view) {
       return `/view-data?artist=${encodeURIComponent(view.selected_artist)}&gallery_display=${view.gallery_display_mode}&gallery_scale_percent=${view.gallery_scale_percent}`;
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -356,17 +352,17 @@ test('bootstrap init rebuilds startup hydration endpoint from resolved gallery p
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -452,10 +448,6 @@ test('bootstrap init does not hydrate discovery center page from empty gallery f
     buildApiUrl() {
       return '/home-data';
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -479,17 +471,17 @@ test('bootstrap init does not hydrate discovery center page from empty gallery f
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -578,10 +570,6 @@ test('bootstrap init preserves startup hydration tier while applying resolved ga
       const qs = params.toString();
       return `/view-data${qs ? `?${qs}` : ''}`;
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -606,17 +594,17 @@ test('bootstrap init preserves startup hydration tier while applying resolved ga
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -712,10 +700,6 @@ test('bootstrap init restores a root albums follow-up hydration endpoint when th
       const qs = params.toString();
       return `/view-data${qs ? `?${qs}` : ''}`;
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -740,17 +724,17 @@ test('bootstrap init restores a root albums follow-up hydration endpoint when th
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -857,10 +841,6 @@ test('bootstrap init preserves the sidebar hydration request when an embedded st
         ...view,
       };
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -891,17 +871,17 @@ test('bootstrap init preserves the sidebar hydration request when an embedded st
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -1038,10 +1018,6 @@ function createDelayedStartupHydrationHarness({
       return '/view-data?payload_tier=gallery_summary';
     },
     readViewStateRevision() { return context.state.ui.viewStateRevision; },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() { return true; },
     restorePlayerAppearance() {},
     startupMetrics: {
@@ -1068,15 +1044,15 @@ function createDelayedStartupHydrationHarness({
     isEffectivelyEmptyView() { return false; },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() { return null; },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -1161,6 +1137,52 @@ test('delayed startup hydration clears readiness when cached artist navigation s
   assert.equal(context.state.awaitingInitialDataRefresh, false);
 });
 
+// A start-up tree hydration that never applies leaves the first-start preview's few artists in the sidebar; the
+// root tree's first window is then read at once (mobile drawer opened right after an artist click).
+function createTreeHydrationOutcomeHarness(hydrationResult) {
+  const treeLoads = [];
+  const harness = createDelayedStartupHydrationHarness({
+    prepare(context) {
+      context.loadDeferredRootArtistTree = () => {
+        treeLoads.push(context.state.ui.rootArtistTreeDeferred);
+        return Promise.resolve();
+      };
+      if (hydrationResult !== undefined) {
+        const recordFetch = context.fetchAndRender;
+        context.fetchAndRender = (...args) => {
+          recordFetch(...args);
+          return Promise.resolve(hydrationResult);
+        };
+      }
+    },
+  });
+  return { ...harness, treeLoads };
+}
+
+test('a start-up tree hydration superseded before it starts reads the root tree at once', () => {
+  const { context, fetchedEndpoints, scheduledTimeouts, treeLoads } = createTreeHydrationOutcomeHarness();
+
+  context.state.ui.viewStateRevision += 1;
+  context.state.view.selected_artist = 'Broadcast';
+  scheduledTimeouts.find(({ delayMs }) => delayMs === 0).callback();
+
+  assert.deepEqual(fetchedEndpoints, []);
+  assert.deepEqual(treeLoads, [true]);
+});
+
+test('a start-up tree hydration that does not apply reads the root tree once; one that applies reads none', async () => {
+  for (const [applied, expectedLoads] of [[false, [true]], [true, []]]) {
+    const { context, fetchedEndpoints, scheduledTimeouts, treeLoads } = createTreeHydrationOutcomeHarness(applied);
+    context.state.awaitingInitialDataRefresh = true;
+    scheduledTimeouts.find(({ delayMs }) => delayMs === 0).callback();
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(fetchedEndpoints.length, 1, `applied=${applied}`);
+    assert.deepEqual(treeLoads, expectedLoads, `applied=${applied}`);
+    assert.equal(context.state.ui.rootArtistTreeDeferred === true, !applied, `applied=${applied}`);
+  }
+});
+
 test('bootstrap init still queues the embedded sidebar-first hydration request while busy', () => {
   const scheduledTimeouts = [];
   let fetchedEndpoint = null;
@@ -1223,10 +1245,6 @@ test('bootstrap init still queues the embedded sidebar-first hydration request w
         ...view,
       };
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return true;
     },
@@ -1253,17 +1271,17 @@ test('bootstrap init still queues the embedded sidebar-first hydration request w
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -1364,10 +1382,6 @@ test('bootstrap init completes a fully rendered startup exactly once after paint
         ...view,
       };
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     shouldRunImmediateStartupHydration() {
       return false;
     },
@@ -1403,17 +1417,17 @@ test('bootstrap init completes a fully rendered startup exactly once after paint
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},
@@ -1523,10 +1537,6 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
         ...view,
       };
     },
-    suppressRefocusViewportInteraction() {},
-    suppressRefocusViewportClick() {},
-    noteViewportRefocusHoverIntent() {},
-    noteViewportRefocusWheelIntent() {},
     restorePlayerAppearance() {},
     startupMetrics: {
       beginInitialRefresh() {
@@ -1553,17 +1563,17 @@ test(`bootstrap init hydrates partial startup but keeps complete root pages boun
     },
     hideVersionContextMenu() {},
     hideStatusContextMenu() {},
+    hideLooseTracksContextMenu() {},
     showVersionContextMenu() {},
     showStatusContextMenu() {},
     hideAlbumCardContextMenu() {},
+    hideAlbumCardContextMenuOnScroll() {},
     showAlbumCardContextMenu() {},
     getIndexedAlbum() {
       return null;
     },
-    handleViewportRefocusVisibilityChange() {},
     persistPlayerState() {},
     flushListenSessionOnUnload() {},
-    armViewportRefocusSuppression() {},
     initPlaybackOwnershipCoordinator() {},
     attachModalEvents() {},
     attachCoverLookupModalEvents() {},

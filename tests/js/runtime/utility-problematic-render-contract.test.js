@@ -238,3 +238,26 @@ test('request capture: Problematic Files renders a committed list visiting a bou
     '2,000 albums: the same DOM work as the production size');
   assert.ok(opened[cardinalities.production].domMutations <= budgets.domMutations);
 });
+
+test('a row the list mounted on its own keeps its artwork when a render leaves it unchanged', async () => {
+  // FTC-UTIL-PROBLEMS-007: the status poll's re-read after an index evaluation rendered the unchanged list, and
+  // every row a scroll had mounted since the last render had its artwork drawn again.
+  const { context, els, settle } = openSettings(200);
+  const redrawn = [];
+  context.getProblematicAlbumNavigationOptions = album => ({ artworkSource: `cover/${album.key}`, artworkHtml: '<img>' });
+  context.window.NavigationTree.updateItem = (row, { artworkHtml }) => {
+    if (artworkHtml !== undefined) redrawn.push(row.getAttribute(ROW_KEY));
+  };
+  await context.loadProblematicFiles(true);
+  await settle();
+  const firstWindow = els.list.querySelectorAll(`[${ROW_KEY}]`).map(row => row.getAttribute(ROW_KEY));
+  els.list.scrollTop = 60 * 68;
+  context.syncProblematicFilesVirtualWindow();
+  const scrolledWindow = els.list.querySelectorAll(`[${ROW_KEY}]`).map(row => row.getAttribute(ROW_KEY));
+  assert.ok(scrolledWindow.some(key => !firstWindow.includes(key)), 'the scroll mounted rows of its own');
+
+  redrawn.length = 0;
+  context.renderProblematicFilesTab();
+  await settle();
+  assert.deepEqual(redrawn, [], 'no unchanged row has its artwork drawn again');
+});

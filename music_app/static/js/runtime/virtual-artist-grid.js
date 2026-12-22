@@ -40,6 +40,7 @@ function albumCardHtml(album, options = {}) {
       : null,
     preview_only: Boolean(album?.preview_only),
     track_count_preview: Number(album?.track_count_preview || 0),
+    copy_track_count: Number(album?.copy_track_count || 0),
     total_duration_seconds: Number(album?.total_duration_seconds || 0),
     total_duration_display: String(album?.total_duration_display || ''),
     cover_ref: String(album?.cover_ref || ''),
@@ -115,6 +116,8 @@ function getAlbumCardSourceCategories(album) {
 }
 
 function refreshRetainedAlbumCardActions(retainedCard, nextCard) {
+  // The fresh render knows whether a surface acting on this album is open (setAlbumCardSurface).
+  retainedCard.toggleAttribute?.('data-album-surface-open', nextCard.hasAttribute?.('data-album-surface-open') === true);
   const freshAction = nextCard.querySelector?.('[data-open-tracklist="1"]');
   if (!freshAction) return;
   retainedCard.querySelectorAll?.('[data-open-tracklist="1"]').forEach((action) => {
@@ -155,6 +158,15 @@ function getAlbumCardNodeIdentity(album) {
 }
 
 function getAlbumCardSummary(album) {
+  // An album with copies counts the copy the server counted (DUP-COUNT-01), never its copies' tracks summed.
+  const copyTrackCount = Number(album?.copy_track_count || 0);
+  if (copyTrackCount > 0) {
+    return {
+      trackCount: copyTrackCount,
+      lengthDisplay: album.copy_total_duration_display
+        || formatAlbumDuration(Number(album.copy_total_duration_seconds || 0)),
+    };
+  }
   const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
   const previewTrackCount = Number(album?.track_count_preview || 0);
   const totalTrackCount = album?.preview_only === true
@@ -208,14 +220,74 @@ function buildAlbumCardCoverHtml(album, options = {}) {
     ? options.remoteCoverUrl
     : escapeHtml(String(album?.remote_cover_thumbnail_url || album?.remote_cover_url || '').trim());
   const coverAlt = escapeHtml(`Album cover for ${album.display_name || album.name}`);
-  return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
+  // elementtiming: the browser records when it paints each cover (the gallery-artwork performance target reads it).
+  return `<img loading="${loadingAttribute}" fetchpriority="${fetchPriorityAttribute}" decoding="async" elementtiming="gallery-cover" data-gallery-cover-priority="${coverPriority}" data-gallery-cover-src="${coverSrc}" data-production-cover-src="${coverSrc}" data-cover-visual-state="pending" aria-hidden="true" alt="${coverAlt}" data-cover-ref="${localCoverRef}" data-remote-cover-url="${remoteCoverUrl}" onload="handleAlbumDisplayCoverImageLoad(this)" onerror="handleAlbumDisplayCoverImageError(this)">`;
 }
 
-function refreshRenderedAlbumCoverOnly(updatedAlbum) {
+// Attributes a decoded replacement must not take over: its own address, and the loader's pending markers.
+const DECODED_CARD_COVER_SKIPPED_ATTRIBUTES = new Set([
+  'src', 'srcset', 'data-pending-cover-src', 'data-gallery-cover-src', 'data-gallery-cover-loading',
+]);
+
+// The card's picture turns to `coverSrc` only once that picture has decoded: the decoded image itself takes the shown
+// image's place, so the old pixels stay until then and the new picture is fetched once (saved-cover addresses are
+// not cached). A newer change to the same card wins. A picture that fails to decode goes through the card's loader.
+function swapDecodedAlbumCardCover(image, coverSrc, coverRef, redraw) {
+  image.setAttribute('data-pending-cover-src', coverSrc);
+  const next = new Image();
+  next.decoding = 'async';
+  next.src = coverSrc;
+  Promise.resolve(next.decode()).then(() => {
+    if (image.getAttribute('data-pending-cover-src') !== coverSrc || !image.isConnected) return;
+    Array.from(image.attributes || []).forEach(({ name, value }) => {
+      if (!DECODED_CARD_COVER_SKIPPED_ATTRIBUTES.has(name)) next.setAttribute(name, value);
+    });
+    next.setAttribute('data-production-cover-src', coverSrc);
+    next.setAttribute('data-cover-ref', coverRef);
+    next.setAttribute('data-cover-visual-state', 'ready');
+    image.replaceWith(next);
+  }, () => {
+    if (image.getAttribute('data-pending-cover-src') === coverSrc && image.isConnected) redraw();
+  });
+}
+
+// A redrawn card (new title, count, cover or any other render-key change) keeps the decoded picture it shows: the
+// same picture stays as it is, and a new one takes its place only once decoded. Without this the fresh image is empty
+// and fades in from the loader (owner 2026-12-11: "I still saw art blinking in the gallery after a change of cover").
+function carryDecodedAlbumCardCover(existingCard, nextCard, activate) {
+  const shown = existingCard?.querySelector?.('.cover img[data-production-cover-src]');
+  const fresh = nextCard?.querySelector?.('.cover img[data-production-cover-src]');
+  if (!(shown instanceof HTMLImageElement) || !(fresh instanceof HTMLImageElement)) return;
+  if (!shown.complete || !(Number(shown.naturalWidth || 0) > 0)) return;
+  const coverSrc = String(fresh.getAttribute('data-production-cover-src') || '').trim();
+  if (!coverSrc || typeof fresh.replaceWith !== 'function') return;
+  fresh.replaceWith(shown);
+  if (String(shown.getAttribute('data-production-cover-src') || '').trim() === coverSrc) {
+    shown.removeAttribute('data-pending-cover-src');
+    return;
+  }
+  if (typeof Image !== 'function') {
+    shown.replaceWith(fresh);
+    return;
+  }
+  swapDecodedAlbumCardCover(shown, coverSrc, String(fresh.getAttribute('data-cover-ref') || ''), () => {
+    shown.replaceWith(fresh);
+    activate(fresh.parentElement);
+  });
+}
+
+// A card whose decoded picture already is the album's cover keeps it: the same address, or (`savedPictureShown`)
+// the picture a cover save chose and showed at once, now confirmed under its saved address. A decoded card turns to
+// a new cover only once it has decoded. The card's render key names the saved cover, so a later gallery render
+// reuses the card instead of drawing it again (owner 2026-12-11: "it got selected in the gallery in the background
+// - and then it reloaded extra time"; "There should be no blinking ... not even for a split second").
+function refreshRenderedAlbumCoverOnly(updatedAlbum, options = {}) {
   if (!updatedAlbum) return;
   const updatedSignature = getAlbumIdentity(updatedAlbum);
   const updatedRequestKey = getAlbumRequestKey(updatedAlbum);
   if (!updatedSignature && !updatedRequestKey) return;
+  const coverSrc = albumHasDisplayCover(updatedAlbum) ? buildAlbumDisplayCoverUrl(updatedAlbum) : '';
+  const renderKey = getAlbumCardRenderKey(updatedAlbum);
   document.querySelectorAll('.album-card').forEach((card) => {
     const trigger = card.querySelector('[data-open-tracklist="1"][data-album-key]');
     if (!(trigger instanceof HTMLElement)) return;
@@ -230,24 +302,42 @@ function refreshRenderedAlbumCoverOnly(updatedAlbum) {
     card.querySelectorAll('[data-album-key]').forEach((element) => {
       element.setAttribute('data-album-key', updatedRequestKey || updatedSignature);
     });
+    card.setAttribute('data-gallery-card-render-key', renderKey);
     const coverButton = card.querySelector('.cover.album-open-trigger');
     if (coverButton) {
       const previousImage = coverButton.querySelector('img[data-production-cover-src]');
       const previousProductionUrl = String(previousImage?.getAttribute('data-production-cover-src') || '').trim();
-      if (
-        previousProductionUrl
-        && typeof galleryCoverPreviewCache !== 'undefined'
-        && typeof galleryCoverPreviewCache.invalidate === 'function'
-      ) {
-        galleryCoverPreviewCache.invalidate(previousProductionUrl);
+      const previousDecoded = previousImage instanceof HTMLImageElement
+        && previousImage.complete && Number(previousImage.naturalWidth || 0) > 0;
+      const coverRef = String(updatedAlbum.cover_ref || '').trim();
+      const redraw = () => {
+        if (
+          previousProductionUrl
+          && typeof galleryCoverPreviewCache !== 'undefined'
+          && typeof galleryCoverPreviewCache.invalidate === 'function'
+        ) {
+          galleryCoverPreviewCache.invalidate(previousProductionUrl);
+        }
+        coverButton.innerHTML = buildAlbumCardCoverHtml(updatedAlbum);
+        if (
+          typeof virtualGrid !== 'undefined'
+          && typeof virtualGrid.activateGalleryCoverImages === 'function'
+        ) {
+          virtualGrid.activateGalleryCoverImages(coverButton);
+        }
+      };
+      const savedPictureShown = options.savedPictureShown === true && !previousImage.hasAttribute('data-pending-cover-src');
+      if (coverSrc && previousDecoded && (previousProductionUrl === coverSrc || savedPictureShown)) {
+        previousImage.removeAttribute('data-pending-cover-src');
+        previousImage.setAttribute('data-production-cover-src', coverSrc);
+        previousImage.setAttribute('data-cover-ref', coverRef);
+        return;
       }
-      coverButton.innerHTML = buildAlbumCardCoverHtml(updatedAlbum);
-      if (
-        typeof virtualGrid !== 'undefined'
-        && typeof virtualGrid.activateGalleryCoverImages === 'function'
-      ) {
-        virtualGrid.activateGalleryCoverImages(coverButton);
+      if (coverSrc && previousDecoded && typeof Image === 'function') {
+        swapDecodedAlbumCardCover(previousImage, coverSrc, coverRef, redraw);
+        return;
       }
+      redraw();
     }
   });
 }
@@ -267,7 +357,7 @@ function getAlbumHistoryKey(album) {
 
 // A path signature kept by an earlier build: one or more track paths.
 function isPathLikeAlbumKey(value) {
-  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv)(?:\||$)/i.test(String(value || ''));
+  return /\.(?:mp3|flac|m4a|mp4|ogg|oga|opus|wav|aac|wma|ape|aiff?|alac|dsf|wv|tta)(?:\||$)/i.test(String(value || ''));
 }
 
 function getAlbumIdentity(album) {
@@ -353,13 +443,25 @@ function buildAlbumRowGridTemplate(columns, cardTrackWidth) {
 const MAX_PRIORITY_VISIBLE_COVER_IMAGES = 4;
 const MAX_RETAINED_ALBUM_CARD_NODES = 48;
 const MAX_VIRTUAL_GRID_DIAGNOSTIC_EVENTS = 24;
+
+// The calling functions of a rare diagnostic event (FTC-GALLERY-NAV-036), nearest first, without this helper's frames.
+function diagnosticCallers() {
+  return String(new Error().stack || '').split('\n').slice(3, 9)
+    .map(line => line.trim().replace(/^at /, '').replace(/ \(.*\)$/, '')).join(' < ');
+}
 const VIRTUAL_GRID_SCROLL_RENDER_FALLBACK_MS = 100;
 // A wheel's scroll lands a frame or more after its wheel event; a render in between must not revert it.
 const VIRTUAL_GRID_WHEEL_SCROLL_WINDOW_MS = 250;
 const VIRTUAL_GRID_SCROLL_SETTLE_MS = 96;
 // How late the settle timer may fire before a blocked main thread is assumed.
 const VIRTUAL_GRID_SCROLL_SETTLE_STALL_MS = 50;
-const MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO = 0.94;
+// A full row may shrink cards this far below the selected size to fit one more column.
+const MIN_GALLERY_CARD_WIDTH_RATIO = 0.94;
+
+// The desktop artist tree's edge is moving (its fold or expand motion has not settled).
+function isArtistTreeTransitioning() {
+  return Boolean(document.getElementById('shell-navigation-rail')?.classList?.contains?.('is-transitioning'));
+}
 
 // Height changes recorded since the last full layout, as a Fenwick tree over
 // section indexes: a row measurement moves every later section in O(log n)
@@ -411,6 +513,9 @@ function findMeasuredRowHeight(blockHeights, measureKeys = [], measuredKeys = []
   });
 }
 
+// Sections a pinch adds to its layout window in one frame when the viewport outgrows it.
+const PINCH_WINDOW_STEP = 4;
+
 const VIRTUAL_SECTION_GEOMETRY = Object.freeze({
   top: {
     configurable: true,
@@ -457,6 +562,7 @@ class VirtualArtistGrid {
     this._heldContentBottom = 0;
     this.columns = 1;
     this.cardTrackWidth = CARD_GALLERY_LAYOUT_CONFIG.cardMinWidth;
+    this._largestArtistAlbumCount = 0;
     this.lastKey = '';
     this._raf = null;
     this._scrollRenderFallbackTimer = 0;
@@ -495,6 +601,7 @@ class VirtualArtistGrid {
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
     this._artistTreeReflowAnchor = undefined;
+    this._artistTreeFoldAnchor = null;
     this._deferredResizeOptions = null;
     this._resetScrollAfterMeasure = false;
     this.isScrollSettled = true;
@@ -514,6 +621,7 @@ class VirtualArtistGrid {
     this.onUserScrollIntent = this.onUserScrollIntent.bind(this);
     this.onTouchScrollEnd = this.onTouchScrollEnd.bind(this);
     this.onResize = this.onResize.bind(this);
+    this.onScrollSurfaceResize = this.onScrollSurfaceResize.bind(this);
     this.onArtistTreeToggleStarting = this.onArtistTreeToggleStarting.bind(this);
     this.onArtistTreeSettled = this.onArtistTreeSettled.bind(this);
     this.onPointerDown = this.onPointerDown.bind(this);
@@ -533,9 +641,18 @@ class VirtualArtistGrid {
       document.addEventListener('touchend', this.onTouchScrollEnd, { passive: true, capture: true });
       document.addEventListener('touchcancel', this.onTouchScrollEnd, { passive: true, capture: true });
     }
-    window.addEventListener('resize', this.onResize);
+    // The gallery's own width, not the window's: DevTools docking, a window resize and a tablet rotation all
+    // reach the gallery as a change of its scroll surface.
+    if (typeof ResizeObserver === 'function') {
+      this._scrollSurfaceResizeObserver = new ResizeObserver(this.onScrollSurfaceResize);
+      this._scrollSurfaceResizeObserver.observe(this.scrollEl);
+    }
     window.addEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.addEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
+    // The drawer asks before it announces artist-tree-settled (shell-navigation-drawer.js).
+    if (typeof setArtistTreeFoldMotionFinisher === 'function') {
+      setArtistTreeFoldMotionFinisher(drawn => this.finishArtistTreeFoldMotion(drawn));
+    }
   }
 
   recordDiagnosticEvent(type, details = {}) {
@@ -579,6 +696,10 @@ class VirtualArtistGrid {
   }
 
   destroy() {
+    if (this._pinchPreview) {
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     this._renderGeneration += 1;
     this.scrollEl.removeEventListener('scroll', this.onScroll);
     this.scrollEl.removeEventListener('wheel', this.onUserScrollIntent);
@@ -596,7 +717,10 @@ class VirtualArtistGrid {
       document.removeEventListener('touchcancel', this.onTouchScrollEnd, { capture: true });
     }
     this.clearTouchScrollGestureTarget();
-    window.removeEventListener('resize', this.onResize);
+    this._scrollSurfaceResizeObserver?.disconnect();
+    if (this._scrollSurfaceResizeFrame) cancelBrowserAnimationFrame(this._scrollSurfaceResizeFrame);
+    this._scrollSurfaceResizeFrame = 0;
+    this.cancelScrollResetAtFirstLayout();
     window.removeEventListener('album-haven:artist-tree-toggle-starting', this.onArtistTreeToggleStarting);
     window.removeEventListener('album-haven:artist-tree-settled', this.onArtistTreeSettled);
     if (this._scrollRestoreRaf) {
@@ -625,6 +749,7 @@ class VirtualArtistGrid {
     this._deferredAppends = [];
     this._deferredArtistTreeSettlement = false;
     this._artistTreeReflowAnchor = undefined;
+    this._artistTreeFoldAnchor = null;
     this._deferredResizeOptions = null;
     if (this._measureRaf) {
       cancelBrowserAnimationFrame(this._measureRaf);
@@ -645,6 +770,9 @@ class VirtualArtistGrid {
 
   cancelVisibleAlbumDetailPrewarm() {
     this._albumDetailPrewarmGeneration += 1;
+    if (typeof clearQueuedTrackModalAlbumDetailsPrewarms === 'function') {
+      clearQueuedTrackModalAlbumDetailsPrewarms();
+    }
     if (this._albumDetailPrewarmRaf) {
       cancelBrowserAnimationFrame(this._albumDetailPrewarmRaf);
       this._albumDetailPrewarmRaf = 0;
@@ -682,7 +810,10 @@ class VirtualArtistGrid {
           ) {
             return;
           }
-          queueVisibleTrackModalAlbumDetailsPrewarm(this.containerEl, this.scrollEl, 2);
+          queueVisibleTrackModalAlbumDetailsPrewarm(this.containerEl, this.scrollEl);
+          if (typeof preloadVisibleAlbumDetailsCovers === 'function') {
+            preloadVisibleAlbumDetailsCovers(this.containerEl, this.scrollEl);
+          }
         }, 250);
       });
     });
@@ -734,6 +865,557 @@ class VirtualArtistGrid {
         this.stabilizeScrollAfterMeasurement(deferredRender.measurementAnchor);
       }
     });
+  }
+
+  beginPinchPreview({ clientX, clientY, columns }) {
+    if (window.innerWidth > 900 || !['cards', 'covers'].includes(
+      state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
+    ) || !this.hasMeasurableScrollSurface()) return false;
+    if (this._pinchPreview) this.finishPinchPreview(this.columns, { cancelled: true });
+    const scrollRect = this.scrollEl.getBoundingClientRect();
+    let closest = null, bestDistance = Infinity;
+    this.containerEl.querySelectorAll('.album-card__artbox-trigger[data-album-key]').forEach(trigger => {
+      const rect = trigger.getBoundingClientRect();
+      if (!rect.width || rect.bottom < scrollRect.top || rect.top > scrollRect.bottom) return;
+      const distance = Math.hypot(
+        clientX - Math.max(rect.left, Math.min(rect.right, clientX)),
+        clientY - Math.max(rect.top, Math.min(rect.bottom, clientY)),
+      );
+      if (distance < bestDistance) { closest = trigger; bestDistance = distance; }
+    });
+    if (!closest) return false;
+    const rect = closest.getBoundingClientRect();
+    const cardRect = closest.closest('.album-card').getBoundingClientRect();
+    const anchorKey = this.getAlbumCardNodeCacheKey(closest.closest('.album-card'));
+    const anchorSectionKey = this.getRenderedSectionOccurrenceKey(closest, this.containerEl);
+    const anchorSection = this.sectionByRenderedKey?.get(anchorSectionKey);
+    const cardIdentity = closest.closest('.album-card').getAttribute('data-gallery-card-key');
+    if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;
+    let album = {};
+    try { album = JSON.parse(closest.getAttribute('data-album') || '{}'); } catch (_error) {}
+    const artworkFraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const anchor = {
+      scrollLeft: 0, scrollTop: this.scrollEl.scrollTop,
+      albumKey: closest.getAttribute('data-album-key'), albumName: String(album.name || ''),
+      albumYear: String(album.year ?? ''), triggerKind: 'artbox', anchorBox: 'trigger',
+      sectionOccurrenceKey: this.getRenderedSectionOccurrenceKey(closest, this.containerEl),
+      artworkInset: rect.top - cardRect.top, artworkTrim: cardRect.width - rect.height,
+      artworkFraction, offsetTop: rect.top + rect.height * artworkFraction - scrollRect.top,
+    };
+    this.invalidateScrollStabilization({ cancelScrollRestore: true });
+    this._pinchSettlementAnchor = null;
+    this._pinchPreview = {
+      columns, anchor, mode: state?.gallery?.mainState?.view || state?.view?.gallery_display_mode,
+      anchorKey, sectionByKey: new Map([[anchorSectionKey, anchorSection]]),
+      blocksByColumns: new Map(),
+      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), inlineMargins: new Map(),
+      headerHeights: new Map(), frame: 0, density: columns, prepared: false,
+    };
+    return true;
+  }
+
+  // Preview layout uses the same section/subgroup order as settled virtualization, for the
+  // sections [start, end) from `origin`. Only the swept viewport union is mounted; these maps
+  // contain geometry, not DOM.
+  buildPinchLayout(columns, preview, start = 0, end = this.sections.length, origin = 0,
+    cardWidth = this.pinchCardWidth(columns)) {
+    const cards = new Map(), sections = new Map();
+    if (!preview.blocksByColumns.has(columns)) preview.blocksByColumns.set(columns, new Map());
+    const blocksBySection = preview.blocksByColumns.get(columns);
+    let top = origin;
+    for (let index = start; index < end; index += 1) {
+      const section = this.sections[index];
+      const key = this.getRenderedSectionKey(section);
+      const layout = { top, height: this.labelHeight, labels: [] };
+      sections.set(key, layout);
+      if (section.kind === 'label') {
+        const label = this.pinchLabelBox(preview, key, section);
+        // Only a label that starts the gallery keeps its top margin; below a section it folds into that section's.
+        layout.inset = index === 0 ? label.marginTop : 0;
+        layout.height = layout.inset + label.height;
+        top += layout.height;
+        continue;
+      }
+      const headerHeight = preview.headerHeights.get(key) ?? this.sectionHeaderHeight;
+      let y = top + headerHeight;
+      if (!blocksBySection.has(section)) blocksBySection.set(section, this.getBlocksForSection(section, columns));
+      const blocks = blocksBySection.get(section);
+      blocks.forEach((block, blockIndex) => {
+        if (block.kind === 'subheading') {
+          layout.labels.push(y);
+          y += this.subsectionLabelHeight;
+        } else {
+          const row = block.albums;
+          const inset = 0;
+          const modeledRow = { top: y, height: cardWidth, keys: [], bodyHeights: [] };
+          row.forEach((album, index) => {
+            const cardKey = `${key}\u0000${getAlbumCardNodeIdentity(album)}`;
+            const bodyHeight = preview.mode === 'covers' ? 0 : preview.bodyHeights.get(cardKey) ?? 108;
+            const height = cardWidth + bodyHeight;
+            modeledRow.height = Math.max(modeledRow.height, height);
+            modeledRow.keys.push(cardKey);
+            modeledRow.bodyHeights.push(bodyHeight);
+            cards.set(cardKey, { x: inset + index * (cardWidth + this.columnGap), y,
+              width: cardWidth, height, sectionKey: key, album, row: modeledRow });
+          });
+          y += modeledRow.height;
+        }
+        if (blockIndex < blocks.length - 1) y += this.rowGap;
+      });
+      layout.height = y - top + this.sectionMarginBottom;
+      top += layout.height;
+    }
+    return { cards, sections, height: top };
+  }
+
+  pinchCardWidth(columns, width = Math.max(1, this.scrollEl.clientWidth - 4)) {
+    return Math.floor((width - (columns - 1) * this.columnGap) / columns);
+  }
+
+  // The layouts a preview moves between: a pinch's 1-, 2- and 3-column layouts at the gallery width, or an
+  // artist-tree fold's current and final layouts, each at its own gallery width.
+  pinchEndpoints(preview) {
+    if (!preview.endpoints) {
+      const width = Math.max(1, this.scrollEl.clientWidth - 4);
+      preview.endpoints = [1, 2, 3].map(columns => ({ columns, width, cardWidth: this.pinchCardWidth(columns, width) }));
+    }
+    return preview.endpoints;
+  }
+
+  buildPinchEndpointLayout(endpoint, preview, start, end, origin = 0) {
+    return this.buildPinchLayout(endpoint.columns, preview, start, end, origin, endpoint.cardWidth);
+  }
+
+  // The two endpoints drawn and how far the preview is between them: a pinch by its density (1-3 columns),
+  // a fold by its progress (0-1).
+  pinchStops(preview) {
+    const position = Number.isFinite(preview.progress) ? preview.progress : preview.density - 1;
+    const low = Math.floor(position);
+    return { low, high: Math.ceil(position), progress: position - low };
+  }
+
+  pinchSection(preview, key) {
+    return preview.sectionByKey.get(key) ?? this.sectionByRenderedKey?.get(key);
+  }
+
+  // placeSection keeps each loaded section's index.
+  pinchSectionIndex(section) {
+    const index = section?.layoutIndex;
+    return this.sections[index] === section ? index : this.sections.indexOf(section);
+  }
+
+  // A pinch lays out a window of sections around the touched card instead of the loaded library:
+  // grown, one section at a time, until every column count keeps the viewport, the overscan and a
+  // slack for measured card bodies inside it, and every mounted section. Its cost follows the
+  // viewport, not the number of loaded artists.
+  openPinchWindow(preview, mountedIndexes = []) {
+    const { anchor } = preview;
+    const anchorIndex = this.pinchSectionIndex(this.pinchSection(preview, preview.anchorKey.split('\u0000')[0]));
+    const lowest = Math.min(anchorIndex, ...mountedIndexes), highest = Math.max(anchorIndex, ...mountedIndexes);
+    const atTop = anchor.scrollTop <= 1, slack = 2 * this.overscanPx;
+    const height = (index, endpoint) => this.buildPinchEndpointLayout(endpoint, preview, index, index + 1).height;
+    // Per endpoint: the content above and below the anchored artwork point, inside the window.
+    const extents = this.pinchEndpoints(preview).map(endpoint => {
+      const layout = this.buildPinchEndpointLayout(endpoint, preview, anchorIndex, anchorIndex + 1);
+      const point = layout.cards.get(preview.anchorKey);
+      const y = point.y + anchor.artworkInset + (point.width - anchor.artworkTrim) * anchor.artworkFraction;
+      return { endpoint, above: y, below: layout.height - y };
+    });
+    const shortest = side => Math.min(...extents.map(extent => extent[side]));
+    let start = anchorIndex, end = anchorIndex + 1;
+    // At the top the window starts at the first section, as the preview keeps scrollTop at 0.
+    while (start > 0 && (atTop || start > lowest || shortest('above') < anchor.offsetTop + slack)) {
+      start -= 1;
+      extents.forEach(extent => { extent.above += height(start, extent.endpoint); });
+    }
+    const belowNeeded = this.scrollEl.clientHeight - (atTop ? 0 : anchor.offsetTop) + slack;
+    while (end < this.sections.length && (end <= highest
+      || Math.min(...extents.map(extent => extent.below + (atTop ? extent.above : 0))) < belowNeeded)) {
+      extents.forEach(extent => { extent.below += height(end, extent.endpoint); });
+      end += 1;
+    }
+    preview.window = { start, end };
+  }
+
+  // Window layouts in settled coordinates: the window starts at its first section's settled top
+  // and content after it keeps its settled extent, so the scroll height and every label outside
+  // the window stay ordered.
+  layoutPinchWindow(preview) {
+    const { start, end } = preview.window;
+    const base = Number(this.sections[0].top || 0);
+    const settledTop = index => (index < this.sections.length
+      ? Number(this.sections[index].top || 0) : Number(this.totalHeight || 0)) - base;
+    const origin = start ? settledTop(start) : 0;
+    const settledEnd = end < this.sections.length ? settledTop(end) : 0;
+    const trailing = end < this.sections.length ? Math.max(0, settledTop(this.sections.length) - settledEnd) : 0;
+    preview.layouts = this.pinchEndpoints(preview).map(endpoint => {
+      const layout = this.buildPinchEndpointLayout(endpoint, preview, start, end, origin);
+      return { ...layout, bottom: layout.height, height: layout.height + trailing, base, origin, settledEnd };
+    });
+  }
+
+  // The Family label's place in the settled flow (owner 2026-12-11): its box and the margin under it, and its top
+  // margin. Read once from the rendered label, which is shorter than the modeled labelHeight, so the preview keeps
+  // the settled distance from the label to the artist under it. A window whose label is not mounted renders one for
+  // the reading, before any label is placed.
+  pinchLabelBox(preview, key, section) {
+    if (!preview.labelBox) {
+      const mounted = preview.sections?.get(key);
+      const node = mounted || this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
+      if (!mounted) this.containerEl.appendChild(node);
+      const style = window.getComputedStyle(node);
+      preview.labelBox = {
+        height: node.getBoundingClientRect().height + (Number.parseFloat(style.marginBottom) || 0),
+        marginTop: Number.parseFloat(style.marginTop) || 0,
+      };
+      if (!mounted) node.remove();
+    }
+    return preview.labelBox;
+  }
+
+  // A header or label keeps the indent its stylesheet gives it (owner 2026-12-11: Featured On sits 28px in) and the
+  // top margin it has in the settled flow, so only its top follows the motion. The Family label's top margin is
+  // its modeled inset instead.
+  placePinchBlock(preview, node, top, width, { foldsTopMargin = false } = {}) {
+    if (!preview.inlineMargins.has(node)) {
+      const style = window.getComputedStyle(node);
+      preview.inlineMargins.set(node, (Number.parseFloat(style.marginLeft) || 0) + (Number.parseFloat(style.marginRight) || 0));
+    }
+    this.setPinchStyle(node, { position: 'absolute', top: `${top}px`, left: '0',
+      width: `${width - preview.inlineMargins.get(node)}px`, ...(foldsTopMargin ? { marginTop: '0' } : {}) });
+  }
+
+  setPinchStyle(node, values) {
+    const preview = this._pinchPreview;
+    if (!preview.styles.has(node)) preview.styles.set(node, node.getAttribute('style'));
+    Object.assign(node.style, values);
+  }
+
+  preparePinchPreview(preview) {
+    const mountedSections = new Map();
+    Array.from(this.containerEl.children).forEach(node => {
+      const key = node.getAttribute('data-virtual-section-key');
+      if (!key) return;
+      mountedSections.set(key, node);
+      const rows = node.querySelector('.artist-rows');
+      if (rows) preview.headerHeights.set(key, rows.getBoundingClientRect().top - node.getBoundingClientRect().top);
+      node.querySelectorAll('.album-card').forEach(card => {
+        const cardKey = this.getAlbumCardNodeCacheKey(card);
+        preview.cards.set(cardKey, card);
+        const rect = card.getBoundingClientRect();
+        preview.bodyHeights.set(cardKey, Math.max(0, rect.height - rect.width));
+      });
+    });
+    preview.sections = mountedSections;
+    this.openPinchWindow(preview, Array.from(mountedSections.keys(),
+      key => this.pinchSectionIndex(this.pinchSection(preview, key))).filter(index => index >= 0));
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    this.setPinchStyle(this.containerEl, { position: 'relative', height: `${this.totalHeight}px` });
+    this.setPinchStyle(this.topSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.bottomSpacerEl, { height: '0px' });
+    this.setPinchStyle(this.scrollEl, { overflowX: 'hidden' });
+    // Where the moving cards are laid out from, read off the anchored card itself while it sits at top 0
+    // (mountPinchWindow), not the gallery's own box (owner 2026-12-12, Sandbox1): any offset between the two moved
+    // every card 2px when the preview took over from the settled gallery, and back when it handed over.
+    const origin = preview.cards.get(preview.anchorKey) || this.containerEl;
+    preview.contentOffset = origin.getBoundingClientRect().top
+      + this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
+    this.containerEl.setAttribute('data-mobile-pinch-preview', 'true');
+    preview.prepared = true;
+  }
+
+  // Mounts the window's cards and labels that any column count brings into the swept viewport.
+  // Repeatable: a window extension mounts only what is new.
+  mountPinchWindow(preview) {
+    const mountedSections = preview.sections;
+    const endpoints = preview.layouts;
+    const offsets = endpoints.map(layout => {
+      const point = layout.cards.get(preview.anchorKey);
+      return preview.anchor.scrollTop <= 1 ? 0
+        : Math.max(0, point.y + preview.anchor.artworkInset
+          + (point.width - preview.anchor.artworkTrim) * preview.anchor.artworkFraction - preview.anchor.offsetTop);
+    });
+    const minY = -this.overscanPx, maxY = this.scrollEl.clientHeight + this.overscanPx;
+    const required = new Map();
+    endpoints[0].cards.forEach((point, key) => {
+      const positions = endpoints.map((layout, index) => {
+        const candidate = layout.cards.get(key);
+        return { top: candidate.y - offsets[index], bottom: candidate.y + candidate.height - offsets[index] };
+      });
+      if (Math.min(...positions.map(position => position.top)) <= maxY
+        && Math.max(...positions.map(position => position.bottom)) >= minY) required.set(key, point);
+    });
+    const renderAlbumHtml = this.getLayoutConfig().renderAlbumHtml || albumCardHtml;
+    required.forEach((point, key) => {
+      if (preview.cards.has(key)) return;
+      let sectionNode = mountedSections.get(point.sectionKey);
+      if (!sectionNode) {
+        const section = this.pinchSection(preview, point.sectionKey);
+        sectionNode = this.createRenderedSectionNode({ key: point.sectionKey,
+          html: this.renderSection({ ...section, blocksData: [], blockOffsets: [], blockHeights: [] }, 0, 0) });
+        this.containerEl.appendChild(sectionNode);
+        preview.added.push(sectionNode);
+        mountedSections.set(point.sectionKey, sectionNode);
+      }
+      const row = document.createElement('div');
+      row.className = 'album-row';
+      row.innerHTML = renderAlbumHtml(point.album, { coverPriority: 'near', displayMode: preview.mode });
+      sectionNode.querySelector('.artist-rows').appendChild(row);
+      preview.added.push(row);
+      preview.cards.set(key, row.firstElementChild);
+    });
+    for (let index = preview.window.start; index < preview.window.end; index += 1) {
+      const section = this.sections[index];
+      const key = this.getRenderedSectionKey(section);
+      if (section.kind !== 'label' || mountedSections.has(key)) continue;
+      const positions = endpoints.map((layout, column) => layout.sections.get(key).top - offsets[column]);
+      if (Math.min(...positions) > maxY || Math.max(...positions) + this.labelHeight < minY) continue;
+      const node = this.createRenderedSectionNode({ key, html: this.renderSection(section, 0, 0) });
+      this.containerEl.appendChild(node);
+      preview.added.push(node);
+      mountedSections.set(key, node);
+    }
+    // Preserve every touched card, row and section ancestor. Only their temporary
+    // geometry changes; normal patching/reparenting resumes after the last lift.
+    mountedSections.forEach((node, key) => {
+      const section = this.pinchSection(preview, key);
+      if (!section || section.kind === 'label') return;
+      const featured = section.blocksData.find(block => block.kind === 'subheading');
+      if (featured && !node.querySelector('.artist-subsection-label')) {
+        const labelSection = { ...section, blocksData: [featured], blockOffsets: [0],
+          blockHeights: [this.subsectionLabelHeight], blocksHeight: this.subsectionLabelHeight };
+        const label = this.createRenderedSectionNode({ key,
+          html: this.renderSection(labelSection, 0, this.totalHeight) }).querySelector('.artist-subsection-label');
+        node.querySelector('.artist-rows').appendChild(label);
+        preview.added.push(label);
+      }
+      this.setPinchStyle(node, { display: 'contents' });
+      node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
+      node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
+    });
+    // Cards move by left/top, not a transform, and are never promoted to their own layer (owner 2026-12-11): a
+    // translated or promoted card is painted at fractional device-pixel offsets, which softens its cover and
+    // fades its 1px frame. A laid-out box is painted on whole device pixels, exactly as the settled gallery.
+    preview.cards.forEach(card => this.setPinchStyle(card, {
+      position: 'absolute', top: '0', left: '0', height: 'auto', minHeight: '0',
+      maxWidth: 'none', margin: '0', transition: 'none',
+    }));
+    this.activateGalleryCoverImages(this.containerEl);
+  }
+
+  updatePinchPreview(density) {
+    const preview = this._pinchPreview;
+    if (!preview || !Number.isFinite(density)) return;
+    preview.density = Math.max(1, Math.min(3, density));
+    if (preview.frame) return;
+    preview.frame = scheduleBrowserAnimationFrame(() => {
+      preview.frame = 0;
+      if (this._pinchPreview !== preview) return;
+      if (!preview.prepared) this.preparePinchPreview(preview);
+      this.drawPinchPreview(preview);
+    });
+  }
+
+  adjustPinchLayout(layout, preview) {
+    const rows = new Set();
+    preview.cards.forEach((_card, key) => {
+      const point = layout.cards.get(key);
+      if (point) rows.add(point.row);
+    });
+    // Each changed row contributes a prefix delta to later content. Build this
+    // small index from the mounted union, never scan the inventory on a frame.
+    // A row is as tall as its tallest card, as in the settled grid: its body is the tallest body in it.
+    const rowBodies = new Map();
+    const changes = Array.from(rows, (row) => {
+      const body = Math.max(...row.keys.map((key, index) => (
+        preview.mode === 'covers' ? 0 : preview.bodyHeights.get(key) ?? row.bodyHeights[index]
+      )));
+      rowBodies.set(row, body);
+      return { end: row.top + row.height, delta: body - Math.max(...row.bodyHeights) };
+    }).sort((a, b) => a.end - b.end);
+    let totalDelta = 0;
+    changes.forEach(change => { totalDelta += change.delta; change.prefix = totalDelta; });
+    const shift = y => {
+      let lo = 0, hi = changes.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (changes[mid].end <= y) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo ? changes[lo - 1].prefix : 0;
+    };
+    const bottom = layout.bottom + totalDelta;
+    return {
+      height: layout.height + totalDelta,
+      bottom,
+      point(key) {
+        const point = layout.cards.get(key);
+        return point ? { ...point, y: point.y + shift(point.y), rowBody: rowBodies.get(point.row) } : null;
+      },
+      section: (key) => {
+        const section = layout.sections.get(key);
+        if (section) return { ...section, top: section.top + shift(section.top), labels: section.labels.map(y => y + shift(y)) };
+        // Outside the window: its settled place, moved by the window's growth when it follows the window.
+        const settled = this.pinchSection(preview, key);
+        if (!settled) return null;
+        const top = Number(settled.top || 0) - layout.base;
+        return { top: top < layout.origin ? top : top + bottom - layout.settledEnd, labels: [] };
+      },
+    };
+  }
+
+  // A gesture whose measured cards push the viewport past the window grows it by a few sections
+  // per frame, on the side that needs them.
+  extendPinchWindow(preview, a, b, progress, anchorY) {
+    const { window: range, anchor } = preview;
+    const top = anchor.scrollTop <= 1 ? 0 : anchorY - anchor.offsetTop;
+    const needAbove = range.start > 0 && preview.layouts[0].origin > top - this.overscanPx;
+    const needBelow = range.end < this.sections.length
+      && a.bottom + (b.bottom - a.bottom) * progress < top + this.scrollEl.clientHeight + this.overscanPx;
+    if (!needAbove && !needBelow) return false;
+    if (needAbove) range.start = Math.max(0, range.start - PINCH_WINDOW_STEP);
+    if (needBelow) range.end = Math.min(this.sections.length, range.end + PINCH_WINDOW_STEP);
+    this.layoutPinchWindow(preview);
+    this.mountPinchWindow(preview);
+    return true;
+  }
+
+  drawPinchPreview(preview) {
+    const { low, high, progress } = this.pinchStops(preview);
+    const mix = (a, b) => a + (b - a) * progress;
+    const endpoints = this.pinchEndpoints(preview);
+    const width = mix(endpoints[low].width, endpoints[high].width);
+    const currentWidth = mix(endpoints[low].cardWidth, endpoints[high].cardWidth);
+    // Batch width writes before reading natural heights: wrapped titles, rating
+    // and metadata rows can change height as a card crosses a container query.
+    // A card's natural height is read with its row height released.
+    preview.cards.forEach((card) => { card.style.width = `${currentWidth}px`; card.style.height = 'auto'; });
+    preview.cards.forEach((card, key) => {
+      preview.bodyHeights.set(key, Math.max(0, card.getBoundingClientRect().height - currentWidth));
+    });
+    if (!preview.layouts) {
+      if (!preview.window) this.openPinchWindow(preview);
+      this.layoutPinchWindow(preview);
+    }
+    const anchorY = (a, b) => mix(a.point(preview.anchorKey).y, b.point(preview.anchorKey).y) + preview.anchor.artworkInset
+      + (currentWidth - preview.anchor.artworkTrim) * preview.anchor.artworkFraction;
+    let a = this.adjustPinchLayout(preview.layouts[low], preview);
+    let b = high === low ? a : this.adjustPinchLayout(preview.layouts[high], preview);
+    if (this.extendPinchWindow(preview, a, b, progress, anchorY(a, b))) {
+      preview.cards.forEach(card => { card.style.width = `${currentWidth}px`; });
+      a = this.adjustPinchLayout(preview.layouts[low], preview);
+      b = high === low ? a : this.adjustPinchLayout(preview.layouts[high], preview);
+    }
+    // The scroll offset that holds the anchored artwork point under the finger. The browser keeps a whole-pixel
+    // scroll offset, so the preview sets the rounded one and moves its whole stack by the remainder: the anchor
+    // lands on its point, not up to half a pixel off, and every card keeps its place relative to the others.
+    // A fold that resumes its sequence's anchor (resumeArtistTreeFoldAnchor) moves it from where it sits to its
+    // place in the sequence over the motion.
+    const { offsetTop, startOffsetTop = offsetTop } = preview.anchor;
+    const heldTop = preview.fold ? startOffsetTop + (offsetTop - startOffsetTop) * preview.progress : offsetTop;
+    const target = preview.anchor.scrollTop <= 1 ? 0
+      : Math.max(0, Number(preview.contentOffset || 0) + anchorY(a, b) - heldTop);
+    const scrollTop = Math.round(target);
+    // A fold's last frames hand the remainder back to the whole-pixel offset the settled gallery takes.
+    const shift = (scrollTop - target) * (preview.fold?.shiftScale ?? 1);
+    preview.shift = shift;
+    preview.contextLayout = { a, b, progress };
+    preview.cards.forEach((card, key) => {
+      const first = a.point(key), second = b.point(key);
+      if (!first || !second) return;
+      card.style.left = `${mix(first.x, second.x)}px`;
+      card.style.top = `${mix(first.y, second.y) + shift}px`;
+      // Every card takes its row's height (owner 2026-12-11), as the settled grid stretches it: a card does not
+      // shrink to its own content beside a taller neighbour. Between two layouts it moves between their rows.
+      if (preview.mode !== 'covers') card.style.height = `${currentWidth + mix(first.rowBody, second.rowBody)}px`;
+    });
+    preview.sections.forEach((node, key) => {
+      const first = a.section(key), second = b.section(key);
+      if (!first || !second) return;
+      const section = this.pinchSection(preview, key);
+      const header = section.kind === 'label' ? node : node.querySelector(':scope > :not(.artist-rows)');
+      if (header) {
+        this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0) + shift, width,
+          { foldsTopMargin: section.kind === 'label' });
+      }
+      node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
+        this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]) + shift, width);
+      });
+    });
+    this.containerEl.style.height = `${mix(a.height, b.height) + shift}px`;
+    this.scrollEl.scrollTop = scrollTop;
+    this.scrollEl.scrollLeft = 0;
+    // A fold's first draw, before the browser paints it, checks where the anchored card landed (owner 2026-12-12,
+    // Sandbox1: its origin measured 2px from where it was drawn, which moved every card up at the click and back at
+    // the settle). Any error is taken out of the origin and the frame is drawn again in the same task.
+    if (preview.fold && !preview.originChecked) {
+      preview.originChecked = true;
+      const anchorCard = preview.cards.get(preview.anchorKey);
+      // A scroll offset the browser clamped is not an origin error.
+      const error = anchorCard && preview.anchor.scrollTop > 1 && this.scrollEl.scrollTop === scrollTop
+        ?anchorCard.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top - heldTop
+        : 0;
+      if (Math.abs(error) > 0.01) {
+        preview.contentOffset = Number(preview.contentOffset || 0) + error;
+        this.drawPinchPreview(preview);
+        return;
+      }
+    }
+    this.primeVisibleCoverImages();
+  }
+
+  // Sticky header context during a pinch. Every artist label the viewport can show, mounted or not, comes
+  // from the same modeled window layout that places the cards; settled positions belong to the old column
+  // count and would name artists far below the anchored cover once the content grows. Labels outside the
+  // window keep their settled order around it.
+  pinchContextLabelBottom(section) {
+    if (!section || section.kind === 'label') return null;
+    const top = this.pinchContextTop(section);
+    if (top === null) return null;
+    return top + (this._pinchPreview.headerHeights.get(this.getRenderedSectionKey(section)) ?? this.sectionHeaderHeight);
+  }
+
+  pinchContextTop(section) {
+    const preview = this._pinchPreview;
+    const model = preview?.contextLayout;
+    if (!model || !section) return null;
+    const key = this.getRenderedSectionKey(section);
+    const first = model.a.section(key), second = model.b.section(key);
+    if (!first || !second) return null;
+    return Number(preview.contentOffset || 0) + first.top + (second.top - first.top) * model.progress;
+  }
+
+  finishPinchPreview(_columns, { cancelled = false } = {}) {
+    const preview = this._pinchPreview;
+    if (!preview) return null;
+    if (preview.frame) cancelBrowserAnimationFrame(preview.frame);
+    this._pinchPreview = null;
+    preview.styles.forEach((style, node) => {
+      if (style === null) node.removeAttribute('style');
+      else node.setAttribute('style', style);
+    });
+    preview.added.forEach(node => node.remove());
+    this.containerEl.removeAttribute('data-mobile-pinch-preview');
+    this.scrollEl.scrollTop = preview.anchor.scrollTop;
+    this.scrollEl.scrollLeft = 0;
+    this.clearTouchScrollGestureTarget();
+    this._touchScrollGestureActive = false;
+    this._touchScrollGestureHadScroll = false;
+    this._albumCardPointerGestureActive = false;
+    this._activeAlbumCardPointerId = null;
+    if (this._albumCardPointerReleaseRaf) cancelBrowserAnimationFrame(this._albumCardPointerReleaseRaf);
+    this._albumCardPointerReleaseRaf = 0;
+    this._deferredPointerGestureRender = null;
+    this.lastKey = '';
+    this.scheduleSettledMeasurement();
+    // A fold that ends before its last frame still lets the drawer announce the settle it waits for.
+    const drawn = preview.fold?.tail?.drawn;
+    if (drawn) {
+      preview.fold.tail.drawn = null;
+      drawn();
+    }
+    return cancelled ? null : preview.anchor;
   }
 
   suspendSelectedArtistCoverLoadsForUserAction() {
@@ -841,7 +1523,14 @@ class VirtualArtistGrid {
     this.containerEl.style.translate = normalizedPhase ? `0 ${normalizedPhase}px` : '';
   }
 
-  applyAnchoredScrollTop(requestedScrollTop) {
+  applyAnchoredScrollTop(requestedScrollTop, { clampToScrollRange = false } = {}) {
+    if (clampToScrollRange && Number.isFinite(this.scrollEl.scrollHeight)
+      && Number.isFinite(this.scrollEl.clientHeight)) {
+      // A pinch can make its focal point unreachable at a scroll boundary.
+      // Clamp that target before compensating for subpixel scroll quantization.
+      const maximumScrollTop = Math.max(0, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
+      requestedScrollTop = Math.max(0, Math.min(maximumScrollTop, requestedScrollTop));
+    }
     const previousScrollTop = Number(this.scrollEl.scrollTop || 0);
     const requestedScrollDelta = Number(requestedScrollTop || 0) - previousScrollTop;
     this.scrollEl.scrollTop = requestedScrollTop;
@@ -855,8 +1544,35 @@ class VirtualArtistGrid {
     return this._userScrollIntentGeneration;
   }
 
+  // A restore that moves the gallery is logged with where it moved from and the anchor it followed: a settle once
+  // restored an anchor thousands of pixels back with no input (FTC-GALLERY-NAV-036).
+  // It also names its caller, the visual phase before and after, and the anchor section's modeled top, so a restore
+  // that followed a card the DOM showed away from its modeled place says so.
   restoreScrollAnchor(anchor) {
+    const from = Number(this.scrollEl?.scrollTop || 0);
+    const phaseBefore = Number(this._scrollAnchorVisualPhase || 0);
+    this.restoreScrollAnchorPosition(anchor);
+    if (!this.scrollEl || !anchor || Math.abs(Number(this.scrollEl.scrollTop || 0) - from) <= 1) return;
+    const sectionOccurrenceKey = String(anchor.sectionOccurrenceKey || anchor.sectionKey || '');
+    this.recordDiagnosticEvent('scroll-anchor-restored', {
+      from,
+      albumKey: String(anchor.albumKey || ''),
+      sectionOccurrenceKey,
+      offsetTop: Number(anchor.offsetTop || 0),
+      capturedScrollTop: Number(anchor.scrollTop || 0),
+      phaseBefore,
+      phaseAfter: Number(this._scrollAnchorVisualPhase || 0),
+      sectionTop: this.sectionByRenderedKey?.get(sectionOccurrenceKey)?.top ?? null,
+      caller: diagnosticCallers(),
+    });
+  }
+
+  restoreScrollAnchorPosition(anchor) {
     if (!this.scrollEl || !anchor) return;
+    // A gallery hidden behind a phone page has no box: it reports zero offsets and ignores scrollTop writes, so
+    // aligning there would book the anchor's whole offset as a lasting visual phase (restored 647 instead of 700).
+    const layoutRect = this.scrollEl.getBoundingClientRect?.();
+    if (layoutRect && layoutRect.width === 0 && layoutRect.height === 0) return;
     this.scrollEl.scrollLeft = Number(anchor.scrollLeft || 0);
     // At the root, hydration must preserve the top rather than follow a preview card.
     if (Number(anchor.scrollTop || 0) <= 0) {
@@ -918,8 +1634,10 @@ class VirtualArtistGrid {
             ? resolvedAnchorCardTrigger.closest?.('.album-card') || resolvedAnchorCardTrigger
             : resolvedAnchorCardTrigger;
         const anchorRect = anchorElement.getBoundingClientRect();
-        const delta = (anchorRect.top - scrollRect.top) - Number(anchor.offsetTop || 0);
-        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta);
+        const delta = (anchorRect.top + Number(anchor.artworkFraction || 0) * Number(anchorRect.height || 0) - scrollRect.top) - Number(anchor.offsetTop || 0);
+        this.applyAnchoredScrollTop(Number(this.scrollEl.scrollTop || 0) + delta, {
+          clampToScrollRange: Number.isFinite(anchor.artworkFraction),
+        });
         return;
       }
       if (sectionOccurrenceKey && anchorAlbumName) {
@@ -949,7 +1667,9 @@ class VirtualArtistGrid {
           if (Number.isFinite(modeledBlockOffset) && Number.isFinite(modeledSectionTop)) {
             const modeledCardTop = modeledSectionTop + this.sectionHeaderHeight + modeledBlockOffset;
             this.applyAnchoredScrollTop(
-              Math.max(0, modeledCardTop - Number(anchor.offsetTop || 0)),
+              Math.max(0, modeledCardTop + Number(anchor.artworkInset || 0)
+                + Number(anchor.artworkFraction || 0) * (this.cardTrackWidth - Number(anchor.artworkTrim || 0)) - Number(anchor.offsetTop || 0)),
+              { clampToScrollRange: Number.isFinite(anchor.artworkFraction) },
             );
             return;
           }
@@ -1089,6 +1809,16 @@ class VirtualArtistGrid {
   }
 
   setGroups(primaryGroups, familyGroups, fallbackGroups = null, options = {}, layoutConfig = null) {
+    if (this._pinchPreview) {
+      if (options.preserveMountedGalleryChildren && options.preserveScroll
+        && !options.resetScrollForUserArtistSelection
+        && this._pinchPreview.mode === (state?.gallery?.mainState?.view || state?.view?.gallery_display_mode)) {
+        this._deferredSetGroups = { primaryGroups, familyGroups, fallbackGroups, options, layoutConfig };
+        return;
+      }
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     // The regrouped state already holds every queued continuation page.
     this._deferredAppends = [];
     const shouldDeferMountedGroupUpdate = (
@@ -1160,6 +1890,7 @@ class VirtualArtistGrid {
       cancelBrowserAnimationFrame(this._scrollRestoreRaf);
       this._scrollRestoreRaf = null;
     }
+    this.cancelScrollResetAtFirstLayout();
     this.invalidateScrollStabilization();
     if (this._measureTimeout) {
       clearBrowserTimeout(this._measureTimeout);
@@ -1201,6 +1932,7 @@ class VirtualArtistGrid {
       ? (semanticScrollAnchorIsCurrent ? options.semanticScrollAnchor : this.captureScrollAnchor())
       : null;
     this._absoluteScrollRestore = preservedAbsoluteScroll;
+    this._pinchSettlementAnchor = Number.isFinite(preservedAnchor?.artworkFraction) ? preservedAnchor : null;
     // Only a root gallery with earlier or later pages still to load can hold
     // empty space above or below its sections.
     const pagedRootRender = preserveScroll
@@ -1283,6 +2015,9 @@ class VirtualArtistGrid {
     if (!preserveScroll && this.scrollEl) {
       this.applyScrollAnchorVisualPhase(0);
       this.scrollEl.scrollTop = 0;
+      // A scroller without a layout box ignores that, and its first laid-out frame would paint the previous
+      // artist's place (FTC-ALBUM-DETAILS-021): the reset waits for that frame's layout, before it paints.
+      if (!this.hasMeasurableScrollSurface()) this.resetScrollAtFirstLayout();
     }
     if (preservedAbsoluteScroll && this.scrollEl) {
       this.scrollEl.scrollLeft = preservedAbsoluteScroll.scrollLeft;
@@ -1388,6 +2123,7 @@ class VirtualArtistGrid {
     section.blockHeights = Array.isArray(previousSection.blockHeights) ? previousSection.blockHeights.slice() : [];
     section.blockMeasureKeys = Array.isArray(previousSection.blockMeasureKeys) ? previousSection.blockMeasureKeys.slice() : [];
     section.measuredBlockKeys = Array.isArray(previousSection.measuredBlockKeys) ? previousSection.measuredBlockKeys.slice() : [];
+    section.carriedBlockKeys = Array.isArray(previousSection.carriedBlockKeys) ? previousSection.carriedBlockKeys.slice() : [];
   }
 
   // A root gallery continuation replaces the trailing sections showing
@@ -1479,7 +2215,7 @@ class VirtualArtistGrid {
     return true;
   }
 
-  getBlocksForSection(section) {
+  getBlocksForSection(section, columns = this.columns) {
         const albums = Array.isArray(section.group?.albums) ? section.group.albums : [];
         const uniqueAlbums = [];
         const albumIndexByIdentity = new Map();
@@ -1514,8 +2250,8 @@ class VirtualArtistGrid {
         const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
         const appendRows = (rowAlbums) => {
-            for (let start = 0; start < rowAlbums.length; start += this.columns) {
-                blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + this.columns) });
+            for (let start = 0; start < rowAlbums.length; start += columns) {
+                blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
         // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
@@ -1550,6 +2286,29 @@ class VirtualArtistGrid {
       ? block.albums.map((album) => getAlbumIdentity(album)).join('|')
       : '';
     return `row:${this.columns}:${albumKey}`;
+  }
+
+  // Resize observations arrive after layout and before paint: the first one with a box is the frame to reset in.
+  resetScrollAtFirstLayout() {
+    this.cancelScrollResetAtFirstLayout();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(() => this.applyScrollResetAtFirstLayout());
+    this._scrollResetAtFirstLayout = observer;
+    observer.observe(this.scrollEl);
+  }
+
+  // Revealing the gallery resizes the grid before the gallery bar reads scrollTop, so the reset lands
+  // there too: the bar names the selected artist from the first frame (FTC-ALBUM-DETAILS-021).
+  applyScrollResetAtFirstLayout() {
+    if (!this._scrollResetAtFirstLayout || !this.hasMeasurableScrollSurface()) return;
+    this.cancelScrollResetAtFirstLayout();
+    this.applyScrollAnchorVisualPhase(0);
+    this.scrollEl.scrollTop = 0;
+  }
+
+  cancelScrollResetAtFirstLayout() {
+    this._scrollResetAtFirstLayout?.disconnect();
+    this._scrollResetAtFirstLayout = null;
   }
 
   hasMeasurableScrollSurface() {
@@ -1618,44 +2377,33 @@ class VirtualArtistGrid {
     return Boolean(this._deferredSetGroups || this._deferredAppends.length);
   }
 
+  // Columns and card track width the gallery takes at `width`. They depend only on the width, the selected card
+  // size and the largest artist, never on the previous layout, so a fresh load, a window or DevTools resize and an
+  // artist-tree fold all draw the same gallery at the same width. An artist-tree fold also models its final layout
+  // with it, using the largest artist counted by the last full layout.
+  resolveColumnGeometry(width) {
+    const selectedCardWidth = resolveGalleryCardWidth(this.getLayoutConfig());
+    const columnsFitting = cardWidth => Math.max(1, Math.floor((width + this.columnGap) / (cardWidth + this.columnGap)));
+    const columns = columnsFitting(selectedCardWidth * MIN_GALLERY_CARD_WIDTH_RATIO);
+    // When no artist fills a row, cards keep their selected size instead of stretching across empty space.
+    if ((Number(this._largestArtistAlbumCount) || 0) < columns) {
+      return { columns: columnsFitting(selectedCardWidth), cardTrackWidth: Math.min(selectedCardWidth, width) };
+    }
+    return { columns, cardTrackWidth: Math.floor(((width - (columns - 1) * this.columnGap) / columns) * 1000) / 1000 };
+  }
+
   recalculate(options = {}) {
     this._rowLayout = null;
     if (!this.hasMeasurableScrollSurface()) return false;
     this.sectionHeaderHeight = this.showArtistSectionHeaders ? 42 : 0;
-    const layoutConfig = this.getLayoutConfig();
-    const selectedCardWidth = resolveGalleryCardWidth(layoutConfig);
     const width = Math.max(1, this.scrollEl.clientWidth - 4);
-    const previousCardTrackWidth = Number(this.cardTrackWidth);
-    const preserveCardTrackWidth = Boolean(
-      options.preserveCardTrackWidth && Number.isFinite(previousCardTrackWidth) && previousCardTrackWidth > 0,
-    );
-    const targetCardTrackWidth = preserveCardTrackWidth
-      ? Math.min(previousCardTrackWidth, width)
-      : selectedCardWidth;
-    const preservedColumns = Math.max(
-      1,
-      Math.floor((width + this.columnGap) / (targetCardTrackWidth + this.columnGap)),
-    );
-    const largestArtistAlbumCount = this.sections.reduce((largest, section) => Math.max(
+    this._largestArtistAlbumCount = this.sections.reduce((largest, section) => Math.max(
       largest,
       Array.isArray(section?.group?.albums) ? section.group.albums.length : 0,
     ), 0);
-    const shouldFillSettledRow = preserveCardTrackWidth
-      && largestArtistAlbumCount > Math.max(1, Number(this.columns) || 1);
-    const minimumSettledCardWidth = selectedCardWidth * MIN_SETTLED_GALLERY_CARD_WIDTH_RATIO;
-    const settledColumns = Math.min(
-      largestArtistAlbumCount,
-      Math.max(1, Math.floor(
-        (width + this.columnGap) / (minimumSettledCardWidth + this.columnGap),
-      )),
-    );
     if (!options.preserveColumnGeometry) {
-      this.columns = shouldFillSettledRow ? settledColumns : preservedColumns;
-      this.cardTrackWidth = shouldFillSettledRow || !preserveCardTrackWidth
-        ? Math.floor(
-          ((width - (this.columns - 1) * this.columnGap) / this.columns) * 1000,
-        ) / 1000
-        : targetCardTrackWidth;
+      ({ columns: this.columns, cardTrackWidth: this.cardTrackWidth } = this.resolveColumnGeometry(width));
+      this._layoutWidth = width;
     }
     const displayMode = resolveGalleryRendererMode(state?.gallery?.mainState?.view || state?.view?.gallery_display_mode);
     const mobileGeometry = window.AlbumHavenClientLayout?.resolveMobileGalleryGeometry({
@@ -1696,15 +2444,12 @@ class VirtualArtistGrid {
   layoutArtistSection(section, { rowGeometryKey, mobileGeometry, displayMode, estimatedRowHeight }) {
     // Measurements only survive while the card geometry stays the same.
     // In particular, picture-only rows are square from their first render.
-    if (section.rowGeometryKey !== rowGeometryKey) {
-      section.blockHeights = [];
-      section.blockMeasureKeys = [];
-      section.measuredBlockKeys = [];
-    }
+    if (section.rowGeometryKey !== rowGeometryKey) this.carryOrDropRowMeasurements(section, rowGeometryKey, displayMode);
     section.rowGeometryKey = rowGeometryKey;
     const blocks = this.getBlocksForSection(section);
     const previousMeasureKeys = Array.isArray(section.blockMeasureKeys) ? section.blockMeasureKeys : [];
     const previousMeasuredKeys = Array.isArray(section.measuredBlockKeys) ? section.measuredBlockKeys : [];
+    const previousCarriedKeys = Array.isArray(section.carriedBlockKeys) ? section.carriedBlockKeys : [];
     const nextMeasureKeys = blocks.map((block) => this.getBlockMeasureKey(block));
     section.blocksData = blocks;
     const previousBlockHeights = Array.isArray(section.blockHeights)
@@ -1718,7 +2463,7 @@ class VirtualArtistGrid {
       if (block.kind === 'subheading') return this.subsectionLabelHeight;
       const measureKey = nextMeasureKeys[index];
       const hasMeasuredHeight = previousMeasureKeys[index] === measureKey
-        && previousMeasuredKeys[index] === measureKey
+        && (previousMeasuredKeys[index] === measureKey || previousCarriedKeys[index] === measureKey)
         && Number(previousBlockHeights[index]) > 0;
       return hasMeasuredHeight ? Number(previousBlockHeights[index]) : sectionEstimatedRowHeight;
     });
@@ -1726,8 +2471,42 @@ class VirtualArtistGrid {
     section.measuredBlockKeys = nextMeasureKeys.map((key, index) => (
       previousMeasureKeys[index] === key ? String(previousMeasuredKeys[index] || '') : ''
     ));
+    section.carriedBlockKeys = nextMeasureKeys.map((key, index) => (
+      previousMeasureKeys[index] === key ? String(previousCarriedKeys[index] || '') : ''
+    ));
     this.layoutSectionBlocks(section);
     this.sectionByKey.set(section.sectionKey, section);
+  }
+
+  // A width change that keeps the mode and the columns changes every card by the same width, and so every row by
+  // that difference in its square artwork. The rows keep their measured heights moved by it, to be measured again
+  // when drawn. Falling back to the estimate instead laid out every row above a deep gallery again, and a one-pixel
+  // resize moved it 40 artists back (FTC-GALLERY-NAV-036). List rows, and other geometry changes, are measured anew.
+  carryOrDropRowMeasurements(section, rowGeometryKey, displayMode) {
+    const [previousMode, previousColumns, previousTrack] = String(section.rowGeometryKey || '').split(':');
+    const [, columns, track] = String(rowGeometryKey).split(':');
+    const heightChange = Number(track) - Number(previousTrack);
+    if (displayMode === 'list' || previousMode !== displayMode || previousColumns !== columns
+      || !Number.isFinite(heightChange) || !Array.isArray(section.blockHeights)) {
+      section.blockHeights = [];
+      section.blockMeasureKeys = [];
+      section.measuredBlockKeys = [];
+      section.carriedBlockKeys = [];
+      return;
+    }
+    const measureKeys = Array.isArray(section.blockMeasureKeys) ? section.blockMeasureKeys : [];
+    const known = (index) => {
+      const key = String(measureKeys[index] || '');
+      return key.startsWith('row:') && (section.measuredBlockKeys?.[index] === key || section.carriedBlockKeys?.[index] === key)
+        ? key : '';
+    };
+    section.carriedBlockKeys = measureKeys.map((_key, index) => known(index));
+    section.blockHeights = section.blockHeights.map((height, index) => (
+      section.carriedBlockKeys[index] ? Number(height) + heightChange : height
+    ));
+    section.measuredBlockKeys = measureKeys.map((key, index) => (
+      String(key || '').startsWith('row:') ? '' : String(section.measuredBlockKeys?.[index] || '')
+    ));
   }
 
   layoutSectionBlocks(section) {
@@ -1760,6 +2539,7 @@ class VirtualArtistGrid {
       section.blockHeights = section.blockHeights.map((height, index) => {
         const measureKey = String(section.blockMeasureKeys?.[index] || '');
         return measureKey.startsWith('row:') && section.measuredBlockKeys?.[index] !== measureKey
+          && section.carriedBlockKeys?.[index] !== measureKey
           ? measuredRowHeight
           : height;
       });
@@ -1774,6 +2554,11 @@ class VirtualArtistGrid {
 
   updateScrollDiagnostic(renderRafOwner, coalesced = false) {
     const current = this.diagnostics.latestScroll;
+    // A scroll of more than a viewport between two scroll events is kept apart from the bounded list (FTC-GALLERY-NAV-036).
+    const scrollTop = Number(this.scrollEl?.scrollTop || 0);
+    if (current && Math.abs(scrollTop - Number(current.scrollTop || 0)) > Number(this.scrollEl?.clientHeight || 0)) {
+      this.recordDiagnosticEvent('scroll-jump', { from: Number(current.scrollTop || 0) });
+    }
     const shouldReuseCurrent = coalesced
       && current
       && Number(current.renderRafOwner || 0) === Number(renderRafOwner || 0);
@@ -1794,6 +2579,7 @@ class VirtualArtistGrid {
   }
 
   onScroll() {
+    if (this._pinchPreview) return;
     const isOwnedStabilizationScroll = this.isPendingStabilizationScroll();
     // The user's wheel scroll, even when a restoration was taken after its wheel event.
     const isWheelScroll = !isOwnedStabilizationScroll
@@ -1801,6 +2587,7 @@ class VirtualArtistGrid {
     if (isWheelScroll) this._wheelIntentAt = -Infinity;
     const ownsPendingAbsoluteRestore = Boolean(this._absoluteScrollRestore) && !isWheelScroll;
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) {
+      this._pinchSettlementAnchor = null;
       this._userScrollIntentGeneration += 1;
     }
     if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore
@@ -1867,6 +2654,7 @@ class VirtualArtistGrid {
   }
 
   onUserScrollIntent(event) {
+    this._pinchSettlementAnchor = null;
     if (event?.type === 'pointerdown' && event.target !== this.scrollEl) return;
     if (event?.type !== 'touchstart') this._userScrollIntentGeneration += 1;
     if (event?.type === 'wheel') {
@@ -1973,11 +2761,14 @@ class VirtualArtistGrid {
         return;
       }
       if (deferredResizeOptions) {
-        this.onResize(deferredResizeOptions);
+        this.onResize({ ...deferredResizeOptions, reflowAnchor: deferredReflowAnchor });
         this.stabilizeReflowAnchor(deferredReflowAnchor);
         return;
       }
       if (deferredSetGroups) return;
+      // Renders during the scroll skipped the prefetch; the cards the user stopped on get it now.
+      // A render that changes the range after measuring reschedules it for the new cards.
+      this.scheduleVisibleAlbumDetailPrewarm(this.lastKey, this.scrollEl?.scrollTop);
       this.scheduleMeasureRows(true);
     };
     this._measureTimeout = scheduleBrowserTimeout(() => {
@@ -2011,16 +2802,140 @@ class VirtualArtistGrid {
     const anchor = preservedAnchor === undefined
       ? this.captureScrollAnchor()
       : preservedAnchor;
-    if (resizeOptions) this.onResize(resizeOptions);
-    this.onResize({ preserveCardTrackWidth: true });
+    if (resizeOptions) this.onResize({ ...resizeOptions, reflowAnchor: anchor });
+    this.onResize({ artistTreeSettlement: true, reflowAnchor: anchor });
     this.stabilizeReflowAnchor(anchor);
+    this.dropScrollAnchorVisualPhase();
+    const kept = this._artistTreeFoldAnchor;
+    if (kept?.anchor === anchor) {
+      kept.top = this.anchoredCardTop(anchor);
+      if (kept.top === null) this._artistTreeFoldAnchor = null;
+    }
   }
 
-  onArtistTreeToggleStarting() {
-    this._artistTreeReflowAnchor = this.captureScrollAnchor({ requireVisibleTrigger: true });
+  // The mounted album card a captured anchor names, or null.
+  anchoredCard(anchor) {
+    if (!anchor?.albumKey) return null;
+    return Array.from(this.containerEl.querySelectorAll('[data-open-tracklist="1"][data-album-key]'))
+      .find(element => element.getAttribute('data-album-key') === anchor.albumKey
+        && this.getRenderedSectionOccurrenceKey(element, this.containerEl) === anchor.sectionOccurrenceKey)
+      ?.closest('.album-card') || null;
+  }
+
+  // The anchored album card's top in the gallery's viewport, or null when it is not mounted.
+  anchoredCardTop(anchor) {
+    const card = this.anchoredCard(anchor);
+    return card ? card.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top : null;
+  }
+
+  // Folds in a row keep one anchor (owner 2026-12-12, Sandbox1 recording: "When I collapse/expand in a sequence on a
+  // scrolled down gallery I end up at the top of the gallery with time"). Each fold kept the first card of the top
+  // row still; in the other column count that card sits further along a row that starts earlier, so the next fold
+  // anchored an earlier card and every collapse and expand moved the gallery up a row. While the last fold's anchor
+  // is still where that fold left it, the next fold anchors the same card at the same place, so folding back returns
+  // the gallery to where it was. Once the gallery has moved, the next fold anchors the top card on screen again.
+  resumeArtistTreeFoldAnchor() {
+    const kept = this._artistTreeFoldAnchor;
+    const top = this.anchoredCardTop(kept?.anchor);
+    if (top === null || Math.abs(top - kept.top) > 0.5) return null;
+    return { ...kept.anchor, scrollTop: Number(this.scrollEl.scrollTop || 0), startOffsetTop: top };
+  }
+
+  // The fold settles on a whole-pixel scroll offset with no sub-pixel phase left on the gallery (owner 2026-12-11):
+  // the anchor's restore adds to the phase already there, so a phase kept after one motion grew with the next. The
+  // anchor lands within half a pixel of its place, where the fold preview's last frame put it. Half a pixel keeps the
+  // offset the browser already shows, the one that last frame drew.
+  dropScrollAnchorVisualPhase() {
+    const phase = Number(this._scrollAnchorVisualPhase || 0);
+    if (!phase) return;
+    this.applyScrollAnchorVisualPhase(0);
+    const wholePixels = Math.sign(phase) * Math.ceil(Math.abs(phase) - 0.5);
+    if (wholePixels) this.scrollEl.scrollTop = Number(this.scrollEl.scrollTop || 0) - wholePixels;
+    const pending = this._pendingStabilizationScroll;
+    if (pending?.generation === this._stabilizeGeneration) pending.scrollTop = Number(this.scrollEl.scrollTop || 0);
+  }
+
+  onArtistTreeToggleStarting(event) {
+    // A toggle during the motion starts over from the restored settled DOM. The settle the drawer was waiting for
+    // belongs to the toggle this one replaces, which the drawer cancels.
+    if (this._pinchPreview?.fold?.tail) this._pinchPreview.fold.tail.drawn = null;
+    if (this._pinchPreview?.fold) this.finishPinchPreview(this.columns, { cancelled: true });
+    const anchor = this.resumeArtistTreeFoldAnchor() || this.captureScrollAnchor({ requireVisibleTrigger: true });
+    this._artistTreeReflowAnchor = anchor;
+    this._artistTreeFoldAnchor = anchor?.albumKey ? { anchor, top: anchor.startOffsetTop ?? anchor.offsetTop } : null;
+    this.beginArtistTreeFoldPreview(this._artistTreeReflowAnchor, event?.detail?.railWidth);
+  }
+
+  // Owner 2026-12-07: the desktop artist tree's fold and expand resize the gallery continuously, as a phone pinch
+  // does, instead of squeezing the current columns and redrawing at the end. The pinch preview moves every mounted
+  // card from its place in the current layout to its place in the layout the settled reflow draws at the new
+  // width, keeping the anchored album still; each frame follows the panel's animated edge (--compact-rail-width).
+  beginArtistTreeFoldPreview(anchor, railWidth) {
+    const { from, to } = railWidth || {};
+    const mode = state?.gallery?.mainState?.view || state?.view?.gallery_display_mode;
+    if (this._pinchPreview || !anchor?.albumKey || anchor.anchorBox !== 'card'
+      || !Number.isFinite(from) || !Number.isFinite(to) || from === to
+      || !(window.innerWidth > 900) || !['cards', 'covers'].includes(mode)
+      || window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+      || this._touchScrollGestureActive || !this.isScrollSettled || !this.hasMeasurableScrollSurface()) return false;
+    const card = this.anchoredCard(anchor);
+    const anchorSection = this.sectionByRenderedKey?.get(anchor.sectionOccurrenceKey);
+    const cardIdentity = card?.getAttribute('data-gallery-card-key');
+    if (!anchorSection?.group?.albums?.some(album => getAlbumCardNodeIdentity(album) === cardIdentity)) return false;
+    const width = Math.max(1, this.scrollEl.clientWidth - 4);
+    const finalWidth = Math.max(1, width + from - to);
+    const final = this.resolveColumnGeometry(finalWidth);
+    this.invalidateScrollStabilization({ cancelScrollRestore: true });
+    const preview = {
+      fold: { from, to }, progress: 0, mode, anchorKey: this.getAlbumCardNodeCacheKey(card),
+      anchor: { ...anchor, scrollLeft: 0, artworkInset: 0, artworkTrim: 0, artworkFraction: 0 },
+      endpoints: [
+        { columns: this.columns, width, cardWidth: card.getBoundingClientRect().width },
+        {
+          columns: final.columns,
+          width: finalWidth,
+          cardWidth: Math.min(final.cardTrackWidth, (finalWidth - (final.columns - 1) * this.columnGap) / final.columns),
+        },
+      ],
+      sectionByKey: new Map([[anchor.sectionOccurrenceKey, anchorSection]]), blocksByColumns: new Map(),
+      styles: new Map(), added: [], cards: new Map(), bodyHeights: new Map(), headerHeights: new Map(),
+      inlineMargins: new Map(), frame: 0, prepared: false,
+    };
+    this._pinchPreview = preview;
+    this.preparePinchPreview(preview);
+    this.drawPinchPreview(preview);
+    this.scheduleArtistTreeFoldFrame(preview);
+    return true;
+  }
+
+  scheduleArtistTreeFoldFrame(preview) {
+    preview.frame = scheduleBrowserAnimationFrame(() => {
+      preview.frame = 0;
+      if (this._pinchPreview !== preview) return;
+      const { from, to, tail } = preview.fold;
+      if (tail) {
+        // The motion's last frames, after the edge has settled (finishArtistTreeFoldMotion).
+        if (!tail.remaining.length) {
+          const { drawn } = tail;
+          tail.drawn = null;
+          drawn?.();
+          return;
+        }
+        const left = tail.remaining.shift();
+        preview.progress = 1 - tail.gap * left;
+        preview.fold.shiftScale = left;
+      } else {
+        const rail = Number.parseFloat(window.getComputedStyle?.(document.documentElement)
+          ?.getPropertyValue?.('--compact-rail-width'));
+        if (Number.isFinite(rail)) preview.progress = Math.max(0, Math.min(1, (rail - from) / (to - from)));
+      }
+      this.drawPinchPreview(preview);
+      this.scheduleArtistTreeFoldFrame(preview);
+    });
   }
 
   onArtistTreeSettled() {
+    if (this._pinchPreview?.fold) this.finishPinchPreview(this.columns, { cancelled: true });
     if (this._touchScrollGestureActive || !this.isScrollSettled) {
       this._deferredArtistTreeSettlement = true;
       this.recordDiagnosticEvent('artist-tree-settlement-deferred', {
@@ -2034,7 +2949,45 @@ class VirtualArtistGrid {
     this.applyArtistTreeSettlement(null, preservedAnchor);
   }
 
+  // The panel's edge finishes its transition between two frames, so the fold's last drawn frame can fall short of
+  // the final layout. A card that changes rows travels a row's height while the anchored one is held still by the
+  // scroll offset, so that shortfall moved every other card a pixel or two at the settled reflow (owner 2026-12-11).
+  // The drawer asks this before it announces artist-tree-settled (shell-navigation-drawer.js,
+  // setArtistTreeFoldMotionFinisher): the preview then finishes the rest itself, easing out over three more frames to
+  // the final layout and handing its sub-pixel remainder back to the whole-pixel scroll offset the settled
+  // gallery takes, and calls `drawn` on the frame after, where the drawer announces and the reflow runs. A preview
+  // that ends otherwise calls it as it ends (finishPinchPreview). Returns whether `drawn` will be called; a hidden
+  // page draws no frames, so it is not, and the drawer announces at once.
+  finishArtistTreeFoldMotion(drawn) {
+    const preview = this._pinchPreview;
+    if (!preview?.fold || preview.fold.tail || document.visibilityState === 'hidden'
+      || (preview.progress >= 1 && !preview.shift)) return false;
+    preview.fold.tail = { gap: 1 - preview.progress, remaining: [0.5, 0.2, 0], drawn };
+    if (!preview.frame) this.scheduleArtistTreeFoldFrame(preview);
+    return true;
+  }
+
+  // Size notifications share one frame, which lays the gallery out again only when its width changed since the
+  // last layout. The artist-tree fold resizes the gallery on every frame of its motion and draws it through its own
+  // preview and settlement, so its notifications add neither a frame nor a width read (a forced layout) to that
+  // motion. A hidden gallery waits.
+  onScrollSurfaceResize() {
+    if (this._scrollSurfaceResizeFrame || isArtistTreeTransitioning() || this._pinchPreview?.fold) return;
+    this._scrollSurfaceResizeFrame = scheduleBrowserAnimationFrame(() => {
+      this._scrollSurfaceResizeFrame = 0;
+      if (isArtistTreeTransitioning() || this._pinchPreview?.fold) return;
+      const width = Number(this.scrollEl.clientWidth) || 0;
+      if (width <= 0 || Math.max(1, width - 4) === this._layoutWidth) return;
+      this.onResize();
+    });
+  }
+
   onResize(options = {}) {
+    this.applyScrollResetAtFirstLayout();
+    if (this._pinchPreview) {
+      if (typeof cancelMobileGalleryPinch === 'function') cancelMobileGalleryPinch();
+      this.finishPinchPreview(this.columns, { cancelled: true });
+    }
     const deferredSetGroups = this._deferredSetGroups;
     if (deferredSetGroups && this.hasMeasurableScrollSurface()) {
       this._deferredSetGroups = null;
@@ -2055,16 +3008,24 @@ class VirtualArtistGrid {
       return;
     }
     this._deferredResizeOptions = null;
-    const artistTreeTransitioning = document.getElementById('shell-navigation-rail')
-      ?.classList?.contains?.('is-transitioning');
-    if (artistTreeTransitioning && !options.preserveCardTrackWidth) return;
+    if (isArtistTreeTransitioning() && !options.artistTreeSettlement) return;
+    // The card at the top of the gallery keeps its place through the new layout, unless the caller passes the
+    // anchor it restores itself afterwards (`reflowAnchor`). At the top there is nothing above the viewport to
+    // shift, so no anchor is taken and the new layout is not rendered a second time to restore it.
+    const anchor = 'reflowAnchor' in options || !(this.scrollEl?.scrollTop > 0) ? null : this.captureScrollAnchor();
     this.lastKey = '';
+    const before = { layoutWidthBefore: this._layoutWidth, columnsBefore: this.columns, cardTrackWidthBefore: this.cardTrackWidth };
     if (this.recalculate(options) === false) return;
+    this.recordDiagnosticEvent('resize-applied', {
+      ...before, layoutWidth: this._layoutWidth, columns: this.columns, cardTrackWidth: this.cardTrackWidth,
+    });
     this.render(true);
     this.scheduleMeasureRows(true);
+    this.stabilizeReflowAnchor(anchor);
   }
 
   render(force = false, options = {}) {
+    if (this._pinchPreview) return;
     if (this._albumCardPointerGestureActive || this._albumCardPointerReleaseRaf) {
       const deferredMeasurementAnchor = Object.prototype.hasOwnProperty.call(
         this._deferredPointerGestureRender || {},
@@ -2493,6 +3454,7 @@ class VirtualArtistGrid {
             existingCard.setAttribute(attribute.name, attribute.value);
           });
         }
+        carryDecodedAlbumCardCover(existingCard, nextCard, (root) => this.activateGalleryCoverImages(root));
         if (typeof existingCard.replaceChildren === 'function' && nextCard.childNodes) {
           existingCard.replaceChildren(...Array.from(nextCard.childNodes));
         } else {
@@ -2564,7 +3526,18 @@ class VirtualArtistGrid {
     } else if (typeof existingNode.setAttribute === 'function') {
       existingNode.setAttribute('data-virtual-section-key', record.key);
     }
-    if (
+    if (typeof existingNode.replaceChild === 'function' && nextNode.childNodes) {
+      // Only the children whose markup changed are swapped: an unchanged heading stays the mounted element,
+      // so a render after row measurement keeps its focus and never detaches it (FTC-SEARCH-NAV-020).
+      const currentChildren = Array.from(existingNode.childNodes);
+      const nextChildren = Array.from(nextNode.childNodes);
+      nextChildren.forEach((child, index) => {
+        const current = currentChildren[index];
+        if (!current) existingNode.appendChild(child);
+        else if (!current.isEqualNode(child)) existingNode.replaceChild(child, current);
+      });
+      currentChildren.slice(nextChildren.length).forEach((child) => child.remove());
+    } else if (
       typeof existingNode.replaceChildren === 'function'
       && nextNode.childNodes
     ) {
@@ -2659,14 +3632,19 @@ class VirtualArtistGrid {
         child.remove();
       }
     });
-    nextChildren.forEach((child) => {
-      this.containerEl.appendChild(child);
+    // The leading sections already in place are not moved: moving one detaches it, and a focused control inside
+    // loses focus. From the first one out of place, the rest are appended in order.
+    let inPlace = true;
+    nextChildren.forEach((child, index) => {
+      inPlace = inPlace && this.containerEl.children[index] === child;
+      if (!inPlace) this.containerEl.appendChild(child);
     });
     this.rememberRenderedAlbumCards(this.containerEl);
     this.releaseDetachedAlbumCardAncestors();
   }
 
   scheduleMeasureRows(force = false) {
+    if (this._pinchPreview) return;
     if (!force && !this.isScrollSettled) {
       this.recordDiagnosticEvent('measure-request-skipped-scrolling', { force: false });
       return;
@@ -2742,20 +3720,25 @@ class VirtualArtistGrid {
       if (stabilizeGeneration !== this._stabilizeGeneration) return;
       this._stabilizeRaf = null;
       if (this._pendingStabilizationScroll !== stabilizedScroll) return;
+      const from = Number(this.scrollEl.scrollTop || 0);
       this.scrollEl.scrollLeft = stabilizedScroll.scrollLeft;
       this.scrollEl.scrollTop = stabilizedScroll.scrollTop;
+      if (Math.abs(Number(this.scrollEl.scrollTop || 0) - from) > 1) {
+        this.recordDiagnosticEvent('stabilization-scroll-reapplied', { from });
+      }
       this.primeVisibleCoverImages();
     });
   }
 
   measureRenderedRows(reflowAnchor = undefined) {
+    if (this._pinchPreview) return;
     if (!this.hasMeasurableScrollSurface()) return;
     const absoluteScrollActive = (
       this._absoluteScrollRestore?.renderGeneration === this._renderGeneration
     );
     const preservedAnchor = absoluteScrollActive
       ? null
-      : reflowAnchor === undefined ? this.captureScrollAnchor() : reflowAnchor;
+      : reflowAnchor === undefined ? this._pinchSettlementAnchor || this.captureScrollAnchor() : reflowAnchor;
     const changedSections = new Set();
     const rowMeasurements = [];
     const rows = this.containerEl.querySelectorAll('.album-row[data-section-key][data-block-index]');
@@ -2806,6 +3789,7 @@ class VirtualArtistGrid {
     this.diagnostics.latestMeasurement = measurement;
     this.recordDiagnosticEvent('measure-completed', measurement);
     if (!changed) {
+      this._pinchSettlementAnchor = null;
       this._resetScrollAfterMeasure = false;
       return;
     }
@@ -2940,8 +3924,9 @@ class VirtualArtistGrid {
         : section.sectionType === 'primary' && String(state?.view?.selected_artist || '').trim()
           ? 'background'
           : 'near';
+      const rowColumns = this.columns;
       return `
-        <div class="album-row" data-section-key="${escapeHtml(section.sectionKey)}" data-block-index="${blockIndex}" style="grid-template-columns:${buildAlbumRowGridTemplate(this.columns, this.cardTrackWidth)};justify-content:start;">
+        <div class="album-row" data-section-key="${escapeHtml(section.sectionKey)}" data-block-index="${blockIndex}" style="grid-template-columns:${buildAlbumRowGridTemplate(rowColumns, this.cardTrackWidth)};justify-content:start;">
           ${Array.isArray(block.albums) ? block.albums.map((album) => (
             renderAlbumHtml(album, { coverPriority, displayMode: state?.gallery?.mainState?.view })
           )).join('') : ''}

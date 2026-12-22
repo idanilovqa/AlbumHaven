@@ -143,7 +143,7 @@ def test_the_pytest_session_guards_the_real_driver_everywhere():
         assert getattr(connect, "_album_haven_target_guard", False) is True, connect
 
 
-@pytest.mark.parametrize("script", ["load-fixture-profile.py", "functional-fixture-checkpoint.py"])
+@pytest.mark.parametrize("script", ["load-fixture-profile.py", "functional-golden-image.py"])
 def test_a_fixture_script_installs_the_guard_in_its_own_process(script):
     env = {**os.environ, "PGPORT": "1", "PGPASSFILE": "NUL"}
     env.pop("GITHUB_ACTIONS", None)

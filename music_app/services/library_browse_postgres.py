@@ -17,7 +17,8 @@ import re
 from threading import Event, Lock, Timer
 from time import perf_counter, thread_time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, TypeVar
+from starlette.datastructures import QueryParams
 
 from config import PERSISTENCE_BACKEND_POSTGRES
 from music_app.routes.api_rules_helpers import (
@@ -26,7 +27,12 @@ from music_app.routes.api_rules_helpers import (
     year_problem_reason,
 )
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
+from music_app.services.artist_family_links import (
+    AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
+)
 from music_app.services.edition_title_normalization import reviewable_edition_title
+from music_app.services.file_lock_keys import local_path_key
+from music_app.services.search_alias_maps import include_alias_names
 from music_app.services.gallery_display import (
     DEFAULT_GALLERY_DISPLAY_MODE,
     DEFAULT_GALLERY_SCALE_PERCENT,
@@ -59,6 +65,8 @@ from music_app.services.library_roots import (
     open_directory_ref,
     summarize_root_provenance_payloads,
 )
+from music_app.services.ordered_cover_presentation import project_ordered_covers_for_browse
+from music_app.services import foreground_requests
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.opinion_read_seams import (
     build_popularity_browse_payload,
@@ -156,6 +164,7 @@ def _is_problematic_loose_tracks_key(value: object) -> bool:
 # Migration 0117's stored last complete list: read once per process when no
 # list is in memory; databases without the table skip it.
 _SEARCH_UTF8_FALLBACK_DATABASES: set[str] = set()
+_LOCALE_INDEPENDENT_TRIGRAM = re.compile(r"[A-Za-z0-9]{3}")
 _UTILITY_PROJECTION_PREWARM_EXECUTOR = create_daemon_executor(
     max_workers=1,
     thread_name_prefix="albumhaven-postgres-utility-prewarm",
@@ -380,6 +389,24 @@ def retain_duplicate_projections_after_tag_save(
                 _UTILITY_PROJECTION_CACHE[cache_key] = replacement
 
 
+def forget_duplicate_absence(repository: "PostgresLibraryBrowseRepository", album_keys: Iterable[str]) -> None:
+    """Drop the cached "no duplicate" of ``album_keys``: the journal marked them, so an input the inventory
+    fingerprint does not cover (an Artist Family link, owner 2026-12-07) may have changed. Every other album's
+    entry stays; the work is bounded by the keys."""
+    cache_key = repository._utility_projection_cache_key("duplicate-absence")
+    keys = set(album_keys)
+    if not cache_key or not keys:
+        return
+    with _UTILITY_PROJECTION_CACHE_LOCK:
+        cached = _UTILITY_PROJECTION_CACHE.get(cache_key)
+        if not cached or keys.isdisjoint(cached.get("albums") or {}):
+            return
+        _UTILITY_PROJECTION_GENERATIONS[cache_key] = _UTILITY_PROJECTION_GENERATIONS.get(cache_key, 0) + 1
+        _UTILITY_PROJECTION_CACHE[cache_key] = {
+            **cached, "albums": {key: entry for key, entry in cached["albums"].items() if key not in keys},
+        }
+
+
 def _run_utility_projection_rewarm(cache_key: tuple[str, str], rewarm: Callable[[], None]) -> None:
     with _UTILITY_PROJECTION_CACHE_LOCK:
         _UTILITY_PROJECTION_REWARM_PENDING.discard(cache_key)
@@ -446,7 +473,26 @@ def _preferred_duplicate_source(
             and str(track.get("artist") or "").strip().casefold() != owner
         )
 
-    return max(sources, key=credit_score)
+    # Among equally credited copies the most complete one is the album: a partial second copy (loose
+    # files beside the album folder) never stands for it.
+    return max(sources, key=lambda source: (credit_score(source), _coerce_int(source.get("track_count"))))
+
+
+def _card_copy_source(
+    album: Mapping[str, object], sources: list[dict[str, object]], track_rows: int,
+) -> dict[str, object] | None:
+    """The copy whose tracks a card counts (DUP-COUNT-01), or None when no copy stands for the album.
+
+    A card counts one copy, never the copies summed. Sources can include a linked edition's copies, so the
+    card takes a copy of its own edition, and a copy larger than the album's own track rows is another album's."""
+    if not sources:
+        return None
+    edition = str(album.get("edition") or "").strip().casefold()
+    source = _preferred_duplicate_source([
+        candidate for candidate in sources
+        if all(str(track.get("edition") or "").strip().casefold() == edition for track in candidate["tracks"])
+    ] or sources, album_artist=album.get("album_artist"))
+    return source if 0 < _coerce_int(source.get("track_count")) <= track_rows else None
 
 
 def _log_search_payload_timing(
@@ -491,8 +537,21 @@ def _log_search_payload_timing(
     )
 
 
+# Home's root view parameters; anything else (News tabs, client surface) never shapes the root read.
+_HOME_ROOT_PARAMS = frozenset({
+    "gallery_scope", "gallery_display", "gallery_display_mode", "gallery_scale_percent",
+    "category", "omit_sidebar", "include_non_album", "include_library_wide_non_album",
+})
+
+
 class GalleryProjectionPending(RuntimeError):
-    """Gallery awaits a valid persisted membership projection."""
+    """Gallery awaits a valid persisted membership projection. A root artist tree's miss carries the gallery's
+    ``publication_revision`` (0416) read in the same snapshot, so its reader asks again once /status reports a
+    later publication instead of on a timer."""
+
+    def __init__(self, message: str, *, publication_revision: int | None = None) -> None:
+        super().__init__(message)
+        self.publication_revision = publication_revision
 
 
 class SearchProjectionPending(RuntimeError):
@@ -514,6 +573,7 @@ class PostgresLibraryBrowseRepository:
         ).strip().casefold() not in {"0", "false", "no"}
         self._allow_background_prewarm = connect is None and prewarm_enabled
         self._use_shared_connection_pool = connect is None
+        self.last_problematic_page_phase_ms: dict[str, float] = {}
         self._connect = connect or _connect
         self._inventory_repository = PostgresLibraryInventoryRepository(
             config,
@@ -533,9 +593,12 @@ class PostgresLibraryBrowseRepository:
         defer_source_payloads: bool = False,
         indexed: bool = False,
         evaluate_marks: bool = True,
+        stored: tuple[dict[str, dict[str, object]], bool] | None = None,
     ) -> bool:
         """Overlay each album's duplicate state. Gallery and search cards pass ``indexed``: they
-        read the persisted per-album results (FTC-TAGS-015) and never compute them."""
+        read the persisted per-album results (FTC-TAGS-015) by key, on ``connection`` when the
+        caller has one, and never compute them. A caller that already read them
+        (``_indexed_duplicate_results``) passes that read as ``stored``."""
         albums = list(albums)
         keys = list({str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or "") for album in albums} - {""})
         if not keys:
@@ -565,13 +628,10 @@ class PostgresLibraryBrowseRepository:
                     {"album_ids": candidate_ids},
                 )
                 duplicate_rows = list(cursor.fetchall())
-                duplicates = (
-                    _duplicate_sources_from_rows(
-                        duplicate_rows,
-                        defer_source_payloads=True,
-                    )
-                    if defer_source_payloads
-                    else _duplicate_sources_from_rows(duplicate_rows)
+                duplicates = _duplicate_sources_from_rows(
+                    duplicate_rows,
+                    defer_source_payloads=defer_source_payloads,
+                    artist_family=_artist_family_for_rows(active_connection, duplicate_rows),
                 )
             if fingerprint:
                 absent = dict(absent)
@@ -591,14 +651,18 @@ class PostgresLibraryBrowseRepository:
             return {**duplicates, **known}
 
         settled = True
-        if indexed:
-            duplicates, settled = self._indexed_duplicate_results(keys, evaluate_marks=evaluate_marks)
+        if stored is not None:
+            duplicates, settled = stored
+        elif indexed:
+            duplicates, settled = self._indexed_duplicate_results(
+                keys, evaluate_marks=evaluate_marks, connection=connection,
+            )
         elif connection is None:
             with self._connect_to_database() as owned_connection:
                 duplicates = load(owned_connection)
         else:
             duplicates = load(connection)
-        if indexed and not settled:
+        if not settled:
             # The stored results may predate marked albums the background pass has not evaluated yet (more
             # than a read evaluates inline, as after a large rescan, or the first backfill): the client asks
             # again for these cards instead of keeping their duplicate state until a reload.
@@ -638,6 +702,13 @@ class PostgresLibraryBrowseRepository:
             provenance = _duplicate_provenance_for_projected_album(album, result)
             if provenance is not None:
                 album["root_provenance"] = provenance
+            if sources and album.get("preview_only"):
+                # A compact card's stored track count is every track row of the album, so copies would sum.
+                source = _card_copy_source(album, sources, _coerce_int(album.get("track_count_preview")))
+                if source is not None:
+                    album["track_count_preview"] = source["track_count"]
+                    album["total_duration_seconds"] = source["total_duration_seconds"]
+                    album["total_duration_display"] = source["total_duration_display"]
             if sources:
                 if not album.get("preview_only"):
                     album["duplicate_sources"] = sources
@@ -666,20 +737,24 @@ class PostgresLibraryBrowseRepository:
         return True
 
     def _indexed_duplicate_results(
-        self, album_keys: list[str], *, evaluate_marks: bool = True,
+        self, album_keys: list[str], *, evaluate_marks: bool = True, connection: Any | None = None,
     ) -> tuple[dict[str, dict[str, object]] | None, bool]:
         """The persisted duplicate results of ``album_keys`` (None while no index is readable), and whether
         they are settled: no marked album waits for the background pass, whose evaluation may change them.
 
-        Refreshing first evaluates the few albums a save just marked, so a pair it formed or
-        broke shows on both cards at once. The read uses its own connection: a caller's
-        repeatable-read snapshot may predate that evaluation.
+        They are read by key in the caller's snapshot, beside its card rows: with no mark waiting
+        that one statement is the whole read. Marks waiting outside a library scan are the few
+        albums a change just marked (FTC-TAGS-015, FTC-TAGS-033): unless the caller passes
+        ``evaluate_marks=False`` (the root gallery, Album Details), they are evaluated and the results read again
+        on a lease, since the caller's snapshot predates that evaluation. Otherwise, and during a
+        scan, they go to the background pass and the cards ask again.
         """
-        if not problematic_index.duplicate_results_readable(self, evaluate=evaluate_marks):
+        if not problematic_index.duplicate_results_readable(self, evaluate=False):
             # Unsettled while their backfill runs; settled for a repository that keeps no index at all.
-            return None, problematic_index.indexing_progress(self) is None
-        with self._browse_connection_context() as connection:
-            row = _row_mapping(connection.execute(
+            return None, not problematic_index.keeps_index(self)
+
+        def read(connection: Any) -> dict[str, object]:
+            return _row_mapping(connection.execute(
                 f"""with library_scope as materialized (select ({_LOCAL_LIBRARY_ID_SQL}) as library_id)
                     select coalesce((
                              select jsonb_object_agg(results.album_key, results.result)
@@ -693,7 +768,18 @@ class PostgresLibraryBrowseRepository:
                     from library_scope""",
                 {"album_keys": sorted(album_keys)},
             ).fetchone())
-        if row.get("marks_waiting") and not evaluate_marks:
+
+        if connection is not None:
+            row = read(connection)
+        else:
+            with self._browse_connection_context() as leased:
+                row = read(leased)
+        if (row.get("marks_waiting") and evaluate_marks
+                and not problematic_index.library_scan_running(self._database_url)):
+            problematic_index.refresh(self)
+            with self._browse_connection_context() as leased:
+                row = read(leased)
+        if row.get("marks_waiting"):
             problematic_index.queue_maintenance(self)  # the background pass evaluates them; the cards ask again
         return (
             {str(key): _decode_duplicate_result(result) for key, result in _row_json_mapping(row.get("results")).items()},
@@ -706,13 +792,16 @@ class PostgresLibraryBrowseRepository:
         album_keys: Iterable[str],
         *,
         candidate_album_ids: list[int] | None = None,
+        artist_family: AlbumArtistFamily | None = None,
     ) -> dict[str, dict[str, object]]:
         """The duplicate results the Problematic Files index stores for ``album_keys``: the
         same rule the card overlay applied live, kept only where it changes a card. Each
         names the other albums it was computed from, whose changes must refresh it.
 
         A tag save passes its affected scope as ``candidate_album_ids``, so it never loads
-        the whole identity index, which Postgres 17 needs to find candidates itself."""
+        the whole identity index, which Postgres 17 needs to find candidates itself. A
+        whole-library pass passes the ``artist_family`` it read once; otherwise one keyed
+        read loads the candidates' own."""
         from music_app.services.edit_tag_timings import persistence_stage
 
         keys = sorted({str(key) for key in album_keys} - {""})
@@ -724,8 +813,11 @@ class PostgresLibraryBrowseRepository:
             rows = connection.execute(
                 _duplicate_source_rows_for_album_ids_sql(), {"album_ids": candidate_ids},
             ).fetchall() if candidate_ids else []
+        if artist_family is None and rows:
+            with persistence_stage("duplicate_results.artist_family"):
+                artist_family = _artist_family_for_rows(connection, rows)
         with persistence_stage("duplicate_results.build"):
-            duplicates = _duplicate_sources_from_rows(rows)
+            duplicates = _duplicate_sources_from_rows(rows, artist_family=artist_family)
             linked = _linked_duplicate_album_ids(rows, duplicates)
         return {
             key: {**duplicates[key], "_linked_album_ids": linked.get(key, [])}
@@ -805,16 +897,93 @@ class PostgresLibraryBrowseRepository:
                     ensure_gallery_summary=ensure_gallery_summary,
                 )
 
+    def build_custom_collection_catalog_payload(
+        self,
+        *,
+        query_params: Mapping[str, object] | None = None,
+    ) -> dict[str, object]:
+        """Custom Collection names and track counts for the navigation tree.
+
+        One grouped query over the effective exception of each active file counts the collections. The
+        Loose Tracks and Interviews totals come from the Loose Tracks store (case 64): its tallies (0361), or a
+        search's own matches; they are unknown (None) while the store is preparing, so the tree never shows
+        a wrong number. The Artist tree selection is ignored.
+        """
+        categories = list(_root_sidebar_view_state(query_params).get("visible_library_categories") or [])
+        query = str((query_params or {}).get("q") or "").strip()
+        if query:
+            loose_tracks = self._catalog_loose_tracks(query_params)
+            # A search's tree (owner 2026-11-17): only collections with a matching track, counted from the
+            # searched Loose Tracks themselves, so the tree's numbers always match the searched table. Until
+            # the store can answer, the tree is not known yet: never the unsearched catalog, whose full counts
+            # contradicted the search (owner 2026-11-21).
+            if loose_tracks is None:
+                return {
+                    "custom_collections": [], "loose_tracks_count": None, "interviews_count": None,
+                    "deferred": True, "query": query,
+                }
+            counts: dict[str, int] = {}
+            for track in loose_tracks:
+                name = str(track.get("custom_collection_name") or "").strip()
+                if name and normalize_exception_value(track.get("exception_type")) == "Custom Collection":
+                    counts[name] = counts.get(name, 0) + 1
+            return {
+                "custom_collections": [{"name": name, "count": count} for name, count in sorted(counts.items())],
+                **_loose_track_catalog_totals(loose_tracks),
+                "query": query,
+            }
+        with self._connect_to_database() as connection:
+            # A few hundred rows: parallel worker startup would cost more than the query.
+            connection.execute("set local max_parallel_workers_per_gather = 0")
+            rows = connection.execute(_custom_collection_catalog_sql()).fetchall()
+            loose_totals = _loose_track_tally_totals(connection, categories)
+        counts = {}
+        for row in rows:
+            mapping = _row_mapping(row)
+            name = str(mapping.get("collection_name") or "").strip()
+            if (
+                not name
+                or normalize_exception_value(mapping.get("exception_type")) != "Custom Collection"
+                or not entry_visible_in_categories(mapping, categories)
+            ):
+                continue
+            counts[name] = counts.get(name, 0) + int(mapping.get("track_count") or 0)
+        return {
+            "custom_collections": [{"name": name, "count": count} for name, count in sorted(counts.items())],
+            **loose_totals,
+        }
+
+    def _catalog_loose_tracks(self, query_params: Mapping[str, object] | None) -> list[dict[str, object]] | None:
+        """The library-wide Loose Tracks a search's page would list for these sources, or None while the store
+        cannot say all of them yet."""
+        params: Mapping[str, object] = query_params or {}
+        if "artist" in params:
+            if hasattr(params, "multi_items"):
+                from starlette.datastructures import QueryParams
+
+                params = QueryParams([(key, value) for key, value in params.multi_items() if key != "artist"])
+            else:
+                params = {key: value for key, value in params.items() if key != "artist"}
+        payload = self._read_library_loose_tracks(query_params=params)
+        if payload.get("non_album_tracks_deferred") or payload.get("non_album_tracks_partial"):
+            return None
+        return list(payload.get("library_non_album_tracks") or [])
+
     def build_library_loose_tracks_payload(
         self,
         *,
         query_params: Mapping[str, object] | None = None,
+        rebuild_missing_snapshot: bool = False,
     ) -> dict[str, object]:
         """Loose Tracks alone: no gallery is built or sent (owner PERF-1). Read from the case 64 store.
 
         A track carries the Problematic Files "!" only when Problematic Files lists it, with that entry's
         reasons, read per track from the persisted index after the store read has left its lease. While no
-        ready index can say, no track carries one."""
+        ready index can say, no track carries one.
+
+        ``rebuild_missing_snapshot`` is accepted for earlier callers: a read never builds the store (its
+        start-up owner, LooseTrackStoreOwner, does)."""
+        del rebuild_missing_snapshot
         started_at = perf_counter()
         phase_ms: dict[str, float] = {}
         payload = self._read_library_loose_tracks(query_params=query_params, phase_ms=phase_ms)
@@ -830,6 +999,7 @@ class PostgresLibraryBrowseRepository:
             phase_ms["problems"] = (perf_counter() - problems_started_at) * 1000
         logging.getLogger(__name__).info("Loose Tracks payload prepared %s", json.dumps({
             "artist_scope": bool(str((query_params or {}).get("artist") or "").strip()),
+            "collection_scope": bool(payload.get("collection")),
             "track_count": len(tracks),
             "elapsed_ms": round((perf_counter() - started_at) * 1000, 2),
             "phase_ms": {key: round(value, 2) for key, value in phase_ms.items()},
@@ -838,15 +1008,54 @@ class PostgresLibraryBrowseRepository:
 
     def loose_tracks_preparation(self) -> dict[str, int] | None:
         """For /status: the one-time Loose Tracks store build's progress while it is needed; one keyed read."""
+        return self.loose_tracks_status()["loose_tracks_preparation"]
+
+    def loose_tracks_status(self) -> dict[str, object]:
+        """For /status: the one-time build's progress while it is needed, and the Loose Tracks list's own revision
+        (loose_track_store.revision), so an open Loose Tracks page reads again only when its list changed, never
+        for album-only work that moves the inventory revision. One keyed state read, plus one keyed probe of the
+        waiting marks once the store is ready."""
         from music_app.services import loose_track_store
 
         try:
             with self._browse_connection_context() as connection:
-                return loose_track_store.preparation(loose_track_store.load_state(connection))
+                state = loose_track_store.load_state(connection)
+                waiting = loose_track_store.is_ready(state) and bool(
+                    loose_track_store.waiting_marks(connection, at_most=1))
+                return {
+                    "loose_tracks_preparation": loose_track_store.preparation(state),
+                    "loose_tracks_revision": loose_track_store.revision(state, waiting=waiting),
+                }
         except Exception:
             # Status stays observational: an unreadable store state shows no note rather than failing the poll.
             logging.getLogger(__name__).warning("Loose Tracks preparation state could not be read.", exc_info=True)
-            return None
+            return {"loose_tracks_preparation": None, "loose_tracks_revision": None}
+
+    def artist_tree_status(self) -> dict[str, str | None]:
+        """For /status, from one keyed read:
+
+        - ``artist_tree_revision``, what the published trees list (``gallery_tree_revision``): the gallery's
+          source generation, marked while a published header lags it. It moves only when what the tree lists can
+          change (albums, artists, roots, relations) and once more when the last lagging header catches up, never
+          for album-only work such as a cover lookup or a gallery catch-up batch, so an open tree reads again only
+          when it may differ (owner, 2026-12-08: the whole tree, 531 KB, was read on every inventory advance;
+          2026-12-17: the last published list updates in place once the rebuild finishes).
+        - ``gallery_publication_revision``, the count of gallery publications (0416). Only a tree whose scope was
+          not yet published watches it, and asks again when it moves (owner, 2026-12-16)."""
+        from music_app.services.gallery_projection_postgres import gallery_projection_context, gallery_tree_revision
+
+        try:
+            with self._browse_connection_context() as connection:
+                gallery = gallery_projection_context(connection)
+                tree_revision = gallery_tree_revision(connection, gallery) if gallery else None
+        except Exception:
+            # Status stays observational: without the revision the page falls back to the inventory revision.
+            logging.getLogger(__name__).warning("The artist tree revision could not be read.", exc_info=True)
+            gallery = tree_revision = None
+        return {
+            "artist_tree_revision": tree_revision,
+            "gallery_publication_revision": str(gallery["publication_revision"]) if gallery else None,
+        }
 
     def _read_library_loose_tracks(
         self,
@@ -866,28 +1075,44 @@ class PostgresLibraryBrowseRepository:
         params = query_params or {}
         view_state = _root_sidebar_view_state(query_params)
         selected_artist = str(params.get("artist") or "").strip()
+        # One collection's page (or "@interviews"): only its own rows, by their collection key (builder 5).
+        collection = "" if selected_artist else str(params.get("collection") or "").strip()
         query = str(params.get("q") or "")
         from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
 
         browse_only = bool(self._config.get("SHARED_LIBRARY_BROWSE_ONLY"))
         family_context = None
+        # Whether marked tracks still wait for the drain after this read (None: this read does not say).
+        waiting: bool | None = None
+        # The library-wide list is read one page at a time (owner, 2026-12-08): where the next page starts, and
+        # the whole list's counts from the tallies. A search, an artist and a collection read their keyed rows.
+        page: dict[str, object] | None = None
         with self._browse_connection_context() as connection:
             state = loose_track_store.load_state(connection)
             ready = loose_track_store.is_ready(state)
             relation_alias_maps = None
             if not state:
                 candidates = []
+            elif collection:
+                # The marked tracks are read fresh by key, as for an artist; this read never drains or commits.
+                candidates, waiting = self._read_stored_loose_candidates(
+                    connection, None, {}, {}, ready=ready,
+                    keys=["c:" + collection], with_waiting=True,
+                )
             elif selected_artist:
                 # An artist reads only its own rows, by their scope keys (0300): the library-wide list is capped,
                 # so an artist past the cap read nothing from it. Its marked tracks are read fresh by key, so
                 # this read never drains or commits.
-                relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+                relation_alias_maps = self._load_keyed_alias_maps(query, connection=connection)
+                include_alias_names(relation_alias_maps, [selected_artist])
                 family_context = _selected_artist_family_context_from_state(
                     selected_artist,
                     config=self._config,
                     connect=self._connect,
                     alias_to_canonical=relation_alias_maps["alias_to_canonical"],
                     canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
+                    include_alias_names=relation_alias_maps.get("include_names"),
                     connection=connection,
                 )
                 visible_artist_names = _expanded_artist_name_list(
@@ -895,31 +1120,64 @@ class PostgresLibraryBrowseRepository:
                     family_context["alias_to_canonical"],
                     family_context["canonical_to_aliases"],
                 )
-                candidates = self._read_stored_loose_candidates(
+                candidates, _waiting = self._read_stored_loose_candidates(
                     connection,
                     visible_artist_names,
                     family_context["alias_to_canonical"],
                     family_context["canonical_to_aliases"],
                     ready=ready,
+                    with_waiting=True,
                 )
             else:
                 # On the writer, an inline drain of at most INLINE_DRAIN_LIMIT marked tracks (each by key) in this
                 # browse lease; more wait for the background drain.
                 if ready and not browse_only:
-                    waiting = loose_track_store.waiting_marks(
+                    marks = loose_track_store.waiting_marks(
                         connection, at_most=loose_track_store.INLINE_DRAIN_LIMIT + 1,
                     )
-                    if 0 < waiting <= loose_track_store.INLINE_DRAIN_LIMIT:
+                    waiting = marks > 0
+                    if 0 < marks <= loose_track_store.INLINE_DRAIN_LIMIT:
                         loose_track_store.drain(
                             self._inventory_repository, connection, limit=loose_track_store.INLINE_DRAIN_LIMIT,
                         )
                         connection.commit()
-                    elif waiting:
+                        # The drain moved the list's revision when it changed a row: answer with the new one.
+                        state, waiting = loose_track_store.load_state(connection), False
+                    elif marks:
                         self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
                 # Root activity, the loader's cap and order, and the alias maps apply here, at read. While the
                 # store builds (or waits to retry), the rows stored so far are shown as partial (owner, 2026-11-22).
-                candidates = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+                # A search reads only the tracks its indexes can match, never the library-wide list.
+                if fold_search_accents(query.strip()):
+                    # The aliases the query can match, by key (BI-18): never the whole map.
+                    relation_alias_maps = self._load_keyed_alias_maps(query, connection=connection)
+                    candidates, _more = self._loose_search_candidates(
+                        connection, query, relation_alias_maps, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+                    )
+                else:
+                    after = loose_track_store.decode_cursor(params.get("after"))
+                    limit = _loose_tracks_page_size(params.get("page_size"))
+                    through = str(params.get("through") or "").strip()
+                    if through:
+                        # A cleared search's found track further down: this page reaches it (LOOSE-SEARCH-CLEAR-01).
+                        limit = loose_track_store.page_rows_through(
+                            connection, after=after, path=through, limit=limit, at_most=MAX_NON_ALBUM_CANDIDATE_LIMIT,
+                        )
+                    candidates, next_after, totals = loose_track_store.read_page(
+                        connection,
+                        after=after,
+                        limit=limit,
+                        categories=view_state.get("visible_library_categories") or [],
+                    )
+                    page = {
+                        "after": loose_track_store.encode_cursor(next_after) if next_after else None,
+                        "totals": _loose_tracks_totals(totals),
+                    }
             phase_done("store_read")
+            revision = (
+                {"loose_tracks_revision": loose_track_store.revision(state, waiting=waiting)}
+                if waiting is not None and not fold_search_accents(query.strip()) else {}
+            )
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (
                 {} if ready
@@ -942,7 +1200,9 @@ class PostgresLibraryBrowseRepository:
                     **({"non_album_tracks_failed": True} if failed else {}),
                     "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
                 }
-            relation_alias_maps = relation_alias_maps or self._load_relation_alias_maps(connection=connection)
+            # By key: the names the query can match and the candidates' own artists (owner, 12-04).
+            relation_alias_maps = relation_alias_maps or self._load_keyed_alias_maps(query, connection=connection)
+            _include_loose_candidate_artists(relation_alias_maps.get("include_names"), candidates)
             phase_done("alias_maps")
             loaded = _non_album_entries_from_inventory_candidates(
                 candidates,
@@ -992,9 +1252,25 @@ class PostgresLibraryBrowseRepository:
                 canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                 query=query,
             )
+            if collection:
+                # As the page decides (trackBelongsToLooseTracksPage): a fresh or overlaid row that left it goes.
+                tracks = [
+                    track for track in tracks
+                    if loose_track_store.collection_key(track.get("exception_type"), track.get("custom_collection_name"))
+                    == "c:" + collection
+                ]
+            if page is not None:
+                # In the stored list order, so each page continues the one before it.
+                order = {str(candidate.get("private_path") or ""): str(candidate.get("_list_key") or "")
+                         for candidate in candidates}
+                tracks.sort(key=lambda track: order.get(str(track.get("path") or ""), ""))
             return {
                 "library_non_album_tracks": tracks,
                 "non_album_tracks_deferred": False,
+                **({"collection": collection} if collection else {}),
+                **({"loose_tracks_page": {"after": page["after"]}, "loose_tracks_totals": page["totals"]}
+                   if page is not None else {}),
+                **revision,
                 **not_ready_flags,
                 "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
             }
@@ -1022,27 +1298,15 @@ class PostgresLibraryBrowseRepository:
             return None
         if loose_track_store.waiting_marks(connection, at_most=1):
             return None
-        relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+        # Keyed: the alias names the query can match, then the candidates' own artists.
+        relation_alias_maps = self._load_keyed_alias_maps(query, connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
-        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
-        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
-        artist_keys = {
-            "a:" + key
-            for key in map(
-                local_inventory_identity_key,
-                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
-            )
-            if key
-        }
-        candidates, more = loose_track_store.read_search_candidates(
-            connection,
-            folded_pattern=_like_contains(folded_query),
-            plain_pattern=_like_contains(query.lower()),
-            artist_keys=artist_keys,
-            limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
+        candidates, more = self._loose_search_candidates(
+            connection, query, relation_alias_maps, limit=LOOSE_SEARCH_MATCH_TRACK_LIMIT,
         )
         if candidates:
+            _include_loose_candidate_artists(relation_alias_maps.get("include_names"), candidates)
             _entries, library_entries = _non_album_entries_from_inventory_candidates(
                 candidates,
                 visible_library_categories=[],
@@ -1061,6 +1325,40 @@ class PostgresLibraryBrowseRepository:
             ):
                 return True
         return None if more else False
+
+    @staticmethod
+    def _loose_search_candidates(
+        connection: Any,
+        query: str,
+        relation_alias_maps: Mapping[str, object],
+        *,
+        limit: int,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """The stored candidates of at most ``limit`` loose tracks a search can match, by the store's
+        indexes (0318 search text, 0300 artist keys for alias names), and whether more can."""
+        from music_app.services import loose_track_store
+        from music_app.services.view_search import fold_search_accents
+
+        folded_query = fold_search_accents(query.strip())
+        alias_to_canonical = relation_alias_maps["alias_to_canonical"]
+        canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
+        alias_names = {str(name) for name in (*alias_to_canonical, *alias_to_canonical.values(), *canonical_to_aliases)}
+        matched_names = [name for name in alias_names if folded_query in fold_search_accents(name)]
+        artist_keys = {
+            "a:" + key
+            for key in map(
+                local_inventory_identity_key,
+                _expanded_artist_name_list(matched_names, alias_to_canonical, canonical_to_aliases),
+            )
+            if key
+        }
+        return loose_track_store.read_search_candidates(
+            connection,
+            folded_pattern=_like_contains(folded_query),
+            plain_pattern=_like_contains(query.strip().lower()),
+            artist_keys=artist_keys,
+            limit=limit,
+        )
 
     def _stored_loose_candidates_in_scope(
         self,
@@ -1102,9 +1400,13 @@ class PostgresLibraryBrowseRepository:
         canonical_to_aliases: Mapping[str, object],
         *,
         ready: bool,
-    ) -> list[dict[str, object]]:
-        """The stored rows in scope (see ``_stored_loose_candidates_in_scope``). While the store is not ready the
-        rows stored so far are returned as stored: nothing is queued and no mark is read fresh."""
+        keys: Iterable[str] | None = None,
+        with_waiting: bool = False,
+    ) -> list[dict[str, object]] | tuple[list[dict[str, object]], bool]:
+        """The stored rows in scope (see ``_stored_loose_candidates_in_scope``), or with ``keys`` the rows stored
+        under those scope keys (a collection's). While the store is not ready the rows stored so far are returned
+        as stored: nothing is queued and no mark is read fresh. ``with_waiting`` also says whether marked tracks
+        wait for the drain."""
         from music_app.services import loose_track_store
 
         marked = (
@@ -1113,7 +1415,25 @@ class PostgresLibraryBrowseRepository:
         )
         if marked and not self._config.get("SHARED_LIBRARY_BROWSE_ONLY"):
             self.queue_utility_projection_prewarm("loose-tracks")  # the background drain, never a build
-        if visible_artist_names is None:
+        rows = self._stored_loose_rows(connection, visible_artist_names, alias_to_canonical, canonical_to_aliases,
+                                       keys=keys, marked=marked)
+        return (rows, bool(marked)) if with_waiting else rows
+
+    def _stored_loose_rows(
+        self,
+        connection: Any,
+        visible_artist_names: Iterable[object] | None,
+        alias_to_canonical: Mapping[str, object],
+        canonical_to_aliases: Mapping[str, object],
+        *,
+        keys: Iterable[str] | None,
+        marked: list[int],
+    ) -> list[dict[str, object]]:
+        from music_app.services import loose_track_store
+
+        if keys is not None:
+            stored = loose_track_store.read_scoped_candidates(connection, keys, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
+        elif visible_artist_names is None:
             stored = loose_track_store.read_candidates(connection, limit=MAX_NON_ALBUM_CANDIDATE_LIMIT)
         else:
             names = list(visible_artist_names)
@@ -1143,6 +1463,7 @@ class PostgresLibraryBrowseRepository:
         query: object = "",
         connection: Any | None = None,
         include_library_wide: bool = False,
+        include_alias_names: Callable[[Iterable[object]], None] | None = None,
     ) -> list[dict[str, object]] | tuple[list[dict[str, object]], list[dict[str, object]]]:
         """Loose-track entries from the Loose Tracks store only: the loader's whole-library scan never runs on
         a request. An artist reads its own rows by their scope keys; the library-wide list reads every row."""
@@ -1153,6 +1474,7 @@ class PostgresLibraryBrowseRepository:
         ]
         scope = scoped_artist_names if scoped_artist_names and not include_library_wide else None
         rows = self._stored_loose_candidates_in_scope(connection, scope, alias_to_canonical, canonical_to_aliases)
+        _include_loose_candidate_artists(include_alias_names, rows or [])
         return _non_album_entries_from_inventory_candidates(
             rows or [],
             visible_library_categories=list(
@@ -1176,23 +1498,20 @@ class PostgresLibraryBrowseRepository:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            relation_alias_maps = self._load_relation_alias_maps(
-                connection=connection,
-            )
-            root_alias_to_canonical = _root_browse_alias_to_canonical(
-                relation_alias_maps["alias_to_canonical"]
-            )
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            root_alias_to_canonical = _root_alias_view(relation_alias_maps)
             rows = _canonicalize_artist_rows(
-                self._load_root_sidebar_rows(
+                _with_alias_names(relation_alias_maps, self._load_root_sidebar_rows(
                     view_state,
                     connection=connection,
-                ),
+                )),
                 root_alias_to_canonical,
             )
             missing_albums = _missing_album_projection_payloads(
                 self._load_missing_album_rows(connection=connection),
                 view_state=view_state,
             )
+            _include_missing_album_artists(relation_alias_maps, missing_albums)
         finally:
             try:
                 rollback = getattr(connection, "rollback", None)
@@ -1266,6 +1585,59 @@ class PostgresLibraryBrowseRepository:
                 connection_stack.close()
         return {"source_totals_by_scope": totals, "pending_source_scopes": pending}
 
+    def build_home_payload(
+        self,
+        *,
+        query_params: QueryParams,
+        library_state: Mapping[str, object] | None = None,
+        projected: bool = True,
+    ) -> dict[str, object]:
+        """Home's payload: the root view state, sidebar and counts from Postgres, never library groups.
+
+        `projected` reads the root through the gallery projection, which raises GalleryProjectionPending
+        until it is published; otherwise it uses the bounded unpaged root read, which never waits.
+        """
+        omit_sidebar = _request_flag(query_params.get("omit_sidebar"))
+        root_params = QueryParams([
+            ("surface", "albums"),
+            *([("gallery_page_size", "1")] if projected else []),
+            *((key, value) for key, value in query_params.multi_items() if key in _HOME_ROOT_PARAMS),
+        ])
+        payload = self.build_root_startup_preview_payload(query_params=root_params, library_state=library_state)
+        payload.pop("gallery_page", None)
+        payload.update({
+            "surface": _build_view_surface_payload("home"),
+            "shell_layout": _build_shell_layout_payload(
+                active_surface="home", selected_artist="", local_tree_submode="",
+            ),
+            "artist_groups": [],
+            "primary_artist_groups": [],
+            "family_artist_groups": [],
+            "selected_artist": "",
+            "all_artists_active": False,
+            "payload_tier": "full",
+            "initial_view_partial": False,
+        })
+        if omit_sidebar and _request_flag(query_params.get("include_non_album")):
+            # Loose Tracks reads only its tracks from this follow-up; counting every track froze it.
+            payload.pop("artists_sidebar", None)
+            return payload
+        if not omit_sidebar and not projected:
+            # Read without the unpublished projection (the News page's fallback): the root read above carries
+            # its own tree, and the sidebar would only answer pending for the same scope.
+            return payload
+        sidebar_payload = (
+            self.build_root_counts_payload(query_params=query_params)
+            if omit_sidebar
+            else self.build_root_sidebar_payload(query_params=query_params)
+        )
+        for field in ("artists_sidebar", "artist_count", "album_count", "show_all_artists_sidebar_link"):
+            if field in sidebar_payload:
+                payload[field] = sidebar_payload[field]
+        if omit_sidebar:
+            payload.pop("artists_sidebar", None)
+        return payload
+
     def build_root_sidebar_payload(
         self,
         *,
@@ -1277,68 +1649,45 @@ class PostgresLibraryBrowseRepository:
         except (TypeError, ValueError):
             gallery_offset = 0
         view_state["gallery_offset"] = gallery_offset
-        # The first page reads the ready gallery projection; later pages always
-        # recount the whole library and must not hold a shared browse connection.
         connection_stack = ExitStack()
-        connection = connection_stack.enter_context(
-            self._owned_connection_context()
-            if gallery_offset
-            else self._browse_connection_context()
-        )
+        connection = connection_stack.enter_context(self._browse_connection_context())
         try:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            relation_alias_maps = self._load_relation_alias_maps(
-                connection=connection,
-            )
-            root_alias_to_canonical = _root_browse_alias_to_canonical(
-                relation_alias_maps["alias_to_canonical"]
-            )
+            # Owner REC-007 and the indexed-read rule: the tree is the scope's published gallery projection,
+            # never a recount of every file (2-6 s). Like the page, it serves a header an edit has moved the
+            # generation past until the journal's owner republishes it; a scope not yet published answers
+            # pending until startup, a scan, the watcher or a save publishes it (6.5).
+            projected_sidebar = _load_root_tree_projection(connection, view_state, allow_stale=True)
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            root_alias_to_canonical = _root_alias_view(relation_alias_maps)
             support_state = self._inventory_repository.load_support_state(
                 connection=connection,
             )
-            # Owner REC-007: recounting every file's albums took 4-6 s on a 160k-file
-            # library each time a search was cleared. A ready gallery projection holds
-            # the same complete tree, as the page load uses it.
-            projected_sidebar = None
-            if not gallery_offset:
-                from music_app.services.gallery_projection_postgres import load_gallery_projection_sidebar
-
-                projected_sidebar = load_gallery_projection_sidebar(connection, view_state)
-            if projected_sidebar is not None:
-                rows = None
-                preview_rows = _canonicalize_artist_rows(
-                    self._load_root_startup_preview_rows(
-                        view_state,
-                        candidate_artists=_expanded_artist_name_list(
-                            [item["artist"] for item in projected_sidebar[0][:_STARTUP_PREVIEW_ARTIST_LIMIT]],
-                            root_alias_to_canonical,
-                            relation_alias_maps["canonical_to_aliases"] if root_alias_to_canonical else {},
-                        ),
-                        connection=connection,
-                    ),
-                    root_alias_to_canonical,
-                )
-            else:
-                raw_rows, raw_preview_rows = self._load_root_startup_rows(
+            preview_artists = [
+                item["artist"]
+                for item in projected_sidebar[0][gallery_offset:gallery_offset + _STARTUP_PREVIEW_ARTIST_LIMIT]
+            ]
+            include_alias_names(relation_alias_maps, preview_artists)
+            preview_rows = _canonicalize_artist_rows(
+                _with_alias_names(relation_alias_maps, self._load_root_startup_preview_rows(
                     view_state,
-                    root_alias_to_canonical,
+                    candidate_artists=_expanded_artist_name_list(
+                        preview_artists,
+                        root_alias_to_canonical,
+                        relation_alias_maps["canonical_to_aliases"] if root_alias_to_canonical else {},
+                    ),
                     connection=connection,
-                )
-                rows = _canonicalize_artist_rows(
-                    raw_rows,
-                    root_alias_to_canonical,
-                )
-                preview_rows = _canonicalize_artist_rows(
-                    raw_preview_rows,
-                    root_alias_to_canonical,
-                )
+                )),
+                root_alias_to_canonical,
+            )
             preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[:_STARTUP_PREVIEW_ARTIST_LIMIT]
             missing_albums = _missing_album_projection_payloads(
                 self._load_missing_album_rows(connection=connection),
                 view_state=view_state,
             )
+            _include_missing_album_artists(relation_alias_maps, missing_albums)
             _merge_missing_albums_into_artist_groups(
                 preview_artist_groups,
                 missing_albums if gallery_offset == 0 else [],
@@ -1347,6 +1696,7 @@ class PostgresLibraryBrowseRepository:
             self._attach_duplicate_sources(
                 _album_payloads_from_groups(preview_artist_groups),
                 indexed=True,
+                connection=connection,
             )
             self._apply_private_album_rating_overlays(
                 _album_payloads_from_groups(preview_artist_groups),
@@ -1360,14 +1710,9 @@ class PostgresLibraryBrowseRepository:
                     rollback()
             finally:
                 connection_stack.close()
-        if projected_sidebar is not None:
-            # The projection already counts missing albums under their artists.
-            artists_sidebar, album_count = projected_sidebar
-            live_artist_count = len(artists_sidebar)
-        else:
-            artists_sidebar, album_count, live_artist_count = _root_sidebar_from_rows(
-                rows, missing_albums, root_alias_to_canonical,
-            )
+        # The projection already counts missing albums under their artists.
+        artists_sidebar, album_count = projected_sidebar
+        live_artist_count = len(artists_sidebar)
         payload = {
             "surface": _build_view_surface_payload("albums"),
             "shell_layout": _build_shell_layout_payload(
@@ -1434,21 +1779,14 @@ class PostgresLibraryBrowseRepository:
         self,
         *,
         query_params: Mapping[str, object] | None = None,
+        allow_stale: bool = False,
     ) -> dict[str, object]:
-        from music_app.services.gallery_projection_postgres import load_gallery_projection_sidebar
-
         with self._browse_connection_context() as connection:
             connection.execute(
                 "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
             )
-            projected = load_gallery_projection_sidebar(
-                connection,
-                _root_sidebar_view_state(query_params),
-            )
-        if projected is None:
-            # The scope's owners (startup, scans, the watcher, tag saves) build it; a request never does (6.5).
-            raise GalleryProjectionPending("Gallery is being prepared.")
-        artists_sidebar, album_count = projected
+            artists_sidebar, album_count = _load_root_tree_projection(
+                connection, _root_sidebar_view_state(query_params), allow_stale=allow_stale)
         return {
             "artists_sidebar": artists_sidebar,
             "artist_count": len(artists_sidebar),
@@ -1507,17 +1845,8 @@ class PostgresLibraryBrowseRepository:
             projection_hit = cached_page is not None
             phase_ms["projection_lookup"] = (perf_counter() - phase_started_at) * 1000
             phase_started_at = perf_counter()
-            if cached_page is None:
-                relation_alias_maps = self._load_relation_alias_maps(connection=connection)
-            else:
-                # The source-generation check already binds this alias publication.
-                cursor = connection.execute(_relation_alias_maps_sql())
-                rows = [cursor.fetchone()] if callable(getattr(cursor, "fetchone", None)) else cursor.fetchall()
-                alias_row = _row_mapping(rows[0]) if rows else {}
-                relation_alias_maps = {
-                    "alias_to_canonical": _row_json_mapping(alias_row.get("alias_to_canonical")),
-                    "canonical_to_aliases": _row_json_mapping(alias_row.get("canonical_to_aliases")),
-                }
+            # By key: the names the page's rows show (owner, 12-04).
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
             root_alias_to_canonical = _servable_root_alias_to_canonical(relation_alias_maps)
             phase_ms["aliases"] = (perf_counter() - phase_started_at) * 1000
             phase_started_at = perf_counter()
@@ -1531,12 +1860,13 @@ class PostgresLibraryBrowseRepository:
             phase_started_at = perf_counter()
             if paged:
                 if cached_page is None:
-                    membership = list(connection.execute(
-                        _root_gallery_membership_sql(), _root_sidebar_params(view_state)).fetchall())
+                    membership = _with_alias_names(relation_alias_maps, list(connection.execute(
+                        _root_gallery_membership_sql(), _root_sidebar_params(view_state)).fetchall()))
                     phase_ms["membership_query"] = (perf_counter() - phase_started_at) * 1000
                     phase_started_at = perf_counter()
                     missing = _missing_album_projection_payloads(
                         self._load_missing_album_rows(connection=connection), view_state=view_state)
+                    _include_missing_album_artists(relation_alias_maps, missing)
                     phase_ms["missing_albums"] = (perf_counter() - phase_started_at) * 1000
                     phase_started_at = perf_counter()
                     prepared_snapshot = _prepare_root_gallery_snapshot(
@@ -1553,9 +1883,9 @@ class PostgresLibraryBrowseRepository:
                     if occurrence.get("missing_album_key"):
                         occurrence["missing_album"] = missing_by_key.get(occurrence["missing_album_key"])
                 album_ids = list({row["album_id"] for row in page if row.get("album_id") is not None})
-                preview_rows = _canonicalize_artist_rows(list(connection.execute(
+                preview_rows = _canonicalize_artist_rows(_with_alias_names(relation_alias_maps, list(connection.execute(
                     _root_gallery_page_rows_sql(), {**_root_sidebar_params(view_state), "gallery_album_ids": album_ids}
-                ).fetchall()), root_alias_to_canonical) if album_ids else []
+                ).fetchall())), root_alias_to_canonical) if album_ids else []
                 hydrated = {}
                 hydrated_by_id = {}
                 artist_musicbrainz_by_identity = {}
@@ -1598,13 +1928,14 @@ class PostgresLibraryBrowseRepository:
                 # default gallery's read evaluates nothing: waiting marks go to the background pass.
                 self._attach_duplicate_sources(
                     _album_payloads_from_groups(preview_artist_groups), indexed=True, evaluate_marks=False,
+                    connection=connection,
                 )
             elif bounded_gallery_only:
                 preview_rows = _canonicalize_artist_rows(
-                    self._load_root_startup_preview_rows(
+                    _with_alias_names(relation_alias_maps, self._load_root_startup_preview_rows(
                         view_state,
                         connection=connection,
-                    ),
+                    )),
                     root_alias_to_canonical,
                 )
                 preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[
@@ -1621,10 +1952,10 @@ class PostgresLibraryBrowseRepository:
                 album_count = len(_album_identity_set(preview_rows))
             else:
                 sidebar_rows = _canonicalize_artist_rows(
-                    self._load_root_sidebar_rows(
+                    _with_alias_names(relation_alias_maps, self._load_root_sidebar_rows(
                         view_state,
                         connection=connection,
-                    ),
+                    )),
                     root_alias_to_canonical,
                 )
                 sidebar_displays, sidebar_sort_values, sidebar_counts, album_count = _root_sidebar_aggregate(sidebar_rows)
@@ -1644,11 +1975,11 @@ class PostgresLibraryBrowseRepository:
                         relation_alias_maps["canonical_to_aliases"] if root_alias_to_canonical else {},
                     )
                     preview_rows = _canonicalize_artist_rows(
-                        self._load_root_startup_preview_rows(
+                        _with_alias_names(relation_alias_maps, self._load_root_startup_preview_rows(
                             view_state,
                             candidate_artists=preview_artists,
                             connection=connection,
-                        ),
+                        )),
                         root_alias_to_canonical,
                     )
                     preview_artist_groups = _root_album_browse_artist_groups(preview_rows)[
@@ -1665,6 +1996,7 @@ class PostgresLibraryBrowseRepository:
             ):
                 non_album_entries = self._load_non_album_entries(
                     view_state=view_state,
+                    include_alias_names=relation_alias_maps.get("include_names"),
                     alias_to_canonical=relation_alias_maps["alias_to_canonical"],
                     canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
                     connection=connection,
@@ -1845,8 +2177,9 @@ class PostgresLibraryBrowseRepository:
 
         relation_alias_maps = dict(
             _relation_alias_maps
-            or self._load_relation_alias_maps(connection=_connection)
+            or self._load_keyed_alias_maps(connection=_connection)
         )
+        include_alias_names(relation_alias_maps, [requested_artist])
         if selected_subphase_ms is not None:
             support_state_started_at = perf_counter()
         support_state = self._inventory_repository.load_support_state(
@@ -1856,16 +2189,17 @@ class PostgresLibraryBrowseRepository:
             selected_subphase_ms["selected_support_state"] = (
                 perf_counter() - support_state_started_at
             ) * 1000
-        alias_to_canonical = dict(relation_alias_maps.get("alias_to_canonical") or {})
-        canonical_to_aliases = dict(relation_alias_maps.get("canonical_to_aliases") or {})
-        cached_primary_aliases = relation_alias_maps.get(
-            "primary_alias_to_canonical"
+        # Keyed alias maps grow as this payload loads rows, so they are used as they are, never copied.
+        keyed_aliases = callable(relation_alias_maps.get("include_names"))
+        alias_to_canonical = (
+            relation_alias_maps["alias_to_canonical"] if keyed_aliases
+            else dict(relation_alias_maps.get("alias_to_canonical") or {})
         )
-        selected_artist_alias_to_canonical = (
-            dict(cached_primary_aliases)
-            if isinstance(cached_primary_aliases, Mapping)
-            else _root_browse_alias_to_canonical(alias_to_canonical)
+        canonical_to_aliases = (
+            relation_alias_maps["canonical_to_aliases"] if keyed_aliases
+            else dict(relation_alias_maps.get("canonical_to_aliases") or {})
         )
+        selected_artist_alias_to_canonical = _root_alias_view(relation_alias_maps)
         selected_artist = _canonical_artist_name(
             requested_artist,
             selected_artist_alias_to_canonical,
@@ -1886,14 +2220,14 @@ class PostgresLibraryBrowseRepository:
             not selected_artist_name_matches_query
             or _search_missing_album_rows is None
         ):
-            loaded_search_rows = self._load_search_rows(
+            loaded_search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                 query,
                 view_state,
                 alias_to_canonical=alias_to_canonical,
                 canonical_to_aliases=canonical_to_aliases,
                 include_missing=True,
                 connection=_connection,
-            )
+            ))
             if _search_missing_album_rows is None:
                 _search_missing_album_rows = list(
                     getattr(loaded_search_rows, "missing_album_rows", [])
@@ -1912,6 +2246,7 @@ class PostgresLibraryBrowseRepository:
             alias_to_canonical=alias_to_canonical,
             canonical_to_aliases=canonical_to_aliases,
             connection=_connection,
+            include_alias_names=relation_alias_maps.get("include_names"),
         )
         from music_app.services.relation_projection_postgres import UNPUBLISHED_PROJECTION_REASONS
 
@@ -1964,19 +2299,19 @@ class PostgresLibraryBrowseRepository:
                     }
                 ]
                 if query_search_rows is not None and not related_artist_name_query
-                else self._load_selected_artist_preview_rows(
+                else _with_alias_names(relation_alias_maps, self._load_selected_artist_preview_rows(
                     selected_artist_scope,
                     view_state,
                     album_limit=None,
                     connection=_connection,
-                )
+                ))
             )
         else:
-            rows = self._load_selected_artist_rows(
+            rows = _with_alias_names(relation_alias_maps, self._load_selected_artist_rows(
                 selected_artist_scope,
                 view_state,
                 connection=_connection,
-            )
+            ))
         rows = _canonicalize_artist_rows(
             rows,
             selected_artist_alias_to_canonical,
@@ -2006,10 +2341,10 @@ class PostgresLibraryBrowseRepository:
                 (
                     _search_missing_album_rows
                     if _search_missing_album_rows is not None
-                    else self._load_missing_album_rows(
+                    else _with_alias_names(relation_alias_maps, self._load_missing_album_rows(
                         artist_names=selected_artist_scope,
                         connection=_connection,
-                    )
+                    ))
                 ),
                 view_state=view_state,
                 query=(
@@ -2040,6 +2375,7 @@ class PostgresLibraryBrowseRepository:
         loaded_non_album_entries = (
             self._load_non_album_entries(
                 view_state=view_state,
+                include_alias_names=relation_alias_maps.get("include_names"),
                 alias_to_canonical=family_context["alias_to_canonical"],
                 canonical_to_aliases=family_context["canonical_to_aliases"],
                 visible_artist_names=full_family_artist_scope,
@@ -2066,7 +2402,7 @@ class PostgresLibraryBrowseRepository:
         if selected_subphase_ms is not None:
             family_preview_started_at = perf_counter()
         family_preview_rows = (
-            self._load_artist_preview_rows(
+            _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                 [
                     artist
                     for artist in _expanded_artist_name_list(
@@ -2081,11 +2417,24 @@ class PostgresLibraryBrowseRepository:
                 view_state,
                 connection=_connection,
                 family_only=True,
-            )
+            ))
             if family_artists
             else []
         )
-        if query_search_rows is not None:
+        selected_is_search_top = bool(
+            query_search_rows is not None
+            and not _query_param_list(query_params, "related_artist")
+            and not _request_flag((query_params or {}).get("primary_filter"))
+            and local_inventory_identity_key(_typed_search_selected_artist(
+                loaded_search_rows,
+                _search_missing_album_rows,
+                query=query,
+                view_state=view_state,
+                alias_to_canonical=alias_to_canonical,
+                canonical_to_aliases=canonical_to_aliases,
+            )) in selected_scope_keys
+        )
+        if query_search_rows is not None and not selected_is_search_top:
             query_album_pairs = {
                 (
                     _row_mapping(row).get("source_artist_id") or _row_mapping(row).get("artist_id"),
@@ -2188,7 +2537,7 @@ class PostgresLibraryBrowseRepository:
             )
             in visible_family_artist_keys
         ]
-        if (query and artist_display and not selected_artist_name_matches_query
+        if (query and artist_display and not selected_artist_name_matches_query and not selected_is_search_top
                 and not related_artist_name_query and not related_filter_artists):
             family_artist_groups = []
         artist_groups = (
@@ -2209,14 +2558,14 @@ class PostgresLibraryBrowseRepository:
                 search_sidebar_artist_groups = list(_search_sidebar_artist_groups)
             else:
                 if loaded_search_rows is None:
-                    loaded_search_rows = self._load_search_rows(
+                    loaded_search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                         query,
                         view_state,
                         alias_to_canonical=alias_to_canonical,
                         canonical_to_aliases=canonical_to_aliases,
                         include_missing=True,
                         connection=_connection,
-                    )
+                    ))
                 canonical_query_rows = _canonicalize_artist_rows(loaded_search_rows, alias_to_canonical)
                 query_missing_album_rows = list(getattr(loaded_search_rows, "missing_album_rows", []))
                 search_sidebar_artist_groups = _search_tree_artist_groups(
@@ -2253,6 +2602,7 @@ class PostgresLibraryBrowseRepository:
                 *sidebar_family_artist_groups,
             ]),
             indexed=True,
+            connection=_connection,
         )
         if selected_subphase_ms is not None:
             selected_subphase_ms["selected_duplicate_overlay"] = (
@@ -2436,6 +2786,36 @@ class PostgresLibraryBrowseRepository:
             )
         return payload
 
+    def load_selected_cover_artwork(
+        self, *, album_id: int, library_id: int,
+    ) -> dict[str, object] | None:
+        """Read a saved reference even when its album has no active local files.
+
+        Active paths constrain local image access only. A saved remote source
+        belongs to the persisted album, independently of the local inventory.
+        """
+        if any(type(value) is not int or not 0 < value < 2**63 for value in (album_id, library_id)):
+            return None
+        with self._browse_connection_context() as connection:
+            row = connection.execute(
+                """
+                select albums.id as album_id, albums.library_id, albums.metadata,
+                       coalesce(array_agg(distinct files.private_path)
+                         filter (where files.scan_cache_stale is false
+                                   and roots.is_active is true), array[]::text[]) as track_paths
+                from library.local_albums albums
+                left join library.local_tracks tracks
+                  on tracks.album_id = albums.id and tracks.library_id = albums.library_id
+                left join library.local_track_files files on files.track_id = tracks.id
+                left join library.library_roots roots
+                  on roots.id = files.library_root_id and roots.library_id = albums.library_id
+                where albums.id = %(album_id)s and albums.library_id = %(library_id)s
+                group by albums.id, albums.library_id
+                """,
+                {"album_id": album_id, "library_id": library_id},
+            ).fetchone()
+        return dict(_row_mapping(row)) if row is not None else None
+
     def build_album_detail_payload(
         self,
         album_key: object,
@@ -2534,7 +2914,19 @@ class PostgresLibraryBrowseRepository:
         )
         if detail_album is None:
             return None
-        self._attach_duplicate_sources([detail_album], connection=connection)
+        # The copies, and the tracks' "Duplicate files" reasons, come from the album's stored duplicate result, which
+        # the save, watcher and scan paths keep current through the change journal: opening Album Details never runs
+        # the candidate, Artist Family or linking checks, nor evaluates waiting marks (the background pass does), as
+        # a Problematic Files detail. Only until the results' backfill is done (a serving library never is: the
+        # startup gate) are they computed.
+        stored = None
+        if problematic_index.duplicate_results_readable(self, evaluate=False):
+            results, settled = self._indexed_duplicate_results(
+                sorted({str(_row_mapping(row).get("album_key") or "") for row in rows} - {""}),
+                evaluate_marks=False, connection=connection,
+            )
+            stored = (results, settled) if results is not None else None
+        self._attach_duplicate_sources([detail_album], connection=connection, stored=stored)
         detail_album["album_id"] = first_row_payload.get("album_id")
         detail_album["cover_candidate_snapshot"] = _cover_candidate_snapshot_summary(
             first_row_payload.get("cover_candidate_snapshot")
@@ -2548,7 +2940,9 @@ class PostgresLibraryBrowseRepository:
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"))
         if musicbrainz_artist:
             detail_album["musicbrainz_artist"] = musicbrainz_artist
-        _annotate_album_payload_problematic_tracks([detail_album], rows)
+        _annotate_album_payload_problematic_tracks(
+            [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
+        )
         _annotate_album_tracks_with_outside_copies(connection, detail_album)
         detail_album["poor_art_quality"] = (
             "Poor art quality" in _problematic_album_reasons(detail_album)
@@ -2578,12 +2972,14 @@ class PostgresLibraryBrowseRepository:
         normalized_album_key = str(album_key or "").strip()
         if not normalized_album_key.startswith("non-album::"):
             return None
-        relation_alias_maps = self._load_relation_alias_maps()
-        entries = self._load_non_album_entries(
-            view_state={},
-            alias_to_canonical=relation_alias_maps["alias_to_canonical"],
-            canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
-        )
+        with self._browse_connection_context() as connection:
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            entries = self._load_non_album_entries(
+                view_state={},
+                include_alias_names=relation_alias_maps.get("include_names"),
+                alias_to_canonical=relation_alias_maps["alias_to_canonical"],
+                canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
+            )
         from music_app.services.album_details import _attach_album_detail_track_rows
 
         for group in build_non_album_album_groups(entries):
@@ -2605,91 +3001,93 @@ class PostgresLibraryBrowseRepository:
     ) -> dict[str, object]:
         view_state = _root_sidebar_view_state(query_params)
         omit_sidebar = _request_flag((query_params or {}).get("omit_sidebar"))
-        relation_alias_maps = self._load_relation_alias_maps()
-        root_alias_to_canonical = _root_browse_alias_to_canonical(
-            relation_alias_maps["alias_to_canonical"]
-        )
-        support_state = self._inventory_repository.load_support_state()
-        rows = self._load_root_album_browse_rows(view_state)
-        rows = _canonicalize_artist_rows(
-            rows,
-            root_alias_to_canonical,
-        )
-        artist_groups = _root_album_browse_artist_groups(rows)
-        missing_albums = _missing_album_projection_payloads(
-            self._load_missing_album_rows(),
-            view_state=view_state,
-        )
-        _merge_missing_albums_into_artist_groups(
-            artist_groups, missing_albums, alias_to_canonical=root_alias_to_canonical,
-        )
-        self._apply_private_album_rating_overlays(
-            _album_payloads_from_groups(artist_groups),
-            source_rows=rows,
-        )
-        self._attach_duplicate_sources(
-            _album_payloads_from_groups(artist_groups),
-            indexed=True,
-        )
-        album_count = len(_album_identity_set(rows)) + len(missing_albums)
-        non_album_entries = self._load_non_album_entries(
-            view_state=view_state,
-            alias_to_canonical=relation_alias_maps["alias_to_canonical"],
-            canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
-        )
-        non_album_tracks = build_non_album_track_list(
-            non_album_entries,
-            config=self._config,
-        )
-        payload = {
-            "surface": _build_view_surface_payload("albums"),
-            "shell_layout": _build_shell_layout_payload(
-                active_surface="albums",
-                selected_artist="",
-                local_tree_submode="",
-            ),
-            "artist_groups": artist_groups,
-            "primary_artist_groups": [],
-            "family_artist_groups": [],
-            "related_artists": [],
-            "artist_family_filters": [],
-            "album_count": album_count,
-            "artist_count": len(artist_groups),
-            "query": "",
-            "search_filters": _build_search_filter_state(),
-            "search_filter_contract": _build_search_filter_contract(),
-            "search_query_contract": _build_search_query_contract(),
-            "selected_artist": "",
-            "all_artists_active": _request_flag((query_params or {}).get("all_artists")),
-            "show_all_artists_sidebar_link": True,
-            "related_filter_artists": [],
-            "primary_filter_active": False,
-            "gallery_scope": view_state["gallery_scope"],
-            "gallery_display_mode": view_state["gallery_display_mode"],
-            "gallery_scale_percent": view_state["gallery_scale_percent"],
-            "local_tree_submode": "",
-            "visible_library_categories": view_state["visible_library_categories"],
-            "app_name": str(self._config_value("APP_NAME", "Album Haven")),
-            "app_version": str(self._config_value("APP_VERSION", RELEASE_VERSION)),
-            "ignored_version_keys": support_state["ignored_version_keys"],
-            "manual_version_links": support_state["manual_version_links"],
-            "non_album_tracks": non_album_tracks,
-            "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
-            "listen_through_scope_candidates": {},
-            "viewer_opinion_preferences": build_viewer_opinion_preferences_payload({}),
-            "popularity_browse": build_popularity_browse_payload(viewer_opinion_preferences={}),
-            "payload_tier": "full",
-            "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
-            "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
-            "view_data_source": _SOURCE_TELEMETRY,
-        }
-        if not omit_sidebar:
-            payload["artists_sidebar"] = _artists_sidebar_from_groups(artist_groups)
-        _queue_display_cover_variants_for_groups(
-            self._config,
-            artist_groups,
-        )
-        return payload
+        # By key, on a connection of its own: this whole-library read must not hold a browse lease (owner, 12-04).
+        with self._owned_connection_context() as alias_connection:
+            relation_alias_maps = self._load_keyed_alias_maps(connection=alias_connection)
+            root_alias_to_canonical = _root_alias_view(relation_alias_maps)
+            support_state = self._inventory_repository.load_support_state()
+            rows = _with_alias_names(relation_alias_maps, self._load_root_album_browse_rows(view_state))
+            rows = _canonicalize_artist_rows(
+                rows,
+                root_alias_to_canonical,
+            )
+            artist_groups = _root_album_browse_artist_groups(rows)
+            missing_albums = _missing_album_projection_payloads(
+                self._load_missing_album_rows(),
+                view_state=view_state,
+            )
+            _include_missing_album_artists(relation_alias_maps, missing_albums)
+            _merge_missing_albums_into_artist_groups(
+                artist_groups, missing_albums, alias_to_canonical=root_alias_to_canonical,
+            )
+            self._apply_private_album_rating_overlays(
+                _album_payloads_from_groups(artist_groups),
+                source_rows=rows,
+            )
+            self._attach_duplicate_sources(
+                _album_payloads_from_groups(artist_groups),
+                indexed=True,
+            )
+            album_count = len(_album_identity_set(rows)) + len(missing_albums)
+            non_album_entries = self._load_non_album_entries(
+                view_state=view_state,
+                include_alias_names=relation_alias_maps.get("include_names"),
+                alias_to_canonical=relation_alias_maps["alias_to_canonical"],
+                canonical_to_aliases=relation_alias_maps["canonical_to_aliases"],
+            )
+            non_album_tracks = build_non_album_track_list(
+                non_album_entries,
+                config=self._config,
+            )
+            payload = {
+                "surface": _build_view_surface_payload("albums"),
+                "shell_layout": _build_shell_layout_payload(
+                    active_surface="albums",
+                    selected_artist="",
+                    local_tree_submode="",
+                ),
+                "artist_groups": artist_groups,
+                "primary_artist_groups": [],
+                "family_artist_groups": [],
+                "related_artists": [],
+                "artist_family_filters": [],
+                "album_count": album_count,
+                "artist_count": len(artist_groups),
+                "query": "",
+                "search_filters": _build_search_filter_state(),
+                "search_filter_contract": _build_search_filter_contract(),
+                "search_query_contract": _build_search_query_contract(),
+                "selected_artist": "",
+                "all_artists_active": _request_flag((query_params or {}).get("all_artists")),
+                "show_all_artists_sidebar_link": True,
+                "related_filter_artists": [],
+                "primary_filter_active": False,
+                "gallery_scope": view_state["gallery_scope"],
+                "gallery_display_mode": view_state["gallery_display_mode"],
+                "gallery_scale_percent": view_state["gallery_scale_percent"],
+                "local_tree_submode": "",
+                "visible_library_categories": view_state["visible_library_categories"],
+                "app_name": str(self._config_value("APP_NAME", "Album Haven")),
+                "app_version": str(self._config_value("APP_VERSION", RELEASE_VERSION)),
+                "ignored_version_keys": support_state["ignored_version_keys"],
+                "manual_version_links": support_state["manual_version_links"],
+                "non_album_tracks": non_album_tracks,
+                "non_album_exception_values": sorted(set(NON_ALBUM_EXCEPTION_VALUES.values())),
+                "listen_through_scope_candidates": {},
+                "viewer_opinion_preferences": build_viewer_opinion_preferences_payload({}),
+                "popularity_browse": build_popularity_browse_payload(viewer_opinion_preferences={}),
+                "payload_tier": "full",
+                "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
+                "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
+                "view_data_source": _SOURCE_TELEMETRY,
+            }
+            if not omit_sidebar:
+                payload["artists_sidebar"] = _artists_sidebar_from_groups(artist_groups)
+            _queue_display_cover_variants_for_groups(
+                self._config,
+                artist_groups,
+            )
+            return payload
 
     def build_search_payload(
         self,
@@ -2728,7 +3126,8 @@ class PostgresLibraryBrowseRepository:
         omit_sidebar = _request_flag(params.get("omit_sidebar"))
 
         aliases_started_at = started_at
-        relation_alias_maps = self._load_relation_alias_maps(connection=connection)
+        # By key: the names the query can match now, the names its rows show as they load (owner, 12-04).
+        relation_alias_maps = self._load_keyed_alias_maps(query, connection=connection)
         alias_to_canonical = relation_alias_maps["alias_to_canonical"]
         canonical_to_aliases = relation_alias_maps["canonical_to_aliases"]
         search_rows: _SearchPreviewRows | None = None
@@ -2754,9 +3153,11 @@ class PostgresLibraryBrowseRepository:
         rebuilding_complete_projection = bool(projection_stale_reason) and _relation_aliases_servable(
             relation_alias_maps
         )
-        runtime_rebuild_exact_lookup = (
-            relation_alias_maps.get("projection_snapshot_missing") is True
-            and bool(query)
+        # No relations to serve (none published, removed, or only a scan's stale marker) while their runtime owner
+        # (start-up readiness or its retry) builds them: a query searches the inventory ungrouped, as root browse
+        # shows it then, instead of waiting out the build and the retry's backoff.
+        runtime_rebuild_inventory_search = (
+            bool(query)
             and not requested_all_artists
             and isinstance(library_state, Mapping)
             and library_state.get("relation_projection_ready") is False
@@ -2764,7 +3165,7 @@ class PostgresLibraryBrowseRepository:
         if (
             projection_stale_reason
             and not rebuilding_complete_projection
-            and not runtime_rebuild_exact_lookup
+            and not runtime_rebuild_inventory_search
         ):
             raise SearchProjectionPending("Artist relationships are being prepared.")
         phase_ms["aliases"] = (perf_counter() - aliases_started_at) * 1000
@@ -2781,20 +3182,21 @@ class PostgresLibraryBrowseRepository:
                 not exact_artist_match
                 and projection_stale_reason
                 and not rebuilding_complete_projection
+                and not runtime_rebuild_inventory_search
             ):
                 raise SearchProjectionPending(
                     "Artist relationships are being prepared."
                 )
             if exact_artist_match and _multi_values(params, "category"):
                 search_rows_started_at = perf_counter()
-                search_rows = self._load_search_rows(
+                search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                     query,
                     view_state,
                     alias_to_canonical=alias_to_canonical,
                     canonical_to_aliases=canonical_to_aliases,
                     include_missing=True,
                     connection=connection,
-                )
+                ))
                 search_rows_elapsed_ms = (
                     perf_counter() - search_rows_started_at
                 ) * 1000
@@ -2827,16 +3229,16 @@ class PostgresLibraryBrowseRepository:
                 if search_rows is None:
                     search_rows_started_at = perf_counter()
                     search_rows = (
-                        self._load_search_rows(
+                        _with_alias_names(relation_alias_maps, self._load_search_rows(
                             query,
                             view_state,
                             alias_to_canonical=alias_to_canonical,
                             canonical_to_aliases=canonical_to_aliases,
                             include_missing=True,
                             connection=connection,
-                        )
+                        ))
                         if any(character.isalnum() for character in query)
-                        else self._load_artist_preview_rows(
+                        else _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                             _expanded_artist_name_list(
                                 exact_artist_scope,
                                 alias_to_canonical,
@@ -2844,7 +3246,7 @@ class PostgresLibraryBrowseRepository:
                             ),
                             view_state,
                             connection=connection,
-                        )
+                        ))
                     )
                     sidebar_search_rows_ms = (
                         perf_counter() - search_rows_started_at
@@ -2970,14 +3372,14 @@ class PostgresLibraryBrowseRepository:
         ) * 1000
         if search_rows is None:
             search_rows_started_at = perf_counter()
-            search_rows = self._load_search_rows(
+            search_rows = _with_alias_names(relation_alias_maps, self._load_search_rows(
                 query,
                 view_state,
                 alias_to_canonical=alias_to_canonical,
                 canonical_to_aliases=canonical_to_aliases,
                 include_missing=True,
                 connection=connection,
-            )
+            ))
             phase_ms["search_rows"] = (
                 phase_ms.get("search_rows", 0.0)
                 + (perf_counter() - search_rows_started_at) * 1000
@@ -3037,6 +3439,7 @@ class PostgresLibraryBrowseRepository:
             alias_to_canonical=alias_to_canonical,
             canonical_to_aliases=canonical_to_aliases,
             connection=connection,
+            include_alias_names=relation_alias_maps.get("include_names"),
         ) if selected_artist else {
             "family_artists": [],
             "alias_to_canonical": {},
@@ -3049,7 +3452,7 @@ class PostgresLibraryBrowseRepository:
         family_artists = list(family_context["family_artists"])
         missing_family_artists = family_artists
         family_preview_rows = (
-            self._load_artist_preview_rows(
+            _with_alias_names(relation_alias_maps, self._load_artist_preview_rows(
                 _expanded_artist_name_list(
                     missing_family_artists,
                     alias_to_canonical,
@@ -3058,7 +3461,7 @@ class PostgresLibraryBrowseRepository:
                 view_state,
                 connection=connection,
                 family_only=True,
-            )
+            ))
             if selected_artist and missing_family_artists
             else []
         )
@@ -3086,16 +3489,6 @@ class PostgresLibraryBrowseRepository:
             )
             if selected_artist and not requested_all_artists
             else []
-        )
-        family_order = {
-            _artist_display_dedupe_key(artist): index
-            for index, artist in enumerate(family_artists)
-        }
-        family_artist_groups.sort(
-            key=lambda group: family_order.get(
-                _artist_display_dedupe_key(str(group.get("artist") or "")),
-                len(family_order),
-            )
         )
         selected_artist_family_filters = (
             _selected_artist_family_filter_payloads(
@@ -3127,6 +3520,7 @@ class PostgresLibraryBrowseRepository:
                 *family_artist_groups,
             ]),
             indexed=True,
+            connection=connection,
         )
         phase_ms["grouping_duplicate_overlay"] = (
             perf_counter() - grouping_subphase_started_at
@@ -3162,6 +3556,7 @@ class PostgresLibraryBrowseRepository:
         loaded_non_album_entries = (
             self._load_non_album_entries(
                 view_state=view_state,
+                include_alias_names=relation_alias_maps.get("include_names"),
                 alias_to_canonical=(
                     family_context["alias_to_canonical"]
                     if selected_artist and not requested_all_artists
@@ -3517,10 +3912,13 @@ class PostgresLibraryBrowseRepository:
             if cursor_generation != _PROBLEMATIC_INDEX_CURSOR_GENERATION:
                 after, cursor_restarted = None, True
         opening = after is None and not scope
+        # The first page's phases, for the route's timing line (owner, 2026-12-09: "PF is still seconds").
+        phase_ms = self.last_problematic_page_phase_ms = {}
         if opening:
-            read = problematic_index.read_first_page(self, limit=limit)
-            items, reason_types = read if read is not None else (None, [])
+            read = problematic_index.read_first_page(self, limit=limit, phase_ms=phase_ms)
+            items, reason_types, index_revision = read if read is not None else (None, [], None)
         else:
+            index_revision = None
             items = problematic_index.read_page(self, limit=limit, after=after, needle=needle, reasons=reasons)
         if items is None:
             return self._problematic_indexing_payload()
@@ -3535,7 +3933,9 @@ class PostgresLibraryBrowseRepository:
             )
         # The first page opens on its first album's detail (no separate detail request), and names every
         # filter reason of the list, which no client holds in full.
+        detail_started = perf_counter()
         initial_detail = self.build_problematic_file_detail_payload(items[0]["key"]) if items and opening else None
+        phase_ms["initial_detail"] = round((perf_counter() - detail_started) * 1000, 2)
         return {
             "items": items,
             "count": len(items),
@@ -3547,6 +3947,8 @@ class PostgresLibraryBrowseRepository:
             "total_candidate_count": None,
             "projection_cache_status": "indexed",
             "problem_reason_types": reason_types if opening else _problematic_filter_reason_types(items),
+            # The index revision the first page was read at: an open list reads again once /status reports another.
+            "index_revision": index_revision,
             "persistence_backend": PERSISTENCE_BACKEND_POSTGRES,
             "persistence_seam": _LIBRARY_BROWSE_SEAM_ID,
             "view_data_source": _SOURCE_TELEMETRY,
@@ -3611,9 +4013,7 @@ class PostgresLibraryBrowseRepository:
         if projected_items and include_initial_detail:
             first_album = projected_items[0][1]
             first_key = str(first_album.get("key") or "")
-            first_album["_suggestion_aliases"] = self._load_relation_alias_maps(
-                connection=connection
-            ).get("alias_to_canonical", {})
+            first_album["_suggestion_aliases"] = self._suggestion_aliases([first_album], connection=connection)
             initial_detail = _problematic_album_detail_payload(first_album)
             if initial_detail is None:
                 raise RuntimeError(
@@ -3673,9 +4073,8 @@ class PostgresLibraryBrowseRepository:
                 if isinstance(track, Mapping)
             }
             if album_track_paths & normalized_paths:
-                album["_suggestion_aliases"] = self._load_relation_alias_maps().get(
-                    "alias_to_canonical", {}
-                )
+                with self._browse_connection_context() as connection:
+                    album["_suggestion_aliases"] = self._suggestion_aliases([album], connection=connection)
                 return _problematic_album_detail_payload(album)
         return None
 
@@ -3723,9 +4122,11 @@ class PostgresLibraryBrowseRepository:
                     if isinstance(track, Mapping)
                 }
             ]
-            aliases = (
-                self._load_relation_alias_maps(connection=connection).get("alias_to_canonical", {})
-                if albums else {}
+            aliases = self._suggestion_aliases(albums, connection=connection) if albums else {}
+            # The Discogs/MusicBrainz buttons open a known artist page instead of a search: one keyed read of the
+            # stored identity, on this connection.
+            musicbrainz_artist = (
+                _album_musicbrainz_artist(connection, album_ids[0]) if albums and len(album_ids) == 1 else None
             )
         if not album_ids:
             # A loose track has no album: the indexed loose-track group that lists it answers instead.
@@ -3737,15 +4138,32 @@ class PostgresLibraryBrowseRepository:
             album["_suggestion_aliases"] = aliases
             detail = _problematic_album_detail_payload(album)
             if detail is not None:
+                if musicbrainz_artist:
+                    detail["musicbrainz_artist"] = musicbrainz_artist
                 return detail
         return None
 
     def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
         normalized_album_key = str(album_key or "")
+        if normalized_album_key.startswith(problematic_index.CUE_SHEET_KEY_PREFIX):
+            # A CUE sheet without album has no album to build a detail from: the client shows its entry.
+            return None
         if _is_problematic_loose_tracks_key(normalized_album_key) and problematic_index.refresh(self):
             # While the index can be read it alone answers a loose group: the fallback below reads every
             # loose group's header in the library.
             return problematic_index.indexed_loose_group_detail(self, normalized_album_key)
+        # The copies come from the stored duplicate results while they are readable: opening a detail never runs
+        # the candidate, cross-artist, Artist Family or linking checks. Until their backfill is done the detail
+        # computes them from its candidate rows, as before.
+        stored_duplicates: dict[str, dict[str, object]] | None = (
+            {} if problematic_index.duplicate_results_readable(self, evaluate=False) else None
+        )
+
+        def requested_album_ids(reading: Any, album_keys: list[str]) -> list[int]:
+            album_ids, results = _albums_with_stored_duplicate_results(reading, album_keys)
+            stored_duplicates.update(results)
+            return album_ids
+
         # One pooled connection for every read (each new connection cost ~250 ms); an album
         # the index lists as present skips the missing-album query (~225 ms on a real library).
         with self._browse_connection_context() as connection:
@@ -3759,29 +4177,41 @@ class PostgresLibraryBrowseRepository:
 
             if listed_missing is not False and (detail := missing_detail()) is not None:
                 return detail
+            rows = _lay_pending_ignored_repairs(
+                self._load_problematic_file_rows(
+                    album_key=normalized_album_key, connection=connection, musicbrainz_artist=True,
+                    album_ids_for_keys=requested_album_ids if stored_duplicates is not None else None,
+                ),
+                connection,
+            )
             albums = _problematic_album_projection_payloads(
-                _lay_pending_ignored_repairs(
-                    self._load_problematic_file_rows(album_key=normalized_album_key, connection=connection),
-                    connection,
-                )
+                rows, duplicate_results=stored_duplicates,
+            ) if stored_duplicates is not None else _problematic_album_projection_payloads(
+                rows, artist_family=_artist_family_for_rows(connection, rows),
             )
             requested_keys = set(_problematic_album_key_candidates(normalized_album_key))
             matching_albums = [album for album in albums if str(album.get("key") or "") in requested_keys]
-            # One relation-alias read serves every matching album.
-            aliases = (
-                self._load_relation_alias_maps(connection=connection).get("alias_to_canonical", {})
-                if matching_albums else {}
-            )
             for album in matching_albums:
-                album["_suggestion_aliases"] = aliases
                 folder_context = _mixed_folder_context(connection, [
                     str(entry.get("path") or "") for entry in album.get("_file_entries") or ()
                     if isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
                 ])
                 album["_mixed_folder_fields"] = folder_context["fields"]
                 album["_mixed_folder_files"] = folder_context["files"]
+            # One keyed alias read serves every matching album and its mixed-folder neighbours.
+            aliases = self._suggestion_aliases(matching_albums, connection=connection) if matching_albums else {}
+            for album in matching_albums:
+                album["_suggestion_aliases"] = aliases
                 detail = _problematic_album_detail_payload(album)
                 if detail is not None:
+                    # The Discogs/MusicBrainz buttons open a known artist page instead of a search.
+                    musicbrainz_artist = next(filter(None, (
+                        _musicbrainz_artist_identity(_row_mapping(row).get("album_musicbrainz_artist"))
+                        for row in rows
+                        if str(_row_mapping(row).get("album_key") or "") == album.get("_persisted_album_key")
+                    )), None)
+                    if musicbrainz_artist:
+                        detail["musicbrainz_artist"] = musicbrainz_artist
                     return detail
             return missing_detail() if listed_missing is False else None
 
@@ -3813,7 +4243,33 @@ class PostgresLibraryBrowseRepository:
             if _album_payload_track_paths(album) & normalized_paths
         ]
         _annotate_album_payload_problematic_tracks(affected_albums, rows)
+        self._attach_copy_track_counts(affected_albums)
         return affected_albums
+
+    def _attach_copy_track_counts(self, albums: list[dict[str, object]]) -> None:
+        """Give each full album the count and duration its gallery card shows (DUP-COUNT-01).
+
+        A save's updated albums list every track row, copies included, so the page would count the copies
+        summed. ``copy_track_count`` and its duration are the counted copy's, or None when the album has no copies;
+        they are absent while no stored duplicate result is readable. One keyed read of the stored results."""
+        keys = sorted({
+            key for album in albums
+            if (key := str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""))
+        })
+        # The save stored these albums' duplicate results before it committed (saved_duplicate_results), so the
+        # stored rows are already its own. Its marks wait only for the Problematic Files items, which the
+        # background pass evaluates: evaluating them here took 600-700 ms of every save (FTC-TAGS-031P/032P).
+        results = self._indexed_duplicate_results(keys, evaluate_marks=False)[0] if keys else None
+        if results is None:
+            return
+        for album in albums:
+            result = results.get(str(album.get("_persisted_album_key") or album.get("key") or album.get("album_ref") or ""), {})
+            source = _card_copy_source(
+                album, _duplicate_sources_for_projected_album(album, result), len(album.get("tracks") or []),
+            )
+            album["copy_track_count"] = source["track_count"] if source is not None else None
+            album["copy_total_duration_seconds"] = source["total_duration_seconds"] if source is not None else None
+            album["copy_total_duration_display"] = source["total_duration_display"] if source is not None else None
 
     def albums_with_poor_art_page(
         self, *, minimum_edge: int, after: tuple[int, int], limit: int,
@@ -3838,12 +4294,16 @@ class PostgresLibraryBrowseRepository:
     def build_track_file_entries_by_paths(
         self,
         track_paths: set[str],
+        *,
+        missing: bool = False,
     ) -> dict[str, dict[str, object]]:
+        """``missing`` returns the last-known entries of files a scan or watcher marked missing."""
         normalized_paths = _normalized_track_paths(track_paths)
         if not normalized_paths:
             return {}
         entries: dict[str, dict[str, object]] = {}
-        for row in self._load_album_rows_by_track_paths(normalized_paths):
+        load_rows = self._load_missing_album_rows_by_track_paths if missing else self._load_album_rows_by_track_paths
+        for row in load_rows(normalized_paths):
             row_payload = _row_mapping(row)
             path = str(row_payload.get("file_private_path") or "").strip()
             if path not in normalized_paths:
@@ -3912,7 +4372,7 @@ class PostgresLibraryBrowseRepository:
             )
             entries[path] = file_entry
         unresolved_paths = normalized_paths - set(entries)
-        if unresolved_paths:
+        if unresolved_paths and not missing:
             for row in self._inventory_repository.load_non_album_candidates(
                 private_paths=unresolved_paths,
                 limit=len(unresolved_paths),
@@ -4218,12 +4678,13 @@ class PostgresLibraryBrowseRepository:
                 + ", legacy_scrobble_counts as (",
                 1,
             )
+            # A CUE logical track has no file entry of its own.
             sql = sql.replace(
-                "library.local_track_files.metadata #> '{scan_cache,file_entry}' as file_entry",
-                "(library.local_track_files.metadata #> '{scan_cache,file_entry}') || "
+                "then library.local_track_files.metadata #> '{scan_cache,file_entry}'\n          end as file_entry",
+                "then (library.local_track_files.metadata #> '{scan_cache,file_entry}') || "
                 "jsonb_build_object('local_album_membership_problem', "
                 "(select problem from local_album_membership "
-                "where file_id = library.local_track_files.id)) as file_entry, "
+                "where file_id = library.local_track_files.id)) end as file_entry, "
                 # The album's verdict by the strict rule, as the Problematic Files rows carry it.
                 "exists (select 1 from strict_mixed_folders strict "
                 "where strict.library_root_id = library.local_track_files.library_root_id "
@@ -4243,46 +4704,6 @@ class PostgresLibraryBrowseRepository:
         with self._connect_to_database() as connection:
             cursor = connection.execute(_root_album_browse_sql(), _root_sidebar_params(view_state))
             return list(cursor.fetchall())
-
-    def _load_root_startup_rows(
-        self,
-        view_state: Mapping[str, object],
-        alias_to_canonical: Mapping[str, object],
-        *,
-        connection: Any | None = None,
-    ) -> tuple[list[object], list[object]]:
-        params = {
-            **_root_sidebar_params(view_state),
-            "alias_to_canonical": json.dumps(
-                dict(alias_to_canonical),
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-        }
-
-        def load_rows(active_connection: Any) -> tuple[list[object], list[object]]:
-            cursor = active_connection.execute(
-                _root_startup_payload_sql(
-                    _STARTUP_PREVIEW_ARTIST_LIMIT,
-                    artist_offset=int(view_state.get("gallery_offset", 0)),
-                ),
-                params,
-            )
-            if callable(getattr(cursor, "fetchone", None)):
-                row = cursor.fetchone()
-            else:
-                fetched = list(cursor.fetchall())
-                row = fetched[0] if fetched else None
-            payload = _row_mapping(row)
-            return (
-                list(payload.get("root_sidebar_rows") or []),
-                list(payload.get("preview_rows") or []),
-            )
-
-        if connection is not None:
-            return load_rows(connection)
-        with self._connect_to_database() as owned_connection:
-            return load_rows(owned_connection)
 
     def _load_root_startup_preview_rows(
         self,
@@ -4433,6 +4854,10 @@ class PostgresLibraryBrowseRepository:
         }
         if query_utf8_prefilter is not None:
             params["query_utf8_prefilter"] = query_utf8_prefilter
+        # Three ASCII letters or digits in a row give trigrams in every locale, so the file-name trigram indexes
+        # serve the query. The hex prefilter over the whole path matched every file under a matching folder through
+        # hex trigrams common to almost every path, posting lists as long as the library (owner, 2026-12-09).
+        file_names_indexed = _LOCALE_INDEPENDENT_TRIGRAM.search(query) is not None
         def load_rows(active_connection: Any) -> _SearchPreviewRows:
             with _UTILITY_PROJECTION_CACHE_LOCK:
                 use_utf8_prefilter = (
@@ -4444,6 +4869,7 @@ class PostgresLibraryBrowseRepository:
                     _search_preview_sql(
                         _SEARCH_PREVIEW_ALBUM_LIMIT if not include_missing else None,
                         use_utf8_prefilter=use_utf8_prefilter,
+                        use_path_utf8_prefilter=use_utf8_prefilter and not file_names_indexed,
                     ),
                     params,
                 )
@@ -4535,16 +4961,51 @@ class PostgresLibraryBrowseRepository:
                 row = cursor.fetchone() if hasattr(cursor, "fetchone") else None
         return str(_row_mapping(row).get("artist_name") or "").strip() if row else ""
 
+    def _suggestion_aliases(
+        self, albums: Iterable[Mapping[str, object]], *, connection: Any,
+    ) -> dict[str, object]:
+        """The aliases Problematic Files suggestions look up for these albums: the artists their files and their
+        mixed-folder neighbours name, as stored and as tagged, read by key in one batch (owner, 12-04)."""
+        from music_app.services.metadata import entry_with_original_tag_text
+
+        names: set[str] = set()
+        for album in albums:
+            entries = [entry for entry in album.get("_file_entries") or () if isinstance(entry, Mapping)]
+            entries += [_row_json_mapping(file.get("file_entry")) for file in album.get("_mixed_folder_files") or ()]
+            for entry in entries:
+                for shown in (entry, entry_with_original_tag_text(dict(entry))):
+                    names.update(
+                        str(value).strip() for value in (shown.get("artist"), shown.get("album_artist"))
+                        if str(value or "").strip()
+                    )
+        relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+        include_alias_names(relation_alias_maps, names)
+        return dict(relation_alias_maps.get("alias_to_canonical") or {})
+
+    def alias_to_canonical_for_names(self, artist_names: Iterable[object]) -> dict[str, object]:
+        """The relation aliases of ``artist_names`` (with their families), read by key (owner, 12-04)."""
+        with self._browse_connection_context() as connection:
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            include_alias_names(relation_alias_maps, artist_names)
+        return dict(relation_alias_maps.get("alias_to_canonical") or {})
+
     def canonical_gallery_artist_names(self, artist_names: Iterable[object]) -> dict[str, str]:
         """Map local artist names to the canonical artist the Gallery groups them under."""
-        aliases = _servable_root_alias_to_canonical(self._load_relation_alias_maps())
+        names = list(artist_names)
+        with self._browse_connection_context() as connection:
+            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)
+            include_alias_names(relation_alias_maps, names)
+        aliases = _servable_root_alias_to_canonical(relation_alias_maps)
         normalized_aliases = _normalized_artist_aliases(aliases)
         return {
             str(name): _canonical_artist_name(
                 name, aliases, normalized_alias_to_canonical=normalized_aliases,
             )
-            for name in artist_names
+            for name in names
         }
+
+    def _load_keyed_alias_maps(self, query: str = "", *, connection: Any) -> dict[str, object]:
+        return load_keyed_alias_maps(connection, query)
 
     def _load_relation_alias_maps(self, *, connection: Any | None = None) -> dict[str, object]:
         if connection is not None:
@@ -4669,6 +5130,14 @@ class PostgresLibraryBrowseRepository:
             )
             return list(cursor.fetchall())
 
+    def _load_missing_album_rows_by_track_paths(self, track_paths: set[str]) -> list[object]:
+        with self._browse_connection_context() as connection:
+            cursor = connection.execute(
+                _album_rows_by_track_paths_sql(missing=True),
+                {"track_paths": sorted(track_paths)},
+            )
+            return list(cursor.fetchall())
+
     def _load_problematic_file_rows(
         self,
         album_key: str | None = None,
@@ -4677,7 +5146,12 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
         album_ids: list[int] | None = None,
         leave_seqscan_off: bool = False,
+        musicbrainz_artist: bool = False,
+        album_ids_for_keys: Callable[[Any, list[str]], list[int]] | None = None,
     ) -> list[object]:
+        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows.
+        ``album_ids_for_keys`` names the albums an album-key read loads; by default the requested albums and
+        every duplicate candidate (``_load_duplicate_candidate_album_ids``)."""
         normalized_album_key = re.sub(r"::year::\d{4}$", "", str(album_key or "").strip()) or None
         selected_album_ids = [int(album_id) for album_id in (album_ids or [])]
         use_selected_album_ids = candidate_summary and album_ids is not None
@@ -4737,31 +5211,20 @@ class PostgresLibraryBrowseRepository:
             if normalized_album_key is not None:
                 requested_key = str(album_key or "").strip()
                 # A year key a scan stored is its own album (a re-recording, say): read only that album.
+                read_album_ids = album_ids_for_keys or (
+                    lambda reading, keys: _load_duplicate_candidate_album_ids(reading, keys, repository=self)
+                )
                 duplicate_album_ids = (
-                    _load_duplicate_candidate_album_ids(active_connection, [requested_key], repository=self)
+                    read_album_ids(active_connection, [requested_key])
                     if requested_key != normalized_album_key else []
                 )
                 candidate_keys = [normalized_album_key]
                 if not duplicate_album_ids and normalized_album_key != requested_key:
-                    # Separate-release keys use canonical album metadata, which
-                    # can differ from the durable persisted artist credit.
-                    identities = active_connection.execute("""
-                        select albums.album_key, albums.title as album_title,
-                          coalesce(nullif(albums.metadata ->> 'album_artist', ''),
-                                   artists.name, '') as album_artist,
-                          albums.metadata ->> 'edition' as album_edition
-                        from app.bootstrap_owners owners
-                        join library.libraries libraries
-                          on libraries.owner_account_id = owners.account_id
-                          and libraries.name = 'Local Library'
-                          and libraries.library_kind = 'local'
-                        join library.local_albums albums
-                          on albums.library_id = libraries.id
-                        left join library.local_artists artists
-                          on artists.id = albums.artist_id
-                          and artists.library_id = albums.library_id
-                        where owners.owner_key = 'local-bootstrap-owner'
-                    """, {}).fetchall()
+                    # Separate-release keys use canonical album metadata, which can differ from the durable
+                    # persisted artist credit: the persisted index names the item's albums, read by key.
+                    identities = problematic_index.separate_release_album_identities(
+                        active_connection, requested_key, normalized_album_key,
+                    )
                     candidate_keys = [
                         str(identity["album_key"])
                         for row in identities
@@ -4774,11 +5237,13 @@ class PostgresLibraryBrowseRepository:
                     ]
                 # No matching album has no duplicate identity: read no candidates (the empty-key call
                 # would load the whole library's identity index).
-                duplicate_album_ids = duplicate_album_ids or _load_duplicate_candidate_album_ids(
-                    active_connection, candidate_keys, repository=self,
+                duplicate_album_ids = duplicate_album_ids or read_album_ids(
+                    active_connection, candidate_keys,
                 ) if candidate_keys else []
                 cursor = execute(
-                    lambda path_columns: _problematic_files_sql(duplicate_candidates=True, path_columns=path_columns),
+                    lambda path_columns: _problematic_files_sql(
+                        duplicate_candidates=True, path_columns=path_columns, musicbrainz_artist=musicbrainz_artist,
+                    ),
                     {"album_ids": duplicate_album_ids},
                 )
                 return album_rows(cursor)
@@ -5150,6 +5615,10 @@ def _non_album_entry_from_inventory_candidate(row: object) -> dict[str, object]:
     entry = dict(file_entry)
     entry.update({
         "album_id": payload.get("album_id"),
+        "track_ref": str(payload.get("track_key") or ""),
+        "track_preference_overlay": payload.get("track_preference_overlay"),
+        "track_scrobble_count": payload.get("track_scrobble_count"),
+        "track_popularity": payload.get("track_popularity"),
         "path": str(
             _first_inventory_value(
                 payload.get("private_path"),
@@ -5331,7 +5800,9 @@ def _filter_non_album_snapshot_tracks(
     normalized_aliases = None
     for raw_track in tracks:
         track = dict(_row_mapping(raw_track))
-        if not entry_visible_in_categories(track, visible_library_categories):
+        # A built row names its source as library_category (build_non_album_track_list).
+        source = {"library_root_category": track.get("library_root_category") or track.get("library_category")}
+        if not entry_visible_in_categories(source, visible_library_categories):
             continue
         if not _non_album_entry_is_in_artist_scope(
             (track.get("artist"), track.get("album_artist")),
@@ -5381,6 +5852,8 @@ def _non_album_entry_matches_query(
             Path(file_name).stem, entry.get("disc_subtitle"),
             # Owner (2026-11-23): the year and the exception type (a custom collection's name) too.
             entry.get("year"), normalize_exception_value(entry.get("exception_type")),
+            # Owner (2026-11-17): a search covers Custom Collections by their names.
+            entry.get("custom_collection_name"),
         )
     )
 
@@ -5413,6 +5886,7 @@ def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[s
                 entry.get("album"), entry.get("title"), _display_track_title(entry), file_name,
                 Path(file_name).stem, entry.get("disc_subtitle"), entry.get("year"),
                 _normalized_year(entry.get("year")), normalize_exception_value(entry.get("exception_type")),
+                entry.get("custom_collection_name"),
             )
         )
     return "\n".join(sorted(value for value in folded if value)), "\n".join(sorted(value for value in plain if value))
@@ -5421,6 +5895,76 @@ def non_album_search_text(candidates: Iterable[Mapping[str, object]]) -> tuple[s
 def _like_contains(text: str) -> str:
     """A LIKE pattern that matches ``text`` anywhere, literally (the default escape is a backslash)."""
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _include_loose_candidate_artists(
+    include_names: Callable[[Iterable[object]], None] | None, candidates: Iterable[object],
+) -> None:
+    """Keyed alias maps read the artists loose-track candidates show before they are grouped."""
+    if callable(include_names):
+        include_names({
+            str(entry.get("album_artist") or entry.get("artist") or "").strip()
+            for entry in map(_non_album_entry_from_inventory_candidate, map(_row_mapping, candidates))
+        } - {""})
+
+
+def is_listed_loose_entry(entry: Mapping[str, object], exception_type: str) -> bool:
+    """Whether Loose Tracks lists a candidate file: it has an exception, a membership problem, or no meaningful
+    album. The Loose Tracks store keys and counts exactly the files this lists (loose_track_store._list_fields)."""
+    return bool(
+        exception_type
+        or entry.get("local_album_membership_problem")
+        or not has_meaningful_album_name(entry.get("album"))
+        or is_loose_track_album_value(entry.get("album"))
+    )
+
+
+def _loose_tracks_page_size(value: object) -> int:
+    """The tracks a library-wide page asks for: one page, or the rows already shown when an open list is read
+    again, never more than the loader's cap."""
+    from music_app.services import loose_track_store
+
+    try:
+        size = int(str(value or "").strip() or loose_track_store.PAGE_SIZE)
+    except ValueError:
+        size = loose_track_store.PAGE_SIZE
+    return max(1, min(size, MAX_NON_ALBUM_CANDIDATE_LIMIT))
+
+
+def _loose_track_tally_totals(connection: Any, categories: list[str]) -> dict[str, int | None]:
+    """All Loose Tracks and Interviews for these sources, from the store's tallies (0361): a few rows, never the
+    list. Unknown (None) while the store is not ready."""
+    from music_app.services import loose_track_store
+
+    if not loose_track_store.is_ready(loose_track_store.load_state(connection)):
+        return {"loose_tracks_count": None, "interviews_count": None}
+    totals = _loose_tracks_totals(loose_track_store.read_totals(connection, categories=categories))
+    return {
+        "loose_tracks_count": totals["track_count"],
+        "interviews_count": sum(
+            section["track_count"] for section in totals["sections"] if section["exception_type"] == "Interview"
+        ),
+    }
+
+
+def _loose_tracks_totals(sections: Iterable[Mapping[str, object]]) -> dict[str, object]:
+    """The whole library-wide list's track count and length, and each section's, in the page's section order."""
+    from music_app.services.loose_track_store import section_order
+
+    listed = sorted(
+        ({
+            "exception_type": str(row.get("exception_type") or ""),
+            "custom_collection_name": str(row.get("collection_name") or ""),
+            "track_count": int(row.get("tracks") or 0),
+            "duration_seconds": float(row.get("duration_seconds") or 0),
+        } for row in sections),
+        key=lambda section: section_order(section["exception_type"], section["custom_collection_name"]),
+    )
+    return {
+        "track_count": sum(section["track_count"] for section in listed),
+        "duration_seconds": sum(section["duration_seconds"] for section in listed),
+        "sections": listed,
+    }
 
 
 def _non_album_entries_from_inventory_candidates(
@@ -5454,12 +5998,7 @@ def _non_album_entries_from_inventory_candidates(
         payload = _row_mapping(row)
         entry = _non_album_entry_from_inventory_candidate(payload)
         exception_type = normalize_exception_value(entry.get("exception_type"))
-        if (
-            not exception_type
-            and not entry.get("local_album_membership_problem")
-            and has_meaningful_album_name(entry.get("album"))
-            and not is_loose_track_album_value(entry.get("album"))
-        ):
+        if not is_listed_loose_entry(entry, exception_type):
             continue
         entry_artist = str(entry.get("album_artist") or entry.get("artist") or "").strip()
         canonical_artist = _canonical_artist_name(
@@ -5560,19 +6099,35 @@ def _has_album_title_identity(album_key: object) -> bool:
     return len(parts) < 2 or bool(parts[1].strip())
 
 
+def _paced(items: Iterable[_T], cooperative: bool) -> Iterable[_T]:
+    """A background builder's whole-library loop steps aside for requests in flight every 250 rows. Start-up's
+    gallery scope preparation ran beside the first saves after a restore and held them up to 800 ms
+    (FTC-TAGS-032P, 2026-12-07). Request code passes False and loops at full speed."""
+    if not cooperative:
+        return items
+    return _paced_items(items)
+
+
+def _paced_items(items: Iterable[_T]) -> Iterable[_T]:
+    for count, item in enumerate(items, start=1):
+        foreground_requests.pause_every(count)
+        yield item
+
+
 def _prepare_root_gallery_snapshot(
     rows: Iterable[object], missing_albums: list[dict[str, object]],
     aliases: Mapping[str, object], view_state: Mapping[str, object],
-    *, revision_namespace: str = "",
+    *, revision_namespace: str = "", cooperative: bool = False,
 ) -> dict[str, object]:
-    """Prepare the existing complete canonical membership and content revision."""
+    """Prepare the existing complete canonical membership and content revision. A background builder passes
+    `cooperative` so its loops step aside for requests (`_paced`)."""
     occurrences = {}
     candidates = []
     missing_keys = {str(item.get("key") or item.get("album_ref") or "") for item in missing_albums}
     normalized_aliases = _normalized_artist_aliases(aliases)
     canonical_names = {}
     artist_identities = {}
-    for source in rows:
+    for source in _paced(rows, cooperative):
         row = dict(_row_mapping(source))
         key = str(row.get("album_key") or "")
         if not _has_album_title_identity(key) or key in missing_keys:
@@ -5590,7 +6145,7 @@ def _prepare_root_gallery_snapshot(
         row.update(artist_name=artist, artist_id=identity, artist_sort_name=artist.casefold())
         candidates.append(row)
     candidates = _suppress_split_release_composite_owner_rows(
-        candidates, alias_to_canonical=aliases,
+        candidates, alias_to_canonical=aliases, cooperative=cooperative,
     )
     for album in missing_albums:
         artist = _canonical_artist_name(album.get("album_artist") or "Unknown Artist", aliases, normalized_alias_to_canonical=normalized_aliases)
@@ -5608,7 +6163,7 @@ def _prepare_root_gallery_snapshot(
         sort_name = str(row.get("artist_sort_name") or display)
         if identity not in sort_names or (sort_name != sort_names[identity] and _prefer_artist_display(sort_name, sort_names[identity])):
             sort_names[identity] = sort_name
-    for row in candidates:
+    for row in _paced(candidates, cooperative):
         row["artist_name"] = displays[row["artist_id"]]
         row["artist_sort_name"] = sort_names[row["artist_id"]]
         occurrence_key = (row["artist_id"], row["album_key"])
@@ -5682,17 +6237,22 @@ def _root_gallery_page_bounds(
 
 def _root_gallery_cursor_token(cursor: object) -> list:
     """A cursor's [1, revision, offset] or, from the incremental membership, [1, revision, offset, key]: the key
-    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry."""
+    of the entry at that offset, (artist id, album key), or (artist id, None) for the artist's first entry.
+    A previous page's cursor adds where that page ends, the first entry of the page that named it:
+    [1, revision, offset, key or None, end]."""
     try:
         if not isinstance(cursor, str) or len(cursor) > _ROOT_GALLERY_CURSOR_MAX_LENGTH:
             raise ValueError
         token = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not isinstance(token, list) or len(token) not in (3, 4) or token[0] != 1 or type(token[2]) is not int:
+        if not isinstance(token, list) or len(token) not in (3, 4, 5) or token[0] != 1 or type(token[2]) is not int:
             raise ValueError
-        if len(token) == 4 and not (
-            isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
-            and (token[3][1] is None or isinstance(token[3][1], str))
+        if len(token) >= 4 and not (
+            (token[3] is None and len(token) == 5)
+            or (isinstance(token[3], list) and len(token[3]) == 2 and isinstance(token[3][0], str)
+                and (token[3][1] is None or isinstance(token[3][1], str)))
         ):
+            raise ValueError
+        if len(token) == 5 and type(token[4]) is not int:
             raise ValueError
     except (ValueError, TypeError, binascii.Error, UnicodeError) as error:
         raise ValueError("Invalid gallery cursor.") from error
@@ -5703,7 +6263,21 @@ def _root_gallery_cursor_key(params: Mapping[str, object]) -> tuple[str, str | N
     """The entry key a cursor carries; None without a cursor or for a cursor without one."""
     cursor = params.get("gallery_cursor")
     token = _root_gallery_cursor_token(cursor) if cursor else []
-    return tuple(token[3]) if len(token) == 4 else None
+    return tuple(token[3]) if len(token) >= 4 and token[3] is not None else None
+
+
+def _root_gallery_previous_end(params: Mapping[str, object], offset: int, count: int) -> int | None:
+    """Where a previous page ends: the first entry of the page whose cursor asked for it. None for any other
+    page, and for a previous cursor issued before cursors carried it."""
+    cursor = params.get("gallery_cursor")
+    if params.get("gallery_page_direction") != "previous" or not cursor:
+        return None
+    token = _root_gallery_cursor_token(cursor)
+    if len(token) < 5:
+        return None
+    if not offset < token[4] <= count:
+        raise ValueError("Invalid gallery cursor.")
+    return token[4]
 
 
 def _root_gallery_page_metadata(
@@ -5716,8 +6290,14 @@ def _root_gallery_page_metadata(
     return {"next_cursor": next_cursor, "has_more": has_more, "revision": revision, "page_size": size}
 
 
-def _root_gallery_cursor(revision: str, offset: int, key: tuple[str, str | None] | None = None) -> str:
-    token = [1, revision, offset] if key is None else [1, revision, offset, list(key)]
+def _root_gallery_cursor(
+    revision: str, offset: int, key: tuple[str, str | None] | None = None, *, end: int | None = None,
+) -> str:
+    token = [1, revision, offset]
+    if key is not None or end is not None:
+        token.append(None if key is None else list(key))
+    if end is not None:
+        token.append(end)
     return base64.urlsafe_b64encode(json.dumps(token).encode()).decode().rstrip("=")
 
 
@@ -5752,7 +6332,7 @@ def _root_gallery_previous_cursor(
     previous_offset, _ = _root_gallery_group_page_interval(
         ordered, max(0, offset - size), size,
     )
-    return _root_gallery_cursor(revision, previous_offset) if previous_offset < offset else None
+    return _root_gallery_cursor(revision, previous_offset, end=offset) if previous_offset < offset else None
 
 
 def _root_gallery_anchor_metadata(page, anchor_artist: str, anchor_offset: int | None, *, requested_artist: str = ""):
@@ -5794,7 +6374,16 @@ def _select_root_gallery_snapshot_page(snapshot: Mapping[str, object], params: M
         anchor_offset=anchor_offset,
     )
     group_bounded = bool(anchor_artist or params.get("gallery_page_direction") == "previous")
-    if group_bounded:
+    previous_end = _root_gallery_previous_end(params, nominal_offset, len(ordered))
+    if previous_end is not None:
+        # A previous page ends where the page that issued its cursor starts, an artist's first entry, and
+        # starts at the artist holding the entry one page length above it; any other cursor is refused.
+        if _root_gallery_group_page_interval(ordered, max(0, previous_end - size), size)[0] != nominal_offset or (
+                previous_end < len(ordered)
+                and ordered[previous_end - 1].get("artist_id") == ordered[previous_end].get("artist_id")):
+            raise ValueError("Invalid gallery cursor.")
+        offset, end = nominal_offset, previous_end
+    elif group_bounded:
         offset, end = _root_gallery_group_page_interval(
             ordered,
             nominal_offset,
@@ -5814,39 +6403,6 @@ def _select_root_gallery_snapshot_page(snapshot: Mapping[str, object], params: M
         metadata.update({"previous_cursor": previous_cursor, "has_previous": previous_cursor is not None})
     metadata.update(_root_gallery_anchor_metadata(page, anchor_artist, anchor_offset, requested_artist=requested_artist))
     return page, snapshot["sidebar"], snapshot["album_count"], metadata
-
-
-def _root_sidebar_from_rows(
-    rows: list[object],
-    missing_albums: list[dict[str, object]],
-    alias_to_canonical: Mapping[str, object],
-) -> tuple[list[dict[str, object]], int, int]:
-    """The complete artist tree from recounted album rows, when no projection is ready."""
-    artist_displays, artist_sort_values, artist_counts, album_count = _root_sidebar_aggregate(rows)
-    live_artist_count = len(artist_counts)
-    album_count += len(missing_albums)
-    for album in missing_albums:
-        artist = _canonical_artist_name(album.get("album_artist") or "Unknown Artist", alias_to_canonical)
-        artist_key = _row_artist_identity({"artist_name": artist})
-        artist_displays.setdefault(artist_key, artist)
-        artist_sort_values.setdefault(artist_key, artist)
-        artist_counts[artist_key] = int(artist_counts.get(artist_key, 0)) + 1
-    ordered_artist_keys = sorted(
-        artist_counts,
-        key=lambda key: (
-            artist_collation_key(artist_sort_values.get(key, artist_displays.get(key, key))),
-            artist_collation_key(artist_displays.get(key, key)),
-        ),
-    )
-    artists_sidebar = [
-        {
-            "artist": artist_displays.get(artist_key, artist_key),
-            "artist_display": _artist_tree_display_value(artist_displays.get(artist_key, artist_key)),
-            "count": int(artist_counts[artist_key]),
-        }
-        for artist_key in ordered_artist_keys
-    ]
-    return artists_sidebar, album_count, live_artist_count
 
 
 def _root_sidebar_aggregate(
@@ -6033,6 +6589,9 @@ def _effective_row_exception_type(row_payload: Mapping[str, object]) -> str:
 
 
 _OUTSIDE_COPY_REASON = "Duplicate track outside album folder"
+# One file under two paths (design 2026-12-08, section 6): indexed twice before the scan prevented it (both rows
+# stay), or another path the scan withheld.
+FILE_IDENTITY_ALIAS_REASON = "Same file found under another path"
 
 # The copies of one album's tracks: files the scan classified as a duplicate outside their album folder,
 # found through the album's own duplicate identities (0093 index), never by reading the library.
@@ -6112,7 +6671,10 @@ def _annotate_album_tracks_with_outside_copies(connection: Any, album: dict[str,
 def _annotate_album_payload_problematic_tracks(
     albums: list[dict[str, object]],
     rows: list[object],
+    *,
+    duplicate_results: Mapping[str, Mapping[str, object]] | None = None,
 ) -> None:
+    """``duplicate_results`` (the rows' stored results) replaces computing their copies from ``rows``."""
     non_album_track_paths = {
         str(row_payload.get("file_private_path") or "").strip()
         for row in rows
@@ -6123,7 +6685,7 @@ def _annotate_album_payload_problematic_tracks(
     # Album Details shows these reasons on the track's Problematic Files icon,
     # so hovering it never needs a Problematic Files request.
     problem_reasons_by_path: dict[str, list[str]] = {}
-    for problematic_album in _problematic_album_projection_payloads(rows):
+    for problematic_album in _problematic_album_projection_payloads(rows, duplicate_results=duplicate_results):
         for problem_row in _problematic_track_problem_rows(problematic_album):
             path = str(problem_row.get("path") or "").strip()
             if path and path not in non_album_track_paths:
@@ -6265,6 +6827,66 @@ def _load_duplicate_candidate_album_ids(
     return _load_duplicate_candidate_album_ids_for_keys(connection, album_keys)
 
 
+def _albums_with_stored_duplicate_results(
+    connection: Any, album_keys: list[str],
+) -> tuple[list[int], dict[str, dict[str, object]]]:
+    """The albums stored under ``album_keys`` and their stored duplicate results (migration 0268), in one keyed
+    read. The save, watcher and scan paths keep those results current album by album through the change journal,
+    cross-artist and Artist Family copies included, so a Problematic Files detail lists its copies from them
+    instead of running the candidate, family and linking checks on open. An album without a stored result has
+    no copy that changes its card."""
+    if not album_keys:
+        return [], {}
+    rows = connection.execute(
+        f"""select albums.id as album_id, albums.album_key, results.result
+            from library.local_albums albums
+            left join library.album_duplicate_results results
+              on results.library_id = albums.library_id and results.album_id = albums.id
+            where albums.library_id = ({_LOCAL_LIBRARY_ID_SQL}) and albums.album_key = any(%(album_keys)s::text[])""",
+        {"album_keys": sorted(set(album_keys))},
+    ).fetchall()
+    album_ids: list[int] = []
+    results: dict[str, dict[str, object]] = {}
+    for row in rows:
+        payload = _row_mapping(row)
+        album_ids.append(int(payload["album_id"]))
+        if payload.get("result") is not None:
+            results[str(payload["album_key"])] = _decode_duplicate_result(payload["result"])
+    return sorted(album_ids), results
+
+
+def _stored_duplicate_result_for_projection(result: Mapping[str, object]) -> dict[str, object]:
+    """A stored duplicate result as the detail projection reads a computed one: each listed copy's years tell
+    a year-split album whether a copy of its own year exists (the computed result's source groups)."""
+    return {**result, "_duplicate_source_years": [
+        {_coerce_int(track.get("year")) for track in source.get("tracks") or () if isinstance(track, Mapping)}
+        for source in result.get("duplicate_sources") or () if isinstance(source, Mapping)
+    ]}
+
+
+def _artist_family_for_rows(connection: Any, rows: Iterable[object]) -> AlbumArtistFamily:
+    """The stored Artist Family among the albums of duplicate source rows: one keyed read, and none unless two
+    albums share a title under different album artists, the only copies a family link can join."""
+    from music_app.services.library import _duplicate_identity_text
+
+    albums_by_title: dict[str, dict[int, set[str]]] = {}
+    for row in rows:
+        payload = _row_mapping(row)
+        if not (album_id := _coerce_int(payload.get("album_id"))):
+            continue
+        file_entry = _row_json_mapping(payload.get("file_entry"))
+        artists = {_duplicate_identity_text(value) for value in (file_entry.get("album_artist"), payload.get("artist_name"))}
+        for title in (file_entry.get("album"), payload.get("album_title")):
+            albums_by_title.setdefault(_duplicate_identity_text(title), {}).setdefault(album_id, set()).update(artists)
+    related_candidates = {
+        album_id
+        for title, albums in albums_by_title.items()
+        if title and len(albums) > 1 and len(set().union(*albums.values()) - {""}) > 1
+        for album_id in albums
+    }
+    return load_album_artist_family(connection, related_candidates)
+
+
 def _duplicate_identities_by_album_key(rows: Iterable[object]) -> dict[str, list[list[object]]]:
     """Each album's duplicate identities, from the source rows a duplicate lookup loaded."""
     from music_app.services.library import _duplicate_album_identity_values
@@ -6316,8 +6938,14 @@ def _load_duplicate_candidate_album_ids_for_keys(
     connection: Any,
     album_keys: list[str],
 ) -> list[int]:
+    # A few keyed lookups. The PostgreSQL 17 arm's table scan, left behind a one-time filter on 18, planned as a
+    # parallel Gather whose workers cost 100-900 ms per Problematic Files detail on Windows; the server version
+    # the connection already knows decides the arm when the statement is written, so 18 plans no Gather.
+    server_version = getattr(getattr(connection, "info", None), "server_version", None)
     rows = connection.execute(
-        _duplicate_candidate_album_ids_for_keys_sql(),
+        _duplicate_candidate_album_ids_for_keys_sql(
+            pg17=server_version < 180000 if isinstance(server_version, int) and server_version > 0 else None,
+        ),
         {"album_keys": album_keys},
     ).fetchall()
     return sorted({
@@ -6339,8 +6967,10 @@ _CASEFOLD_SENSITIVE_CLASS = "[" + (
 ) + "]"
 
 
-def _duplicate_candidate_album_ids_for_keys_sql() -> str:
+def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> str:
+    """``pg17`` writes the server's major version into the PostgreSQL 17 arm's filter; None asks the server."""
     casefold_sensitive = _CASEFOLD_SENSITIVE_CLASS
+    is_pg17 = "current_setting('server_version_num')::integer < 180000" if pg17 is None else str(pg17).lower()
     physical_container = _physical_album_container_sql("files.private_path")
     return f"""
         with target_library as materialized (
@@ -6353,7 +6983,8 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
           where owners.owner_key = 'local-bootstrap-owner'
           limit 1
         ), requested_albums as materialized (
-          select albums.library_id, albums.id as album_id, albums.metadata
+          select albums.library_id, albums.id as album_id, albums.metadata,
+            albums.artist_id, albums.title, albums.release_year
           from target_library
           join library.local_albums albums
             on albums.library_id = target_library.library_id
@@ -6370,7 +7001,7 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             -- PostgreSQL 17 arm only: whether this identity's text holds a
             -- character casefold() and lower() treat differently.
             bool_or(
-              current_setting('server_version_num')::integer < 180000
+              {is_pg17}
               and (files.scan_file_album_artist ~ '{casefold_sensitive}'
                    or files.scan_file_album ~ '{casefold_sensitive}')
             ) as pg17_casefold_sensitive
@@ -6387,6 +7018,47 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             and library.duplicate_identity_year(files.scan_file_year)
               between 1000 and 9999
           group by 1, 2, 3, 4
+        ), cross_artist_files as materialized (
+          -- Owner, 2026-12-06: one release under two album artists, where one's album artist is the
+          -- other's track artist, may be one album copied twice. Both directions are keyed lookups:
+          -- the 0093 index by the requested track artists as album artist, 0355's by the requested
+          -- album artist as track artist. Python's exact track-list check decides each candidate.
+          select requested.library_id, files.track_id
+          from (
+            select distinct requested_albums.library_id,
+              library.duplicate_identity_text(files.scan_file_artist) as track_artist_identity,
+              library.duplicate_identity_text(files.scan_file_album_artist) as album_artist_identity,
+              library.duplicate_identity_text(files.scan_file_album) as album_identity,
+              library.duplicate_identity_year(files.scan_file_year) as album_year
+            from requested_albums
+            join library.local_tracks tracks
+              on tracks.library_id = requested_albums.library_id
+             and tracks.album_id = requested_albums.album_id
+            join library.local_track_files files on files.track_id = tracks.id
+            where files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+          ) requested
+          cross join lateral (
+            select files.track_id
+            from library.local_track_files files
+            where library.duplicate_identity_text(files.scan_file_album_artist) = requested.track_artist_identity
+              and library.duplicate_identity_text(files.scan_file_album) = requested.album_identity
+              and library.duplicate_identity_year(files.scan_file_year) = requested.album_year
+              and files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+              and requested.track_artist_identity <> requested.album_artist_identity
+            union all
+            select files.track_id
+            from library.local_track_files files
+            where library.duplicate_identity_text(files.scan_file_artist) = requested.album_artist_identity
+              and library.duplicate_identity_text(files.scan_file_album) = requested.album_identity
+              and library.duplicate_identity_year(files.scan_file_year) = requested.album_year
+              and files.scan_cache_stale is false
+              and files.scan_file_entry_is_object is true
+              and library.duplicate_identity_text(files.scan_file_album_artist) <> requested.album_artist_identity
+          ) files
+          where requested.track_artist_identity <> '' and requested.album_artist_identity <> ''
+            and requested.album_identity <> '' and requested.album_year between 1000 and 9999
         ), pg17_casefold_files as materialized (
           -- PostgreSQL 17 only (one-time filter on 18): the casefold-sensitive
           -- files, found by a regex over their text before any per-row year
@@ -6397,7 +7069,7 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             {physical_container} as folder,
             library.duplicate_identity_year(files.scan_file_year) as album_year
           from library.local_track_files files
-          where current_setting('server_version_num')::integer < 180000
+          where {is_pg17}
             and files.scan_cache_stale is false
             and files.scan_file_entry_is_object is true
             and (files.scan_file_album ~ '{casefold_sensitive}'
@@ -6501,6 +7173,18 @@ def _duplicate_candidate_album_ids_for_keys_sql() -> str:
             album_artist_identity, album_identity, album_year
           )
           union
+          select tracks.album_id, false
+          from cross_artist_files
+          join library.local_tracks tracks
+            on tracks.id = cross_artist_files.track_id
+           and tracks.library_id = cross_artist_files.library_id
+          where tracks.album_id is not null
+          union
+          -- Owner, 2026-12-07: the same release under a related album artist (the stored Artist Family).
+          select related_albums.id, false
+          from requested_albums requested
+          {family_related_albums_sql("requested")}
+          union
           -- Stray-copy links in both directions, each a keyed lookup (primary key; 0269's owner index).
           select linked.id, false
           from requested_albums
@@ -6550,15 +7234,20 @@ def _duplicate_sources_from_rows(
     *,
     file_entries_by_path: Mapping[str, dict[str, object]] | None = None,
     defer_source_payloads: bool = False,
+    artist_family: AlbumArtistFamily | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Use the domain's physical-container identity for every read projection."""
+    """Use the domain's physical-container identity for every read projection. ``artist_family``: the
+    stored Artist Family of the rows' albums (``_artist_family_for_rows``), whose related album artists'
+    copies join; none relates no artists."""
     from music_app.models.library import Album, Track
-    from music_app.services.library import _link_duplicate_album_sources
+    from music_app.services.library import _duplicate_identity_text, _link_duplicate_album_sources
     from music_app.services.album_local_membership import missing_album_identity_tags, rejected_local_album_paths
 
+    album_artist_identities: dict[int, set[str]] = {}
     albums = {}
     seen_paths = set()
     rows_by_path = {}
+    entries_by_path = {}
     cover_paths = {}
     file_entries_by_path = file_entries_by_path or {}
     # SQL row order is unspecified; provenance preserves first encounter order.
@@ -6602,6 +7291,8 @@ def _duplicate_sources_from_rows(
         str(entry.get("path") or "") for _, entry in prepared_entries if missing_album_identity_tags(entry)
     }
     rejected_paths = set(rejected_local_album_paths([entry for _, entry in prepared_entries])) - untagged_paths
+    # Two paths of one stored file are one copy, not two (design 2026-12-08, section 6): the first path wins.
+    path_key_by_identity: dict[tuple[object, object], str] = {}
     for payload, entry in prepared_entries:
         file_entry = _row_json_mapping(payload.get("file_entry"))
         key = str(payload.get("album_key") or "")
@@ -6616,8 +7307,14 @@ def _duplicate_sources_from_rows(
             continue
         if not key or not path or (key, path) in seen_paths:
             continue
+        file_identity = (payload.get("file_volume_id"), payload.get("file_object_id"))
+        if None not in file_identity and (
+            path_key_by_identity.setdefault(file_identity, local_path_key(path)) != local_path_key(path)
+        ):
+            continue
         seen_paths.add((key, path))
         rows_by_path[path] = payload
+        entries_by_path[path] = entry
         album = albums.get(key)
         if album is None:
             album = albums[key] = Album(key=key, name=str(entry.get("album") or ""), album_artist=str(entry.get("album_artist") or ""))
@@ -6646,10 +7343,13 @@ def _duplicate_sources_from_rows(
             library_root_id=payload.get("file_library_root_id") or file_entry.get("library_root_id"),
             library_root_category=payload.get("file_library_root_category") or file_entry.get("library_root_category"),
         ))
+        if artist_family is not None and (album_id := _coerce_int(payload.get("album_id"))):
+            album_artist_identities.setdefault(album_id, set()).add(_duplicate_identity_text(entry.get("album_artist")))
     album_values = list(albums.values())
     duplicate_contexts = _link_duplicate_album_sources(
         album_values,
         defer_source_payloads=True,
+        related_artists=artist_family.related_identity_pairs(album_artist_identities) if artist_family else frozenset(),
     )
 
     def attach_track_references(sources: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -6658,6 +7358,9 @@ def _duplicate_sources_from_rows(
                 row = rows_by_path[track["path"]]
                 track["key"] = row.get("track_key")
                 track["track_ref"] = row.get("track_key")
+                entry = entries_by_path[track["path"]]
+                for field in ("codec", "bitrate", "sample_rate", "bit_depth"):
+                    track[field] = entry.get(field)
                 # A stray copy (a one-track guest copy owned by this album, stray_duplicate_of) is listed under
                 # its owner's duplicates with the owner's identity; the flag keeps it recognizable.
                 if _stray_duplicate_owner_id(row):
@@ -6703,7 +7406,13 @@ def _duplicate_sources_from_rows(
     return results
 
 
-def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str, object]]:
+def _problematic_album_projection_payloads(
+    rows: list[object], *, artist_family: AlbumArtistFamily | None = None,
+    duplicate_results: Mapping[str, Mapping[str, object]] | None = None,
+) -> list[dict[str, object]]:
+    """``artist_family`` (``_artist_family_for_rows``) lets a detail read list a related album artist's copy.
+    ``duplicate_results`` (album key -> stored result, ``_albums_with_stored_duplicate_results``) replaces
+    computing the copies from ``rows``."""
     albums: dict[object, dict[str, object]] = {}
     seen_track_paths_by_album: dict[object, set[str]] = {}
     metadata_by_persisted_album: dict[object, dict[str, object]] = {}
@@ -6847,6 +7556,12 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
                 or row_payload.get("duplicate_candidate")
             )
 
+        if (
+            row_payload.get("cue_source_status") not in (None, "", "online")
+            or row_payload.get("cue_source_problems")
+        ):
+            album["_cue_source_problem"] = True
+
         track_path = str(row_payload.get("file_private_path") or "").strip()
         if not track_path or track_path in seen_track_paths_by_album[album_identity]:
             continue
@@ -6855,14 +7570,15 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
         album["_file_entries"].append(file_entry)
         duplicate_count = _coerce_int_or_default(row_payload.get("duplicate_file_count"), 1)
         album["_duplicate_file_counts"][track_path] = duplicate_count
+        cue_metadata = _row_json_mapping(row_payload.get("cue_metadata_correction"))
         album["tracks"].append(
             {
                 "key": str(row_payload.get("track_key") or "").strip(),
                 "track_ref": str(row_payload.get("track_key") or "").strip(),
                 "path": track_path,
                 "title": str(row_payload.get("track_title") or "").strip(),
-                "disc_number": row_payload.get("disc_number"),
-                "track_number": row_payload.get("track_number"),
+                "disc_number": cue_metadata.get("disc_number", row_payload.get("disc_number")),
+                "track_number": cue_metadata.get("track_number", row_payload.get("track_number")),
                 # The file's current year (None when erased): Edit Tags must
                 # never fall back to the album summary's possibly older year.
                 "year": file_entry.get("year") or None,
@@ -6871,7 +7587,9 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
             }
         )
     projected_albums = list(albums.values())
-    duplicates = _duplicate_sources_from_rows(
+    duplicates = {
+        key: _stored_duplicate_result_for_projection(result) for key, result in duplicate_results.items()
+    } if duplicate_results is not None else _duplicate_sources_from_rows(
         rows,
         file_entries_by_path={
             str(entry["path"]): entry
@@ -6879,6 +7597,7 @@ def _problematic_album_projection_payloads(rows: list[object]) -> list[dict[str,
             for entry in album["_file_entries"]
         },
         defer_source_payloads=True,
+        artist_family=artist_family,
     )
     for album in projected_albums:
         duplicate_result = duplicates.get(str(album.get("_persisted_album_key") or album.get("key")), {})
@@ -7063,6 +7782,11 @@ def _missing_album_projection_payloads(
         ).strip()
         missing_albums.append(
             {
+                "album_id": first.get("album_id"),
+                **project_ordered_covers_for_browse(
+                    metadata, album_id=first.get("album_id"),
+                    library_id=first.get("album_library_id"),
+                ),
                 "key": album_key,
                 "album_ref": album_key,
                 "_persisted_album_key": album_key,
@@ -7233,6 +7957,7 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "size": file_entry.get("size"),
         "_physical_file_size": row_payload.get("file_size"),
         "_mixed_album_folder": row_payload.get("file_mixed_album_folder") is True,
+        "_file_identity_alias": row_payload.get("file_identity_alias") is True,
         "album": required_text_value("album", "file_album", row_payload.get("album_title")),
         "album_artist": required_text_value(
             "album_artist",
@@ -7248,6 +7973,10 @@ def _problematic_file_entry_from_row(row_payload: Mapping[str, object]) -> dict[
         "total_discs": file_entry.get("total_discs"),
         "disc_subtitle": file_entry.get("disc_subtitle"),
         "duration_seconds": file_entry.get("duration_seconds", row_payload.get("duration_seconds")),
+        "codec": file_entry.get("codec"),
+        "bitrate": file_entry.get("bitrate"),
+        "sample_rate": file_entry.get("sample_rate"),
+        "bit_depth": file_entry.get("bit_depth"),
         "cover_path": file_entry.get("cover_path", row_payload.get("album_cover_path")),
         "cover_revision": file_entry.get("cover_revision", row_payload.get("album_cover_revision")),
         "year": raw_year,
@@ -7290,9 +8019,37 @@ def _album_file_year_mismatch(album: Mapping[str, object]) -> bool:
     return False
 
 
+ALBUM_ARTIST_TRACK_ARTIST_REASON = "Album artist does not match track artist"
+# The separators between the artists of one credit ("A feat. B", "A & B", "A / B"), as whole words.
+_CREDIT_SEPARATORS = re.compile(r"\s*(?:[;,/&+]|\b(?:and|feat\.?|ft\.?|featuring|with|vs\.?|x)(?=\s))\s*")
+
+
+def _album_artist_differs_from_track_artist(album: Mapping[str, object]) -> bool:
+    """Owner (2026-12-06): every track names one track artist and the album artist is another (ДДТ's album
+    with Юрий Шевчук on every track). Never for a compilation or Various Artists, and never when one credit
+    names the other's artist (a featured guest or a collaboration)."""
+    from music_app.services.library import _duplicate_identity_text, _is_various_artist
+    from music_app.services.music_identity_matching import same_artist_credit_spelling
+
+    entries = [entry for entry in album.get("_file_entries") or [] if isinstance(entry, Mapping)]
+    if album.get("is_compilation") or len(entries) < 2:
+        return False
+    album_artists = {_duplicate_identity_text(entry.get("album_artist")) for entry in entries}
+    track_artists = {_duplicate_identity_text(entry.get("artist")) for entry in entries}
+    if len(album_artists) != 1 or len(track_artists) != 1 or "" in album_artists | track_artists:
+        return False
+    album_artist, track_artist = next(iter(album_artists)), next(iter(track_artists))
+    if album_artist == track_artist or _is_various_artist(album_artist):
+        return False
+    album_members = [member for member in _CREDIT_SEPARATORS.split(album_artist) if member]
+    track_members = [member for member in _CREDIT_SEPARATORS.split(track_artist) if member]
+    return not any(same_artist_credit_spelling(left, right) for left in album_members for right in track_members)
+
+
 _PROBLEM_REASON_IDENTITY_CODES = {
     TRACK_ARTIST_UNREADABLE_REASON: "track-artist-unreadable",
     "Empty audio file": "empty-audio-file",
+    FILE_IDENTITY_ALIAS_REASON: "file-indexed-twice",
     "Mixed album metadata in one folder": "mixed-album-folder",
     "Missing artist": "missing-artist",
     "Missing album": "missing-album",
@@ -7309,6 +8066,7 @@ _PROBLEM_REASON_IDENTITY_CODES = {
     "Duplicate files": "duplicate-files",
     "Album name mismatch": "album-name-mismatch",
     "Album artist mismatch": "album-artist-mismatch",
+    ALBUM_ARTIST_TRACK_ARTIST_REASON: "album-artist-track-artist-mismatch",
     "Year mismatch": "year-mismatch",
     "File rating mismatch": "file-rating-mismatch",
     "Inconsistent year": "inconsistent-year",
@@ -7508,6 +8266,8 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
         add("Album name mismatch")
     if len(artist_values) > 1 and not bool(album.get("is_compilation")):
         add("Album artist mismatch")
+    if _album_artist_differs_from_track_artist(album):
+        add(ALBUM_ARTIST_TRACK_ARTIST_REASON)
     if len(valid_years) > 1:
         add("Year mismatch")
     elif len(raw_years) > 1 and not valid_years:
@@ -7579,6 +8339,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
     add(_cached_problematic_text_reason(album, "Artist", str(album.get("album_artist") or "")))
     add(_cached_problematic_text_reason(album, "Album", str(album.get("name") or "")))
     add(year_problem_reason(album.get("year")))
+    if album.get("_cue_source_problem"):
+        add("Invalid CUE")
 
     if album.get("spotify_cover_quota_exceeded"):
         add("Spotify cover search quota exceeded")
@@ -7625,6 +8387,8 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
         add("Album name mismatch")
     if len(artist_values) > 1 and not bool(album.get("is_compilation")):
         add("Album artist mismatch")
+    if _album_artist_differs_from_track_artist(album):
+        add(ALBUM_ARTIST_TRACK_ARTIST_REASON)
     if len(valid_years) > 1:
         add("Year mismatch")
     elif len(raw_years) > 1 and not valid_years:
@@ -7886,6 +8650,8 @@ def _physical_file_problem_reasons(entry: Mapping[str, object]) -> Iterable[str]
     proven_copy = entry.get("local_album_membership_problem") == _OUTSIDE_COPY_REASON
     if entry.get("_mixed_album_folder") is True and not proven_copy:
         yield "Mixed album metadata in one folder"
+    if entry.get("_file_identity_alias") is True:
+        yield FILE_IDENTITY_ALIAS_REASON
     if label := current_membership_label(entry.get("local_album_membership_problem")):
         yield label
     if reviewable_edition_title(entry.get("album"), entry.get("edition")):
@@ -7944,6 +8710,8 @@ def _album_problem_tracks(
     mark(differing_from_album("album", album.get("name")), "Album name mismatch", "album")
     if not album.get("is_compilation"):
         mark(differing_from_album("album_artist", album.get("album_artist")), "Album artist mismatch", "album_artist")
+    if _album_artist_differs_from_track_artist(album):
+        mark((str(entry.get("path") or "") for entry in entries), ALBUM_ARTIST_TRACK_ARTIST_REASON, "album_artist")
     app_rating = album.get("_app_album_rating")
     if album.get("file_rating_mismatch") and type(app_rating) is int:
         mark((str(entry.get("path") or "") for entry in entries
@@ -8135,6 +8903,8 @@ def _problem_row_current_values(
     for reason in reasons:
         if reason == _MIXED_REASON:
             fields += mixed_fields.get(str(entry.get("path") or "")) or ["album_artist", "album"]
+        elif reason == ALBUM_ARTIST_TRACK_ARTIST_REASON:
+            fields += ["album_artist", "artist"]
         elif (field := reason_fields.get(reason)) in _CURRENT_VALUE_LABELS:
             fields.append(field)
     return [
@@ -8487,6 +9257,9 @@ def _problematic_summary_search_text(album: Mapping[str, object]) -> str:
 _PROBLEMATIC_INDEX_CURSOR_GENERATION = -1
 
 
+_T = TypeVar("_T")
+
+
 _LOCAL_LIBRARY_ID_SQL = """
     select libraries.id
     from app.bootstrap_owners owners
@@ -8497,6 +9270,69 @@ _LOCAL_LIBRARY_ID_SQL = """
     where owners.owner_key = 'local-bootstrap-owner'
     limit 1
 """
+
+
+def _custom_collection_catalog_sql() -> str:
+    # Same effective-exception rule as the Loose Tracks entries: an override that carries
+    # exception_type wins (path match before track match, then lowest id); otherwise the
+    # file's stored exception applies, with the override's name preferred.
+    file_entry = "files.metadata #> '{scan_cache,file_entry}'"
+    return f"""
+        with overrides as (
+          select files.id as file_id, overrides.override_payload,
+                 overrides.track_key = files.private_path as by_path, overrides.id as override_id
+          from library.exception_overrides overrides
+          join library.local_track_files files
+            on files.private_path = overrides.track_key and files.scan_cache_stale is false
+          where overrides.library_id = ({_LOCAL_LIBRARY_ID_SQL})
+          union all
+          select files.id, overrides.override_payload, false, overrides.id
+          from library.exception_overrides overrides
+          join library.local_track_files files
+            on files.track_id = overrides.track_id and files.scan_cache_stale is false
+          where overrides.library_id = ({_LOCAL_LIBRARY_ID_SQL})
+        ), effective_override as (
+          select distinct on (file_id) file_id, override_payload
+          from overrides
+          order by file_id, by_path desc, override_id
+        ), candidate_ids as (
+          select file_id from effective_override
+          union
+          select files.id
+          from library.local_track_files files
+          where files.scan_cache_stale is false
+            and coalesce(files.metadata #>> '{{scan_cache,file_entry,custom_collection_name}}', '') <> ''
+        )
+        select
+          case when effective_override.override_payload ? 'exception_type'
+            then effective_override.override_payload ->> 'custom_collection_name'
+            else coalesce(nullif(effective_override.override_payload ->> 'custom_collection_name', ''),
+                          {file_entry} ->> 'custom_collection_name')
+          end as collection_name,
+          case when effective_override.override_payload ? 'exception_type'
+            then effective_override.override_payload ->> 'exception_type'
+            else {file_entry} ->> 'exception_type'
+          end as exception_type,
+          coalesce(files.metadata ->> 'library_root_category', {file_entry} ->> 'library_root_category')
+            as library_root_category,
+          count(distinct files.track_id) as track_count
+        from library.local_track_files files
+        left join effective_override on effective_override.file_id = files.id
+        -- An id array keeps this a primary-key lookup of the few candidates.
+        where files.id = any(array(select file_id from candidate_ids))
+        group by 1, 2, 3
+    """
+
+
+def _loose_track_catalog_totals(tracks: list[dict[str, object]]) -> dict[str, int]:
+    """All Loose Tracks (owner 2026-11-16) and Interviews, a Loose Tracks category the tree lists beside the
+    collections (owner 2026-11-21)."""
+    return {
+        "loose_tracks_count": len(tracks),
+        "interviews_count": sum(
+            1 for track in tracks if normalize_exception_value(track.get("exception_type")) == "Interview"
+        ),
+    }
 
 
 def _path_file_type(path: object) -> str:
@@ -8926,6 +9762,21 @@ def _utility_problem_ignore_payload(row_payload: Mapping[str, object]) -> dict[s
     }
 
 
+def _load_root_tree_projection(connection, view_state, *, allow_stale=False):
+    """The scope's published artist tree and album count. A scope not yet published raises GalleryProjectionPending
+    with the publication revision of the same snapshot; its owners (startup, scans, the watcher, saves) publish it,
+    a request never does (6.5). With ``allow_stale``, as for the page, a header an edit has moved the generation past
+    still answers until its owner republishes it."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_context, load_gallery_projection_sidebar
+
+    context = gallery_projection_context(connection)
+    tree = load_gallery_projection_sidebar(connection, view_state, context=context, allow_stale=allow_stale)
+    if tree is None:
+        raise GalleryProjectionPending(
+            "Gallery is being prepared.", publication_revision=context["publication_revision"] if context else None)
+    return tree
+
+
 def _root_sidebar_view_state(query_params: Mapping[str, object] | None) -> dict[str, object]:
     params = query_params or {}
     gallery_scope = normalize_gallery_scope(params.get("gallery_scope"))
@@ -9045,10 +9896,36 @@ def _relation_aliases_servable(relation_alias_maps: Mapping[str, object]) -> boo
 
 def _servable_root_alias_to_canonical(
     relation_alias_maps: Mapping[str, object],
-) -> dict[str, object]:
+) -> Mapping[str, object]:
     if not _relation_aliases_servable(relation_alias_maps):
         return {}
-    return _root_browse_alias_to_canonical(relation_alias_maps["alias_to_canonical"])
+    return _root_alias_view(relation_alias_maps)
+
+
+class _RootBrowseAliasView(Mapping):
+    """``_root_browse_alias_to_canonical`` of keyed alias maps, kept live as they grow."""
+
+    def __init__(self, alias_to_canonical: Mapping[str, object]) -> None:
+        self._source = alias_to_canonical
+
+    def __getitem__(self, alias: str) -> object:
+        from music_app.services.selected_artist_membership import collaboration_alias_of
+
+        canonical = self._source[alias]
+        if not str(alias or "").strip() or collaboration_alias_of(alias, canonical):
+            raise KeyError(alias)
+        return canonical
+
+    def __iter__(self):
+        from music_app.services.selected_artist_membership import collaboration_alias_of
+
+        return (
+            alias for alias, canonical in list(self._source.items())
+            if str(alias or "").strip() and not collaboration_alias_of(alias, canonical)
+        )
+
+    def __len__(self) -> int:
+        return sum(1 for _alias in self)
 
 
 def _root_browse_alias_to_canonical(
@@ -9190,12 +10067,82 @@ def _artist_identity_to_canonical(
     return identity_to_canonical
 
 
+def load_keyed_alias_maps(connection: Any, query: str = "") -> dict[str, object]:
+    """The alias maps of a request, read by key (owner, 12-04): the names a search query can match now, and the
+    names the request's rows, family and chips show as it loads them (``include_names``). A projection not
+    proven current serves no aliases, as library.local_relation_views does (0312 retired the legacy copy).
+    No request loads the whole maps (BI-18)."""
+    from music_app.services.relation_projection_postgres import relation_projection_stale_reason
+    from music_app.services.search_alias_maps import KeyedAliasMaps
+
+    cursor = connection.execute(_relation_alias_maps_sql(include_sections=False))
+    if callable(getattr(cursor, "fetchone", None)):
+        status = _row_mapping(cursor.fetchone())
+    else:
+        status = _row_mapping(next(iter(getattr(cursor, "fetchall", list)() or []), None))
+    current = status.get("projection_current") is True
+    structure_complete = current or status.get("projection_structure_complete") is True
+    maps = KeyedAliasMaps(connection, publication=status.get("relation_publication")) if current else None
+    if maps is not None and query:
+        maps.include_query(query)
+    alias_to_canonical = maps.alias_to_canonical if maps is not None else {}
+    canonical_to_aliases = maps.canonical_to_aliases if maps is not None else {}
+    relation_views: dict[str, object] = {
+        "alias_to_canonical": alias_to_canonical,
+        "canonical_to_aliases": canonical_to_aliases,
+    }
+    if structure_complete:
+        relation_views.update({
+            "artists": [], "artists_sidebar": [], "family_to_artists": {}, "folder_related": {},
+            "sidebar_families": [],
+        })
+    return {
+        "alias_to_canonical": alias_to_canonical,
+        "canonical_to_aliases": canonical_to_aliases,
+        "projection_stale_reason": relation_projection_stale_reason({
+            "relation_views": relation_views,
+            "relation_projection": _row_json_mapping(status.get("relation_projection")),
+        }),
+        "projection_structure_complete": structure_complete,
+        "projection_snapshot_missing": status.get("projection_snapshot_missing") is True,
+        **({"include_names": maps.include_names, "keyed_alias_maps": maps} if maps is not None else {}),
+    }
+
+
+def _root_alias_view(relation_alias_maps: Mapping[str, object]) -> Mapping[str, object]:
+    """Root browse's alias map (collaboration-form aliases dropped) of ``relation_alias_maps``: a live view of
+    keyed maps, which grow as the request loads rows; a derived copy of whole maps."""
+    if callable(relation_alias_maps.get("include_names")):
+        return _RootBrowseAliasView(relation_alias_maps["alias_to_canonical"])
+    return _root_browse_alias_to_canonical(relation_alias_maps.get("alias_to_canonical") or {})
+
+
+def _include_missing_album_artists(
+    relation_alias_maps: Mapping[str, object], missing_albums: Iterable[Mapping[str, object]],
+) -> None:
+    include_alias_names(relation_alias_maps, {
+        str(album.get("album_artist") or "").strip() for album in missing_albums
+    } - {""})
+
+
+def _with_alias_names(relation_alias_maps: Mapping[str, object] | None, rows: _T) -> _T:
+    """``rows``, after keyed alias maps have read the names they show (whole maps already hold them)."""
+    from music_app.services.search_alias_maps import row_artist_names
+
+    if callable((relation_alias_maps or {}).get("include_names")):
+        include_alias_names(relation_alias_maps, row_artist_names(
+            _row_mapping(row) for row in [*(rows or []), *getattr(rows, "missing_album_rows", [])]
+        ))
+    return rows
+
+
 def _canonicalize_artist_rows(
     rows: list[object],
     alias_to_canonical: Mapping[str, object],
 ) -> list[object]:
     normalized_alias_to_canonical: dict[str, object] | None = None
     canonical_rows: list[object] = []
+    unfound_credit_ids: set[int] = set()
     for row in rows:
         payload = _row_mapping(row)
         if not payload:
@@ -9212,6 +10159,9 @@ def _canonicalize_artist_rows(
             for credit in featured_artists
             if isinstance(credit, Mapping)
         ] if isinstance(featured_artists, list) else []
+        if credited_payloads and all(credit.get("found_by_search") is False for credit in credited_payloads):
+            # Only the album itself matched and no artist owns it: it is found under its album artist.
+            credited_payloads = []
         expanded_featured_artists = bool(credited_payloads)
         for credited_payload in credited_payloads or [payload]:
             artist_name = str(credited_payload.get("artist_name") or "").strip()
@@ -9241,20 +10191,35 @@ def _canonicalize_artist_rows(
                 next_payload["artist_id"] = None
                 next_payload["artist_sort_name"] = canonical_name.casefold()
                 next_payload["sort_name"] = canonical_name.casefold()
+            if next_payload.pop("found_by_search", None) is False:
+                unfound_credit_ids.add(id(next_payload))
             canonical_rows.append(next_payload)
-    return _suppress_split_release_composite_owner_rows(
+    # A split release is recognized by all its credits; only those the search matched are then results. One
+    # matched only through its joint credit keeps the artists that credit folds into: the album is never lost.
+    credited_rows = _suppress_split_release_composite_owner_rows(
         canonical_rows,
         alias_to_canonical=alias_to_canonical,
     )
+    if not unfound_credit_ids:
+        return credited_rows
+    found_albums = {
+        _row_mapping(row).get("album_id") for row in credited_rows if id(row) not in unfound_credit_ids
+    }
+    return [
+        row
+        for row in credited_rows
+        if id(row) not in unfound_credit_ids or _row_mapping(row).get("album_id") not in found_albums
+    ]
 
 
 def _suppress_split_release_composite_owner_rows(
     rows: list[object],
     *,
     alias_to_canonical: Mapping[str, object],
+    cooperative: bool = False,
 ) -> list[object]:
     rows_by_album: dict[tuple[str, object], list[object]] = {}
-    for row in rows:
+    for row in _paced(rows, cooperative):
         payload = _row_mapping(row)
         album_id = payload.get("album_id")
         album_key = str(payload.get("album_key") or "").strip()
@@ -9405,6 +10370,7 @@ def _selected_artist_family_context_from_state(
     alias_to_canonical: Mapping[str, object] | None = None,
     canonical_to_aliases: Mapping[str, object] | None = None,
     connection: Any | None = None,
+    include_alias_names: Callable[[Iterable[object]], None] | None = None,
 ) -> dict[str, object]:
     artist = str(selected_artist or "").strip()
     if not artist:
@@ -9455,6 +10421,9 @@ def _selected_artist_family_context_from_state(
         else postgres_canonical_to_aliases
     )
     postgres_family_artists = list(postgres_family_projection.get("family_artists") or [])
+    if include_alias_names is not None:
+        # Keyed alias maps read the family's names before anything groups them.
+        include_alias_names([artist, projection_artist, *postgres_family_artists])
     postgres_projection_loaded = bool(postgres_family_projection.get("loaded"))
     family_artists = (
         _membership_selected_artist_family_artists(
@@ -10096,6 +11065,11 @@ def _selected_artist_album_payloads(
             if not isinstance(artists, list):
                 artists = [artist_display] if artist_display else []
             album = {
+                "album_id": persisted_album_id,
+                **project_ordered_covers_for_browse(
+                    metadata, album_id=persisted_album_id,
+                    library_id=row_payload.get("album_library_id"),
+                ),
                 "key": album_key,
                 "album_ref": album_key,
                 "_persisted_album_key": persisted_album_key,
@@ -10161,23 +11135,36 @@ def _selected_artist_album_payloads(
         if track_identity and track_identity not in track_ids_by_album[album_identity]:
             duration_seconds = _coerce_duration_seconds(row_payload.get("duration_seconds"))
             track_metadata = _row_json_mapping(row_payload.get("track_metadata"))
+            cue_metadata = _row_json_mapping(row_payload.get("cue_metadata_correction"))
+            cue_start_frame = _coerce_int(row_payload.get("cue_effective_start_frame"))
+            cue_end_frame = _coerce_int(row_payload.get("cue_effective_end_frame"))
+            if (
+                row_payload.get("cue_segment_ref")
+                and cue_start_frame is not None
+                and cue_end_frame is not None
+                and cue_end_frame > cue_start_frame
+            ):
+                duration_seconds = (cue_end_frame - cue_start_frame) / 75
             track_ids_by_album[album_identity].add(track_identity)
             track_payload = {
                 "key": track_key,
                 "track_ref": track_key,
-                "title": str(row_payload.get("track_title") or "").strip(),
+                "cue_segment_ref": row_payload.get("cue_segment_ref"),
+                "source_kind": row_payload.get("cue_source_kind"),
+                "title": str(cue_metadata.get("title") or row_payload.get("track_title") or "").strip(),
                 "artist": str(
-                    file_entry.get("artist")
+                    cue_metadata.get("artist")
+                    or file_entry.get("artist")
                     or track_metadata.get("artist")
                     or row_payload.get("track_artist_name")
                     or album.get("album_artist")
                     or artist_display
                 ).strip(),
-                "album_artist": str(album.get("album_artist") or artist_display).strip(),
-                "album": str(album.get("name") or "").strip(),
+                "album_artist": str(cue_metadata.get("album_artist") or album.get("album_artist") or artist_display).strip(),
+                "album": str(cue_metadata.get("album") or album.get("name") or "").strip(),
                 "secondary_credit": str(track_metadata.get("secondaryCredit") or "").strip(),
-                "genre": str(file_entry.get("genre") or "").strip(),
-                "year": file_entry.get("year", album.get("year")),
+                "genre": str(cue_metadata.get("genre") or file_entry.get("genre") or "").strip(),
+                "year": cue_metadata.get("year", file_entry.get("year", album.get("year"))),
                 "cover_path": album.get("cover_path"),
                 "cover_revision": album.get("cover_revision"),
                 "disc_number": row_payload.get("disc_number"),
@@ -10188,7 +11175,9 @@ def _selected_artist_album_payloads(
                 "album_type": file_entry.get("album_type"),
                 "track_number": row_payload.get("track_number"),
                 "duration_seconds": duration_seconds,
-                "duration_display": format_duration(duration_seconds),
+                "duration_display": format_duration(round(duration_seconds)),
+                # The rate the scan read, so a press opens its stream at it the first time.
+                "sample_rate": _nullable_int(file_entry.get("sample_rate")),
                 "path": row_payload.get("file_private_path"),
                 "track_scrobble_count": int(row_payload.get("track_scrobble_count") or 0),
                 "track_preference_overlay": {
@@ -10292,8 +11281,21 @@ def _root_album_browse_album_payloads(
         if not isinstance(artists, list):
             artists = [album_artist] if album_artist else []
         duration_seconds = _coerce_duration_seconds(row_payload.get("total_duration_seconds"))
+        ordered_covers = (
+            project_ordered_covers_for_browse(
+                metadata,
+                album_id=album_id,
+                library_id=row_payload.get("album_library_id"),
+            )
+            if "selected_covers" in metadata
+            else {}
+        )
+        cover_candidate_snapshot = _cover_candidate_snapshot_summary(
+            row_payload.get("cover_candidate_snapshot")
+        )
         album_payload = {
             "album_id": album_id,
+            **ordered_covers,
             "key": album_key,
             "name": str(row_payload.get("album_title") or "").strip(),
             "album_artist": album_artist,
@@ -10304,9 +11306,6 @@ def _root_album_browse_album_payloads(
                 stored_cover_selection_origin
                 if stored_cover_selection_origin in {"user", "automatic"}
                 else None
-            ),
-            "cover_candidate_snapshot": _cover_candidate_snapshot_summary(
-                row_payload.get("cover_candidate_snapshot")
             ),
             "year": row_payload.get("album_release_year"),
             "edition": metadata.get("edition"),
@@ -10320,6 +11319,8 @@ def _root_album_browse_album_payloads(
             "preview_only": True,
             "artist_relationship": _album_artist_relationship([row_payload]),
         }
+        if cover_candidate_snapshot is not None:
+            album_payload["cover_candidate_snapshot"] = cover_candidate_snapshot
         if include_total_duration_seconds:
             album_payload["total_duration_seconds"] = duration_seconds
         if include_artist_members:
@@ -10428,25 +11429,39 @@ def _album_musicbrainz_artist(connection: Any, album_id: object) -> dict[str, ob
     if not album_id:
         return None
     rows = connection.execute(
-        """
-        select identity.artist_mbid::text as mbid, artist.canonical_name, artist.disambiguation,
-               identity.tag_differs, artist_match.state = 'per_album' as split
+        _album_musicbrainz_artist_sql("album.id = %(album_id)s"), {"album_id": album_id},
+    ).fetchall()
+    return _musicbrainz_artist_identity(_row_mapping(rows[0]) if rows else None)
+
+
+def _album_musicbrainz_artist_sql(album_filter: str) -> str:
+    """One row per album holding its certain MusicBrainz artist; the Problematic Files detail
+    reads it inside its keyed row read."""
+    return f"""
+        select distinct on (album.id) album.id as album_id, identity.artist_mbid::text as mbid,
+               artist.canonical_name, artist.disambiguation, artist.discogs_artist_id, identity.tag_differs,
+               artist_match.state = 'per_album' as split
         from library.local_albums album
         join library.local_album_artist_identities identity
           on identity.library_id = album.library_id and identity.album_key = album.album_key
         join integration.musicbrainz_artists artist on artist.mbid = identity.artist_mbid
         left join library.local_artist_musicbrainz_matches artist_match
           on artist_match.library_id = album.library_id and artist_match.local_artist_id = album.artist_id
-        where album.id = %(album_id)s
-        """,
-        {"album_id": album_id},
-    ).fetchall()
-    row = _row_mapping(rows[0]) if rows else {}
-    if not row.get("mbid"):
+        where {album_filter}
+        order by album.id
+        """
+
+
+def _musicbrainz_artist_identity(row: Mapping[str, object] | None) -> dict[str, object] | None:
+    if not row or not row.get("mbid"):
         return None
-    return {"artist_mbid": row["mbid"], "musicbrainz_url": f"https://musicbrainz.org/artist/{row['mbid']}",
-            "canonical_name": row.get("canonical_name"), "disambiguation": row.get("disambiguation") or None,
-            "tag_differs": bool(row.get("tag_differs")), "split": bool(row.get("split"))}
+    identity = {"artist_mbid": row["mbid"], "musicbrainz_url": f"https://musicbrainz.org/artist/{row['mbid']}",
+                "canonical_name": row.get("canonical_name"), "disambiguation": row.get("disambiguation") or None,
+                "tag_differs": bool(row.get("tag_differs")), "split": bool(row.get("split"))}
+    discogs_artist_id = row.get("discogs_artist_id")
+    if isinstance(discogs_artist_id, int) and not isinstance(discogs_artist_id, bool) and discogs_artist_id > 0:
+        identity["discogs_url"] = f"https://www.discogs.com/artist/{discogs_artist_id}"
+    return identity
 
 
 def _projected_identities(identities: object) -> list[dict[str, object]]:
@@ -10725,6 +11740,32 @@ def _top_search_selected_artist(
     return artists[counts.index(best)] if best else ""
 
 
+def _typed_search_selected_artist(
+    search_rows: list[object] | None,
+    missing_album_rows: list[object] | None,
+    *,
+    query: str,
+    view_state: Mapping[str, object],
+    alias_to_canonical: Mapping[str, object],
+    canonical_to_aliases: Mapping[str, object],
+) -> str:
+    """The artist typing this search selects, from names alone; a URL naming it shows what typing shows."""
+    found = [artist for artist, _ in _group_rows_by_artist_identity(
+        _canonicalize_artist_rows(list(search_rows or []), alias_to_canonical),
+    )]
+    found.extend(
+        _canonical_artist_name(album.get("album_artist") or "Unknown Artist", alias_to_canonical)
+        for album in _missing_album_projection_payloads(
+            list(missing_album_rows or []),
+            view_state=view_state,
+            query=query,
+            alias_to_canonical=alias_to_canonical,
+            canonical_to_aliases=canonical_to_aliases,
+        )
+    )
+    return min(found, key=lambda artist: _search_artist_group_sort_key(artist, query=query), default="")
+
+
 def _artists_sidebar_from_groups(
     artist_groups: list[dict[str, object]],
     *,
@@ -10954,12 +11995,17 @@ def _headers_visible_albums_sql() -> str:
     """
 
 
-def _file_root_active_sql(file_ref: str) -> str:
+def _file_root_active_sql(file_ref: str, *, cue_media_ref: str | None = None) -> str:
     """A file is shown unless its root was removed (inactive): kept for its return, never shown
-    (FTC-LIBROOTS-026). One primary-key lookup per file."""
+    (FTC-LIBROOTS-026). One primary-key lookup per file. A CUE logical track has no file row; with
+    ``cue_media_ref`` its media source's root decides instead."""
+    root_id = (
+        f"coalesce({file_ref}.library_root_id, {cue_media_ref}.library_root_id)"
+        if cue_media_ref else f"{file_ref}.library_root_id"
+    )
     return f"""not exists (
             select 1 from library.library_roots as inactive_root
-            where inactive_root.id = {file_ref}.library_root_id
+            where inactive_root.id = {root_id}
               and inactive_root.is_active is false
           )"""
 
@@ -11008,6 +12054,16 @@ def _eligible_album_tracks_cte_sql(
             library.local_tracks.album_id,
             library.local_tracks.id as track_id{duration_column}
 {_LIBRARY_ELIGIBLE_TRACKS_FROM}
+          left join library.cue_track_segments
+            on library.cue_track_segments.track_id = library.local_tracks.id
+          left join library.cue_programs
+            on library.cue_programs.id = library.cue_track_segments.program_id
+           and library.cue_programs.library_id = library.local_tracks.library_id
+           and library.cue_programs.is_active is true
+           and library.cue_programs.is_valid is true
+          left join library.cue_media_sources
+            on library.cue_media_sources.id = library.cue_track_segments.media_source_id
+           and library.cue_media_sources.library_id = library.local_tracks.library_id
           left join lateral jsonb_to_record(
             case when library.local_track_files.scan_file_entry_is_object is true
               then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
@@ -11031,7 +12087,29 @@ def _eligible_album_tracks_cte_sql(
             ''
           ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
           and coalesce(source_file_classification.local_album_membership_problem, '') = ''
-          and {_file_root_active_sql("library.local_track_files")}
+          and {_file_root_active_sql("library.local_track_files", cue_media_ref="library.cue_media_sources")}
+          and (
+            (
+              library.cue_programs.id is not null
+              and library.cue_media_sources.id is not null
+            )
+            or (
+              library.local_track_files.id is not null
+              and not exists (
+                select 1
+                from library.cue_media_sources active_cue_media
+                join library.cue_track_segments active_cue_segment
+                  on active_cue_segment.media_source_id = active_cue_media.id
+                join library.cue_programs active_cue_program
+                  on active_cue_program.id = active_cue_segment.program_id
+                 and active_cue_program.library_id = active_cue_media.library_id
+                 and active_cue_program.is_active is true
+                 and active_cue_program.is_valid is true
+                where active_cue_media.library_id = library.local_tracks.library_id
+                  and active_cue_media.private_path = library.local_track_files.private_path
+              )
+            )
+          )
           {track_grouping}
         )
     """.strip()
@@ -11050,24 +12128,25 @@ _LIBRARY_ELIGIBLE_TRACKS_FROM = """
           join bootstrap_context
             on bootstrap_context.library_id = library.local_tracks.library_id
 
-          join library.local_track_files
+          left join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
            and library.local_track_files.scan_cache_stale is false""".strip("\n")
+# Tracks by album alone: an album's tracks are its library's, and a library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library.
 _CANDIDATE_ELIGIBLE_TRACKS_FROM = """
           from search_candidate_album_ids
           join bootstrap_context
             on bootstrap_context.library_id = search_candidate_album_ids.library_id
           cross join lateral (
             select keyed.* from library.local_tracks keyed
-            where keyed.library_id = search_candidate_album_ids.library_id
-              and keyed.album_id = search_candidate_album_ids.album_id
+            where keyed.album_id = search_candidate_album_ids.album_id
             offset 0
           ) as candidate_track
-          cross join lateral (
+          left join lateral (
             select keyed.* from library.local_track_files keyed
             where keyed.track_id = candidate_track.id and keyed.scan_cache_stale is false
             offset 0
-          ) as candidate_file""".strip("\n")
+          ) as candidate_file on true""".strip("\n")
 
 
 def _root_gallery_membership_sql(*, candidate_albums_only: bool = False) -> str:
@@ -11310,6 +12389,7 @@ def _selected_artist_sql() -> str:
             library.local_albums.title as album_title,
             library.local_albums.release_year as album_release_year,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata
           from target_artists
           join library.local_album_featured_artists
@@ -11329,6 +12409,7 @@ def _selected_artist_sql() -> str:
           selected_artist_albums.album_title,
           selected_artist_albums.album_release_year,
           selected_artist_albums.album_cover_path,
+          selected_artist_albums.album_library_id,
           selected_artist_albums.album_metadata,
           artist_match.artist_mbid::text as artist_mbid,
           musicbrainz_artist.canonical_name as artist_canonical_name,
@@ -11341,13 +12422,61 @@ def _selected_artist_sql() -> str:
           coalesce(artist_genres.names, array[]::text[]) as artist_genres,
           library.local_tracks.id as track_id,
           library.local_tracks.track_key,
-          library.local_tracks.title as track_title,
+            coalesce(
+                (select c.payload->'fields'->>'title'
+                 from library.cue_corrections c
+                 where c.library_id = library.local_tracks.library_id
+                   and c.track_id = library.local_tracks.id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'metadata' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.local_tracks.title
+            ) as track_title,
           library.local_tracks.disc_number,
           library.local_tracks.track_number,
           library.local_tracks.duration_seconds,
-          library.local_track_files.private_path as file_private_path,
-          library.local_track_files.metadata #> '{{scan_cache,file_entry}}' as file_entry,
-          library.local_track_files.library_root_id as file_library_root_id,
+          case when library.cue_programs.id is not null
+            then library.local_tracks.track_key end as cue_segment_ref,
+          library.cue_programs.source_kind as cue_source_kind,
+          library.cue_programs.source_status as cue_source_status,
+            (select c.payload->'fields'
+             from library.cue_corrections c
+             where c.library_id = library.local_tracks.library_id
+               and c.track_id = library.local_tracks.id
+               and c.base_program_id = library.cue_programs.id
+               and c.correction_kind = 'metadata' and c.status = 'active'
+             order by c.updated_at desc, c.id desc limit 1) as cue_metadata_correction,
+            coalesce(
+                (select (c.payload->>'start_frame')::bigint
+                 from library.cue_corrections c
+                 where c.library_id = library.local_tracks.library_id
+                   and c.track_id = library.local_tracks.id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'boundary' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.cue_track_segments.start_frame
+            ) as cue_effective_start_frame,
+            coalesce(
+                (select (c.payload->>'start_frame')::bigint
+                 from library.cue_track_segments next_segment
+                 join library.cue_corrections c on c.track_id = next_segment.track_id
+                 where next_segment.program_id = library.cue_track_segments.program_id
+                   and next_segment.program_ordinal = library.cue_track_segments.program_ordinal + 1
+                   and c.library_id = library.local_tracks.library_id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'boundary' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.cue_track_segments.end_frame
+            ) as cue_effective_end_frame,
+          case when library.cue_programs.id is null
+            then library.local_track_files.private_path end as file_private_path,
+          case when library.cue_programs.id is null
+            then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
+          end as file_entry,
+          coalesce(
+            library.local_track_files.library_root_id,
+            library.cue_media_sources.library_root_id
+          ) as file_library_root_id,
           library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
           exception_override.override_payload ->> 'exception_type' as exception_type,
           exception_override.override_payload ->> 'custom_collection_name' as custom_collection_name,
@@ -11363,9 +12492,19 @@ def _selected_artist_sql() -> str:
         join library.local_tracks
           on library.local_tracks.library_id = selected_artist_albums.library_id
          and library.local_tracks.album_id = selected_artist_albums.album_id
-        join library.local_track_files
+        left join library.local_track_files
           on library.local_track_files.track_id = library.local_tracks.id
          and library.local_track_files.scan_cache_stale is false
+        left join library.cue_track_segments
+          on library.cue_track_segments.track_id = library.local_tracks.id
+        left join library.cue_programs
+          on library.cue_programs.id = library.cue_track_segments.program_id
+         and library.cue_programs.library_id = library.local_tracks.library_id
+         and library.cue_programs.is_active is true
+         and library.cue_programs.is_valid is true
+        left join library.cue_media_sources
+          on library.cue_media_sources.id = library.cue_track_segments.media_source_id
+         and library.cue_media_sources.library_id = library.local_tracks.library_id
         left join lateral (
           select library.exception_overrides.override_payload
           from library.exception_overrides
@@ -11383,6 +12522,28 @@ def _selected_artist_sql() -> str:
             library.exception_overrides.id
           limit 1
         ) exception_override on true
+        where (
+          (
+            library.cue_programs.id is not null
+            and library.cue_media_sources.id is not null
+          )
+          or (
+            library.local_track_files.id is not null
+            and not exists (
+              select 1
+              from library.cue_media_sources active_cue_media
+              join library.cue_track_segments active_cue_segment
+                on active_cue_segment.media_source_id = active_cue_media.id
+              join library.cue_programs active_cue_program
+                on active_cue_program.id = active_cue_segment.program_id
+                 and active_cue_program.library_id = active_cue_media.library_id
+               and active_cue_program.is_active is true
+               and active_cue_program.is_valid is true
+              where active_cue_media.library_id = library.local_tracks.library_id
+                and active_cue_media.private_path = library.local_track_files.private_path
+            )
+          )
+        )
         order by
           selected_artist_albums.album_release_year nulls last,
           selected_artist_albums.album_title,
@@ -11510,6 +12671,7 @@ def _album_detail_sql() -> str:
           library.local_albums.title as album_title,
           library.local_albums.release_year as album_release_year,
           library.local_albums.cover_path as album_cover_path,
+          library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
           __ARTIST_MUSICBRAINZ_COLUMNS__
           (select array_agg(release_key) from library.separate_releases
@@ -11526,15 +12688,63 @@ def _album_detail_sql() -> str:
           end as cover_candidate_snapshot,
           library.local_tracks.id as track_id,
           library.local_tracks.track_key,
-          library.local_tracks.title as track_title,
+            coalesce(
+                (select c.payload->'fields'->>'title'
+                 from library.cue_corrections c
+                 where c.library_id = library.local_tracks.library_id
+                   and c.track_id = library.local_tracks.id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'metadata' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.local_tracks.title
+            ) as track_title,
           library.local_tracks.metadata as track_metadata,
           track_artists.name as track_artist_name,
           library.local_tracks.disc_number,
           library.local_tracks.track_number,
           library.local_tracks.duration_seconds,
-          library.local_track_files.private_path as file_private_path,
-          library.local_track_files.metadata #> '{scan_cache,file_entry}' as file_entry,
-          library.local_track_files.library_root_id as file_library_root_id,
+          case when library.cue_programs.id is not null
+            then library.local_tracks.track_key end as cue_segment_ref,
+          library.cue_programs.source_kind as cue_source_kind,
+          library.cue_programs.source_status as cue_source_status,
+            (select c.payload->'fields'
+             from library.cue_corrections c
+             where c.library_id = library.local_tracks.library_id
+               and c.track_id = library.local_tracks.id
+               and c.base_program_id = library.cue_programs.id
+               and c.correction_kind = 'metadata' and c.status = 'active'
+             order by c.updated_at desc, c.id desc limit 1) as cue_metadata_correction,
+            coalesce(
+                (select (c.payload->>'start_frame')::bigint
+                 from library.cue_corrections c
+                 where c.library_id = library.local_tracks.library_id
+                   and c.track_id = library.local_tracks.id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'boundary' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.cue_track_segments.start_frame
+            ) as cue_effective_start_frame,
+            coalesce(
+                (select (c.payload->>'start_frame')::bigint
+                 from library.cue_track_segments next_segment
+                 join library.cue_corrections c on c.track_id = next_segment.track_id
+                 where next_segment.program_id = library.cue_track_segments.program_id
+                   and next_segment.program_ordinal = library.cue_track_segments.program_ordinal + 1
+                   and c.library_id = library.local_tracks.library_id
+                   and c.base_program_id = library.cue_programs.id
+                   and c.correction_kind = 'boundary' and c.status = 'active'
+                 order by c.updated_at desc, c.id desc limit 1),
+                library.cue_track_segments.end_frame
+            ) as cue_effective_end_frame,
+          case when library.cue_programs.id is null
+            then library.local_track_files.private_path end as file_private_path,
+          case when library.cue_programs.id is null
+            then library.local_track_files.metadata #> '{scan_cache,file_entry}'
+          end as file_entry,
+          coalesce(
+            library.local_track_files.library_root_id,
+            library.cue_media_sources.library_root_id
+          ) as file_library_root_id,
           library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
           exception_override.override_payload ->> 'exception_type' as exception_type,
           exception_override.override_payload ->> 'custom_collection_name' as custom_collection_name,
@@ -11564,9 +12774,19 @@ def _album_detail_sql() -> str:
         left join library.local_artists track_artists
           on track_artists.library_id = library.local_tracks.library_id
          and track_artists.id = library.local_tracks.artist_id
-        join library.local_track_files
+        left join library.local_track_files
           on library.local_track_files.track_id = library.local_tracks.id
          and library.local_track_files.scan_cache_stale is false
+        left join library.cue_track_segments
+          on library.cue_track_segments.track_id = library.local_tracks.id
+        left join library.cue_programs
+          on library.cue_programs.id = library.cue_track_segments.program_id
+         and library.cue_programs.library_id = library.local_tracks.library_id
+         and library.cue_programs.is_active is true
+         and library.cue_programs.is_valid is true
+        left join library.cue_media_sources
+          on library.cue_media_sources.id = library.cue_track_segments.media_source_id
+         and library.cue_media_sources.library_id = library.local_tracks.library_id
         left join lateral (
           select library.exception_overrides.override_payload
           from library.exception_overrides
@@ -11591,6 +12811,28 @@ def _album_detail_sql() -> str:
         left join ignored_repair_rollup
           on ignored_repair_rollup.file_private_path = library.local_track_files.private_path
         where library.local_albums.album_key = %(album_key)s
+          and (
+            (
+              library.cue_programs.id is not null
+              and library.cue_media_sources.id is not null
+            )
+            or (
+              library.local_track_files.id is not null
+              and not exists (
+                select 1
+                from library.cue_media_sources active_cue_media
+                join library.cue_track_segments active_cue_segment
+                  on active_cue_segment.media_source_id = active_cue_media.id
+                join library.cue_programs active_cue_program
+                  on active_cue_program.id = active_cue_segment.program_id
+                 and active_cue_program.library_id = active_cue_media.library_id
+                 and active_cue_program.is_active is true
+                 and active_cue_program.is_valid is true
+                where active_cue_media.library_id = library.local_tracks.library_id
+                  and active_cue_media.private_path = library.local_track_files.private_path
+              )
+            )
+          )
         order by
           library.local_tracks.disc_number nulls last,
           library.local_tracks.track_number nulls last,
@@ -11634,6 +12876,7 @@ def _root_album_browse_sql() -> str:
             library.local_albums.title as album_title,
             library.local_albums.release_year as album_release_year,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata
           from library.local_artists
           join bootstrap_context
@@ -11671,6 +12914,7 @@ def _root_album_browse_sql() -> str:
           album_rows.album_title,
           album_rows.album_release_year,
           album_rows.album_cover_path,
+          album_rows.album_library_id,
           album_rows.album_metadata,
           {_artist_musicbrainz_projection_columns_sql()}
           case
@@ -11752,289 +12996,6 @@ from library.local_artists
           regexp_replace(translate(lower(library.local_artists.name), U&'\\2018\\2019', U&'\\0027\\0027'), '^[[:punct:][:space:]]+', ''),
           library.local_artists.name
         limit {normalized_candidate_limit};
-    """
-
-
-def _root_startup_payload_sql(artist_limit: int, *, artist_offset: int = 0) -> str:
-    normalized_artist_limit = max(1, int(artist_limit or 0))
-    normalized_artist_offset = max(0, int(artist_offset or 0))
-    return f"""
-        with bootstrap_context as (
-          select library.libraries.id as library_id
-          from app.bootstrap_owners
-          join library.libraries
-            on library.libraries.owner_account_id = app.bootstrap_owners.account_id
-           and library.libraries.name = 'Local Library'
-           and library.libraries.library_kind = 'local'
-          where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
-          limit 1
-        ),
-        track_override_defaults as materialized (
-          select distinct on (
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id
-          )
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id,
-            library.exception_overrides.override_payload
-          from library.exception_overrides
-          where library.exception_overrides.track_id is not null
-          order by
-            library.exception_overrides.library_id,
-            library.exception_overrides.track_id,
-            library.exception_overrides.id
-        ),
-        eligible_album_ids as materialized (
-          select distinct
-            library.local_tracks.library_id,
-            library.local_tracks.album_id
-          from library.local_tracks
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_tracks.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
-          left join lateral jsonb_to_record(
-            case when library.local_track_files.scan_file_entry_is_object is true
-              then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
-              else '{{}}'::jsonb end
-          ) as source_file_classification(exception_type text, local_album_membership_problem text) on true
-          left join library.exception_overrides as path_override
-            on path_override.library_id = library.local_tracks.library_id
-           and path_override.track_key = library.local_track_files.private_path
-          left join track_override_defaults as track_override
-            on track_override.library_id = library.local_tracks.library_id
-           and track_override.track_id = library.local_tracks.id
-           and path_override.id is null
-          where lower(btrim(coalesce(
-            case
-              when path_override.override_payload ? 'exception_type'
-              then path_override.override_payload ->> 'exception_type'
-              when track_override.override_payload ? 'exception_type'
-              then track_override.override_payload ->> 'exception_type'
-              else source_file_classification.exception_type
-            end,
-            ''
-          ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
-          and coalesce(source_file_classification.local_album_membership_problem, '') = ''
-        ),
-        artist_album_rows as materialized (
-          select distinct
-            library.local_artists.id as artist_id,
-            library.local_artists.library_id,
-            library.local_artists.name as artist_name,
-            coalesce(
-              nullif(library.local_artists.sort_name, ''),
-              library.local_artists.name
-            ) as sort_name,
-            coalesce(
-              nullif(
-                %(alias_to_canonical)s::jsonb ->> library.local_artists.name,
-                ''
-              ),
-              library.local_artists.name
-            ) as canonical_artist_name,
-            library.local_albums.id as album_id
-          from library.local_artists
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_artists.library_id
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = library.local_artists.library_id
-           and library.local_album_featured_artists.artist_id = library.local_artists.id
-          join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
-           and ({_visible_album_clause("library.local_albums")})
-          join eligible_album_ids
-            on eligible_album_ids.library_id = library.local_albums.library_id
-           and eligible_album_ids.album_id = library.local_albums.id
-        ),
-        root_sidebar_rows as (
-          select
-            artist_album_rows.artist_id,
-            min(artist_album_rows.artist_name) as artist_name,
-            min(artist_album_rows.sort_name) as sort_name,
-            array_agg(
-              distinct artist_album_rows.album_id
-              order by artist_album_rows.album_id
-            ) as album_ids,
-            count(distinct artist_album_rows.album_id)::integer as album_count
-          from artist_album_rows
-          group by artist_album_rows.artist_id
-        ),
-        visible_artists as (
-          select distinct
-            artist_album_rows.artist_id,
-            artist_album_rows.library_id,
-            artist_album_rows.artist_name,
-            artist_album_rows.sort_name as artist_sort_name,
-            artist_album_rows.canonical_artist_name
-          from artist_album_rows
-        ),
-        canonical_artist_sort_values as (
-          select
-            visible_artists.canonical_artist_name,
-            min(coalesce(nullif(visible_artists.artist_sort_name, ''), visible_artists.canonical_artist_name)) as canonical_sort_name
-          from visible_artists
-          group by visible_artists.canonical_artist_name
-        ),
-        ranked_canonical_artists as (
-          select
-            canonical_artist_sort_values.*,
-            dense_rank() over (
-              order by
-                regexp_replace(
-                  translate(lower(canonical_artist_sort_values.canonical_sort_name), U&'\\2018\\2019', U&'\\0027\\0027'),
-                  '^[[:punct:][:space:]]+',
-                  ''
-                ),
-                canonical_artist_sort_values.canonical_sort_name,
-                regexp_replace(
-                  translate(lower(canonical_artist_sort_values.canonical_artist_name), U&'\\2018\\2019', U&'\\0027\\0027'),
-                  '^[[:punct:][:space:]]+',
-                  ''
-                ),
-                canonical_artist_sort_values.canonical_artist_name
-            ) as canonical_artist_rank
-          from canonical_artist_sort_values
-        ),
-        preview_artists as (
-          select visible_artists.*
-          from visible_artists
-          join ranked_canonical_artists
-            on ranked_canonical_artists.canonical_artist_name = visible_artists.canonical_artist_name
-          where ranked_canonical_artists.canonical_artist_rank > {normalized_artist_offset}
-            and ranked_canonical_artists.canonical_artist_rank <= {normalized_artist_offset + normalized_artist_limit}
-        ),
-        matched_album_rows as (
-          select distinct
-            preview_artists.artist_id,
-            preview_artists.artist_name,
-            preview_artists.artist_sort_name,
-            library.local_album_featured_artists.featured_kind,
-            library.local_albums.library_id,
-            library.local_albums.id as album_id,
-            library.local_albums.album_key,
-            library.local_albums.title as album_title,
-            library.local_albums.release_year as album_release_year,
-            library.local_albums.cover_path as album_cover_path,
-            library.local_albums.metadata as album_metadata
-          from preview_artists
-          join library.local_album_featured_artists
-            on library.local_album_featured_artists.library_id = preview_artists.library_id
-           and library.local_album_featured_artists.artist_id = preview_artists.artist_id
-          join library.local_albums
-            on library.local_albums.id = library.local_album_featured_artists.album_id
-           and ({_visible_album_clause("library.local_albums")})
-        ),
-        preview_eligible_album_tracks as materialized (
-          select
-            library.local_tracks.library_id,
-            library.local_tracks.album_id,
-            library.local_tracks.id as track_id,
-            max(library.local_tracks.duration_seconds) as duration_seconds
-          from library.local_tracks
-          join matched_album_rows
-            on matched_album_rows.library_id = library.local_tracks.library_id
-           and matched_album_rows.album_id = library.local_tracks.album_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
-          left join lateral jsonb_to_record(
-            case when library.local_track_files.scan_file_entry_is_object is true
-              then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
-              else '{{}}'::jsonb end
-          ) as source_file_classification(exception_type text, local_album_membership_problem text) on true
-          left join library.exception_overrides as path_override
-            on path_override.library_id = library.local_tracks.library_id
-           and path_override.track_key = library.local_track_files.private_path
-          left join track_override_defaults as track_override
-            on track_override.library_id = library.local_tracks.library_id
-           and track_override.track_id = library.local_tracks.id
-           and path_override.id is null
-          where lower(btrim(coalesce(
-            case
-              when path_override.override_payload ? 'exception_type'
-              then path_override.override_payload ->> 'exception_type'
-              when track_override.override_payload ? 'exception_type'
-              then track_override.override_payload ->> 'exception_type'
-              else source_file_classification.exception_type
-            end,
-            ''
-          ))) not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')
-          and coalesce(source_file_classification.local_album_membership_problem, '') = ''
-          group by
-            library.local_tracks.library_id,
-            library.local_tracks.album_id,
-            library.local_tracks.id
-        ),
-        track_rollups as (
-          select
-            preview_eligible_album_tracks.album_id,
-            count(distinct preview_eligible_album_tracks.track_id)::integer as track_count,
-            coalesce(
-              sum(preview_eligible_album_tracks.duration_seconds),
-              0
-            )::integer as total_duration_seconds
-          from preview_eligible_album_tracks
-          group by preview_eligible_album_tracks.album_id
-        ),
-        preview_rows as (
-          select
-            matched_album_rows.artist_id,
-            matched_album_rows.artist_name,
-            matched_album_rows.artist_sort_name,
-            matched_album_rows.featured_kind,
-            matched_album_rows.album_id,
-            matched_album_rows.album_key,
-            matched_album_rows.album_title,
-            matched_album_rows.album_release_year,
-            matched_album_rows.album_cover_path,
-            matched_album_rows.album_metadata,
-            {_artist_musicbrainz_projection_columns_sql()}
-            coalesce(track_rollups.track_count, 0) as track_count,
-            coalesce(
-              track_rollups.total_duration_seconds,
-              0
-            ) as total_duration_seconds
-          from matched_album_rows
-          {_artist_musicbrainz_projection_joins_sql(
-              library_id="matched_album_rows.library_id",
-              artist_id="matched_album_rows.artist_id",
-          )}
-          join track_rollups
-            on track_rollups.album_id = matched_album_rows.album_id
-        )
-        select
-          (
-            select coalesce(
-              jsonb_agg(
-                to_jsonb(root_sidebar_rows)
-                order by
-                  root_sidebar_rows.sort_name,
-                  root_sidebar_rows.artist_name
-              ),
-              '[]'::jsonb
-            )
-            from root_sidebar_rows
-          ) as root_sidebar_rows,
-          (
-            select coalesce(
-              jsonb_agg(
-                to_jsonb(preview_rows)
-                order by
-                  coalesce(
-                    nullif(preview_rows.artist_sort_name, ''),
-                    preview_rows.artist_name
-                  ),
-                  preview_rows.artist_name,
-                  preview_rows.album_release_year nulls last,
-                  preview_rows.album_title,
-                  preview_rows.album_key
-              ),
-              '[]'::jsonb
-            )
-            from preview_rows
-          ) as preview_rows;
     """
 
 
@@ -12365,6 +13326,7 @@ def _selected_artist_preview_sql(
             library.local_albums.title as album_title,
             library.local_albums.release_year as album_release_year,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata
           from target_artists
           join library.local_album_featured_artists
@@ -12400,6 +13362,7 @@ def _selected_artist_preview_sql(
           matched_album_rows.album_title,
           matched_album_rows.album_release_year,
           matched_album_rows.album_cover_path,
+          matched_album_rows.album_library_id,
           matched_album_rows.album_metadata,
           {_artist_musicbrainz_projection_columns_sql()}
           coalesce(track_rollups.track_count, 0) as track_count,
@@ -12471,6 +13434,7 @@ def _artist_preview_rows_sql(*, family_only: bool = False) -> str:
             library.local_albums.title as album_title,
             library.local_albums.release_year as album_release_year,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata
           from target_artists
           join library.local_album_featured_artists
@@ -12507,6 +13471,7 @@ def _artist_preview_rows_sql(*, family_only: bool = False) -> str:
           matched_album_rows.album_title,
           matched_album_rows.album_release_year,
           matched_album_rows.album_cover_path,
+          matched_album_rows.album_library_id,
           matched_album_rows.album_metadata,
           {_artist_musicbrainz_projection_columns_sql()}
           coalesce(track_rollups.track_count, 0) as track_count,
@@ -12534,7 +13499,10 @@ def _search_preview_sql(
     album_limit: int | None = None,
     *,
     use_utf8_prefilter: bool = False,
+    use_path_utf8_prefilter: bool | None = None,
 ) -> str:
+    if use_path_utf8_prefilter is None:
+        use_path_utf8_prefilter = use_utf8_prefilter
     normalized_limit = max(int(album_limit or 0), 0)
     candidate_limit_sql = (
         f"limit {normalized_limit}"
@@ -12555,7 +13523,7 @@ def _search_preview_sql(
         "lower(coalesce(library.local_track_files.private_path, ''))"
         ") like '%%' || "
         "library.search_utf8_hex(lower(%(query_utf8_prefilter)s)) || '%%' and "
-        if use_utf8_prefilter
+        if use_path_utf8_prefilter
         else ""
     )
     disc_subtitle_prefilter_sql = (
@@ -12687,7 +13655,8 @@ def _search_preview_sql(
           select
             library.local_tracks.library_id,
             library.local_tracks.album_id,
-            library.local_tracks.id as track_id
+            library.local_tracks.id as track_id,
+            library.local_tracks.artist_id
           from library.local_tracks
           where {track_title_prefilter_sql}lower(btrim(coalesce(library.local_tracks.title, '')))
             like lower(%(query_like)s) escape ''
@@ -12725,13 +13694,15 @@ def _search_preview_sql(
           select
             track_title_matches.library_id,
             track_title_matches.album_id,
-            track_title_matches.track_id
+            track_title_matches.track_id,
+            track_title_matches.artist_id
           from track_title_matches
           union
           select
             library.local_tracks.library_id,
             library.local_tracks.album_id,
-            file_name_matches.track_id
+            file_name_matches.track_id,
+            library.local_tracks.artist_id
           from file_name_matches
           join library.local_tracks
             on library.local_tracks.id = file_name_matches.track_id
@@ -12797,20 +13768,13 @@ def _search_preview_sql(
             candidate_albums_only=True,
             include_track_override_defaults=not normalized_limit,
         )},
+        -- Eligible tracks only come from visible search candidates of this library, so their
+        -- albums need no second visibility check (one album lookup per track before).
         visible_album_ids as materialized (
           select distinct
-            library.local_albums.library_id,
-            library.local_albums.id as album_id
-          from search_candidate_album_ids
-          join library.local_albums
-            on library.local_albums.library_id = search_candidate_album_ids.library_id
-           and library.local_albums.id = search_candidate_album_ids.album_id
-          join bootstrap_context
-            on bootstrap_context.library_id = library.local_albums.library_id
-          join eligible_album_tracks
-            on eligible_album_tracks.library_id = library.local_albums.library_id
-           and eligible_album_tracks.album_id = library.local_albums.id
-          where ({_visible_album_clause("library.local_albums")})
+            eligible_album_tracks.library_id,
+            eligible_album_tracks.album_id
+          from eligible_album_tracks
         ),
         eligible_matched_track_album_ids as materialized (
           select
@@ -12856,11 +13820,47 @@ def _search_preview_sql(
             on visible_album_ids.library_id = credited_raw_artist_matches.library_id
            and visible_album_ids.album_id = credited_raw_artist_matches.album_id
           union
+          -- Already visible: an eligible track belongs to a visible search candidate. Joining
+          -- visible_album_ids again compared every pair of the two lists ("love": 2.8 M pairs).
           select eligible_matched_track_album_ids.album_id
           from eligible_matched_track_album_ids
-          join visible_album_ids
-            on visible_album_ids.library_id = eligible_matched_track_album_ids.library_id
-           and visible_album_ids.album_id = eligible_matched_track_album_ids.album_id
+        ),
+        -- Who the search found on each album. An album's other artists are not found by sharing it; its owner
+        -- always is, since the album is theirs.
+        search_found_artists as materialized (
+          select found.album_id, array_agg(found.artist_id) as artist_ids
+          from (
+            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
+            from display_artist_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = display_artist_matches.library_id
+             and library.local_album_featured_artists.artist_id = display_artist_matches.artist_id
+            union
+            select eligible_matched_track_album_ids.album_id, matched_artist.artist_id
+            from eligible_matched_track_album_ids
+            cross join lateral unnest(eligible_matched_track_album_ids.matched_artist_ids) as matched_artist(artist_id)
+            union
+            select library.local_album_featured_artists.album_id, library.local_album_featured_artists.artist_id
+            from album_title_matches
+            join library.local_album_featured_artists
+              on library.local_album_featured_artists.library_id = album_title_matches.library_id
+             and library.local_album_featured_artists.album_id = album_title_matches.album_id
+            join library.local_albums
+              on library.local_albums.id = album_title_matches.album_id
+            -- A shared release's title finds its performers (FTC-ARTIST-FAMILY-015), also an owned soundtrack
+            -- the scan inferred to be a compilation (FTC-SEARCH-NAV-031); an unowned compilation's title finds
+            -- only its members, never everyone who has a track on it.
+            where library.local_album_featured_artists.featured_kind = 'featured_member'
+               or (
+                 (
+                   library.local_albums.metadata ->> 'is_compilation' is distinct from 'true'
+                   or library.local_albums.artist_id is not null
+                 )
+                 and lower(btrim(coalesce(library.local_albums.metadata ->> 'album_artist', '')))
+                   not in ('various artists', 'various')
+               )
+          ) as found
+          group by found.album_id
         ),
         matched_album_rows as (
           select
@@ -12870,7 +13870,8 @@ def _search_preview_sql(
             ) as artist_id,
             coalesce(
               library.local_artists.name,
-              featured_credits.owner_artist_name
+              featured_credits.owner_artist_name,
+              nullif(btrim(library.local_albums.metadata ->> 'album_artist'), '')
             ) as display_artist,
             coalesce(
               library.local_artists.sort_name,
@@ -12882,6 +13883,7 @@ def _search_preview_sql(
             library.local_albums.title as album_title,
             library.local_albums.release_year as album_release_year,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
             featured_credits.album_featured_artists
           from matched_album_ids
@@ -12890,6 +13892,8 @@ def _search_preview_sql(
           left join library.local_artists
             on library.local_artists.library_id = library.local_albums.library_id
            and library.local_artists.id = library.local_albums.artist_id
+          left join search_found_artists
+            on search_found_artists.album_id = library.local_albums.id
           left join lateral (
             select
               jsonb_agg(
@@ -12898,6 +13902,10 @@ def _search_preview_sql(
                    'artist_name', credited_artists.name,
                    'artist_sort_name', credited_artists.sort_name,
                    'featured_kind', library.local_album_featured_artists.featured_kind,
+                   'found_by_search', (
+                     library.local_album_featured_artists.featured_kind = 'owner'
+                     or coalesce(credited_artists.id = any(search_found_artists.artist_ids), false)
+                   ),
                    'artist_mbid', artist_match.artist_mbid::text,
                    'artist_canonical_name', musicbrainz_artist.canonical_name,
                    'artist_native_name', musicbrainz_artist.preferred_native_name,
@@ -13047,10 +14055,11 @@ def _search_preview_sql(
               matched_album_rows.album_key,
               matched_album_rows.album_title,
               matched_album_rows.album_release_year,
-               matched_album_rows.album_cover_path,
-               matched_album_rows.album_metadata,
-               {_artist_musicbrainz_projection_columns_sql()}
-               matched_album_rows.album_featured_artists,
+              matched_album_rows.album_cover_path,
+              matched_album_rows.album_library_id,
+              matched_album_rows.album_metadata,
+              {_artist_musicbrainz_projection_columns_sql()}
+              matched_album_rows.album_featured_artists,
               array[]::text[] as album_featured_artist_names,
               null::bigint as track_id,
               null::text as track_key,
@@ -13095,17 +14104,18 @@ def _search_preview_sql(
               library.local_albums.album_key,
               library.local_albums.title as album_title,
               library.local_albums.release_year as album_release_year,
-               library.local_albums.cover_path as album_cover_path,
-               library.local_albums.metadata as album_metadata,
-               null::text as artist_mbid,
-               null::text as artist_canonical_name,
-               null::text as artist_native_name,
-               null::bigint as artist_discogs_artist_id,
-               null::text as artist_credit_name,
-               null::jsonb as artist_identities,
-               null::text as artist_country,
-               array[]::text[] as artist_genres,
-               null::jsonb as album_featured_artists,
+              library.local_albums.cover_path as album_cover_path,
+              library.local_albums.library_id as album_library_id,
+              library.local_albums.metadata as album_metadata,
+              null::text as artist_mbid,
+              null::text as artist_canonical_name,
+              null::text as artist_native_name,
+              null::bigint as artist_discogs_artist_id,
+              null::text as artist_credit_name,
+              null::jsonb as artist_identities,
+              null::text as artist_country,
+              array[]::text[] as artist_genres,
+              null::jsonb as album_featured_artists,
               coalesce(missing_album_featured_artists.artist_names, array[]::text[])
                 as album_featured_artist_names,
               library.local_tracks.id as track_id,
@@ -13198,6 +14208,7 @@ def _cover_state_rows_by_track_paths_sql() -> str:
         select
             library.local_track_files.private_path as file_private_path,
             library.local_albums.cover_path as album_cover_path,
+            library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
             coalesce(
                 library.local_track_files.metadata #> '{scan_cache,file_entry}',
@@ -13255,8 +14266,13 @@ def _albums_with_poor_art_page_sql() -> str:
     """
 
 
-def _album_rows_by_track_paths_sql() -> str:
-    return """
+_ACTIVE_TRACK_FILE = "coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false"
+_MISSING_TRACK_FILE = "coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is true"
+
+
+def _album_rows_by_track_paths_sql(*, missing: bool = False) -> str:
+    """``missing`` reads only the requested files' last-known rows that a scan or watcher marked missing."""
+    sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -13274,7 +14290,7 @@ def _album_rows_by_track_paths_sql() -> str:
             on bootstrap_context.library_id = library.local_tracks.library_id
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
-           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+           and __MATCHED_FILE_STATE__
           where library.local_track_files.private_path = any(%(track_paths)s::text[])
         ),
         ignored_repair_rollup as materialized (
@@ -13339,6 +14355,7 @@ def _album_rows_by_track_paths_sql() -> str:
           library.local_albums.title as album_title,
           library.local_albums.release_year as album_release_year,
           library.local_albums.cover_path as album_cover_path,
+          library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
           library.local_tracks.id as track_id,
           library.local_tracks.track_key,
@@ -13371,7 +14388,7 @@ def _album_rows_by_track_paths_sql() -> str:
          and library.local_tracks.album_id = library.local_albums.id
         left join library.local_track_files
           on library.local_track_files.track_id = library.local_tracks.id
-         and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
+         and __JOINED_FILE_STATE__
         left join lateral (
           select library.exception_overrides.override_payload
           from library.exception_overrides
@@ -13410,6 +14427,11 @@ def _album_rows_by_track_paths_sql() -> str:
           library.local_tracks.title,
           library.local_track_files.private_path;
     """
+    matched, joined = (_ACTIVE_TRACK_FILE, _ACTIVE_TRACK_FILE) if not missing else (
+        _MISSING_TRACK_FILE,
+        f"{_MISSING_TRACK_FILE} and library.local_track_files.private_path = any(%(track_paths)s::text[])",
+    )
+    return sql.replace("__MATCHED_FILE_STATE__", matched).replace("__JOINED_FILE_STATE__", joined)
 
 
 def _mojibake_candidate_signal_sql(text_expression: str) -> str:
@@ -13474,8 +14496,41 @@ def _relation_alias_maps_cache_identity_sql() -> str:
     """
 
 
-def _relation_alias_maps_sql() -> str:
-    return """
+def _relation_alias_maps_sql(*, include_sections: bool = True) -> str:
+    from music_app.services.relation_projection_builder import CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY
+
+    # Only the two alias sections, read straight from their projection entries: building all seven
+    # sections with library.local_relation_views cost 640 ms per cache miss on a 6k-artist library.
+    # The case analysis is local_relation_views' own: a current projection serves its entries, a
+    # projection that is not proven compatible serves nothing, and a library without one serves its
+    # legacy metadata copy.
+    sections = ("alias_to_canonical", "canonical_to_aliases")
+    section_sql = ",\n".join(
+        f"""      case
+        when relation_snapshot.projection_current then coalesce((
+          select jsonb_object_agg(entries.entry_key, entries.payload)
+          from library.local_relation_projection_entries entries
+          where entries.library_id = relation_snapshot.id and entries.section = '{section}'), '{{}}'::jsonb)
+        when relation_snapshot.projection_started then '{{}}'::jsonb
+        else coalesce(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}', '{{}}'::jsonb)
+      end as {section}"""
+        for section in (sections if include_sections else ())
+    )
+    if section_sql:
+        section_sql += ","
+    legacy_structure_sql = "\n        and ".join(
+        f"jsonb_typeof(relation_snapshot.metadata #> '{{scan_cache,relation_views,{section}}}') = '{kind}'"
+        for section, kind in (
+            ("alias_to_canonical", "object"),
+            ("canonical_to_aliases", "object"),
+            ("family_to_artists", "object"),
+            ("folder_related", "object"),
+            ("artists", "array"),
+            ("artists_sidebar", "array"),
+            ("sidebar_families", "array"),
+        )
+    )
+    return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
           from app.bootstrap_owners
@@ -13487,29 +14542,38 @@ def _relation_alias_maps_sql() -> str:
           limit 1
         ), relation_snapshot as materialized (
           select library.libraries.id, library.libraries.metadata,
-            library.local_relation_views(library.libraries.id) as relation_views
+            exists(
+              select 1 from library.local_relation_projection_state state
+              join library.local_relation_compatibility_state compatibility using (library_id)
+              where state.library_id = library.libraries.id
+                and compatibility.current_semantics = '{CURRENT_ALIAS_POLICY}'
+                and compatibility.legacy_semantics = '{LEGACY_ALIAS_POLICY}'
+                and compatibility.source_fingerprint = state.source_fingerprint
+                and compatibility.last_publication_xid = state.last_publication_xid
+            ) as projection_current,
+            exists(
+              select 1 from library.local_relation_projection_state state
+              where state.library_id = library.libraries.id
+            ) as projection_started
           from library.libraries
           join bootstrap_context on bootstrap_context.library_id = library.libraries.id
         )
     select
       relation_snapshot.id as library_id,
       md5(coalesce(
-        relation_snapshot.metadata #> '{scan_cache,relation_projection}',
-        '{}'::jsonb
+        relation_snapshot.metadata #> '{{scan_cache,relation_projection}}',
+        '{{}}'::jsonb
       )::text || coalesce((select state.last_publication_xid::text
         from library.local_relation_projection_state state
         where state.library_id = relation_snapshot.id), '')) as relation_alias_fingerprint,
+      relation_snapshot.id::text || ':' || (select state.last_publication_xid::text
+        from library.local_relation_projection_state state
+        where state.library_id = relation_snapshot.id) as relation_publication,
+      relation_snapshot.projection_current,
+{section_sql}
       coalesce(
-        relation_snapshot.relation_views -> 'alias_to_canonical',
-        '{}'::jsonb
-      ) as alias_to_canonical,
-      coalesce(
-        relation_snapshot.relation_views -> 'canonical_to_aliases',
-        '{}'::jsonb
-      ) as canonical_to_aliases,
-      coalesce(
-        relation_snapshot.metadata #> '{scan_cache,relation_projection}',
-        '{}'::jsonb
+        relation_snapshot.metadata #> '{{scan_cache,relation_projection}}',
+        '{{}}'::jsonb
       ) as relation_projection,
           (
             not jsonb_path_exists(
@@ -13521,16 +14585,13 @@ def _relation_alias_maps_sql() -> str:
               '$.scan_cache.relation_projection'
             )
           ) as projection_snapshot_missing,
-      coalesce(
-        jsonb_typeof(relation_snapshot.relation_views -> 'alias_to_canonical') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'canonical_to_aliases') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'family_to_artists') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'folder_related') = 'object'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'artists') = 'array'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'artists_sidebar') = 'array'
-        and jsonb_typeof(relation_snapshot.relation_views -> 'sidebar_families') = 'array',
-        false
-      ) as projection_structure_complete
+      case
+        when relation_snapshot.projection_current then true
+        when relation_snapshot.projection_started then false
+        else coalesce(
+        {legacy_structure_sql},
+        false)
+      end as projection_structure_complete
         from relation_snapshot
         limit 1;
     """
@@ -13677,12 +14738,7 @@ def _missing_albums_sql(
           limit 1
         ),
         stale_album_candidates as materialized (
-          select distinct stale_tracks.library_id, stale_tracks.album_id
-          from library.local_track_files stale_files
-          join library.local_tracks stale_tracks on stale_tracks.id = stale_files.track_id
-          join bootstrap_context on bootstrap_context.library_id = stale_tracks.library_id
-          where stale_files.scan_cache_stale is true
-          __STALE_ALBUM_SCOPE__
+          __STALE_ALBUM_CANDIDATES__
         ),
         missing_albums as (
           select
@@ -13701,7 +14757,6 @@ def _missing_albums_sql(
            and stale_album_candidates.album_id = library.local_albums.id
           join library.local_tracks
             on library.local_tracks.album_id = library.local_albums.id
-           and library.local_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id
           where (%(album_key)s::text is null or library.local_albums.album_key = %(album_key)s::text)
@@ -13733,6 +14788,7 @@ def _missing_albums_sql(
           library.local_albums.title as album_title,
           library.local_albums.release_year as album_release_year,
           library.local_albums.cover_path as album_cover_path,
+          library.local_albums.library_id as album_library_id,
           library.local_albums.metadata as album_metadata,
           coalesce(missing_album_featured_artists.artist_names, array[]::text[])
             as album_featured_artist_names,
@@ -13760,12 +14816,27 @@ def _missing_albums_sql(
         where __REPORTABLE_EXCEPTION__
           and __ACTIVE_ROOT__
         order by library.local_albums.album_key, library.local_tracks.id;
-    """.replace("__ACTIVE_ROOT__", _file_root_active_sql("library.local_track_files")).replace("__STALE_ALBUM_SCOPE__", """
-            and exists (select 1 from library.local_albums scoped_album
-              where scoped_album.id = stale_tracks.album_id
-                and scoped_album.library_id = stale_tracks.library_id
-                and scoped_album.album_key = any(%(album_keys)s::text[]))
-    """ if scoped_albums else "").replace("__ARTIST_SCOPE__", artist_scope + (
+    """.replace("__ACTIVE_ROOT__", _file_root_active_sql("library.local_track_files")).replace("__STALE_ALBUM_CANDIDATES__", """
+          -- Keyed from the named albums: each step's predicates match only its key's index, so the read
+          -- stays with those albums without statistics. A library_id filter on the tracks would match a
+          -- library_id-prefixed index that, unanalysed, looks as selective and walks every track.
+          select scoped_album.library_id, scoped_album.id as album_id
+          from bootstrap_context
+          join library.local_albums scoped_album
+            on scoped_album.library_id = bootstrap_context.library_id
+           and scoped_album.album_key = any(%(album_keys)s::text[])
+          where exists (
+            select 1 from library.local_tracks stale_tracks
+            join library.local_track_files stale_files
+              on stale_files.track_id = stale_tracks.id and stale_files.scan_cache_stale is true
+            where stale_tracks.album_id = scoped_album.id)
+    """ if scoped_albums else """
+          select distinct stale_tracks.library_id, stale_tracks.album_id
+          from library.local_track_files stale_files
+          join library.local_tracks stale_tracks on stale_tracks.id = stale_files.track_id
+          join bootstrap_context on bootstrap_context.library_id = stale_tracks.library_id
+          where stale_files.scan_cache_stale is true
+    """).replace("__ARTIST_SCOPE__", artist_scope + (
         " and library.local_albums.album_key = any(%(album_keys)s::text[])" if scoped_albums else ""
     )).replace("__BOUNDED_ORDER__", bounded_order).replace(
         "__EXCEPTION_OVERRIDE__",
@@ -13860,7 +14931,9 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
                 files.track_id,
                 files.private_path,
                 files.library_root_id,
-                files.metadata
+                files.metadata,
+                files.file_volume_id,
+                files.file_object_id
             from candidate_prefixes
             join lateral (
                 select files.*
@@ -13892,7 +14965,9 @@ def _duplicate_source_rows_for_album_ids_sql() -> str:
             files.private_path as file_private_path,
             files.library_root_id as file_library_root_id,
             files.metadata ->> 'library_root_category' as file_library_root_category,
-            files.metadata #> '{{scan_cache,file_entry}}' as file_entry
+            files.metadata #> '{{scan_cache,file_entry}}' as file_entry,
+            files.file_volume_id,
+            files.file_object_id
         from scoped_files files
         -- Keyed reads of the candidates' own rows (offset 0 keeps each a per-row lookup): a hash join
         -- would read every track and artist of the library (6.5, 11-24).
@@ -13925,6 +15000,7 @@ def _problematic_files_sql(
     duplicate_candidates: bool = False,
     duplicate_sources_only: bool = False,
     path_columns: bool = False,
+    musicbrainz_artist: bool = False,
 ) -> str:
     album_flag_ctes = "" if duplicate_sources_only else f"""
         spotify_quota_albums as materialized (
@@ -13956,6 +15032,8 @@ def _problematic_files_sql(
 
     if duplicate_sources_only and (not duplicate_candidates or candidate_summary or targeted_problem_owners):
         raise ValueError("Duplicate source projection requires only duplicate_candidates=True.")
+    if musicbrainz_artist and (not duplicate_candidates or duplicate_sources_only):
+        raise ValueError("The album MusicBrainz artist rides only on the duplicate-candidate detail read.")
     if (candidate_ids_only or candidate_ids_page or selected_album_ids) and not candidate_summary:
         raise ValueError("Problematic candidate query modes require candidate_summary=True.")
     if sum((candidate_ids_only, candidate_ids_page, selected_album_ids)) > 1:
@@ -14012,6 +15090,7 @@ def _problematic_files_sql(
             library.local_tracks.album_id, library.local_tracks.library_id,
             library.local_track_files.library_root_id,
             library.local_track_files.file_size_bytes as file_size,
+            library.local_track_files.file_volume_id, library.local_track_files.file_object_id,
             __PHYSICAL_PARENT__ as physical_parent,
             __SOURCE_DIRECTORY__ as source_directory,
             __PHYSICAL_ALBUM_CONTAINER__ as physical_album_container,
@@ -14028,6 +15107,7 @@ def _problematic_files_sql(
                 or text_corrections.track_file_id is not null)) as file_problem,
             nullif(lower(btrim(library.local_track_files.scan_file_album)), '') as file_album,
             nullif(lower(btrim(library.local_track_files.scan_file_album_artist)), '') as file_album_artist,
+            nullif(lower(btrim(library.local_track_files.scan_file_artist)), '') as file_artist,
             nullif(btrim(coalesce(library.local_track_files.scan_file_year, '')), '') as file_year,
             __FILE_ALBUM_IDENTITY__ as file_album_identity
           from library.local_track_files
@@ -14048,7 +15128,18 @@ def _problematic_files_sql(
         physical_file_context as materialized (
           select files.*,
             mixed.library_id is not null as file_mixed_album_folder,
-            membership.problem as local_album_membership_problem
+            membership.problem as local_album_membership_problem,
+            -- One file under two paths (design 2026-12-08, section 6): indexed twice before the scan prevented it,
+            -- or another path the scan withheld (0360). Keyed probes: the identity index, the alias index.
+            ((files.file_object_id is not null and exists (
+              select 1 from library.local_track_files others
+              where others.file_volume_id = files.file_volume_id
+                and others.file_object_id = files.file_object_id
+                and others.id <> files.file_id
+                and others.scan_cache_stale is false
+            )) or exists (
+              select 1 from library.prevented_file_aliases prevented where prevented.track_file_id = files.file_id
+            )) as file_identity_alias
           from active_problem_rows files
           left join local_album_membership membership on membership.file_id = files.file_id
           left join strict_mixed_folders mixed
@@ -14208,7 +15299,9 @@ def _problematic_files_sql(
         )
         candidate_sources = [
             "select album_id from active_candidate_ids",
+            "select album_id from cue_problem_album_ids",
             "select album_id from active_problem_rows where file_size = 0",
+            "select album_id from physical_file_context where file_identity_alias",
             """select problem.album_id from active_problem_rows problem
                join strict_mixed_folders mixed
                  on mixed.library_id = problem.library_id
@@ -14240,6 +15333,11 @@ def _problematic_files_sql(
             min(active_problem_rows.file_album_artist) as min_file_album_artist,
             max(active_problem_rows.file_album_artist) as max_file_album_artist,
             count(active_problem_rows.file_album_artist) < count(*) as has_blank_album_artist,
+            -- A superset of "Album artist does not match track artist" (_album_artist_differs_from_track_artist):
+            -- two or more files, every one naming both artists, and each its track artist another spelling.
+            count(*) > 1 and count(active_problem_rows.file_artist) = count(*)
+              and bool_and(active_problem_rows.file_artist <> active_problem_rows.file_album_artist)
+              as track_artist_differs,
             min(active_problem_rows.file_year) as min_file_year,
             max(active_problem_rows.file_year) as max_file_year,
             -- A blank file year splits a release by year in Python ("Missing year").
@@ -14363,6 +15461,10 @@ def _problematic_files_sql(
                 end
               )
             )
+            or (
+              not coalesce((library.local_albums.metadata ->> 'is_compilation')::boolean, false)
+              and active_album_rollup.track_artist_differs
+            )
             or active_album_rollup.min_file_year <> active_album_rollup.max_file_year
             or active_album_rollup.has_blank_year
             or (
@@ -14396,6 +15498,19 @@ def _problematic_files_sql(
             where effective_track_number is not null
           ) track_numbers
           group by track_numbers.album_id, track_numbers.disc_number
+        ),
+        -- Albums whose CUE logical tracks read a source that is offline or has problems (Invalid CUE).
+        cue_problem_album_ids as (
+          select distinct tracks.album_id
+          from library.cue_programs programs
+          join bootstrap_context on bootstrap_context.library_id = programs.library_id
+          join library.cue_track_segments segments on segments.program_id = programs.id
+          join library.local_tracks tracks on tracks.id = segments.track_id
+          where programs.is_active is true
+            and (
+              programs.source_status <> 'online'
+              or programs.source_problems <> '[]'::jsonb
+            )
         ),
         __CANDIDATE_ALBUM_IDS_CTE__
         """
@@ -14613,10 +15728,22 @@ def _problematic_files_sql(
           selected_albums.album_edition,
           selected_albums.album_rating,
           selected_albums.album_root_provenance,
+          (select min(programs.source_status)
+             from library.cue_programs programs
+             join library.cue_track_segments segments on segments.program_id = programs.id
+             join library.local_tracks tracks on tracks.id = segments.track_id
+            where programs.is_active is true
+              and tracks.album_id = selected_albums.id
+              and tracks.library_id = selected_albums.library_id
+              and (
+                programs.source_status <> 'online'
+                or programs.source_problems <> '[]'::jsonb
+              )) as cue_source_status,
         """
         file_result_projection = """
           active_track_files.file_size,
           active_track_files.file_mixed_album_folder,
+          active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
           active_track_files.file_entry_is_object,
           active_track_files.file_album,
@@ -14647,6 +15774,7 @@ def _problematic_files_sql(
             library.local_track_files.private_path,
             physical_file_context.file_size,
             physical_file_context.file_mixed_album_folder,
+            physical_file_context.file_identity_alias,
             physical_file_context.local_album_membership_problem,
             library.local_track_files.library_root_id as file_library_root_id,
             library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
@@ -14663,6 +15791,7 @@ def _problematic_files_sql(
         file_result_projection = """
           active_track_files.file_size,
           active_track_files.file_mixed_album_folder,
+          active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
           active_track_files.metadata #> '{scan_cache,file_entry}' as file_entry,
           active_track_files.file_text_mojibake_candidate,
@@ -14729,6 +15858,7 @@ def _problematic_files_sql(
         ),
         selected_active_track_file_rows as materialized (
           select selected_track_file_rows.*, physical_file_context.file_mixed_album_folder,
+            physical_file_context.file_identity_alias,
             physical_file_context.local_album_membership_problem
           from selected_track_file_rows
           join physical_file_context
@@ -14876,6 +16006,17 @@ def _problematic_files_sql(
         left join separate_release_rollup
           on separate_release_rollup.library_id = selected_albums.library_id
     """
+    # The detail's known artist pages, read with its rows instead of in a statement of their own.
+    musicbrainz_artist_cte = (
+        f"album_musicbrainz_artist as materialized ("
+        f"{_album_musicbrainz_artist_sql('album.id = any(%(album_ids)s::bigint[])')}),"
+    ) if musicbrainz_artist else ""
+    musicbrainz_artist_projection = (
+        ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist" if musicbrainz_artist else ""
+    )
+    musicbrainz_artist_join = (
+        "left join album_musicbrainz_artist on album_musicbrainz_artist.album_id = selected_albums.id"
+    ) if musicbrainz_artist else ""
     exception_source_track_union = "" if duplicate_sources_only else """
           union
           select
@@ -14918,6 +16059,7 @@ def _problematic_files_sql(
         {complete_container_ctes}
         {physical_file_ctes if not inventory_physical_context else ''}
         {duplicate_album_ids_cte if selected_album_ids else ''}
+        {musicbrainz_artist_cte}
         selected_tracks as (
           select
             library.local_tracks.id,
@@ -14966,6 +16108,7 @@ def _problematic_files_sql(
           active_track_files.file_library_root_category,
           {file_result_projection.rstrip().rstrip(',')}
           {diagnostic_result_projection}
+          {musicbrainz_artist_projection}
         from selected_albums
         left join library.local_artists
           on library.local_artists.id = selected_albums.artist_id
@@ -14973,6 +16116,7 @@ def _problematic_files_sql(
           on selected_tracks.album_id = selected_albums.id
         left join active_track_files
           on active_track_files.track_id = selected_tracks.id
+        {musicbrainz_artist_join}
         {diagnostic_joins};
     """
 

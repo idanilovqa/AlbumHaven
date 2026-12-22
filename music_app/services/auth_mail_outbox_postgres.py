@@ -22,6 +22,7 @@ from music_app.services.auth_invitation_models import (
     InvitationDelivery,
 )
 from music_app.services.auth_tokens import hash_opaque_token, matches_opaque_token
+from music_app.services.postgres_connections import tcp_keepalives
 
 try:  # pragma: no cover - exercised when the optional runtime driver is present.
     import psycopg
@@ -938,7 +939,7 @@ def _final_state(
 def _connect(database_url: str) -> Any:
     if psycopg is None:
         raise RuntimeError("psycopg is required for welcome delivery.")
-    return psycopg.connect(database_url, row_factory=dict_row)
+    return psycopg.connect(database_url, row_factory=dict_row, **tcp_keepalives(database_url))
 
 
 def _transaction(connection: Any) -> Any:

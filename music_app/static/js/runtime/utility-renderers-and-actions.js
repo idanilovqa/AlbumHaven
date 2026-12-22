@@ -1,4 +1,5 @@
 const problematicNavigationRowContent = new WeakMap();
+const problematicDuplicateReviewContent = new WeakMap();
 const renderedProblematicDetails = new WeakMap();
 // Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
 const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
@@ -49,6 +50,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       problematicFilesVirtualList = virtualListApi.create({
         list: els.list,
         renderRow: (album, selected) => buildProblematicAlbumListItem(album, selected),
+        // A row a scroll mounts records what it shows, as a render's rows do below: otherwise the next render
+        // (a re-read the index revision asks for) draws its unchanged artwork again (FTC-UTIL-PROBLEMS-007).
+        onRowMounted: (row, album, selected) => {
+          problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
+        },
         onNearEnd: () => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
           void loadNextProblematicFilesPage();
@@ -84,8 +90,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   els.count.textContent = String(items.length);
   if (els.search) {
     els.search.disabled = false;
-    els.search.placeholder = 'Filter artist, album, or track';
-    els.search.value = state.utility.searchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'problematic-files');
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = false;
@@ -189,6 +194,13 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
+  if (selectedProblematicMissing && state.utility.duplicateCopyRemovalPending) {
+    // Owner 2026-11-16: nothing is selected while a duplicate copy is deleted; the loader holds the detail pane.
+    renderTree('');
+    els.detail.innerHTML = buildProblematicAlbumDetail(null);
+    return;
+  }
+
   if (
     selectedProblematicMissing
     && state.utility.selectedProblematicKey
@@ -201,13 +213,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
 
   if (selectedProblematicMissing) {
     const focusedTrackPath = String(state.utility.focusedTrackPath || '');
-    const focusedAlbum = focusedTrackPath
-      ? items.find((item) => (
-        (Array.isArray(item?.problematic_track_paths)
-          && item.problematic_track_paths.includes(focusedTrackPath))
-        || (Array.isArray(item?.track_paths) && item.track_paths.includes(focusedTrackPath))
-      )) || null
-      : null;
+    const focusedAlbum = focusedTrackPath ? findProblematicAlbumHoldingTrack(items, focusedTrackPath) : null;
     // The selected album left the list (owner, round 12): nothing is selected and the list stays where
     // it is. Only a freshly opened list selects its first album.
     if (!focusedAlbum && (state.utility.selectedProblematicKey || state.utility.problematicSelectionCleared)) {
@@ -229,11 +235,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     els.list.querySelector?.('.utility-list-item.is-active')
       ?.scrollIntoView?.({ block: 'nearest' });
   }
-  if (typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(selectedAlbum)) {
+  // An entry that is not an album shows its own detail (one read of its kind per render).
+  const selectedEntityKind = selectedAlbum?.entity_kind;
+  if (selectedEntityKind === 'artist') {
     els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
+    return;
+  }
+  if (selectedEntityKind === 'cue_sheet') {
+    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
@@ -251,10 +263,61 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
   const shownDetail = renderedProblematicDetails.get(els.detail);
   // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time.
-  if (!shownDetail || shownDetail.html !== detailHtml || shownDetail.node !== els.detail.firstElementChild) {
+  // replacing it restarted its cover and looked like the album loading a second time. Another album is
+  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
+  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
+      || shownDetail.node !== els.detail.firstElementChild) {
+    // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
+    const priorReview = problematicDuplicateReviewContent.get(els.detail);
+    const priorReviewForAlbum = priorReview
+      && priorReview.albumKey === selectedAlbum.key
+      && priorReview.element === els.detail.querySelector?.('.duplicate-copy-review')
+      ? priorReview.element : null;
+    const priorDetails = Array.from(priorReviewForAlbum?.querySelectorAll?.('details') || []);
+    const openReviewRefs = new Set(priorDetails
+      .filter(detail => detail.open)
+      .map(detail => detail.getAttribute?.('data-copy-ref'))
+      .filter(Boolean));
+    const openReviewIndexes = new Set(priorDetails.flatMap((detail, index) => (
+      detail.open && !detail.getAttribute?.('data-copy-ref') ? [index] : []
+    )));
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedReviewIndex = priorDetails.findIndex(detail => detail.contains?.(activeElement));
+    const focusedReviewRef = priorDetails[focusedReviewIndex]?.getAttribute?.('data-copy-ref');
+    const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
+    const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
+      ? activeElement : null;
     els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, { html: detailHtml, node: els.detail.firstElementChild });
+    renderedProblematicDetails.set(els.detail, {
+      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
+    });
+    let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
+    if (retainReview && reviewElement) {
+      reviewElement.replaceWith(priorReview.element);
+      reviewElement = priorReview.element;
+      focusedReviewElement?.focus({ preventScroll: true });
+    } else if (priorReviewForAlbum && reviewElement) {
+      const nextDetails = Array.from(reviewElement.querySelectorAll?.('details') || []);
+      nextDetails.forEach((detail, index) => {
+        const copyRef = detail.getAttribute?.('data-copy-ref');
+        detail.open = copyRef ? openReviewRefs.has(copyRef) : openReviewIndexes.has(index);
+      });
+      if (focusedReviewIndex >= 0) {
+        const focused = focusedReviewRef
+          ? nextDetails.find(detail => detail.getAttribute?.('data-copy-ref') === focusedReviewRef)
+          : nextDetails[focusedReviewIndex];
+        focused?.querySelector?.('summary')?.focus?.({ preventScroll: true });
+      }
+    }
+    if (reviewElement) {
+      problematicDuplicateReviewContent.set(els.detail, {
+        albumKey: selectedAlbum.key,
+        payload: selectedAlbum.duplicate_copy_review,
+        element: reviewElement,
+      });
+    } else {
+      problematicDuplicateReviewContent.delete(els.detail);
+    }
     const coverImage = els.detail.querySelector?.('img[data-gallery-cover-src]');
     const coverUrl = coverImage?.getAttribute?.('data-gallery-cover-src');
     if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
@@ -463,9 +526,8 @@ function renderUtilityRules() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Rules';
   els.count.textContent = String(rules.length);
   if (els.search) {
-    els.search.value = state.utility.rulesSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'rules');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter album, filename, or reason';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -746,9 +808,8 @@ function renderUtilityLoops() {
   const filtered = getFilteredUtilityLoops();
   els.count.textContent = String(filtered.length);
   if (els.search) {
-    els.search.value = state.utility.loopsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'loops');
     els.search.disabled = false;
-    els.search.placeholder = 'Filter song, artist, album, or loop';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -757,6 +818,7 @@ function renderUtilityLoops() {
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
 
   if (state.utility.loopsLoading) {
+    if (typeof noteUtilityLoopsLoadingShown === 'function') noteUtilityLoopsLoadingShown();
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading loops...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading loops...</div>';
     return;
@@ -821,9 +883,8 @@ function renderUtilityAppearance() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Appearance';
   els.count.textContent = '5';
   if (els.search) {
-    els.search.value = state.utility.appearanceSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'appearance');
     els.search.disabled = false;
-    els.search.placeholder = 'Search settings';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -889,9 +950,8 @@ function renderUtilityIntegrations() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Integrations';
   els.count.textContent = String(integrations.length);
   if (els.search) {
-    els.search.value = state.utility.integrationsSearchQuery || '';
+    showUtilitySearchBoxForTab(els.search, 'integrations');
     els.search.disabled = false;
-    els.search.placeholder = 'Search integrations';
   }
   if (els.problemFilterButton) {
     els.problemFilterButton.disabled = true;
@@ -902,6 +962,7 @@ function renderUtilityIntegrations() {
   if (state.utility.integrationsLoading) {
     els.list.innerHTML = '<div class="utility-empty-state compact">Loading integrations...</div>';
     els.detail.innerHTML = '<div class="utility-empty-state">Loading integrations...</div>';
+    unmountUtilityPageFooter();
     return;
   }
   if (!state.utility.selectedIntegrationKey || !integrations.some((item) => String(item.key || '') === String(state.utility.selectedIntegrationKey || ''))) {
@@ -933,6 +994,8 @@ function renderUtilityIntegrations() {
   els.list.scrollTop = scrollTop;
   filterUtilityIntegrationNavigation();
   els.detail.innerHTML = buildUtilityIntegrationDetail(selected);
+  if (typeof syncLibrarySettingsFooter === 'function') syncLibrarySettingsFooter();
+  else unmountUtilityPageFooter();
 }
 
 function getSelectedUtilityLogHistoryItem() {
@@ -945,16 +1008,62 @@ function renderUtilityLogHistory() {
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'History';
   const value = getUtilityLogHistoryController().getState();
   if (els.search) { els.search.disabled = false; els.search.readOnly = true; els.search.value = value.temporaryRowId ? value.periodLabel || '' : ''; els.search.placeholder = 'Choose a log period'; }
-  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
+  if (els.problemFilterButton) { els.problemFilterButton.hidden = false; els.problemFilterButton.disabled = false; els.problemFilterButton.classList.remove('is-active'); els.problemFilterButton.setAttribute('data-indicator', 'none'); els.problemFilterButton.setAttribute('aria-label', 'Period'); els.problemFilterButton.setAttribute('title', 'Choose a log period'); els.problemFilterButton.setAttribute('aria-haspopup', 'dialog'); els.problemFilterButton.setAttribute('aria-controls', 'app-form-modal'); }
   if (els.problemFilterMenu) els.problemFilterMenu.hidden = true;
   const scroll = els.list.scrollTop;
   reconcileUtilityLogHistoryTree(els, value);
   els.list.scrollTop = scroll;
   els.detail.innerHTML = buildUtilityLogHistoryConsole(value);
+  syncUtilityLogHistoryFooter(value);
+}
+
+// The Settings dialog's always-visible footer: EditorPage's EditorFooter, as Appearance mounts it. Another page puts
+// its page-level actions here while it is on screen; the shell takes it down when that page's tab closes.
+let utilityPageFooter = null;
+function mountUtilityPageFooter(tab, options) {
+  const host = typeof document === 'undefined' ? null : document.getElementById?.('utility-modal-footer');
+  if (!host || typeof window === 'undefined' || !window.EditorPage?.mountFooter) return null;
+  // A re-render replaces the buttons; the one that had focus gets it back.
+  const focused = host.contains(document.activeElement) ? document.activeElement.closest('[data-editor-footer-action]')?.getAttribute('data-editor-footer-action') : '';
+  utilityPageFooter?.dispose?.();
+  utilityPageFooter = { tab, dispose: window.EditorPage.mountFooter(host, options) };
+  host.hidden = false;
+  if (focused) host.querySelector(`[data-editor-footer-action="${focused}"]:not(:disabled)`)?.focus({ preventScroll: true });
+  return host;
+}
+function unmountUtilityPageFooter() {
+  if (!utilityPageFooter) return;
+  utilityPageFooter.dispose?.();
+  utilityPageFooter = null;
+  const host = document.getElementById?.('utility-modal-footer');
+  if (host) { host.innerHTML = ''; host.hidden = true; }
 }
 
 // The open tab's shell: tab strip, panel roles and the other tabs' disposals. Null after it painted only the
 // loading shell (options.shellOnly).
+// The tabs share one search box; each tab keeps its own query and placeholder.
+const UTILITY_SEARCH_BOX_BY_TAB = {
+  'problematic-files': { queryKey: 'searchQuery', placeholder: 'Filter artist, album, or track' },
+  rules: { queryKey: 'rulesSearchQuery', placeholder: 'Filter album, filename, or reason' },
+  loops: { queryKey: 'loopsSearchQuery', placeholder: 'Filter song, artist, album, or loop' },
+  appearance: { queryKey: 'appearanceSearchQuery', placeholder: 'Search settings' },
+  integrations: { queryKey: 'integrationsSearchQuery', placeholder: 'Search integrations' },
+};
+
+function utilitySearchQueryForTab(tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  return box ? String(state.utility[box.queryKey] || '') : '';
+}
+
+// Writes the value only when it differs: a late render must never replace what is being typed.
+function showUtilitySearchBoxForTab(search, tab) {
+  const box = UTILITY_SEARCH_BOX_BY_TAB[tab];
+  if (!search || !box) return;
+  const query = utilitySearchQueryForTab(tab);
+  if (search.value !== query) search.value = query;
+  search.placeholder = box.placeholder;
+}
+
 function renderUtilityModalShell(options) {
   const els = getUtilityModalElements();
   if (els.search) els.search.readOnly = false;
@@ -967,8 +1076,11 @@ function renderUtilityModalShell(options) {
       && els.list.dataset.utilityNavigationOwner !== activeTab) els.list.dataset.utilityNavigationOwner = activeTab;
   if (activeTab !== 'loops' && typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(els.detail);
   if (activeTab !== 'appearance' && typeof unmountAppearanceEditors === 'function') unmountAppearanceEditors();
+  if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  // The box shows the selected tab's own query at once, before its content loads.
+  showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
     els.overlay?.setAttribute('data-rendered-problematic-view', renderedProblematicViewKey());
   }

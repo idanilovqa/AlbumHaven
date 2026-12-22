@@ -96,12 +96,17 @@ def _render_login(
     expired: bool,
     return_to: str,
 ) -> Response:
+    from music_app.routes.web_asgi import _runtime_asset_version
+
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
+    runtime_asset_version = _runtime_asset_version()
+    request.app.state.runtime_asset_version = runtime_asset_version
     return templates.TemplateResponse(
         request,
         "login.html",
         {
             "request": request,
+            "runtime_asset_version": runtime_asset_version,
             "csrf_token": token,
             "failed": failed,
             "expired": expired,
@@ -1082,6 +1087,8 @@ async def post_logout(request: Request) -> Response:
             httponly=httponly,
             samesite="lax",
         )
+    # Covers are kept privately by the browser; signing out removes them from a shared computer (owner 2026-11-17).
+    response.headers["Clear-Site-Data"] = '"cache"'
     return _no_store(response)
 
 

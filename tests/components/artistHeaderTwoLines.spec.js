@@ -20,6 +20,7 @@ const SCRIPTS = [
   "window.appBootstrap = { getInitialView: () => ({ query: '', selected_artist: '' }) };",
   read('core-state-and-helpers.js'),
   slice(read('markup-format-helpers.js'), 'escapeHtml'),
+  fs.readFileSync(path.join(__dirname, '../../music_app/static/js/button-component.js'), 'utf8'),
   read('gallery-main-components.js'),
   slice(interactions, 'renderGalleryMainContext'),
   slice(interactions, 'syncGalleryBarNameFit'),

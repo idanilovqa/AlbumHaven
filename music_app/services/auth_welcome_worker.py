@@ -14,6 +14,7 @@ from music_app.services.auth_mail import DeliveryResult, compose_welcome_email, 
 from music_app.services.auth_mail_outbox_postgres import (
     PostgresWelcomeOutboxService, deliver_welcome, dict_row, psycopg,
 )
+from music_app.services.postgres_connections import tcp_keepalives
 
 _DATABASE_TIMEOUT_SECONDS = 5
 
@@ -32,7 +33,7 @@ def _worker_connect(database_url: str):
         raise RuntimeError("PostgreSQL support is required for welcome delivery.")
     return psycopg.connect(
         database_url, row_factory=dict_row, connect_timeout=_DATABASE_TIMEOUT_SECONDS,
-        options="-c statement_timeout=5000 -c lock_timeout=5000",
+        options="-c statement_timeout=5000 -c lock_timeout=5000", **tcp_keepalives(database_url),
     )
 
 
@@ -145,14 +146,22 @@ class WelcomeMailWorker:
                 pass
 
 
-def start_welcome_retry_worker(app) -> WelcomeMailWorker | None:
+def build_welcome_retry_worker(app_config: Mapping[str, Any]) -> WelcomeMailWorker | None:
+    """The worker for this app's database, or None while welcome mail is off."""
     from config import build_mail_config
 
     config = build_mail_config()
     if config.get("welcome_enabled") is not True:
         return None
-    repository = PostgresWelcomeOutboxService(app.state.config, connect=_worker_connect)
-    worker = WelcomeMailWorker(repository=repository, config=config)
+    repository = PostgresWelcomeOutboxService(app_config, connect=_worker_connect)
+    return WelcomeMailWorker(repository=repository, config=config)
+
+
+def start_welcome_retry_worker(app) -> WelcomeMailWorker | None:
+    # Read only when welcome mail is on: a disabled app needs no runtime config here.
+    worker = build_welcome_retry_worker(getattr(app.state, "config", None))
+    if worker is None:
+        return None
     app.state.welcome_mail_worker = worker
     worker.start()
     return worker

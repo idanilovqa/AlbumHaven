@@ -395,7 +395,12 @@ def test_pool_prewarm_opens_and_returns_one_connection_per_request_pool(monkeypa
 
     # The four request pools plus a save's pools (session, save, track references), and the save and browse
     # pools one level deeper, which a save reaches while it holds its intent-lock lease (claude/fix-i-tags032).
-    # A nested pool is opened while its parent level's lease is still held.
-    assert len(pools) == 9
-    assert events == ["acquired", "returned"] * 7 + ["acquired", "acquired", "returned", "returned"] * 2
+    # A nested pool is opened while its parent level's lease is still held. Last, the playback lane's pool, so
+    # the first press after a start does not connect cold (db2711b0f).
+    assert len(pools) == 10
+    assert events == (
+        ["acquired", "returned"] * 7
+        + ["acquired", "acquired", "returned", "returned"] * 2
+        + ["acquired", "returned"]
+    )
     postgres_connections.close_pools()

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.View
@@ -67,6 +68,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class ShellActivity : ComponentActivity(), BridgeHost {
 
@@ -167,7 +169,14 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private lateinit var pendingBuildStrip: View
     private val handshakes = HandshakeWatch(originPolicy.channel)
     private val foregrounds = ForegroundWatch()
+    private var foregroundProbeStarted = 0L
     private var returnedFromBackground = false
+
+    /** Which return's cover is up; a frame reported for an earlier one never takes a later one down. */
+    private var returnCover = 0L
+
+    /** How much of the page the keyboard covers, in CSS pixels; the page lays itself out above it. */
+    private var keyboardInsetCss = 0
     private val handshakeTimeout = Runnable {
         if (!handshakes.timedOut() || recovery.choosingSandbox) return@Runnable
         Log.w(TAG, "bridge_handshake_timeout")
@@ -289,7 +298,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     override fun onStart() {
         super.onStart()
-        if (::siteOrigin.isInitialized) page.onStart(siteOrigin)?.let { open(it, asLeft = true) }
+        if (!::siteOrigin.isInitialized) return
+        val reopen = page.onStart(siteOrigin)
+        if (reopen != null) open(reopen, asLeft = true) else if (returnedFromBackground) coverUntilFirstFrame()
     }
 
     override fun onResume() {
@@ -316,8 +327,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         mainHandler.removeCallbacks(rebuildPoll)
         CookieManager.getInstance().flush()
         // Only a page the user actually sees is pictured; never a native screen or an older picture.
+        // Also with a copy: a return shows it until the page draws again (coverUntilFirstFrame).
         val url = page.url
-        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible && !copies.exists(siteOrigin)) {
+        if (url != null && ::siteOrigin.isInitialized && !recovery.showing && !lastScreenView.isVisible) {
             lastScreen.capture(this, webView, siteOrigin, url)
         }
     }
@@ -453,7 +465,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     override fun onForegroundReady(token: Long) {
-        foregrounds.answered(token)
+        if (foregrounds.answered(token)) Log.i(TAG, "foreground_ready ms=${SystemClock.uptimeMillis() - foregroundProbeStarted}")
     }
 
     override fun onIncompatibleWeb(webProtocols: IntRange) {
@@ -680,24 +692,25 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     }
 
     /**
-     * Covers the page until [url] first draws: not at all when its origin has a copy of its last
-     * view, which draws at once; else with the picture of it [asLeft] by the user when there is one,
-     * else with the Connecting screen, which also replaces a picture that waits too long.
+     * Covers the page until [url] first draws: with the picture of it [asLeft] by the user when there
+     * is one, also when its origin has a copy, which draws soon but not at once (owner, 2026-12-19:
+     * every reload of a frozen or ended page showed the black canvas until its copy drew); else, with
+     * no copy, the Connecting screen, which also replaces a picture that waits too long.
      */
-    private fun open(url: String, asLeft: Boolean = false, useCachedCopy: Boolean = true) {
+    private fun open(url: String, asLeft: Boolean = false) {
         mainFrameFailed = false
         // A build chosen on this sandbox waits for its page to connect, after any sign-in.
         val pending = pendingHere()
-        val cached = useCachedCopy && copies.exists(siteOrigin)
-        val picture = if (asLeft && !cached) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
+        val cached = copies.exists(siteOrigin)
+        val picture = if (asLeft) lastScreen.load(siteOrigin, url, resources.configuration.orientation) else null
         hideLastScreen()
-        if (cached) {
-            recovery.hide()
-        } else if (picture != null) {
+        if (picture != null) {
             recovery.hide()
             lastScreenView.setImageBitmap(picture)
             lastScreenView.isVisible = true
             mainHandler.postDelayed(lastScreenTimeout, LAST_SCREEN_MAX_MS)
+        } else if (cached) {
+            recovery.hide()
         } else {
             recovery.showLoading(originHost(), switchSandbox, pending?.let { getString(R.string.build_switching, it.sandbox, it.versionCode) })
         }
@@ -711,16 +724,46 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     private fun pendingHere(): PendingBuild? = preferences.pendingBuild?.takeIf { it.sandbox == preferences.selectedSandboxSlot }
 
+    // Connecting never shows while the page has a copy.
     private val lastScreenTimeout = Runnable {
         hideLastScreen()
-        if (!recovery.showing) recovery.showLoading(originHost(), switchSandbox)
+        if (!recovery.showing && !copies.exists(siteOrigin)) recovery.showLoading(originHost(), switchSandbox)
     }
 
     private fun hideLastScreen() {
         mainHandler.removeCallbacks(lastScreenTimeout)
+        mainHandler.removeCallbacks(returnCoverTimeout)
         lastScreenView.isVisible = false
+        lastScreenView.isClickable = true
         lastScreenView.setImageDrawable(null)
     }
+
+    /**
+     * Android drops what the page drew while the app is away, so a return showed the black canvas
+     * until the page drew again (owner, 2026-12-13). The picture of the page as left covers that
+     * until the WebView's first new frame and never holds a tap: taps reach the live page beneath. A
+     * page still waking up keeps it (owner, 2026-12-19); one that does not answer within
+     * [FOREGROUND_TIMEOUT_MS] loads again under the same picture ([probeForegroundDocument]).
+     */
+    private fun coverUntilFirstFrame() {
+        val url = page.url ?: return
+        if (recovery.showing || lastScreenView.isVisible || webView.visibility != View.VISIBLE) return
+        val picture = lastScreen.load(siteOrigin, url, resources.configuration.orientation) ?: return
+        val cover = ++returnCover
+        lastScreenView.setImageBitmap(picture)
+        lastScreenView.isClickable = false
+        lastScreenView.isVisible = true
+        val view = webView
+        view.postVisualStateCallback(cover, object : WebView.VisualStateCallback() {
+            // Taken down in the frame that draws the page.
+            override fun onComplete(requestId: Long) {
+                view.postOnAnimation { if (returnCover == cover && !lastScreenView.isClickable) hideLastScreen() }
+            }
+        })
+        mainHandler.postDelayed(returnCoverTimeout, RETURN_COVER_MAX_MS)
+    }
+
+    private val returnCoverTimeout = Runnable { if (!lastScreenView.isClickable) hideLastScreen() }
 
     /**
      * A WebView whose renderer is gone must not be used again. Only the WebView is replaced; the
@@ -752,12 +795,22 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         sandboxWarning.isVisible = false
     }
 
+    /**
+     * Asks the page to draw and report alive after a return. One that does not within 5 s is
+     * replaced and loaded again like any other page: from its copy when it has one, which draws at
+     * once with no Connecting screen.
+     */
     private fun probeForegroundDocument() {
         if (!::siteOrigin.isInitialized || page.url == null || recovery.showing || webView.visibility != View.VISIBLE) return
         val token = foregrounds.start()
+        val started = SystemClock.uptimeMillis()
+        foregroundProbeStarted = started
+        // When the page's script ran again tells a page Android left frozen from one that runs but cannot draw.
+        var scriptRan = "none"
         webView.evaluateJavascript(
             "typeof window.AlbumHavenForegroundHealth === 'function' ? window.AlbumHavenForegroundHealth($token) : false",
         ) { result ->
+            scriptRan = "${SystemClock.uptimeMillis() - started}ms"
             // Older compatible pages have no health hook; do not reload them merely for version skew.
             if (result == "false") foregrounds.answered(token)
         }
@@ -765,9 +818,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             if (!foregrounds.timedOut(token) || recovery.showing
                 || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@postDelayed
             val url = page.url ?: return@postDelayed
-            Log.w(TAG, "foreground_document_timeout")
+            Log.w(TAG, "foreground_document_timeout script=$scriptRan copy=${copies.exists(siteOrigin)}")
             replaceWebView()
-            open(url, asLeft = true, useCachedCopy = false)
+            open(url, asLeft = true)
         }, FOREGROUND_TIMEOUT_MS)
     }
 
@@ -782,12 +835,26 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             )
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             // The native screens end above it instead, so the chooser's field stays in view as it is typed in.
-            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val keyboard = (insets.getInsets(WindowInsetsCompat.Type.ime()).bottom - bars.bottom).coerceAtLeast(0)
             view.findViewById<View>(R.id.recovery_root).updateLayoutParams<FrameLayout.LayoutParams> {
-                bottomMargin = (keyboard - bars.bottom).coerceAtLeast(0)
+                bottomMargin = keyboard
+            }
+            // The page is told instead, so a form such as sign-in can move its fields above it.
+            val keyboardCss = (keyboard / resources.displayMetrics.density).roundToInt()
+            if (keyboardCss != keyboardInsetCss) {
+                keyboardInsetCss = keyboardCss
+                if (::webView.isInitialized) publishKeyboardInset()
             }
             WindowInsetsCompat.CONSUMED
         }
+    }
+
+    /** `--album-haven-keyboard-inset` on the page's root; each new document starts without it. */
+    private fun publishKeyboardInset() {
+        webView.evaluateJavascript(
+            "document.documentElement.style.setProperty('--album-haven-keyboard-inset', '${keyboardInsetCss}px')",
+            null,
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -917,6 +984,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             hideLastScreen()
+            if (keyboardInsetCss > 0) publishKeyboardInset()
             if (showingUpdatePage && !mainFrameFailed) {
                 showingUpdatePage = false
                 preferences.updatePageShown(System.currentTimeMillis())
@@ -1009,6 +1077,12 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
         /** A page still not drawn after this long shows the Connecting screen, so a picture never looks frozen. */
         const val LAST_SCREEN_MAX_MS = 6_000L
+
+        /**
+         * A return's picture gives way to the page by then even if the page has not drawn: past the
+         * foreground watchdog, which loads a page that never woke again under its own picture.
+         */
+        const val RETURN_COVER_MAX_MS = FOREGROUND_TIMEOUT_MS + 1_000L
 
         /** How long a sandbox switch waits for the page it leaves to delete its copy. */
         const val COPY_FORGET_TIMEOUT_MS = 1_500L

@@ -36,11 +36,6 @@ function relativeSegments(targetPath) {
   return path.relative(path.join(__dirname, '..', '..'), targetPath).split(path.sep);
 }
 
-test('functional Playwright retains full failure traces for actionable CI diagnostics', () => {
-  assert.equal(defaultConfig.use.trace, 'retain-on-failure');
-  assert.equal(defaultConfig.use.screenshot, 'off');
-});
-
 test('performance Playwright retains low-overhead failure traces without perturbing timings', () => {
   const expectedTrace = {
     mode: 'retain-on-failure',
@@ -235,7 +230,7 @@ test('performance configs preserve inherited browser launch options while adding
     );
     assert.deepEqual(project.launchOptions.args, [
       '--inherited-browser-argument',
-      '--enable-features=PerformanceMeasureMemory',
+      '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
     ], `${configPath} launch arguments`);
   }
 });

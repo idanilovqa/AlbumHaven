@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Condition, Event, Lock
 from time import monotonic
 import uuid
+from weakref import WeakSet
 
 from music_app.services.cover_provider_candidates import (
     CURRENT_USE_LOOKUP_MATCH_FIELDS,
@@ -36,6 +37,9 @@ _COVER_LOOKUP_TASKS: dict[str, dict[str, object]] = {}
 _COVER_LOOKUP_TASKS_LOCK = Lock()
 _COVER_LOOKUP_WORKERS_CHANGED = Condition(_COVER_LOOKUP_TASKS_LOCK)
 _COVER_LOOKUP_CANCEL_EVENTS: dict[str, Event] = {}
+# The runs (by their cancel event) whose worker has claimed its completion: a cancel then answers that the
+# search had already finished. A new run of a reused task has a new event, so a claim never outlives its run.
+_COVER_LOOKUP_COMPLETION_CLAIMS: WeakSet[Event] = WeakSet()
 _COVER_LOOKUP_FUTURES: dict[str, set[Future]] = {}
 _COVER_LOOKUP_TASK_REVISIONS: dict[str, int] = {}
 _COVER_LOOKUP_PERSISTENCE_LOCKS: dict[str, Lock] = {}
@@ -1080,69 +1084,86 @@ def request_cover_lookup_task_stop(task_id: str) -> bool:
     return True
 
 
-def cancel_cover_lookup_task(task_id: str, *, config: Mapping[str, object] | None = None) -> bool:
-    cancel_event = _COVER_LOOKUP_CANCEL_EVENTS.get(task_id)
-    if cancel_event is None:
-        return False
-    cancel_event.set()
-    task = cover_lookup_result(task_id)
-    status = str(task.get("status") or "").strip().casefold()
+COVER_LOOKUP_CANCELED = "canceled"
+COVER_LOOKUP_ALREADY_FINISHED = "finished"
+COVER_LOOKUP_TASK_MISSING = "missing"
+
+
+def claim_cover_lookup_completion(task_id: str, cancel_event: Event) -> bool:
+    """The worker's last step before it writes its result: False when a cancel came first, so it ends canceled.
+
+    Decided under the task lock, as a cancel is, so a cancel accepted there is never overwritten by "completed",
+    and a cancel after the claim answers that the search had already finished.
+    """
+    with _COVER_LOOKUP_TASKS_LOCK:
+        if cancel_event.is_set():
+            return False
+        _COVER_LOOKUP_COMPLETION_CLAIMS.add(cancel_event)
+        return True
+
+
+def cancel_cover_lookup_task(task_id: str, *, config: Mapping[str, object] | None = None) -> str:
+    with _COVER_LOOKUP_TASKS_LOCK:
+        cancel_event = _COVER_LOOKUP_CANCEL_EVENTS.get(task_id)
+        task = _COVER_LOOKUP_TASKS.get(task_id)
+        if cancel_event is None or task is None:
+            return COVER_LOOKUP_TASK_MISSING
+        status = str(task.get("status") or "").strip().casefold()
+        # Finished, or its worker is already writing its result: the cancel changes nothing.
+        if status in _TERMINAL_COVER_LOOKUP_STATUSES or cancel_event in _COVER_LOOKUP_COMPLETION_CLAIMS:
+            return COVER_LOOKUP_ALREADY_FINISHED
+        # From here the worker can no longer claim its completion (claim_cover_lookup_completion).
+        cancel_event.set()
+    if status != "pending":
+        # A running search finishes its current step, then ends canceled.
+        update_cover_lookup_task(
+            task_id,
+            config=config,
+            cancel_requested=True,
+            progress_label="Canceling...",
+            message="Cancel requested. Finishing the current step...",
+        )
+        return COVER_LOOKUP_CANCELED
+    # Pending: it ends canceled now, and a worker that had not started never runs it.
     with _COVER_LOOKUP_TASKS_LOCK:
         futures = list(_COVER_LOOKUP_FUTURES.get(task_id, set()))
-    canceled_future = (
-        next((future for future in futures if future.cancel()), None)
-        if status == "pending"
-        else None
-    )
-    if status == "pending" and canceled_future is not None:
-        update_cover_lookup_task(
-            task_id,
-            config=config,
-            cancel_requested=True,
-            status="canceled",
-            progress=100,
-            progress_label="Canceled",
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            message="Cover art lookup canceled before it started.",
-        )
-        discard_cover_lookup_future(task_id, canceled_future)
-        return True
-    if status == "pending":
-        update_cover_lookup_task(
-            task_id,
-            config=config,
-            cancel_requested=True,
-            status="canceled",
-            progress=100,
-            progress_label="Canceled",
-            finished_at=datetime.now(timezone.utc).isoformat(),
-            message="Cover art lookup canceled.",
-        )
-        for future in futures:
-            if future.done():
-                discard_cover_lookup_future(task_id, future)
-        return True
+    canceled_future = next((future for future in futures if future.cancel()), None)
     update_cover_lookup_task(
         task_id,
         config=config,
         cancel_requested=True,
-        progress_label="Canceling...",
-        message="Cancel requested. Finishing the current step...",
+        status="canceled",
+        progress=100,
+        progress_label="Canceled",
+        finished_at=datetime.now(timezone.utc).isoformat(),
+        message=(
+            "Cover art lookup canceled before it started."
+            if canceled_future is not None
+            else "Cover art lookup canceled."
+        ),
     )
-    return True
+    if canceled_future is not None:
+        discard_cover_lookup_future(task_id, canceled_future)
+    else:
+        for future in futures:
+            if future.done():
+                discard_cover_lookup_future(task_id, future)
+    return COVER_LOOKUP_CANCELED
 
 
 def cancel_cover_lookup_task_payload(
     task_id: str,
     *,
     config: Mapping[str, object] | None = None,
-) -> dict[str, object] | None:
+) -> tuple[str, dict[str, object] | None]:
+    """The cancel's outcome and the task as it now stands (None when there is no such task)."""
     normalized_task_id = str(task_id or "").strip()
     if not normalized_task_id:
-        return None
-    if not cancel_cover_lookup_task(normalized_task_id, config=config):
-        return None
-    return serialize_cover_lookup_task_payload(cover_lookup_result(normalized_task_id))
+        return COVER_LOOKUP_TASK_MISSING, None
+    outcome = cancel_cover_lookup_task(normalized_task_id, config=config)
+    if outcome == COVER_LOOKUP_TASK_MISSING:
+        return outcome, None
+    return outcome, serialize_cover_lookup_task_payload(cover_lookup_result(normalized_task_id))
 
 
 def clear_completed_cover_lookup_tasks(
@@ -1244,17 +1265,67 @@ def mark_cover_lookup_task_notification_action_taken(
     task_id: str,
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> dict[str, object] | None:
-    marked = mark_cover_lookup_tasks_notification_action_taken([task_id], config=config)
+    marked = mark_cover_lookup_tasks_notification_action_taken(
+        [task_id], config=config, selected_candidate_id=selected_candidate_id,
+    )
     return marked[0] if marked else None
+
+
+def bind_cover_lookup_task_to_album(
+    task_id: str,
+    album: Mapping[str, object],
+    track_paths: set[str],
+    *,
+    config: Mapping[str, object] | None = None,
+) -> dict[str, object] | None:
+    """The split release the user chose for a notification becomes its album, for good. Owner (2026-12-11):
+    reopening the notification, on any page, then opens that release's lookup; only a later split or merge of
+    those tracks asks again. Reads and writes this one task."""
+    task_id = str(task_id or "").strip()
+    paths = sorted(str(path) for path in track_paths if str(path or "").strip())
+    if not task_id or not paths:
+        return None
+    changes = {
+        "artist": str(album.get("album_artist") or ""),
+        "album": str(album.get("name") or album.get("album") or ""),
+        "year": album.get("year"),
+        "album_payload": dict(album),
+        "track_paths": paths,
+    }
+    task_revision = 0
+    local_task = None
+    with _COVER_LOOKUP_TASKS_LOCK:
+        task = _COVER_LOOKUP_TASKS.get(task_id)
+        if isinstance(task, dict):
+            task.update(changes)
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+            local_task = dict(task)
+    persisted = load_cover_lookup_notification(dict(config), task_id) if config is not None else None
+    source_task = _merge_cover_lookup_task_with_notification(local_task, persisted)
+    if source_task is None:
+        return None
+    bound = _normalize_cover_lookup_persisted_task({**source_task, **changes})
+    if bound is None:
+        return None
+    if not task_revision:
+        with _COVER_LOOKUP_TASKS_LOCK:
+            task_revision = _COVER_LOOKUP_TASK_REVISIONS.get(task_id, 0) + 1
+            _COVER_LOOKUP_TASK_REVISIONS[task_id] = task_revision
+    _save_cover_lookup_notification_tasks([(bound, task_revision)], config=config, guard_search_generation=True)
+    return bound
 
 
 def mark_cover_lookup_tasks_notification_action_taken(
     task_ids: list[str],
     *,
     config: Mapping[str, object] | None = None,
+    selected_candidate_id: str = "",
 ) -> list[dict[str, object]]:
-    """Mark terminal tasks as acted on, reading and writing the store once."""
+    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate."""
+    chosen = {"selected_candidate_id": selected_candidate_id} if selected_candidate_id else {}
     normalized_task_ids = list(dict.fromkeys(
         task_id for value in task_ids if (task_id := str(value or "").strip())
     ))
@@ -1267,6 +1338,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
             if not (isinstance(task, dict) and is_terminal_cover_lookup_task(task)):
                 continue
             task["notification_action_taken"] = True
+            task.update(chosen)
             if not str(task.get("notification_completed_at") or "").strip():
                 task["notification_completed_at"] = (
                     str(task.get("finished_at") or "").strip()
@@ -1292,6 +1364,7 @@ def mark_cover_lookup_tasks_notification_action_taken(
         merged = normalize_cover_lookup_notification_task(
             {
                 **source_task,
+                **chosen,
                 "notification_action_taken": True,
                 "notification_expires_at": "",
             }
@@ -1338,4 +1411,5 @@ def reset_cover_lookup_runtime_state() -> None:
     with _STALE_COVER_LOOKUP_RECONCILIATION_LOCK:
         _NEXT_STALE_COVER_LOOKUP_RECONCILIATION = 0.0
     _COVER_LOOKUP_CANCEL_EVENTS.clear()
+    _COVER_LOOKUP_COMPLETION_CLAIMS.clear()
     _COVER_LOOKUP_FUTURES.clear()

@@ -15,11 +15,16 @@ def test_absolute_path_drive_and_short_directories_do_not_match_unrelated_query(
 
 
 @pytest.mark.parametrize("query,field", [
-    ("a", "A"), ("d", "D"), ("artist", "Scan Artist"),
-    ("scan art", "Scan Artist"), ("scn artist", "Scan Artist"), ("mornng", "Morning"),
+    ("a", "A"), ("d", "D"), ("artist", "Scan Artist"), ("scan art", "Scan Artist"),
 ])
-def test_path_token_guard_preserves_exact_short_names_prefixes_and_typos(query, field):
+def test_path_token_guard_preserves_exact_short_names_and_prefixes(query, field):
     assert search_term_matches_field(normalize_search_text(query), normalize_search_text(field))
+
+
+# Search is literal everywhere, with no close spellings (owner 2026-11-18, 20d63b813).
+@pytest.mark.parametrize("query,field", [("scn artist", "Scan Artist"), ("mornng", "Morning")])
+def test_a_misspelled_term_finds_nothing(query, field):
+    assert not search_term_matches_field(normalize_search_text(query), normalize_search_text(field))
 
 
 @pytest.mark.parametrize("query,field", [

@@ -7,8 +7,7 @@ export class LibrarySettingsActions {
     await this.librarySettings.integrationsTab.click();
     await this.librarySettings.waitForVisible(this.librarySettings.libraryIntegration, { timeout: 60000 });
     await this.librarySettings.libraryIntegration.click();
-    await this.librarySettings.waitForVisible(this.librarySettings.albumRatingsHeading, { timeout: 60000 });
-    await this.librarySettings.waitForVisible(this.librarySettings.importRatingsButton, { timeout: 60000 });
+    await this.librarySettings.waitForVisible(this.librarySettings.dataCorrectionsSection, { timeout: 60000 });
   }
 
   /** What the Library Data Corrections section shows, in page order. */
@@ -17,7 +16,6 @@ export class LibrarySettingsActions {
     // parity-check: allow-read-only-measurement-evaluate -- read the section's text, options and order without changing it
     return this.librarySettings.page.evaluate((selectors) => {
       const section = document.querySelector(selectors.section);
-      const order = (text) => document.querySelector(selectors.ruleDetail)?.textContent.indexOf(text) ?? -1;
       return {
         heading: document.querySelector(selectors.heading)?.textContent.trim() || '',
         description: section?.querySelector(selectors.description)?.textContent.trim() || '',
@@ -26,9 +24,10 @@ export class LibrarySettingsActions {
           checked: input.checked,
           disabled: input.disabled,
         })),
-        aboveAlbumRatings: order('Library data corrections') >= 0 && order('Library data corrections') < order('Album ratings'),
+        // Album ratings was removed (owner, 2026-12-04): data corrections is the last section.
+        lastSection: Boolean(section) && Array.from(document.querySelectorAll(selectors.sections)).at(-1) === section,
       };
-    }, { heading: selectors.heading, section: selectors.section, description: selectors.description, radios: selectors.radios, ruleDetail: selectors.ruleDetail });
+    }, { heading: selectors.heading, section: selectors.section, description: selectors.description, radios: selectors.radios, sections: selectors.sections });
   }
 
   async chooseDataCorrectionsMode(label) {
@@ -43,39 +42,7 @@ export class LibrarySettingsActions {
     await this.librarySettings.saveButton.click();
     await this.librarySettings.waitForPageCondition((selector) => {
       const button = document.querySelector(selector);
-      return button instanceof HTMLButtonElement && !button.disabled && button.textContent.trim() === 'Save library settings';
+      return button instanceof HTMLButtonElement && !button.disabled && button.textContent.trim() === 'Save';
     }, { timeout: 60000 }, this.librarySettings.selectors.saveButton);
-  }
-
-  async importRatings(previousResult = '') {
-    await this.librarySettings.importRatingsButton.click();
-    await this.librarySettings.waitForPageCondition((args) => {
-      const result = document.querySelector(args.resultSelector);
-      const button = document.querySelector(args.buttonSelector);
-      const resultText = String(result?.textContent || '').replace(/\s+/gu, ' ').trim();
-      return resultText.length > 0
-        && resultText !== args.previousResult
-        && button instanceof HTMLButtonElement
-        && !button.disabled;
-    }, { timeout: 60000 }, {
-      resultSelector: this.librarySettings.selectors.importResult,
-      buttonSelector: this.librarySettings.selectors.importRatingsButton,
-      previousResult,
-    });
-    return this.readImportResult();
-  }
-
-  async readImportResult() {
-    const text = String(await this.librarySettings.importResult.textContent() || '')
-      .replace(/\s+/gu, ' ')
-      .trim();
-    const match = /^Created: (\d+) · Authority skipped: (\d+) · Failed: (\d+)$/u.exec(text);
-    if (!match) throw new Error(`Unexpected album-rating import result: ${text}`);
-    return {
-      created: Number(match[1]),
-      authoritySkipped: Number(match[2]),
-      failed: Number(match[3]),
-      text,
-    };
   }
 }

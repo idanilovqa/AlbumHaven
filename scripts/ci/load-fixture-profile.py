@@ -10,6 +10,7 @@ import os
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import stat as stat_module
 from typing import Any, Callable, Iterator, Mapping
 from urllib.parse import unquote, urlparse
 
@@ -508,9 +509,33 @@ def reset_application_tables(connection: Any) -> None:
     )
 
 
-def _fixture_owned_absolute_path(fixture_root: Path, relative_path: str) -> Path:
+def _is_link_or_reparse_point(path: Path) -> bool:
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat_module.S_ISLNK(status.st_mode) or bool(
+        getattr(status, "st_file_attributes", 0) & getattr(stat_module, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    )
+
+
+def _fixture_owned_absolute_path(
+    fixture_root: Path,
+    relative_path: str,
+    resolved_directories: dict[Path, Path] | None = None,
+) -> Path:
     portable_path = PurePosixPath(str(relative_path or "").replace("\\", "/"))
-    resolved_path = fixture_root.joinpath(*portable_path.parts).resolve(strict=False)
+    candidate = fixture_root.joinpath(*portable_path.parts)
+    # Resolving every file re-walks its whole directory chain; a seed names hundreds of thousands of files
+    # in far fewer directories. Each directory is resolved once, and a file that is itself a link still
+    # resolves in full, so the escape check below sees the same path either way.
+    if resolved_directories is None or _is_link_or_reparse_point(candidate):
+        resolved_path = candidate.resolve(strict=False)
+    else:
+        directory = resolved_directories.get(candidate.parent)
+        if directory is None:
+            directory = resolved_directories[candidate.parent] = candidate.parent.resolve(strict=False)
+        resolved_path = directory / candidate.name
     if resolved_path != fixture_root and fixture_root not in resolved_path.parents:
         raise ValueError("fixture record path escapes the fixture root")
     return resolved_path
@@ -526,6 +551,7 @@ def bind_fixture_record_to_extracted_root(
     record: Mapping[str, Any],
     fixture_root: Path,
     provider_port: int | None = None,
+    resolved_directories: dict[Path, Path] | None = None,
 ) -> dict[str, Any]:
     bound = dict(record)
     if table == "local_artists":
@@ -540,10 +566,13 @@ def bind_fixture_record_to_extracted_root(
             bound.get("privatePath") or bound.get("path") or ""
         ).strip()
         if portable_path:
-            resolved_path = _fixture_owned_absolute_path(fixture_root, portable_path)
+            resolved_path = _fixture_owned_absolute_path(fixture_root, portable_path, resolved_directories)
             bound["absolutePrivatePath"] = str(resolved_path)
-            if resolved_path.is_file():
+            try:
                 stat = resolved_path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                stat = None
+            if stat is not None and stat_module.S_ISREG(stat.st_mode):
                 bound["fileSizeBytes"] = stat.st_size
                 bound["modifiedAtEpoch"] = stat.st_mtime
                 metadata = dict(bound.get("metadata") or {})
@@ -563,13 +592,13 @@ def bind_fixture_record_to_extracted_root(
         portable_path = str(bound.get("coverPath") or "").strip()
         if portable_path:
             bound["absoluteCoverPath"] = str(
-                _fixture_owned_absolute_path(fixture_root, portable_path)
+                _fixture_owned_absolute_path(fixture_root, portable_path, resolved_directories)
             )
     elif table == "covers":
         portable_path = str(bound.get("path") or "").strip()
         if portable_path:
             bound["absolutePath"] = str(
-                _fixture_owned_absolute_path(fixture_root, portable_path)
+                _fixture_owned_absolute_path(fixture_root, portable_path, resolved_directories)
             )
     elif table == "local_album_cover_candidate_snapshots":
         if provider_port is None:
@@ -601,6 +630,7 @@ def copy_seed_to_staging(
     counts: Counter[str] = Counter()
     scan_artists: set[str] = set()
     scan_albums: set[tuple[str, str]] = set()
+    resolved_directories: dict[Path, Path] = {}
     with connection.cursor() as cursor:
         with cursor.copy(
             "copy fixture_stage (ordinal, table_name, record) from stdin"
@@ -612,6 +642,7 @@ def copy_seed_to_staging(
                         record,
                         fixture_root,
                         provider_port,
+                        resolved_directories,
                     )
                 copy.write_row(
                     (
@@ -2361,6 +2392,26 @@ def load_fixture_profile(
         prepare_relation_projection(database_url)
     elif relation_projection == "deploy":
         prepare_deploy_state(database_url)
+    settle_database_maintenance(database_url, connect=connect)
+
+
+def settle_database_maintenance(database_url: str, *, connect: Callable[..., Any] = psycopg.connect) -> None:
+    """Vacuum and analyze every application table, so the app starts on a settled database.
+
+    Loading truncates and refills every table and builds the projections, and autovacuum then analyzes and
+    vacuums them on its own schedule: after a shard's restore that was during the next target's first saves,
+    which took 1-1.5 s instead of 0.2-0.3 s (FTC-TAGS-032P). A server that has been running has no such work
+    pending, so neither may a measured start."""
+    with connect(database_url, autocommit=True) as connection:
+        rows = connection.execute(
+            "select schemaname, tablename from pg_catalog.pg_tables where schemaname = any(%s) order by 1, 2",
+            (list(_APPLICATION_SCHEMAS),),
+        ).fetchall()
+        if not rows:
+            return
+        connection.execute(sql.SQL("vacuum (analyze) {}").format(sql.SQL(", ").join(
+            sql.SQL(".").join((sql.Identifier(str(row[0])), sql.Identifier(str(row[1])))) for row in rows
+        )))
 
 
 # Scenarios this repository owns, seeded before start like the pinned manifest's: product rows a user's own

@@ -65,8 +65,10 @@ test.describe(`${RULES_CASE_ID} synthetic-large utilities rules and sibling-tab 
       const rulesPayload = rulesPayloads.at(-1);
       expect(rulesPayload, 'Expected a live Rules response during the visible Settings flow.').toBeTruthy();
       expectPostgresLibraryBrowseTelemetry(rulesPayload);
+      expect(rulesPayload.ok).toBe(true);
       expect(Array.isArray(rulesPayload.rules)).toBe(true);
       expect(rulesPayload.rules.length).toBeGreaterThan(0);
+      expect(Array.isArray(rulesPayload.ignored_version_keys)).toBe(true);
       await utilityRulesActions.expectLayoutVisible();
       const summary = await utilityRulesActions.readSelectedRuleSummary();
       expect(summary.title, 'Expected the Rules detail title to render.').not.toBe('');

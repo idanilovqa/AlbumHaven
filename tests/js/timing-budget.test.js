@@ -19,6 +19,22 @@ test('synthetic search enforces the owner-approved 500 ms boundary', async () =>
   }), /grace/i);
 });
 
+test('the root HTML response enforces the owner-approved 200 ms boundary', async () => {
+  const { performanceTimingBudget, evaluateTimingBudget, defineTimingBudget } =
+    await import('../../tests/e2e/helpers/timingBudget.js');
+  const budget = performanceTimingBudget('artist-tree-scroll-navigation.rootHtmlResponseMs');
+  assert.equal(budget.targetMaximum, 150);
+  assert.equal(budget.graceMs, 50);
+  assert.equal(budget.hardCeiling, 200);
+  for (const [actual, status] of [[150, 'target-met'], [151, 'grace-used'],
+    [200, 'grace-used'], [201, 'hard-fail']]) {
+    assert.equal(evaluateTimingBudget(actual, budget).status, status);
+  }
+  assert.throws(() => defineTimingBudget({
+    metricId: 'unrelated.metric', targetMaximum: 150, graceMs: 50, hardCeiling: 200,
+  }), /grace/i);
+});
+
 function listSpecFiles(root) {
   return fs.readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
     const entryPath = path.join(root, entry.name);
@@ -137,4 +153,60 @@ test('Playwright specs do not bypass the shared helper with direct millisecond u
     }
   }
   assert.deepEqual(forbidden, []);
+});
+
+test('strict continuity budgets have no grace: the target is the hard ceiling', async () => {
+  const {
+    defineStrictContinuityBudget,
+    evaluateTimingBudget,
+    formatTimingBudgetOutcome,
+  } = await import('../../tests/e2e/helpers/timingBudget.js');
+  const limit = defineStrictContinuityBudget({ metricId: 'playback-cue-image.continuity.longestStillMs', targetMaximum: 500 });
+
+  assert.deepEqual({ ...limit }, {
+    metricId: 'playback-cue-image.continuity.longestStillMs',
+    mode: 'strict-continuity',
+    targetMaximum: 500,
+    graceMs: 0,
+    hardCeiling: 500,
+  });
+  for (const [actual, status, passed] of [[0, 'target-met', true], [500, 'target-met', true],
+    [500.01, 'hard-fail', false], [700, 'hard-fail', false]]) {
+    const outcome = evaluateTimingBudget(actual, limit);
+    assert.equal(outcome.status, status);
+    assert.equal(outcome.passed, passed);
+    assert.equal(outcome.graceUsed, false);
+    assert.equal(outcome.hardCeiling, 500);
+  }
+  for (const actual of [-1, undefined, null, '', Number.NaN]) {
+    assert.equal(evaluateTimingBudget(actual, limit).status, 'hard-fail');
+  }
+  assert.match(formatTimingBudgetOutcome('Longest still', evaluateTimingBudget(501, limit)),
+    /^HARD FAIL: .* above the 500 ms strict limit \(no grace\)\.$/);
+});
+
+test('strict continuity budgets reject grace, a separate ceiling, and page-ready metrics', async () => {
+  const {
+    defineStrictContinuityBudget,
+    evaluateTimingBudget,
+    performanceTimingBudget,
+  } = await import('../../tests/e2e/helpers/timingBudget.js');
+  const metricId = 'playback-cue-image.continuity.longestBufferingMs';
+
+  for (const extra of [{ graceMs: 0 }, { graceMs: 200 }, { hardCeiling: 700 }, { mode: 'strict-continuity' }]) {
+    assert.throws(() => defineStrictContinuityBudget({ metricId, targetMaximum: 500, ...extra }), /takes no/);
+  }
+  for (const badId of [undefined, 'playback-cue-image.longestStillMs', 'gallery.readyMs', 'x.continuity.readyCount']) {
+    assert.throws(() => defineStrictContinuityBudget({ metricId: badId, targetMaximum: 500 }), /continuity/);
+  }
+  assert.throws(() => defineStrictContinuityBudget({ metricId, targetMaximum: -1 }), /finite non-negative/);
+  // A strict contract altered to carry grace is refused rather than evaluated with it.
+  const limit = defineStrictContinuityBudget({ metricId, targetMaximum: 2 * (1000 / 60) });
+  for (const altered of [{ ...limit, graceMs: 200 }, { ...limit, hardCeiling: limit.targetMaximum + 200 }]) {
+    assert.throws(() => evaluateTimingBudget(10, altered), /no grace/);
+  }
+  // Page-ready budgets from the performance-times contract keep their grace and never become strict.
+  const pageReady = performanceTimingBudget('search-preview.syntheticFirstVisibleMs');
+  assert.throws(() => evaluateTimingBudget(10, { ...pageReady, mode: 'strict-continuity', graceMs: 0,
+    hardCeiling: pageReady.targetMaximum }), /continuity/);
 });

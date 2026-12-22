@@ -96,7 +96,7 @@ test(
       await settingsModalAppBarActions.closeSettings();
     });
 
-    await stepLogger.step('Library settings shows Library Data Corrections above Album ratings, Display only chosen', async () => {
+    await stepLogger.step('Library settings shows Library Data Corrections as its last section, Display only chosen', async () => {
       await settingsModalAppBarActions.openSettings();
       await librarySettingsActions.open();
       expect(await librarySettingsActions.readDataCorrections()).toEqual({
@@ -106,7 +106,7 @@ test(
           { label: 'Display only', checked: true, disabled: false },
           { label: 'Write in tags', checked: false, disabled: false },
         ],
-        aboveAlbumRatings: true,
+        lastSection: true,
       });
       expect(await readFixtureTrackArtists(ownedFixture)).toEqual(unreadable);
     });

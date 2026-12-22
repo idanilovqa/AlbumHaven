@@ -55,7 +55,7 @@
           && responseUrl.origin === window.location.origin
           && responseUrl.pathname === '/login';
         if (response.status === 401 || loginRedirect) {
-          window.location.assign('/login');
+          if (!window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
           return false;
         }
         const destination = resolveUrl(responseUrl.href);

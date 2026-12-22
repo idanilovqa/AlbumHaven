@@ -295,3 +295,54 @@ function loadHelper(overrides = {}) {
     end_behavior: 'continue',
   }), 'continue');
 }
+
+// Combine choices are capped at 200: only "on" is kept, and past the cap the oldest choices go first,
+// in the order they were made, whatever the artist's name looks like.
+{
+  const displaySource = fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-display-preference-helpers.js'), 'utf8');
+  const loadBoth = () => {
+    const loaded = loadHelper();
+    vm.runInContext(displaySource, loaded.context);
+    return loaded;
+  };
+  const stored = storage => ({
+    choices: JSON.parse(storage.get('albumhaven.combineSimilarArtists.v1')),
+    order: JSON.parse(storage.get('albumhaven.combineSimilarArtistsOrder.v1')),
+  });
+
+  // An all-digit name toggled after an older name is newer: the older name goes first.
+  {
+    const { context, storage } = loadBoth();
+    context.setCombineSimilarArtistsPreference('Older Artist', true);
+    context.setCombineSimilarArtistsPreference('1999', true);
+    for (let index = 0; index < 198; index += 1) context.setCombineSimilarArtistsPreference(`Artist ${index}`, true);
+    assert.equal(Object.keys(stored(storage).choices).length, 200);
+    context.setCombineSimilarArtistsPreference('Newest', true);
+    const { choices, order } = stored(storage);
+    assert.equal(Object.keys(choices).length, 200);
+    assert.equal(choices['Older Artist'], undefined, 'the older non-digit choice went first');
+    assert.equal(choices['1999'], true, 'the newer all-digit choice stays');
+    assert.deepEqual([order[0], order.at(-1)], ['1999', 'Newest']);
+    context.setCombineSimilarArtistsPreference('Another', true);
+    assert.equal(stored(storage).choices['1999'], undefined, 'an all-digit choice ages like any other');
+  }
+
+  // An "off" choice is the default and is not kept; a changed choice moves last.
+  {
+    const { context, storage } = loadBoth();
+    context.setCombineSimilarArtistsPreference('2001', true);
+    context.setCombineSimilarArtistsPreference('Band', true);
+    context.setCombineSimilarArtistsPreference('Gone', false);
+    context.setCombineSimilarArtistsPreference('2001', true);
+    assert.deepEqual(stored(storage), { choices: { 2001: true, Band: true }, order: ['Band', '2001'] });
+  }
+
+  // Choices saved before the order was kept join it once, older than any later choice.
+  {
+    const { context, storage } = loadBoth();
+    storage.set('albumhaven.combineSimilarArtists.v1', JSON.stringify({ Earlier: true, 42: true, Off: false }));
+    context.restorePersistedClientPreferences();
+    context.setCombineSimilarArtistsPreference('Later', true);
+    assert.deepEqual(stored(storage).order, ['42', 'Earlier', 'Later']);
+  }
+}

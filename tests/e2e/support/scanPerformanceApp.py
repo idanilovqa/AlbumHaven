@@ -71,7 +71,6 @@ _INCREMENTAL_CACHE_MAX_AGE_SECONDS = 3600
 _RUNTIME_PATH_KEYS = (
     "MUSIC_DIR",
     "DATA_DIR",
-    "COVER_CACHE_PATH",
 )
 
 
@@ -605,7 +604,6 @@ def configure_environment(scenario: str = "cold") -> Path:
 
     os.environ["MUSIC_DIR"] = str(music_dir)
     os.environ["MUSIC_APP_DATA_DIR"] = str(data_dir)
-    os.environ["MUSIC_COVER_CACHE_PATH"] = str(data_dir / "cover_search_cache.json")
     os.environ["MUSIC_CACHE_MAX_AGE_SECONDS"] = str(scan_cache_max_age_seconds(scenario))
     os.environ["MUSICBRAINZ_ENABLED"] = "0"
     os.environ["SPOTIFY_CLIENT_ID"] = ""
@@ -797,6 +795,17 @@ def _seed_baseline_scan_snapshot(
         )
 
 
+def _publish_baseline_gallery(runtime_config: dict[str, Any]) -> None:
+    """The earlier run an unchanged cached start-up models published its gallery scopes at its own start-up.
+    An unchanged restart reads those rows at once and publishes nothing, so the cached snapshot carries them
+    (FTC-OPS-015; orchestrator for the owner, 2026-12-18: the seeded snapshot alone was a never-published library)."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    result = ensure_gallery_projection_ready(runtime_config)
+    if not isinstance(result, dict) or not int(result.get("built") or 0):
+        raise RuntimeError("Scan performance cached baseline published no gallery scope.")
+
+
 def analyze_seeded_scan_tables() -> None:
     """Give the planner the seeded library's real size, as the fixture loaders do after a bulk load.
 
@@ -847,6 +856,8 @@ def prepare_scan_scenario(
             last_scan_marker=last_scan_marker,
         )
         analyze_seeded_scan_tables()
+    if normalized_scenario == "cached":
+        _publish_baseline_gallery(runtime_config)
     if normalized_scenario in {"add-album", "scan-page"}:
         next_index = len(library_manifest)
         added_album = build_album_fixture(

@@ -9,14 +9,17 @@ test('desktop album-card hover and focus preserve exact card geometry', () => {
     '../../music_app/static/css/runtime/non-album-and-player.css',
   ), 'utf8');
   const cardRule = css.match(/\.album-card\s*\{([^}]*)\}/)?.[1] || '';
-  const interactionRule = css.match(
-    /\.album-card:hover,\s*\.album-card:focus-within\s*\{([^}]*)\}/,
-  )?.[1] || '';
+  const interactionRules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, selectorList]) => {
+      const selectors = selectorList.split(',').map((selector) => selector.trim());
+      return selectors.includes('.album-card:hover') && selectors.includes('.album-card:has(:focus-visible)');
+    })
+    .map(([, , body]) => body);
 
   assert.ok(cardRule, 'album-card rule must exist');
-  assert.ok(interactionRule, 'album-card hover/focus rule must exist');
+  assert.equal(interactionRules.length, 1, 'exactly one album-card hover/focus rule must exist');
   assert.doesNotMatch(cardRule, /transition:[^;]*\btransform\b/);
-  assert.doesNotMatch(interactionRule, /\btransform\s*:/);
+  assert.doesNotMatch(interactionRules[0], /\btransform\s*:/);
 });
 
 test('artist jump placement requires exact row alignment and an uncut first card', () => {

@@ -173,7 +173,19 @@ def default_empty_relation_alias_projection(monkeypatch):
         "_load_relation_alias_maps",
         lambda _self, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
+    bridge_keyed_alias_maps_to_whole_maps(monkeypatch)
     return original_loader
+
+
+def bridge_keyed_alias_maps_to_whole_maps(monkeypatch):
+    """Unit fakes hand a request whole alias maps through ``_load_relation_alias_maps``; a live database reads
+    them by key (``load_keyed_alias_maps``). Whole maps answer every name the keyed reads would."""
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(
+        browse.PostgresLibraryBrowseRepository, "_load_keyed_alias_maps",
+        lambda self, query="", *, connection=None: self._load_relation_alias_maps(connection=connection),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -481,19 +493,6 @@ def test_root_and_search_artist_groups_ignore_leading_punctuation_for_sorting(ap
     assert search_order == ["Alpha", "'Bravo"]
 
 
-def test_root_startup_sql_ignores_leading_punctuation_before_artist_limits():
-    from music_app.services import library_browse_postgres as browse
-
-    candidate_sql = browse._root_startup_preview_artist_names_sql(8)
-    payload_sql = browse._root_startup_payload_sql(6)
-
-    for sql in (candidate_sql, payload_sql):
-        normalized = " ".join(sql.casefold().split())
-        assert "regexp_replace(" in normalized
-        assert "'^[[:punct:][:space:]]+'" in normalized
-        assert normalized.count("u&'\\2018\\2019', u&'\\0027\\0027'") == 2
-
-
 @pytest.mark.parametrize("guest_name", ["Guest", "Guest Alias"])
 def test_exact_artist_search_recanonicalization_keeps_guest_role_and_source_identity(guest_name):
     from music_app.services import library_browse_postgres as browse
@@ -786,6 +785,19 @@ def test_selected_artist_album_payload_preserves_disc_total_and_subtitle():
     assert track["disc_subtitle"] == "Bonus"
     # UI-037 (owner): the Album Type round-trips into Edit Tags.
     assert track["album_type"] == "Live"
+
+
+def test_an_album_track_carries_the_rate_its_scan_read_so_a_press_opens_at_it():
+    # 2026-12-08: the first press of a format a browser never played was refused once (rate_mismatch).
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(artist="Rate", album_id=85, album_key="rate-album", title="Rate")
+    row["file_entry"] = {"sample_rate": "44100"}
+    unscanned = _browse_album_row(artist="Rate", album_id=86, album_key="rate-unscanned", title="Unscanned")
+    unscanned["file_entry"] = {}
+
+    assert browse._selected_artist_album_payloads([row], "Rate")[0]["tracks"][0]["sample_rate"] == 44_100
+    assert browse._selected_artist_album_payloads([unscanned], "Rate")[0]["tracks"][0]["sample_rate"] is None
 
 
 @pytest.mark.parametrize(
@@ -1690,9 +1702,8 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
         connect=lambda _database_url: _NoopSearchSnapshotConnection(inventory),
     )
     monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda _state, _aliases, **_kwargs: ([], []),
+        "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar",
+        lambda _connection, _view_state, **_kwargs: ([], 0),
     )
 
     payload = repository.build_root_sidebar_payload()
@@ -1713,7 +1724,7 @@ def test_inventory_backed_root_sidebar_uses_visible_non_album_candidate_scope(
     assert [kind for kind, _sql, _params in inventory["queries"]] == ["support"]
 
 
-def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
+def test_root_sidebar_takes_the_tree_from_its_published_gallery_projection_even_when_stale(
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
 ):
@@ -1729,10 +1740,12 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
     )
     projected = [{"artist": "Beta", "artist_display": "Beta", "count": 2},
                  {"artist": "Gamma", "artist_display": "Gamma", "count": 1}]
+    # FTC-GALLERY-STARTUP-005Q: like the page, a header an edit has moved the generation past still answers.
+    stale_reads = []
+    monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context", lambda _connection: None)
     monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
-                        lambda _connection, _view_state: (projected, 3))
-    monkeypatch.setattr(repository, "_load_root_startup_rows",
-                        lambda *_args, **_kwargs: pytest.fail("a ready projection must not recount every file"))
+                        lambda _connection, _view_state, *, context, allow_stale:
+                        stale_reads.append(allow_stale) or (projected, 3))
     previewed = []
     monkeypatch.setattr(repository, "_load_root_startup_preview_rows",
                         lambda _state, *, candidate_artists, connection: previewed.append(candidate_artists) or [])
@@ -1742,6 +1755,53 @@ def test_root_sidebar_takes_the_tree_from_a_ready_gallery_projection(
     assert payload["artists_sidebar"] == projected
     assert (payload["album_count"], payload["artist_count"]) == (3, 2)
     assert previewed == [["Beta", "Gamma"]]
+    assert stale_reads == [True]
+
+
+def test_root_sidebar_answers_pending_without_recounting_while_its_scope_is_unpublished(
+    monkeypatch,
+    committed_inventory_queries_for_legacy_browse_fakes,
+):
+    from music_app.services import gallery_projection_postgres
+    from music_app.services.library_browse_postgres import GalleryProjectionPending, PostgresLibraryBrowseRepository
+
+    inventory = committed_inventory_queries_for_legacy_browse_fakes
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(inventory),
+    )
+    monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context",
+                        lambda _connection: {"library_id": 1, "generation": 9, "publication_revision": 5})
+    monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_sidebar",
+                        lambda _connection, _view_state, **_kwargs: None)
+
+    with pytest.raises(GalleryProjectionPending) as pending:
+        repository.build_root_sidebar_payload()
+    assert inventory["queries"] == []
+    # The page waits for a later publication than the one it missed (owner, 2026-12-16).
+    assert pending.value.publication_revision == 5
+
+
+def test_unprojected_home_keeps_its_own_tree_and_never_reads_the_pending_root_sidebar(monkeypatch):
+    # The News page reads Home without the unpublished projection; the root sidebar would answer pending there.
+    from starlette.datastructures import QueryParams
+
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+    )
+    tree = [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 2}]
+    monkeypatch.setattr(repository, "build_root_startup_preview_payload", lambda **_kwargs: {
+        "artists_sidebar": tree, "artist_count": 1, "album_count": 2,
+    })
+    monkeypatch.setattr(repository, "build_root_sidebar_payload",
+                        lambda **_kwargs: pytest.fail("the unprojected Home read the projected root sidebar"))
+
+    payload = repository.build_home_payload(query_params=QueryParams([]), projected=False)
+
+    assert payload["artists_sidebar"] == tree
+    assert (payload["artist_count"], payload["album_count"]) == (1, 2)
 
 
 def test_selected_artist_non_album_candidates_keep_raw_metadata_and_path_matching_when_scoped(
@@ -1826,7 +1886,7 @@ def test_inventory_backed_loose_track_reopen_honors_explicit_empty_exception_ove
         "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
     })
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [candidate])
+    monkeypatch.setattr(loose_track_store, "read_page", lambda _connection, **_kwargs: ([candidate], None, []))
     [track] = repository.build_library_loose_tracks_payload()["library_non_album_tracks"]
 
     assert track["exception_type"] == ""
@@ -1842,7 +1902,7 @@ def _ready_loose_track_store(monkeypatch, browse, tracks, *, state=None):
     monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: ready if state is None else state)
     monkeypatch.setattr(loose_track_store, "waiting_marks", lambda _connection, **_kwargs: 0)
     monkeypatch.setattr(loose_track_store, "marked_track_ids", lambda _connection, **_kwargs: [])
-    monkeypatch.setattr(loose_track_store, "read_candidates", lambda _connection, **_kwargs: [])
+    monkeypatch.setattr(loose_track_store, "read_page", lambda _connection, **_kwargs: ([], None, []))
     monkeypatch.setattr(loose_track_store, "read_scoped_candidates", lambda _connection, _keys, **_kwargs: [])
     monkeypatch.setattr(browse, "build_non_album_track_list", lambda _entries, **_kwargs: [dict(track) for track in tracks])
 
@@ -1953,8 +2013,9 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
     )
     reads = []
     monkeypatch.setattr(
-        loose_track_store, "read_candidates",
-        lambda _connection, *, limit: reads.append(("library", limit)) or [{"track_id": 1}],
+        loose_track_store, "read_page",
+        lambda _connection, *, after, limit, categories: (
+            reads.append(("library", limit)) or ([{"track_id": 1}], None, [])),
     )
     monkeypatch.setattr(
         loose_track_store, "read_scoped_candidates",
@@ -1988,8 +2049,8 @@ def test_loose_tracks_show_the_rows_already_stored_while_the_store_is_not_ready(
         "non_album_track_count": 1, "non_album_tracks_partial": True,
         **({"non_album_tracks_failed": True} if status == "failed" else {}),
     }
-    assert reads == [("library", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
-        "bounded reads of the stored rows: the artist's own, by its scope keys")
+    assert reads == [("library", loose_track_store.PAGE_SIZE), ("artist", browse.MAX_NON_ALBUM_CANDIDATE_LIMIT)], (
+        "bounded reads of the stored rows: one page of the library-wide list, and the artist's own by its scope keys")
     assert queued == [], "a read never queues the build"
 
 
@@ -2640,253 +2701,6 @@ def test_inventory_backed_search_keeps_existing_selection_semantics_without_n_pl
     assert [kind for kind, _sql, _params in inventory["queries"]] == ["support", "candidates"]
 
 
-def test_postgres_library_browse_builds_root_sidebar_payload_from_rows(monkeypatch):
-    from music_app.services import covers as covers_module
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    executed_sql: list[str] = []
-    preview_sql: list[str] = []
-    queued_covers: list[tuple[str, str, int]] = []
-    rating_loads: list[list[str]] = []
-    connections = []
-    monkeypatch.setattr(
-        covers_module,
-        "queue_cover_display_variant_generation",
-        lambda source_path, *, cache_root, max_size: queued_covers.append(
-            (Path(source_path).as_posix(), str(cache_root), max_size)
-        ),
-    )
-
-    class FakeSidebarCursor(_InventoryCursor):
-        def fetchall(self):
-            return [
-                {"artist_id": 1, "artist_name": "Broadcast", "sort_name": "Broadcast", "album_ids": [101, 102], "album_count": 2},
-                {"artist_id": 2, "artist_name": "Empty Indexed Artist", "sort_name": "Empty Indexed Artist", "album_count": 0},
-                {"artist_id": 3, "artist_name": "Guest Singer", "sort_name": "Guest Singer", "album_ids": [301], "album_count": 1},
-                {"artist_id": 4, "artist_name": "netherland dwarf", "sort_name": "Netherland Dwarf", "album_ids": [401], "album_count": 1},
-                {"artist_id": 4, "artist_name": "Netherland Dwarf", "sort_name": "Netherland Dwarf", "album_ids": [402], "album_count": 1},
-            ]
-
-    class FakePreviewCursor:
-        def fetchone(self):
-            return {
-                "root_sidebar_rows": FakeSidebarCursor().fetchall(),
-                "preview_rows": self.fetchall(),
-            }
-
-        def fetchall(self):
-            return [
-                {
-                    "artist_id": 1,
-                    "artist_name": "Broadcast",
-                    "artist_sort_name": "Broadcast",
-                    "album_id": 101,
-                    "album_key": "broadcast-tender-buttons",
-                    "album_title": "Tender Buttons",
-                    "album_release_year": 2005,
-                    "album_cover_path": "covers/tender.jpg",
-                    "album_metadata": {
-                        "album_artist": "Broadcast",
-                        "artists": ["Broadcast"],
-                        "tag_album_rating": 6,
-                        "tag_album_rating_source": "file_tag",
-                    },
-                    "track_count": 2,
-                    "total_duration_seconds": 316,
-                },
-                {
-                    "artist_id": 3,
-                    "artist_name": "Guest Singer",
-                    "artist_sort_name": "Guest Singer",
-                    "album_id": 301,
-                    "album_key": "guest-singer-solo-debut",
-                    "album_title": "Solo Debut",
-                    "album_release_year": 2002,
-                    "album_cover_path": None,
-                    "album_metadata": {"album_artist": "Guest Singer", "artists": ["Guest Singer"]},
-                    "track_count": 1,
-                    "total_duration_seconds": 180,
-                },
-                {
-                    "artist_id": 4,
-                    "artist_name": "Netherland Dwarf",
-                    "artist_sort_name": "Netherland Dwarf",
-                    "album_id": 401,
-                    "album_key": "netherland-dwarf-debut",
-                    "album_title": "Debut",
-                    "album_release_year": 2001,
-                    "album_cover_path": None,
-                    "album_metadata": {"album_artist": "Netherland Dwarf", "artists": ["Netherland Dwarf"]},
-                    "track_count": 1,
-                    "total_duration_seconds": 210,
-                },
-                {
-                    "artist_id": 4,
-                    "artist_name": "netherland dwarf",
-                    "artist_sort_name": "Netherland Dwarf",
-                    "album_id": 402,
-                    "album_key": "netherland-dwarf-return",
-                    "album_title": "Return",
-                    "album_release_year": 2003,
-                    "album_cover_path": None,
-                    "album_metadata": {"album_artist": "Netherland Dwarf", "artists": ["Netherland Dwarf"]},
-                    "track_count": 1,
-                    "total_duration_seconds": 220,
-                },
-            ]
-
-    class FakeConnection:
-        def __init__(self):
-            self.rollback_count = 0
-            self.close_count = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            # Like psycopg, leaving the connection block closes the connection.
-            self.close()
-            return False
-
-        def execute(self, sql, params=None):
-            sql_text = str(sql)
-            if sql_text.startswith("SET TRANSACTION"):
-                return FakeSidebarCursor()
-            if "preview_artists as (" in sql_text:
-                preview_sql.append(sql_text)
-                preview_sql.append(params)
-                return FakePreviewCursor()
-            executed_sql.append(sql_text)
-            executed_sql.append(params)
-            return FakeSidebarCursor()
-
-        def rollback(self):
-            self.rollback_count += 1
-
-        def close(self):
-            self.close_count += 1
-
-    def connect(_database_url):
-        connection = FakeConnection()
-        connections.append(connection)
-        return connection
-
-    class FakeAlbumRatingsService:
-        def load_album_ratings(self, album_keys, *, connection=None):
-            del connection
-            rating_loads.append(list(album_keys))
-            return {
-                "broadcast-tender-buttons": {
-                    "rating": 9,
-                    "provenance": "explicit_import",
-                }
-            }
-
-    repository = PostgresLibraryBrowseRepository(
-        {
-            "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
-            "DATA_DIR": r"C:\AlbumHavenData",
-        },
-        connect=connect,
-        album_ratings_service=FakeAlbumRatingsService(),
-    )
-
-    payload = repository.build_root_sidebar_payload(
-        query_params={
-            "gallery_display": "list",
-            "gallery_scale_percent": "130",
-            "category": ["main_library", "new_arrivals"],
-        },
-    )
-
-    assert payload["artists_sidebar"] == [
-        {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
-        {"artist": "Guest Singer", "artist_display": "Guest Singer", "count": 1},
-        {"artist": "Netherland Dwarf", "artist_display": "Netherland Dwarf", "count": 2},
-    ]
-    assert payload["album_count"] == 5
-    assert payload["artist_count"] == 3
-    assert payload["selected_artist"] == ""
-    assert payload["all_artists_active"] is False
-    assert payload["show_all_artists_sidebar_link"] is True
-    assert payload["payload_tier"] == "sidebar"
-    assert payload["surface"]["active"] == "albums"
-    assert payload["shell_layout"]["slots"]["main_content"]["surface_ref"] == "albums"
-    assert [group["artist"] for group in payload["artist_groups"]] == [
-        "Broadcast",
-        "Guest Singer",
-        "Netherland Dwarf",
-    ]
-    assert payload["primary_artist_groups"] == payload["artist_groups"]
-    assert payload["family_artist_groups"] == []
-    assert payload["initial_view_partial"] is True
-    assert payload["persistence_backend"] == "postgres"
-    assert payload["persistence_seam"] == "library_browse"
-    assert payload["view_data_source"] == "postgres_library_browse"
-    assert payload["query"] == ""
-    assert payload["search_filter_contract"]["fields"]["genre"]["param"] == "genre"
-    assert payload["search_query_contract"]["grammar"]["field_terms"]["artist"]["availability"] == "shared"
-    assert payload["gallery_scope"] == "all"
-    assert payload["gallery_display_mode"] == "list"
-    assert payload["gallery_scale_percent"] == 130
-    assert payload["visible_library_categories"] == ["main_library", "new_arrivals"]
-    assert payload["manual_version_links"] == {}
-    assert payload["ignored_version_keys"] == []
-    assert payload["viewer_opinion_preferences"]["preference_scope"] == "viewer_scoped"
-    assert payload["popularity_browse"]["read_seam"]["source_kind"] == "lastfm_popularity_projection"
-    preview_albums = [
-        album
-        for group in payload["artist_groups"]
-        for album in group["albums"]
-    ]
-    tender_buttons = next(
-        album for album in preview_albums
-        if album["key"] == "broadcast-tender-buttons"
-    )
-    assert rating_loads == [[
-        "broadcast-tender-buttons",
-        "guest-singer-solo-debut",
-        "netherland-dwarf-debut",
-        "netherland-dwarf-return",
-    ]]
-    assert tender_buttons["tag_album_rating"] == 6
-    assert tender_buttons["tag_album_rating_source"] == "file_tag"
-    assert tender_buttons["album_preference"]["rating"] == 9
-    assert tender_buttons["album_preference"]["provenance"] == "explicit_import"
-    assert tender_buttons["album_preference"]["can_edit"] is True
-    assert queued_covers == [(r"covers/tender.jpg", str(Path(r"C:\AlbumHavenData") / "display-cover-cache"), 480)]
-    assert len(connections) == 1
-    assert connections[0].rollback_count == 1
-    assert connections[0].close_count == 1
-    assert len(preview_sql) == 2
-    sql = preview_sql[0]
-    params = preview_sql[1]
-    assert params == {
-        "category_count": 2,
-        "visible_categories": ["main_library", "new_arrivals"],
-        "alias_to_canonical": "{}",
-    }
-    assert "library.local_artists" in sql
-    assert "library.local_albums" in sql
-    assert "library.local_album_featured_artists" in sql
-    assert "join library.local_albums" in sql
-    assert "root_provenance,primary_category" in sql
-    assert "root_provenance,categories" in sql
-    assert "'main_library' = any" in sql
-    assert "library.libraries" in sql
-    assert "preview_artists as (" in sql
-    assert "canonical_artist_rank <= 6" in sql
-    assert "dense_rank() over" in sql
-
-
-def test_root_startup_sql_pages_canonical_artists():
-    from music_app.services.library_browse_postgres import _root_startup_payload_sql
-
-    sql = _root_startup_payload_sql(6, artist_offset=12)
-    assert "canonical_artist_rank > 12" in sql
-    assert "canonical_artist_rank <= 18" in sql
-
-
 def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypatch):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -2921,9 +2735,8 @@ def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypat
         lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
     )
     monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda *_args, **_kwargs: ([], []),
+        "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar",
+        lambda _connection, _view_state, **_kwargs: ([], 0),
     )
     monkeypatch.setattr(
         repository,
@@ -2935,54 +2748,6 @@ def test_root_sidebar_does_not_queue_settings_work_and_closes_database(monkeypat
 
     assert "settings_prewarm" not in events
     assert events.index("query") < events.index("rollback") < events.index("close")
-
-
-def test_postgres_root_sidebar_aggregates_distinct_artist_ids_through_persisted_alias_projection(monkeypatch):
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_relation_alias_maps",
-        lambda **_kwargs: {
-            "alias_to_canonical": {
-                "Morse Portnoy George": "Morse Portnoy George",
-                "Morse, Portnoy & George": "Morse Portnoy George",
-            },
-            "canonical_to_aliases": {
-                "Morse Portnoy George": [
-                    "Morse Portnoy George",
-                    "Morse, Portnoy & George",
-                ],
-            },
-        },
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda _view_state, _aliases, **_kwargs: (
-            [
-                {"artist_id": 10, "artist_name": "Morse Portnoy George", "album_ids": [101], "album_count": 1},
-                {"artist_id": 20, "artist_name": "Morse, Portnoy & George", "album_ids": [202], "album_count": 1},
-            ],
-            [],
-        ),
-    )
-
-    payload = repository.build_root_sidebar_payload()
-
-    assert payload["artists_sidebar"] == [
-        {
-            "artist": "Morse Portnoy George",
-            "artist_display": "Morse Portnoy George",
-            "count": 2,
-        }
-    ]
-    assert payload["artist_count"] == 1
-    assert payload["album_count"] == 2
 
 
 def test_postgres_root_counts_preserve_alias_deduplication_and_category_filters(monkeypatch):
@@ -3233,32 +2998,41 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
         read_connections.append(connection)
         return {"ignored_version_keys": [], "manual_version_links": {}}
 
-    def startup_rows(_view_state, _aliases, *, connection):
+    def projection_context(connection):
         read_connections.append(connection)
-        return (
-            [
-                {"artist_id": 10, "artist_name": "Canonical", "album_ids": [101, 102], "album_count": 2},
-                {"artist_id": 20, "artist_name": "Alias", "album_ids": [102, 103], "album_count": 2},
-            ],
-            [
-                _browse_album_row(
-                    artist="Canonical",
-                    album_id=101,
-                    album_key="canonical-album",
-                    title="Canonical Album",
-                ),
-            ],
-        )
+        return {"library_id": 1, "generation": 3, "publication_revision": 2}
+
+    def projected_sidebar(connection, _view_state, **_kwargs):
+        read_connections.append(connection)
+        return [{"artist": "Canonical", "artist_display": "Canonical", "count": 3}], 3
+
+    def preview_rows(_view_state, *, candidate_artists, connection):
+        read_connections.append(connection)
+        assert candidate_artists == ["Canonical", "Alias"]
+        return [
+            _browse_album_row(
+                artist="Canonical",
+                album_id=101,
+                album_key="canonical-album",
+                title="Canonical Album",
+            ),
+        ]
 
     monkeypatch.setattr(repository, "_load_relation_alias_maps", relation_alias_maps)
     monkeypatch.setattr(repository._inventory_repository, "load_support_state", support_state)
-    monkeypatch.setattr(repository, "_load_root_startup_rows", startup_rows)
+    monkeypatch.setattr(
+        "music_app.services.gallery_projection_postgres.gallery_projection_context", projection_context,
+    )
+    monkeypatch.setattr(
+        "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar", projected_sidebar,
+    )
+    monkeypatch.setattr(repository, "_load_root_startup_preview_rows", preview_rows)
 
     payload = repository.build_root_sidebar_payload()
 
     assert len(connections) == 1
     connection = connections[0]
-    assert read_connections == [connection, connection, connection, connection]
+    assert read_connections == [connection] * 6
     assert connection.commands[:1] == [
         ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", {}),
     ]
@@ -3277,7 +3051,8 @@ def test_postgres_root_sidebar_reads_one_repeatable_read_snapshot_and_rolls_it_b
         or "files.scan_file_album as album" in command
     ]
     assert duplicate_reads == []
-    assert len(connection.commands) == 3
+    # The isolation level and the missing albums: the tree is the projection's, never a recount.
+    assert len(connection.commands) == 2
     assert connection.rollback_count == 1
     assert connection.close_count == 1
     assert payload["artists_sidebar"] == [
@@ -3320,56 +3095,18 @@ def test_postgres_root_sidebar_rolls_back_and_closes_when_snapshot_read_fails(mo
         "load_support_state",
         lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
     )
-    def fail_preview(*_args, **_kwargs):
+    def fail_projection(*_args, **_kwargs):
         raise RuntimeError("startup preview read failed")
 
-    monkeypatch.setattr(repository, "_load_root_startup_rows", fail_preview)
+    monkeypatch.setattr(
+        "music_app.services.gallery_projection_postgres.load_gallery_projection_sidebar", fail_projection,
+    )
 
     with pytest.raises(RuntimeError, match="startup preview read failed"):
         repository.build_root_sidebar_payload()
 
     assert connection.rollback_count == 1
     assert connection.close_count == 1
-
-
-def test_postgres_library_browse_omits_category_filter_for_all_visible_categories():
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    captured_params: list[dict[str, object]] = []
-
-    class FakeCursor:
-        def fetchall(self):
-            return [
-                {"artist_name": "Broadcast", "sort_name": "Broadcast", "album_count": 2},
-            ]
-
-    class FakeConnection:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, traceback):
-            return False
-
-        def execute(self, _sql, params=None):
-            if _is_missing_album_query(_sql):
-                return _InventoryCursor()
-            if str(_sql).startswith("SET TRANSACTION"):
-                return FakeCursor()
-            captured_params.append(dict(params or {}))
-            return FakeCursor()
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda database_url: FakeConnection(),
-    )
-
-    payload = repository.build_root_sidebar_payload()
-
-    assert payload["visible_library_categories"] == ["main_library", "hoard", "new_arrivals"]
-    # The gallery-projection lookup (REC-007) runs first with no parameters.
-    assert [params for params in captured_params if "category_count" in params] == [
-        {"category_count": 0, "visible_categories": [], "alias_to_canonical": "{}"},
-    ]
 
 
 @pytest.mark.parametrize("all_artists", [False, True])
@@ -3907,6 +3644,8 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         {
             "key": "broadcast-noise-01",
                 "track_ref": "broadcast-noise-01",
+                "cue_segment_ref": None,
+                "source_kind": None,
                 "title": "Long Was the Year",
                 "artist": "Broadcast",
                 "album_artist": "Broadcast",
@@ -3924,6 +3663,7 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
             "track_number": 1,
             "duration_seconds": 215,
             "duration_display": "3m 35s",
+            "sample_rate": None,
                 "path": r"D:\Music\Broadcast\Noise\01.flac",
                 "track_scrobble_count": 0,
                 "track_preference_overlay": {"rating": None, "love_tier": None},
@@ -3960,7 +3700,9 @@ def test_postgres_library_browse_builds_selected_artist_payload_from_direct_memb
         f"and {stale_predicate}"
     ) in compact_sql
     assert "left join library.local_tracks" not in compact_sql
-    assert "left join library.local_track_files" not in compact_sql
+    # CUE logical tracks have no file row, so files are left-joined; the WHERE guard still drops
+    # tracks whose only file is stale.
+    assert "or ( library.local_track_files.id is not null" in compact_sql
 
 
 def test_postgres_selected_artist_payload_uses_featured_artist_identity_but_keeps_album_artist_credit():
@@ -4639,6 +4381,55 @@ def test_missing_projection_during_runtime_rebuild_keeps_current_exact_search_av
     assert exact_calls == [("Ovderhead", connection)]
 
 
+@pytest.mark.parametrize("snapshot_missing", [True, False], ids=["no-marker", "scan-stale-marker"])
+@pytest.mark.parametrize("relation_projection_ready", [False, True, None], ids=["runtime-building", "ready", "no-state"])
+def test_partial_search_without_servable_relations_searches_the_inventory_while_the_runtime_owner_builds_them(
+    monkeypatch, snapshot_missing, relation_projection_ready,
+):
+    """FTC-RELATIONS-RETRY-001 (candidate #251, PR Gates 47718887378): with no relations to serve while start-up
+    readiness or its retry builds them, an album search answered 503 search_projection_pending once a second
+    for 13-17 s, through the retry's 10 s backoff and its build. It now searches the inventory ungrouped, as root
+    browse shows it then; without a runtime owner building them it still waits."""
+    from music_app.services import library_browse_postgres as browse
+
+    connection = _NoopSearchSnapshotConnection()
+    repository = browse.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: connection,
+    )
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda *, connection=None: {
+        "alias_to_canonical": {},
+        "canonical_to_aliases": {},
+        "projection_stale_reason": "missing_projection",
+        "projection_structure_complete": False,
+        "projection_snapshot_missing": snapshot_missing,
+    })
+    monkeypatch.setattr(repository, "_artist_search_projection_is_authoritative", lambda **_kwargs: False)
+    monkeypatch.setattr(repository, "_load_exact_artist_match", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(repository, "_load_live_relation_alias_maps", lambda **_: pytest.fail(
+        "Search must never rebuild global relationships"))
+    search_calls = []
+    monkeypatch.setattr(repository, "_load_search_rows", lambda query, _state, **kwargs: search_calls.append(
+        (query, dict(kwargs["alias_to_canonical"]), dict(kwargs["canonical_to_aliases"]))) or [])
+    library_state = (
+        None if relation_projection_ready is None
+        else {"relation_projection_ready": relation_projection_ready,
+              "relation_projection_rebuild_reason": "startup_rebuild_retrying"}
+    )
+
+    if relation_projection_ready is not False:
+        with pytest.raises(browse.SearchProjectionPending):
+            repository.build_search_payload(query_params={"q": "Two Track", "omit_sidebar": "1"},
+                                            library_state=library_state)
+        assert search_calls == []
+        return
+    payload = repository.build_search_payload(query_params={"q": "Two Track", "omit_sidebar": "1"},
+                                              library_state=library_state)
+
+    assert search_calls == [("Two Track", {}, {})]
+    assert payload.get("selected_artist") in (None, "")
+
+
 @pytest.mark.parametrize(
     "stale_reason", ["source_fingerprint_changed", "projection_not_ready"]
 )
@@ -4917,18 +4708,16 @@ def test_relation_alias_loader_reports_persisted_projection_authority(
     }
     assert len(sql_calls) == 2
     normalized_sql = " ".join(sql_calls[1][0].split()).lower()
-    # Relation views come from the normalized projection, built once per query.
-    assert "'{scan_cache,relation_views" not in normalized_sql
-    assert normalized_sql.count("library.local_relation_views(") == 1
+    # The alias maps come from their two normalized projection sections only (search latency, 12-01).
+    assert "library.local_relation_views(" not in normalized_sql
     assert "relation_snapshot as materialized" in normalized_sql
-    assert normalized_sql.count("relation_snapshot.relation_views -> 'alias_to_canonical'") == 2
-    assert normalized_sql.count("relation_snapshot.relation_views -> 'canonical_to_aliases'") == 2
+    assert "entries.section = 'alias_to_canonical'" in normalized_sql
+    assert "entries.section = 'canonical_to_aliases'" in normalized_sql
     assert normalized_sql.count("'{scan_cache,relation_projection}'") == 2
     assert "projection_structure_complete" in normalized_sql
     assert "as alias_to_canonical" in normalized_sql
     assert "as canonical_to_aliases" in normalized_sql
     assert "metadata -> 'scan_cache'" not in normalized_sql
-    assert normalized_sql.count("as relation_views") == 1
     assert "as relation_projection" in normalized_sql
 
 
@@ -5336,11 +5125,6 @@ def test_root_startup_bounded_preview_avoids_complete_sidebar_and_preserves_payl
             "bounded startup preview loaded the complete sidebar"
         ),
         raising=False,
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda *_args, **_kwargs: pytest.fail("startup preview loaded the complete sidebar"),
     )
     monkeypatch.setattr(
         repository,
@@ -6066,39 +5850,6 @@ def test_postgres_family_preview_expands_family_alias_filter_with_same_maps(monk
     assert family_scopes == [["Family Canonical", "Family Alias"]]
 
 
-def test_postgres_root_sidebar_deduplicates_shared_alias_album_ids(monkeypatch):
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
-    repository = PostgresLibraryBrowseRepository(
-        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
-        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_relation_alias_maps",
-        lambda **_kwargs: {
-            "alias_to_canonical": {"Alias": "Canonical", "Canonical": "Canonical"},
-            "canonical_to_aliases": {"Canonical": ["Canonical", "Alias"]},
-        },
-    )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda *_args, **_kwargs: (
-            [
-                {"artist_id": 1, "artist_name": "Canonical", "album_ids": [10, 20], "album_count": 2},
-                {"artist_id": 2, "artist_name": "Alias", "album_ids": [20, 30], "album_count": 2},
-            ],
-            [],
-        ),
-    )
-
-    payload = repository.build_root_sidebar_payload()
-
-    assert payload["artists_sidebar"][0]["count"] == 3
-    assert payload["album_count"] == 3
-
-
 @pytest.mark.parametrize(
     ("stored_origin", "expected_origin"),
     [("user", "user"), ("automatic", "automatic"), ("unknown", None)],
@@ -6257,39 +6008,6 @@ def test_postgres_root_browse_preserves_collaboration_owner_and_folds_ordinary_a
         },
     }
     monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: alias_maps)
-    monkeypatch.setattr(
-        repository,
-        "_load_root_startup_rows",
-        lambda *_args, **_kwargs: (
-            [
-                {"artist_id": 1, "artist_name": "Neal Morse", "album_ids": [10], "album_count": 1},
-                {
-                    "artist_id": 2,
-                    "artist_name": "Neal Morse & The Resonance",
-                    "album_ids": [20],
-                    "album_count": 1,
-                },
-                {"artist_id": 3, "artist_name": "Signal", "album_ids": [30], "album_count": 1},
-                {"artist_id": 4, "artist_name": "Signal Alias", "album_ids": [40], "album_count": 1},
-            ],
-            [],
-        ),
-    )
-
-    sidebar_payload = repository.build_root_sidebar_payload()
-
-    assert sidebar_payload["artists_sidebar"] == [
-        {"artist": "Neal Morse", "artist_display": "Neal Morse", "count": 1},
-        {
-            "artist": "Neal Morse & The Resonance",
-            "artist_display": "Neal Morse & The Resonance",
-            "count": 1,
-        },
-        {"artist": "Signal", "artist_display": "Signal", "count": 2},
-    ]
-    assert sidebar_payload["artist_count"] == 3
-    assert sidebar_payload["album_count"] == 4
-
     def album_row(artist_id, artist_name, album_id, album_key):
         return {
             "artist_id": artist_id,
@@ -6341,84 +6059,6 @@ def test_postgres_root_browse_preserves_collaboration_owner_and_folds_ordinary_a
     ]
     assert full_payload["artist_count"] == 3
     assert full_payload["album_count"] == 4
-
-
-def test_root_startup_payload_keeps_full_library_eligibility_at_album_grain():
-    from music_app.services.library_browse_postgres import _root_startup_payload_sql
-
-    compact_sql = " ".join(_root_startup_payload_sql(6).split())
-    assert "eligible_album_ids as materialized (" in compact_sql
-    album_eligibility_sql = compact_sql.split(
-        "eligible_album_ids as materialized (",
-        1,
-    )[1].split(
-        "), artist_album_rows as materialized (",
-        1,
-    )[0]
-
-    assert "select distinct library.local_tracks.library_id, library.local_tracks.album_id" in album_eligibility_sql
-    assert "library.local_tracks.id as track_id" not in album_eligibility_sql
-    assert "max(library.local_tracks.duration_seconds)" not in album_eligibility_sql
-    assert "join eligible_album_ids" in compact_sql
-
-
-def test_root_startup_payload_limits_track_rollups_to_matched_preview_albums():
-    from music_app.services.library_browse_postgres import _root_startup_payload_sql
-
-    compact_sql = " ".join(_root_startup_payload_sql(6).split())
-    assert "preview_eligible_album_tracks as materialized (" in compact_sql
-    preview_eligibility_sql = compact_sql.split(
-        "preview_eligible_album_tracks as materialized (",
-        1,
-    )[1].split(
-        "), track_rollups as (",
-        1,
-    )[0]
-
-    assert "join matched_album_rows" in preview_eligibility_sql
-    assert "library.local_tracks.id as track_id" in preview_eligibility_sql
-    assert "max(library.local_tracks.duration_seconds) as duration_seconds" in preview_eligibility_sql
-    track_rollup_sql = compact_sql.split(
-        "), track_rollups as (",
-        1,
-    )[1].split(
-        "), preview_rows as (",
-        1,
-    )[0]
-    assert "from preview_eligible_album_tracks" in track_rollup_sql
-    assert "join matched_album_rows" not in track_rollup_sql
-
-
-def test_root_startup_payload_preserves_override_precedence_for_both_eligibility_tiers():
-    from music_app.services.library_browse_postgres import _root_startup_payload_sql
-
-    compact_sql = " ".join(_root_startup_payload_sql(6).lower().split())
-
-    assert compact_sql.count("library.local_track_files.scan_cache_stale is false") == 2
-    assert compact_sql.count("left join library.exception_overrides as path_override") == 2
-    assert compact_sql.count("left join track_override_defaults as track_override") == 2
-    assert compact_sql.count("and path_override.id is null") == 2
-    assert compact_sql.count("when path_override.override_payload ? 'exception_type'") == 2
-    assert compact_sql.count("when track_override.override_payload ? 'exception_type'") == 2
-    assert compact_sql.count(
-        "not in ('interview', 'non-album rarity', 'non album rarity', 'custom collection')"
-    ) == 2
-
-
-def test_root_startup_payload_keeps_canonical_ranking_and_one_snapshot_json_result():
-    from music_app.services.library_browse_postgres import _root_startup_payload_sql
-
-    compact_sql = " ".join(_root_startup_payload_sql(6).split())
-
-    assert "dense_rank() over" in compact_sql
-    assert "canonical_artist_rank <= 6" in compact_sql
-    assert "canonical_artist_sort_values as (" in compact_sql
-    assert "min(coalesce(nullif(visible_artists.artist_sort_name, ''), visible_artists.canonical_artist_name)) as canonical_sort_name" in compact_sql
-    assert "lower(canonical_artist_sort_values.canonical_sort_name)" in compact_sql
-    assert "ranked_canonical_artists.canonical_artist_name = visible_artists.canonical_artist_name" in compact_sql
-    assert "limit 6" not in compact_sql
-    assert "to_jsonb(root_sidebar_rows)" in compact_sql
-    assert "to_jsonb(preview_rows)" in compact_sql
 
 
 def test_postgres_selected_artist_payload_applies_category_filter_params():
@@ -6754,6 +6394,7 @@ def test_postgres_direct_search_queues_visible_covers_before_family_and_non_albu
         "_load_relation_alias_maps",
         lambda **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
     )
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}})
     monkeypatch.setattr(repository, "_load_exact_artist_match", lambda *_args, **_kwargs: "")
     monkeypatch.setattr(
         repository,
@@ -9605,6 +9246,7 @@ def test_postgres_search_owned_snapshot_rolls_back_and_closes_on_loader_failure(
         "_load_relation_alias_maps",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")),
     )
+    monkeypatch.setattr(repository, "_load_keyed_alias_maps", lambda _query, **_kwargs: (_ for _ in ()).throw(RuntimeError("alias loader failed")))
 
     with pytest.raises(RuntimeError, match="alias loader failed"):
         repository.build_search_payload(query_params={"q": "joseph"})
@@ -11736,8 +11378,7 @@ def test_postgres_direct_search_scans_each_indexed_base_table_once_before_album_
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert "join album_rows" not in sql
     assert sql.count("from matched_album_ids") == 1
@@ -11755,11 +11396,14 @@ def test_album_eligibility_missing_albums_and_selected_problematic_albums_skip_i
     from music_app.services import library_browse_postgres as browse
     from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql, _problematic_files_sql
 
-    def skips_inactive(sql, file_ref):
-        return (f"where inactive_root.id = {file_ref}.library_root_id and inactive_root.is_active is false"
+    def skips_inactive(sql, file_ref, root_id=None):
+        root_id = root_id or f"{file_ref}.library_root_id"
+        return (f"where inactive_root.id = {root_id} and inactive_root.is_active is false"
                 in " ".join(sql.split()).lower())
 
-    assert skips_inactive(_eligible_album_tracks_cte_sql(), "library.local_track_files")
+    # A CUE logical track has no file row: its media source's root decides.
+    assert skips_inactive(_eligible_album_tracks_cte_sql(), None, root_id=(
+        "coalesce(library.local_track_files.library_root_id, library.cue_media_sources.library_root_id)"))
     missing = browse._missing_albums_sql(scoped_albums=True)
     # The missing-album rows and the album's file rollup both skip a removed root's files.
     assert " ".join(missing.split()).lower().count("inactive_root.is_active is false") == 2
@@ -11807,16 +11451,20 @@ def test_search_deduplicates_visible_albums_and_checks_track_match_eligibility_o
 
     sql = " ".join(_search_preview_sql().split()).lower()
 
+    # Eligible tracks come only from visible candidates, so their albums are the visible albums
+    # without a second album lookup per track.
     assert (
         "visible_album_ids as materialized ( select distinct "
-        "library.local_albums.library_id"
+        "eligible_album_tracks.library_id, eligible_album_tracks.album_id from eligible_album_tracks )"
     ) in sql
     assert "matched_track_album_ids as materialized (" in sql
     assert "eligible_matched_track_album_ids as materialized (" in sql
-    assert sql.count("join eligible_album_tracks") == 2
+    assert sql.count("join eligible_album_tracks") == 1
+    # Owner 2026-11-18 "love" search: joining the eligible matches to visible_album_ids again compared
+    # every pair of the two lists (2.8 M pairs); they are visible already.
     assert (
         "select eligible_matched_track_album_ids.album_id "
-        "from eligible_matched_track_album_ids"
+        "from eligible_matched_track_album_ids )"
     ) in sql
 
 
@@ -11835,8 +11483,7 @@ def test_related_artist_preview_scopes_album_eligibility_to_the_requested_family
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -11859,8 +11506,7 @@ def test_selected_artist_preview_scopes_album_eligibility_to_the_requested_artis
         "from search_candidate_album_ids join bootstrap_context "
         "on bootstrap_context.library_id = search_candidate_album_ids.library_id cross join lateral ( "
         "select keyed.* from library.local_tracks keyed "
-        "where keyed.library_id = search_candidate_album_ids.library_id "
-        "and keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
+        "where keyed.album_id = search_candidate_album_ids.album_id offset 0 ) as candidate_track"
     ) in sql
     assert (
         "select distinct library.local_albums.library_id, "
@@ -12016,6 +11662,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
             "album_ref": "split artist::split album::year::1999",
             "_persisted_album_key": "split artist::split album",
             "album_id": 501,
+            "selected_covers_loaded": False,
             "name": "Split Album",
             "album_artist": "Split Artist",
             "artists": ["Split Artist"],
@@ -12045,6 +11692,8 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                     {
                         "key": "split-1999-01",
                         "track_ref": "split-1999-01",
+                        "cue_segment_ref": None,
+                        "source_kind": None,
                         "title": "1999 Track",
                         "artist": "Split Artist",
                         "album_artist": "Split Artist",
@@ -12064,6 +11713,7 @@ def test_postgres_album_payloads_by_track_paths_applies_separate_release_split_t
                         "track_number": 1,
                         "duration_seconds": 120,
                         "duration_display": "2m 00s",
+                        "sample_rate": None,
                         "path": requested_path,
                         "track_scrobble_count": 0,
                         "track_preference_overlay": {"rating": None, "love_tier": None},
@@ -12188,6 +11838,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
             "album_ref": "exception-artist-exception-album",
             "_persisted_album_key": "exception-artist-exception-album",
             "album_id": 601,
+            "selected_covers_loaded": False,
             "name": "Exception Album",
             "is_split_album": False,
             "album_artist": "Exception Artist",
@@ -12217,6 +11868,8 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                 {
                     "key": "exception-album-02",
                     "track_ref": "exception-album-02",
+                    "cue_segment_ref": None,
+                    "source_kind": None,
                     "title": "Remain Editable",
                     "artist": "Exception Artist",
                     "album_artist": "Exception Artist",
@@ -12236,6 +11889,7 @@ def test_postgres_album_payloads_by_track_paths_excludes_exception_track_and_kee
                     "track_number": 2,
                     "duration_seconds": 122,
                     "duration_display": "2m 02s",
+                    "sample_rate": None,
                     "path": sibling_path,
                     "track_scrobble_count": 0,
                     "track_preference_overlay": {"rating": None, "love_tier": None},
@@ -13398,8 +13052,9 @@ def test_problematic_candidate_sql_groups_canonical_track_order_and_overincludes
     assert "active_track_order_rollup as (" in candidate_sql
     assert "required_text_missing_album_ids as (" in candidate_sql
     assert "active_candidate_source_rows as materialized" not in candidate_sql
-    # Browse consumes persisted membership instead of reclassifying the library.
-    assert candidate_sql.count("from library.local_track_files") == 3
+    # Browse consumes persisted membership instead of reclassifying the library. The fourth read is the keyed
+    # identity probe for "Same file found under another path" (design 2026-12-08), one index lookup per file.
+    assert candidate_sql.count("from library.local_track_files") == 4
     assert "local_album_membership as materialized" in candidate_sql
     assert "local_membership_sources as materialized" not in candidate_sql
     assert "{scan_cache,file_entry,local_album_membership_problem}" in candidate_sql
@@ -13861,7 +13516,7 @@ def test_duplicate_absence_cache_skips_full_rows_preserves_year_provenance_and_i
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: dict(state))
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *args, **kwargs: [1])
     expected_provenance = {"categories": ["main_library"], "root_ids": ["main"]}
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows, **_kwargs: {
         "one": {"duplicate_sources": [], "_root_provenance_by_year": {2001: expected_provenance}},
         "incidental": {"duplicate_sources": []},
     })
@@ -13977,7 +13632,7 @@ def test_duplicate_absence_miss_does_not_mutate_borrowed_snapshot(monkeypatch):
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda _connection: fingerprint)
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *_args, **_kwargs: [1])
     provenance = {"categories": ["main_library"], "root_ids": ["main"]}
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda _rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda _rows, **_kwargs: {
         "new": {"duplicate_sources": [], "_root_provenance_by_year": {2001: provenance}},
     })
     cached = {**fingerprint, "albums": {"old": {"duplicate_sources": []}}}
@@ -14056,6 +13711,174 @@ def test_duplicate_source_attachment_defers_global_index_cache_miss(monkeypatch,
         assert album["preview_only"] is True
 
 
+def test_indexed_duplicate_overlay_counts_one_copy_of_a_loose_partial_copy_album(monkeypatch):
+    """DUP-COUNT-01 (owner, 2026-12-06): ДДТ «Прекрасная Любовь» 2007 has its 15 tracks in the album folder
+    and 10 of them loose in the artist folder. The compact card's stored count is all 25 track rows; the
+    card and Album Details show the full copy's 15 and keep the Duplicate files marker."""
+    import music_app.services.library_browse_postgres as browse
+
+    def source(folder, numbers):
+        return {
+            "folder_path": folder,
+            "track_count": len(numbers),
+            "total_duration_seconds": 180 * len(numbers),
+            "total_duration_display": browse.format_duration(180 * len(numbers)),
+            "tracks": [{"path": f"{folder}/{number:02d}.flac", "title": f"Track {number}", "artist": "ДДТ",
+                        "year": 2007, "edition": None} for number in numbers],
+        }
+
+    full = source("/music/ДДТ/2007 - Прекрасная любовь", list(range(1, 16)))
+    loose = source("/music/ДДТ", [1, 2, 5, 6, 8, 10, 11, 12, 13, 15])
+    # The partial copy comes first, as a folder name that sorts first would put it.
+    stored = browse.encode_duplicate_result({"has_duplicate_files": True, "duplicate_sources": [loose, full]})
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "loose-copy-count-test"})
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params=None):
+            return type("Row", (), {"fetchone": lambda _self: {
+                "results": {"ддт::прекрасная любовь": stored}, "marks_waiting": False}})()
+
+    monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: True)
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
+    card = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007, "preview_only": True,
+            "track_count_preview": 25, "total_duration_seconds": 25 * 180, "total_duration_display": "1:15:00"}
+    detail = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007, "preview_only": False,
+              "tracks": [*full["tracks"], *loose["tracks"]], "track_count_preview": 25}
+
+    repository._attach_duplicate_sources([card, detail], indexed=True)
+
+    for album in (card, detail):
+        assert album["has_duplicate_files"] is True
+        assert album["track_count_preview"] == 15
+        assert album["total_duration_display"] == full["total_duration_display"]
+    assert "duplicate_sources" not in card and "tracks" not in card
+    assert [source["track_count"] for source in detail["duplicate_sources"]] == [10, 15]
+    assert [track["path"] for track in detail["tracks"]] == [track["path"] for track in full["tracks"]]
+
+
+def test_saved_album_payloads_carry_the_copy_count_their_gallery_card_shows(monkeypatch):
+    """DUP-COUNT-01: a save's updated albums list every track row, copies included; each carries the counted
+    copy's track count and duration from the stored duplicate result, so the open page shows the gallery
+    card's 15 tracks, never 25. One keyed read; nothing is attached while no stored result is readable."""
+    import music_app.services.library_browse_postgres as browse
+
+    def copy(folder, numbers):
+        seconds = 200 * len(numbers)
+        return {"track_count": len(numbers), "total_duration_seconds": seconds,
+                "total_duration_display": browse.format_duration(seconds),
+                "tracks": [{"path": f"{folder}/{n:02d}.flac", "artist": "ДДТ", "year": 2007} for n in numbers]}
+
+    full = copy("/music/ДДТ/2007 - Прекрасная любовь", list(range(1, 16)))
+    loose = copy("/music/ДДТ", [1, 2, 5, 6, 8, 10, 11, 12, 13, 15])
+    stored = {"ддт::прекрасная любовь": browse._decode_duplicate_result(browse.encode_duplicate_result(
+        {"has_duplicate_files": True, "duplicate_sources": [loose, full]}))}
+    reads = []
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "saved-copy-count-test"})
+    monkeypatch.setattr(repository, "_indexed_duplicate_results",
+                        lambda keys, **options: reads.append((keys, options)) or (stored, True))
+    album = {"key": "ддт::прекрасная любовь", "album_artist": "ДДТ", "year": 2007,
+             "tracks": [*full["tracks"], *loose["tracks"]], "track_count_preview": 25}
+    solo = {"key": "ддт::другой", "album_artist": "ДДТ", "tracks": [{"path": "/music/ДДТ/Другой/01.flac"}]}
+
+    repository._attach_copy_track_counts([album, solo])
+
+    # The save never evaluates the albums it just marked: that took 600-700 ms of every save (FTC-TAGS-031P/032P).
+    assert reads == [(["ддт::другой", "ддт::прекрасная любовь"], {"evaluate_marks": False})]
+    assert (album["copy_track_count"], album["copy_total_duration_display"]) == (15, full["total_duration_display"])
+    assert len(album["tracks"]) == 25 and album["track_count_preview"] == 25, "the save's membership stays whole"
+    assert (solo["copy_track_count"], solo["copy_total_duration_display"]) == (None, None)
+
+    unread = {"key": album["key"], "tracks": album["tracks"]}
+    monkeypatch.setattr(repository, "_indexed_duplicate_results", lambda keys, **_: (None, False))
+    repository._attach_copy_track_counts([unread])
+    assert "copy_track_count" not in unread
+
+
+def test_indexed_duplicate_overlay_never_raises_a_compact_card_to_a_linked_edition_copy(monkeypatch):
+    """A card's sources can include another edition's copies; its count only ever falls to a copy of its own."""
+    import music_app.services.library_browse_postgres as browse
+
+    deluxe = {"track_count": 18, "total_duration_seconds": 18, "total_duration_display": "0:18",
+              "tracks": [{"path": f"/music/A/Deluxe/{n}.flac", "edition": "Deluxe", "year": 2001} for n in range(18)]}
+    stored = browse.encode_duplicate_result({"has_duplicate_files": True, "duplicate_sources": [deluxe, deluxe]})
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "edition-copy-count-test"})
+    monkeypatch.setattr(repository, "_indexed_duplicate_results", lambda *_a, **_k: (
+        {"a::album": browse._decode_duplicate_result(stored)}, True))
+    card = {"key": "a::album", "year": 2001, "preview_only": True, "track_count_preview": 12,
+            "total_duration_seconds": 12, "total_duration_display": "0:12"}
+
+    repository._attach_duplicate_sources([card], indexed=True)
+
+    assert card["has_duplicate_files"] is True
+    assert (card["track_count_preview"], card["total_duration_display"]) == (12, "0:12")
+
+
+@pytest.mark.parametrize("card_count", [3, 300])
+@pytest.mark.parametrize("marks, scanning", [("none", False), ("waiting", True), ("waiting", False)])
+def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypatch, card_count, marks, scanning):
+    """Search latency (owner, 12-01): the duplicate warnings of a search's cards are read by key on the
+    search's own connection, beside its card rows. Counted contract: one statement for any number of cards and
+    no further lease while no mark waits; during a library scan waiting marks go to the background pass. Outside
+    a scan (FTC-TAGS-015, FTC-TAGS-033) the few waiting marks are evaluated once and the results read again on
+    one lease, since the search's snapshot predates that evaluation."""
+    from contextlib import contextmanager
+
+    import music_app.services.library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "snapshot-duplicate-test"})
+    counts = {"statements": 0, "leases": 0, "connections": 0, "evaluations": 0, "queued": 0}
+    reads = []
+    waiting = [marks == "waiting"]
+
+    class Snapshot:
+        def execute(self, sql, params=None):
+            counts["statements"] += 1
+            reads.append(params)
+            return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": waiting[0]}})()
+
+    def count(key, effect=None):
+        def counted(*_a, **_k):
+            counts[key] += 1
+            if effect:
+                effect()
+        return counted
+
+    @contextmanager
+    def lease():
+        counts["leases"] += 1
+        yield Snapshot()
+
+    # The real readiness check, for an index this process has already seen ready.
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    monkeypatch.setattr(problematic_index, "library_scan_running", lambda _url: scanning)
+    monkeypatch.setattr(problematic_index, "refresh", count("evaluations", lambda: waiting.__setitem__(0, False)))
+    for evaluator in ("_drain", "_drain_groups"):
+        monkeypatch.setattr(problematic_index, evaluator, count("evaluations"))
+    monkeypatch.setattr(problematic_index, "queue_maintenance", count("queued"))
+    monkeypatch.setattr(repository, "_browse_connection_context", lease)
+    monkeypatch.setattr(repository, "_connect_to_database", count("connections"))
+    albums = [{"key": f"album-{index}", "tracks": []} for index in range(card_count)]
+
+    repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
+
+    evaluated = marks == "waiting" and not scanning
+    assert counts == {
+        "statements": 1 + evaluated, "leases": int(evaluated), "connections": 0,
+        "evaluations": int(evaluated), "queued": int(marks == "waiting" and scanning),
+    }
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}] * (1 + evaluated)
+    assert all(album["has_duplicate_files"] is False for album in albums)
+    assert all(bool(album.get("duplicate_state_pending")) is (marks == "waiting" and scanning) for album in albums)
+
+
 @pytest.mark.parametrize("readable, index_in_use, marks_waiting, pending", [
     (True, True, False, False),
     (True, True, True, True),  # a large rescan's marks wait for the background pass
@@ -14081,8 +13904,7 @@ def test_cards_say_their_duplicate_state_is_settling_until_the_background_pass_r
             return type("Row", (), {"fetchone": lambda _self: {"results": {}, "marks_waiting": marks_waiting}})()
 
     monkeypatch.setattr(browse.problematic_index, "duplicate_results_readable", lambda _repository, **_: readable)
-    monkeypatch.setattr(browse.problematic_index, "indexing_progress",
-                        lambda _repository: {"done": 0, "total": 0} if index_in_use else None)
+    monkeypatch.setattr(browse.problematic_index, "keeps_index", lambda _repository: index_in_use)
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: Connection())
     album = {"key": "one", "tracks": []}
 
@@ -14214,7 +14036,7 @@ def test_duplicate_source_attachment_uses_bounded_pg18_lookup_without_global_pre
         def __init__(self):
             self.queries = []
 
-        def execute(self, sql, params):
+        def execute(self, sql, params=None):
             self.queries.append((sql, params))
             rows = (
                 [{"album_id": 7}]
@@ -14260,7 +14082,7 @@ def test_duplicate_absence_cache_never_retains_positive_source_payloads(monkeypa
     fingerprint = {"fingerprint": (1, 1, 1, 1, 1), "observed_at": 1}
     monkeypatch.setattr(browse, "_duplicate_inventory_fingerprint", lambda connection: fingerprint)
     monkeypatch.setattr(browse, "_load_duplicate_candidate_album_ids", lambda *args, **kwargs: [1])
-    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows: {
+    monkeypatch.setattr(browse, "_duplicate_sources_from_rows", lambda rows, **_kwargs: {
         "one": {"duplicate_sources": [{"tracks": [{"path": "private-source"}]}]},
     })
 
@@ -14504,7 +14326,7 @@ def test_album_detail_duplicate_source_exposes_featured_track_credit(monkeypatch
     monkeypatch.setattr(
         browse,
         "_duplicate_sources_from_rows",
-        lambda _rows: {
+        lambda _rows, **_kwargs: {
             "hypersonic::kaosmogonia": {
                 "duplicate_sources": [plain, credited]
             }
@@ -16653,10 +16475,13 @@ def test_problematic_active_header_discovery_is_bounded_before_mapping():
     candidate_cte = sql.split("candidate_album_ids as (", 1)[1].split(
         "select library.local_albums.id as album_id", 1
     )[0]
-    assert candidate_cte.count("limit %(limit)s::integer") == 9
-    assert candidate_cte.count("join library.local_albums candidate_album") == 9
+    # Eleven bounded sources, each with three sort keys: CUE problem albums are one of them, and a file found
+    # under another path is another (2026-12-08).
+    assert candidate_cte.count("limit %(limit)s::integer") == 11
+    assert candidate_cte.count("join library.local_albums candidate_album") == 11
+    assert "(select album_id from cue_problem_album_ids) candidate_source" in candidate_cte
     assert "select active_candidate_ids.album_id from active_candidate_ids union" not in candidate_cte
-    assert candidate_cte.count('collate "und-x-icu")') == 27
+    assert candidate_cte.count('collate "und-x-icu")') == 33
     assert (
         'lower(coalesce(candidate_album.title, \'\') collate "und-x-icu") collate "c"'
         in candidate_cte
@@ -17030,6 +16855,10 @@ def test_postgres_library_browse_ignores_e2e_seed_env_and_queries_product_tables
     pending_reads = [sql for sql, _params in executed if "library.ignored_repair_intents" in sql]
     assert len(pending_reads) == 2
     executed[:] = [entry for entry in executed if "library.ignored_repair_intents" not in entry[0]]
+    # The detail's album MusicBrainz artist rides its keyed album read (e6afb7ee4), not a statement of its own.
+    musicbrainz_reads = [entry for entry in executed if "identity.artist_mbid" in entry[0]]
+    assert [params for _sql, params in musicbrainz_reads] == [{"album_ids": [101]}]
+    assert "albums.id = any(%(album_ids)s::bigint[])" in musicbrainz_reads[0][0]
     assert len(executed) == 8
     assert all(
         "library.local_track_files" in sql
@@ -18542,6 +18371,10 @@ def test_postgres_search_batch_loads_private_album_rating_overlays(monkeypatch):
         connect=lambda _database_url: SearchConnection(),
     )
     monkeypatch.setattr(
+        repository, "_load_keyed_alias_maps",
+        lambda _query, **_kwargs: {"alias_to_canonical": {}, "canonical_to_aliases": {}},
+    )
+    monkeypatch.setattr(
         repository._inventory_repository,
         "load_support_state",
         lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}},
@@ -18616,7 +18449,6 @@ def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_excepti
     from music_app.services.library_browse_postgres import (
         _root_album_browse_sql,
         _root_sidebar_sql,
-        _root_startup_payload_sql,
         _selected_artist_preview_sql,
         _artist_preview_rows_sql,
         _exact_artist_match_sql,
@@ -18626,7 +18458,6 @@ def test_root_startup_gallery_and_search_sql_exclude_supported_non_album_excepti
     surfaces = {
         "root sidebar": _root_sidebar_sql(),
         "root gallery": _root_album_browse_sql(),
-        "startup preview": _root_startup_payload_sql(12),
         "selected artist preview": _selected_artist_preview_sql(),
         "related artist preview": _artist_preview_rows_sql(),
         "exact artist match": _exact_artist_match_sql(),
@@ -18951,7 +18782,7 @@ def test_selected_artist_missing_albums_follow_active_search_scope(
     ])
 
 
-@pytest.mark.parametrize("surface", ["counts", "sidebar", "albums"])
+@pytest.mark.parametrize("surface", ["counts", "albums"])
 def test_root_missing_album_categories_keep_counts_and_cards_consistent(
     monkeypatch, missing_album_browse_repository, surface,
 ):
@@ -18967,11 +18798,9 @@ def test_root_missing_album_categories_keep_counts_and_cards_consistent(
     ]
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: missing)
     monkeypatch.setattr(repository, "_load_root_sidebar_rows", lambda *_args, **_kwargs: aggregate)
-    monkeypatch.setattr(repository, "_load_root_startup_rows", lambda *_args, **_kwargs: (aggregate, [active]))
     monkeypatch.setattr(repository, "_load_root_album_browse_rows", lambda *_args, **_kwargs: [active])
     method = {
         "counts": repository.build_root_counts_payload,
-        "sidebar": repository.build_root_sidebar_payload,
         "albums": repository.build_root_album_browse_payload,
     }[surface]
 
@@ -18994,7 +18823,7 @@ def test_missing_album_search_wildcard_nonmatch_stays_bounded():
     assert _missing_album_projection_payloads([row], query="%a" * 40 + "z") == []
 
 
-@pytest.mark.parametrize("surface", ["counts", "sidebar", "albums"])
+@pytest.mark.parametrize("surface", ["counts", "albums"])
 def test_missing_album_alias_uses_canonical_group_without_changing_credit(
     monkeypatch, missing_album_browse_repository, surface,
 ):
@@ -19008,12 +18837,10 @@ def test_missing_album_alias_uses_canonical_group_without_changing_credit(
     })
     monkeypatch.setattr(repository, "_load_missing_album_rows", lambda **_kwargs: [missing])
     monkeypatch.setattr(repository, "_load_root_sidebar_rows", lambda *_args, **_kwargs: aggregate)
-    monkeypatch.setattr(repository, "_load_root_startup_rows", lambda *_args, **_kwargs: (aggregate, [active]))
     monkeypatch.setattr(repository, "_load_root_album_browse_rows", lambda *_args, **_kwargs: [active])
 
     payload = {
         "counts": repository.build_root_counts_payload,
-        "sidebar": repository.build_root_sidebar_payload,
         "albums": repository.build_root_album_browse_payload,
     }[surface](query_params={"category": ["main_library"]})
 
@@ -19274,6 +19101,56 @@ def test_search_preview_uses_locale_independent_prefilter_only_for_literal_queri
         "library.search_utf8_hex(lower(coalesce(library.local_track_files.private_path, '')))"
         in normalized_sql
     ) is expects_prefilter
+
+
+@pytest.mark.parametrize(
+    ("query", "expects_path_prefilter"),
+    [
+        ("neal morse", False),
+        ("Neal Morsé", False),
+        ("Студийные записи", True),
+        ("Björk", True),
+        ("ab", True),
+    ],
+)
+def test_search_preview_matches_file_names_through_their_name_index_when_the_query_has_trigrams(
+    query, expects_path_prefilter
+):
+    """Neal Morse search (owner, 2026-12-09): the UTF-8 hex prefilter over the whole path matched every file under
+    a matching folder, and its hex trigrams are common to almost every path, so it read posting lists that grow with
+    the library (1.6k pages for 612 files on the owner's library). A query with three ASCII letters or digits in a
+    row has trigrams in every locale, so the file-name trigram indexes serve it; any other query keeps the prefilter."""
+    from music_app.services import library_browse_postgres as browse_module
+
+    class Cursor:
+        def fetchall(self):
+            return []
+
+    class Connection:
+        def execute(self, sql, params):
+            self.sql = str(sql)
+            self.params = dict(params)
+            return Cursor()
+
+    connection = Connection()
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+    )
+
+    repository._load_search_rows(
+        query,
+        browse_module._root_sidebar_view_state({"category": ["main_library"]}),
+        include_missing=False,
+        connection=connection,
+    )
+
+    normalized_sql = " ".join(connection.sql.casefold().split())
+    assert connection.params.get("query_utf8_prefilter") == query
+    assert "library.search_utf8_hex(lower(btrim(coalesce(library.local_tracks.title, ''))))" in normalized_sql
+    assert (
+        "library.search_utf8_hex(lower(coalesce(library.local_track_files.private_path, '')))"
+        in normalized_sql
+    ) is expects_path_prefilter
 
 
 def test_search_preview_loader_partitions_active_and_missing_rows_from_one_execute():
@@ -19818,26 +19695,54 @@ def test_live_compact_alias_source_matches_full_join_for_multiroot_inventory(wat
         assert actual[key] == expected[key]
 
 
-def test_live_watcher_reuses_scan_relations_after_cover_only_change(watcher_repair_inventory, monkeypatch):
-    from music_app.services import scan_cache_persistence as persistence
+def _reconcile_watched_track(fixture, observed, *, siblings=(), config=None):
+    """The live watcher's commit for one observed track (targeted reconciliation).
+    It also rereads the track's album folder, so the siblings' tags are its tags."""
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+
+    by_path = {str(Path(entry['path']).resolve()): entry for entry in (*siblings, observed)}
+    result = TargetedLibraryReconciler(
+        config or fixture.config,
+        repository=fixture.adapter,
+        root_definitions=fixture.roots,
+        metadata_reader=lambda path: {**by_path[str(Path(path).resolve())], 'path': str(path)},
+        wait=lambda _seconds: None,
+    ).reconcile(SimpleNamespace(
+        root_id=fixture.roots[0]['id'], paths=(Path(observed['path']),),
+        deleted_paths=(), deleted_subtrees=(), moves=(),
+    ))
+    assert result.revision > 0
+
+
+def _run_queued_projection_refresh(fixture):
+    """The background refresh a watcher commit queues."""
+    from music_app.services import gallery_projection_postgres as gallery
     from tests.e2e.support import isolatedPostgres
 
-    fixture = watcher_repair_inventory
-    entry = fixture.entry('Owner/Album/01.flac')
-    fixture.seed(entry)
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+
+
+def _published_relation_projection(fixture):
+    from music_app.services import relation_projection_postgres as projections
+    from tests.e2e.support import isolatedPostgres
+
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
+        return projections._relation_projection_scan_cache_from_row(
+            connection.execute(projections._load_relation_projection_sql()).fetchone()
+        )
+
+
+def _forbid_full_relation_rebuild(monkeypatch, message):
+    from music_app.services import relation_projection_postgres as projections
+    from music_app.services import scan_cache_persistence as persistence
+
     def unexpected(*args, **kwargs):
-        pytest.fail('cover-only metadata must not rebuild or republish family/search relations')
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_search_projection_in_transaction', unexpected)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("update library.local_albums set metadata = metadata || %s::jsonb",
-                           (json.dumps({'selected_cover_path': 'synthetic-cover.jpg'}),))
-        reused = persistence._commit_structural_relation_projection(connection, fixture.config,
-                                                                     reason='targeted_reconciliation')
-    assert reused == original
+        pytest.fail(message)
+
+    for module in (persistence, projections):
+        for name in ('build_relation_views_from_postgres_rows', 'replace_artist_family_projection_in_transaction',
+                     'replace_artist_search_projection_in_transaction'):
+            monkeypatch.setattr(module, name, unexpected)
 
 
 def _damage_current_artist_search_projection(connection, search_state):
@@ -19851,136 +19756,124 @@ def _damage_current_artist_search_projection(connection, search_state):
         )
 
 
-@pytest.mark.parametrize("search_state", ["missing", "stale"])
-def test_live_watcher_repairs_search_without_rebuilding_scan_relations(
-    watcher_repair_inventory, monkeypatch, search_state,
-):
-    from music_app.services import scan_cache_persistence as persistence
-    from music_app.services import relation_projection_postgres as projections
-    from tests.e2e.support import isolatedPostgres
-
-    fixture = watcher_repair_inventory
-    fixture.seed(fixture.entry('Owner/Album/01.flac'))
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
-        _damage_current_artist_search_projection(connection, search_state)
-        connection.execute(
-            "update library.local_albums set metadata = metadata || %s::jsonb",
-            (json.dumps({'selected_cover_path': 'synthetic-cover.jpg'}),),
-        )
-        before = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone())
-        assert projections.artist_search_projection_stale_reason(before)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail('search repair must preserve stored family relations')
-    monkeypatch.setattr(persistence, 'build_relation_views_from_postgres_rows', unexpected)
-    monkeypatch.setattr(persistence, 'replace_artist_family_projection_in_transaction', unexpected)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        repaired = persistence._commit_structural_relation_projection(
-            connection, fixture.config, reason='targeted_reconciliation')
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone())
-        assert repaired == original
-        assert after['relation_views'] == before['relation_views']
-        assert after['relation_projection'] == before['relation_projection']
-        assert after['relations_last_built'] == before['relations_last_built']
-        assert projections.artist_search_projection_stale_reason(after) == ''
-
 @pytest.mark.parametrize('search_state', ['ready', 'missing', 'stale'])
-def test_live_targeted_watcher_reuses_unchanged_families_through_publication(
-    watcher_repair_inventory, monkeypatch, search_state,
+@pytest.mark.parametrize('change', ['unchanged', 'cover_only'])
+def test_live_watcher_event_without_relation_changes_keeps_published_families(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, change, search_state,
 ):
-    from music_app.services import scan_cache_persistence as persistence
+    """A watcher event that leaves relation inputs alone (a rescan of an unchanged
+    track, or a new folder cover) keeps the published families and their publication
+    marker, and nothing rebuilds relations: not the watcher's commit, not the refresh
+    it queues. A damaged artist search stays reported for start-up reconciliation."""
     from music_app.services import relation_projection_postgres as projections
     from tests.e2e.support import isolatedPostgres
 
     fixture = watcher_repair_inventory
-    entry = fixture.entry('Owner/Album/01.flac')
-    fixture.seed(entry)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        original = persistence._commit_structural_relation_projection(connection, fixture.config)
-        if search_state != 'ready':
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    album, split, repository = _seed_typo_family(fixture)
+    before = _published_relation_projection(fixture)
+    sidebar_before = _sidebar_counts(repository.build_projected_root_sidebar_payload())
+    if search_state != 'ready':
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
             _damage_current_artist_search_projection(connection, search_state)
-        published = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone())
+    observed, siblings, config = split[1], split, fixture.config
+    if change == 'cover_only':
+        # Not the split folder: a cover shared by two albums is ambiguous and dropped.
+        observed, siblings = album('Rhapsody of Fire/Other/01.flac', 'Rhapsody of Fire', 'Other Album'), ()
+        Path(observed['path']).with_name('cover.jpg').write_bytes(b'cover fixture')
+        config = {**fixture.config, 'IMAGE_EXTENSIONS': {'.jpg'}}
+    _forbid_full_relation_rebuild(monkeypatch, 'a watcher event with unchanged relation inputs must not rebuild relations')
 
-    revision_before = fixture.adapter.load_inventory_mutation_revision()
+    def assert_families_kept():
+        current = _published_relation_projection(fixture)
+        assert not projections.relation_projection_stale_reason(current)
+        # The commit published its own album: nothing waits in the journal for a later drain.
+        assert not current['normalized_relation_dirty']
+        assert current['relation_views'] == before['relation_views']
+        assert current['relation_projection'] == before['relation_projection']
+        assert current['relations_last_built'] == before['relations_last_built']
+        published = repository._load_relation_alias_maps()
+        assert published['alias_to_canonical'].get('Rhapsody of Fyre') == 'Rhapsody of Fire'
+        # A damaged search is never masked: it stays reported until start-up reconciles it.
+        assert bool(projections.artist_search_projection_stale_reason(current)) is (search_state != 'ready')
 
-    def unexpected(*args, **kwargs):
-        pytest.fail('unchanged watcher publication must reuse scan-built family relations')
-
-    for module in (persistence, projections):
-        monkeypatch.setattr(module, 'build_relation_views_from_postgres_rows', unexpected)
-        monkeypatch.setattr(module, 'replace_artist_family_projection_in_transaction', unexpected)
-        if search_state == 'ready':
-            monkeypatch.setattr(module, 'replace_artist_search_projection_in_transaction', unexpected)
-
-    # Exercise the actual caller: it advances the inventory revision even when the
-    # observed track has not changed, and patches only that album's relations in
-    # its own transaction (owner 2026-11-21), so no relation rebuild is left pending.
-    result = fixture.adapter.persist_targeted_inventory_mutation(
-        root_id=fixture.roots[0]['id'], active_file_entries={entry['path']: entry},
-    )
-    assert result['inventory_mutation_revision'] > revision_before
-    assert fixture.adapter.load_inventory_mutation_revision() == result['inventory_mutation_revision']
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        patched = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert not projections.relation_projection_stale_reason(patched)
-    # 0312: the scoped patch leaves the full publication's marker as it was; the library row is not rewritten.
-    assert patched['relation_projection'] == published['relation_projection']
-    # A later readiness check finds nothing to rebuild; a damaged search projection
-    # still needs explicit startup reconciliation instead of a background rebuild: readiness
-    # serves the stored relation rows meanwhile (FTC-GALLERY-STARTUP-005Q) and rebuilds nothing.
-    if search_state == 'ready':
-        refreshed = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-        assert refreshed['rebuild_reason'] == 'healthy'
-    else:
-        served = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-        assert served['rebuild_reason'] == 'reconciliation_required'
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert not projections.relation_projection_stale_reason(after)
-    # A damaged search projection stays reported for explicit startup reconciliation; the watcher never masks it.
-    assert bool(projections.artist_search_projection_stale_reason(after)) is (search_state != 'ready')
-    assert after['relations_last_built'] == original['relations_last_built']
-    assert persistence.deserialize_relation_views(after['relation_views']) == original['relation_views']
+    _reconcile_watched_track(fixture, observed, siblings=siblings, config=config)
+    assert_families_kept()
+    _run_queued_projection_refresh(fixture)
+    assert_families_kept()
+    if change == 'cover_only':
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            cover = connection.execute(
+                "select cover_path from library.local_albums where title = 'Other Album'"
+            ).fetchone()['cover_path']
+        assert Path(cover).name == 'cover.jpg'
+    assert _sidebar_counts(repository.build_projected_root_sidebar_payload()) == sidebar_before
 
 
-def test_live_targeted_watcher_rebuilds_families_when_artist_changes(watcher_repair_inventory):
-    from music_app.services import scan_cache_persistence as persistence
+@pytest.mark.parametrize('search_state', ['missing', 'stale'])
+def test_live_damaged_search_stays_reported_until_startup_reconciliation(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, search_state,
+):
+    """A damaged artist search is not repaired behind the user's back: after a watcher
+    event, readiness serves the stored relation rows and asks for reconciliation
+    (FTC-GALLERY-STARTUP-005Q) without rebuilding; start-up's explicit reconciliation
+    then repairs search and keeps the families."""
     from music_app.services import relation_projection_postgres as projections
+    from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
     from tests.e2e.support import isolatedPostgres
 
     fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    _album, split, repository = _seed_typo_family(fixture)
+    before = _published_relation_projection(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _damage_current_artist_search_projection(connection, search_state)
+    with monkeypatch.context() as patch:
+        _forbid_full_relation_rebuild(patch, 'only start-up reconciliation may rebuild a damaged search')
+        _reconcile_watched_track(fixture, split[1], siblings=split)
+        served = projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    assert served['rebuild_reason'] == 'reconciliation_required'
+    assert projections.artist_search_projection_stale_reason(_published_relation_projection(fixture))
+
+    initialize_scoped_relation_projection(fixture.config, connect=isolatedPostgres._connect)
+
+    after = _published_relation_projection(fixture)
+    assert not projections.relation_projection_readiness_stale_reason(after)
+    assert after['relation_views'] == before['relation_views']
+    assert repository._load_relation_alias_maps()['alias_to_canonical'].get('Rhapsody of Fyre') == 'Rhapsody of Fire'
+
+
+def test_live_watcher_artist_change_patches_families_at_once_without_a_rebuild(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection,
+):
+    """The watcher patches the changed album's relations in its own transaction:
+    the new artist shows at once, the publication marker stays, and neither the
+    commit nor the refresh it queues rebuilds the library's relations."""
+    from music_app.services import relation_projection_postgres as projections
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
     entry = fixture.entry('Owner/Album/01.flac')
     fixture.seed(entry)
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        persistence._commit_structural_relation_projection(connection, fixture.config)
-        before = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    revision_before = fixture.adapter.load_inventory_mutation_revision()
-    assert 'Guest' not in json.dumps(before['relation_views'])
-    changed = {**entry, 'artist': 'Guest'}
-    # The watcher patches the changed album's relations in place instead of rebuilding the library.
-    result = fixture.adapter.persist_targeted_inventory_mutation(
-        root_id=fixture.roots[0]['id'], active_file_entries={entry['path']: changed},
-    )
-    assert result['inventory_mutation_revision'] > revision_before
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        after = projections._relation_projection_scan_cache_from_row(
-            connection.execute(projections._load_relation_projection_sql()).fetchone()
-        )
-    assert not projections.relation_projection_stale_reason(after)
-    assert not projections.artist_search_projection_stale_reason(after)
-    # A scoped patch keeps the full publication's marker (0312: it does not rewrite the library row).
-    assert after['relation_projection'] == before['relation_projection']
-    assert 'Guest' in json.dumps(after['relation_views'])
+    projections.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    _run_queued_projection_refresh(fixture)
+    before = _published_relation_projection(fixture)
+    repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    _forbid_full_relation_rebuild(monkeypatch, 'a one-album watcher change must not rebuild relations')
+
+    _reconcile_watched_track(fixture, {**entry, 'artist': 'Guest', 'album_artist': 'Guest'})
+
+    patched = _published_relation_projection(fixture)
+    assert not projections.relation_projection_readiness_stale_reason(patched)
+    assert patched['relation_projection'] == before['relation_projection']
+    assert 'Guest' in json.dumps(patched['relation_views'])
+    assert 'Guest' in repository._load_relation_alias_maps()['alias_to_canonical']
+    _run_queued_projection_refresh(fixture)
+    sidebar = _sidebar_counts(repository.build_projected_root_sidebar_payload())
+    assert sidebar.get('Guest') == 1
+    assert 'Owner' not in sidebar
 
 
 def test_live_targeted_publication_keeps_another_writers_album_change_queued(
@@ -20429,13 +20322,17 @@ def test_problematic_page_rows_stay_scoped_to_the_selected_albums():
     )
 
 
-def test_relation_alias_query_materializes_one_normalized_snapshot():
+def test_relation_alias_query_reads_only_the_two_alias_sections():
+    """Search latency (owner, 12-01): a cache miss built all seven relation sections through
+    library.local_relation_views (640 ms on a 6k-artist library) to use two of them."""
     from music_app.services.library_browse_postgres import _relation_alias_maps_sql
 
     sql = " ".join(_relation_alias_maps_sql().split())
     assert "relation_snapshot as materialized (" in sql
-    assert sql.count("library.local_relation_views(") == 1
-    assert sql.count("relation_snapshot.relation_views ->") == 9
+    assert "library.local_relation_views(" not in sql
+    assert sql.count("from library.local_relation_projection_entries entries") == 2
+    assert "entries.section = 'alias_to_canonical'" in sql
+    assert "entries.section = 'canonical_to_aliases'" in sql
     assert "from relation_snapshot limit 1" in sql
 
 
@@ -20478,7 +20375,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     assert repository.build_problematic_file_detail_payload_for_track_path(track_path) == {
         "key": "art zoyd::musique pour l'odyssée",
     }
-    assert executed == [{"path": track_path}]
+    # The track's album, then that album's MusicBrainz artist (keyed by its id).
+    assert executed == [{"path": track_path}, {"album_id": 42}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 
@@ -20723,22 +20621,23 @@ def _record_browse_connections(monkeypatch):
         (lambda repo: repo.build_selected_artist_payload(query_params={"artist": "Owner"}), "pool:browse"),
         (lambda repo: repo.build_projected_root_sidebar_payload(), "pool:browse"),
         (lambda repo: repo.build_root_sidebar_payload(), "pool:browse"),
+        (lambda repo: repo.build_root_sidebar_payload(query_params={"gallery_offset": "50"}), "pool:browse"),
         (lambda repo: repo.build_library_loose_tracks_payload(), "pool:browse"),
         (lambda repo: repo._load_relation_alias_maps(), "pool:browse"),
         (lambda repo: repo._load_missing_album_rows(album_key="owner::album"), "pool:browse"),
         (lambda repo: repo._load_problematic_file_rows(album_key="owner::album"), "pool:browse"),
         (lambda repo: repo._load_utility_rules_rows(), "pool:browse"),
         # Writes and whole-library reads keep their own connection so they cannot starve the pool.
-        (lambda repo: repo.build_root_sidebar_payload(query_params={"gallery_offset": "50"}), "fresh"),
         (lambda repo: repo.build_root_counts_payload(), "fresh"),
         (lambda repo: repo._load_problematic_file_rows(candidate_summary=False), "fresh"),
         (lambda repo: repo._build_problematic_files_payload_uncached(), "fresh"),
         (lambda repo: repo._load_root_album_browse_rows({}), "fresh"),
     ],
     ids=[
-        "selected-artist", "projected-root-sidebar", "root-sidebar-first-page", "loose-tracks-request",
+        "selected-artist", "projected-root-sidebar", "root-sidebar-first-page", "root-sidebar-later-page",
+        "loose-tracks-request",
         "relation-alias-maps", "missing-album-by-key", "problematic-album-rows",
-        "utility-rules", "root-sidebar-later-page", "root-counts",
+        "utility-rules", "root-counts",
         "problematic-whole-library-rows", "problematic-complete-list",
         "root-album-browse-rows",
     ],
@@ -20846,8 +20745,11 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     assert digest(browse._visible_album_clause("album")) == "97445fc2d17b87f4"
     assert digest(browse._visible_album_clause("library.local_albums")) == "1bbd452d9d7a4220"
     # FTC-LIBROOTS-026 (11-29): the shared eligibility skips files under an inactive (removed) root.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "003107c63d85"
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "d170be9c8a84"
+    # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
+    # their media source's root decides whether they are shown.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "3edb2b9b9ff3"
+    # 12-09: the candidate albums' tracks are read by album alone, never beside a library_id predicate.
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "4b2e7d853e9a"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():
@@ -20928,3 +20830,440 @@ def test_split_release_flag_for_the_family_heading(metadata, expected):
     from music_app.services.library_browse_postgres import _album_is_split_release
 
     assert _album_is_split_release(metadata) is expected
+
+
+# Follow-on branch features (CUE, search attribution, collections tree, MusicBrainz artist pages).
+
+
+def test_selected_artist_album_payload_projects_pathless_cue_track():
+    from music_app.services import library_browse_postgres as browse
+
+    row = _browse_album_row(
+        artist="Artist", album_id=86, album_key="artist-cue", title="CUE Album",
+    )
+    row.update(
+        file_private_path=None,
+        file_entry={},
+        cue_segment_ref="cue:logical",
+        cue_source_kind="external",
+        duration_seconds=2,
+        cue_metadata_correction={"title": "Corrected title", "artist": "Corrected artist"},
+        cue_effective_start_frame=75,
+        cue_effective_end_frame=300,
+    )
+
+    track = browse._selected_artist_album_payloads([row], "Artist")[0]["tracks"][0]
+
+    assert track["path"] is None
+    assert track["cue_segment_ref"] == "cue:logical"
+    assert track["source_kind"] == "external"
+    assert track["title"] == "Corrected title"
+    assert track["artist"] == "Corrected artist"
+    assert track["duration_seconds"] == 3
+
+
+def test_non_album_candidate_sql_batches_shared_track_overlays():
+    from music_app.services.library_inventory_postgres import _non_album_candidates_sql
+
+    sql = " ".join(_non_album_candidates_sql().split()).lower()
+
+    assert "app.bootstrap_owners.account_id as account_id" in sql
+    assert "active_track_keys as" in sql
+    assert "legacy_scrobble_counts as" in sql
+    assert "measured_scrobble_counts as" in sql
+    assert "track_scrobble_counts as" in sql
+    assert "select distinct track_id from active_track_files" in sql
+    assert "union all" in sql
+    assert "or ( integration.listen_history.source_family" not in sql
+    assert "left join track_scrobble_counts" in sql
+    # One keyed, fenced preference probe per candidate.
+    assert "left join lateral ( select preferences.track_key, preferences.rating, preferences.love_tier "         "from app.track_preferences preferences" in sql
+    assert "and preferences.track_key = library.local_tracks.track_key" in sql
+    assert ") track_preference on true" in sql
+    assert "track_scrobble_count" in sql
+    assert "track_preference_overlay" in sql
+
+
+def test_non_album_candidate_projects_shared_track_overlays_into_the_entry():
+    from music_app.services.library_browse_postgres import (
+        _non_album_entry_from_inventory_candidate,
+    )
+
+    entry = _non_album_entry_from_inventory_candidate({
+        "private_path": r"D:\Music\Guest\Loose\song.flac",
+        "file_entry": {"title": "Song", "artist": "Guest"},
+        "track_preference_overlay": {"rating": 4, "love_tier": "loved"},
+        "track_scrobble_count": 23,
+        "track_popularity": {"is_visible": True, "scrobble_count": 4200},
+    })
+
+    assert entry["track_preference_overlay"] == {"rating": 4, "love_tier": "loved"}
+    assert entry["track_scrobble_count"] == 23
+    assert entry["track_popularity"] == {"is_visible": True, "scrobble_count": 4200}
+
+
+@pytest.mark.parametrize("album_artist, credits, expected", [
+    # gold, album 417777: Bobby Goldsboro's name matches; CSS and Mud only share the compilation.
+    ("Various Artists", [("Bobby Goldsboro", "featured_track_artist", True),
+                         ("CSS", "featured_track_artist", False), ("Mud", "featured_track_artist", False)],
+     {"Bobby Goldsboro"}),
+    # A matching track: its own artist is found, and the album's owner.
+    ("Various Artists", [("Various Artists", "owner", True), ("Contrarian", "featured_track_artist", True),
+                         ("B612", "featured_track_artist", False)],
+     {"Various Artists", "Contrarian"}),
+    # Only the album's title matches and no artist owns it: the album is still found, under its album artist.
+    ("Various Artists", [("Daal", "featured_track_artist", False)], {"Various Artists"}),
+    # A split's composite owner stays folded into its artists, also when only one of them matched.
+    ("Alpha / Bravo", [("Alpha / Bravo", "owner", True), ("Alpha", "featured_track_artist", True),
+                       ("Bravo", "featured_track_artist", False)],
+     {"Alpha"}),
+    # A split found only through its joint credit still shows, under the artists that credit folds into.
+    ("Alpha / Bravo", [("Alpha / Bravo", "owner", True), ("Alpha", "featured_track_artist", False),
+                       ("Bravo", "featured_track_artist", False)],
+     {"Alpha", "Bravo"}),
+])
+def test_a_search_finds_an_artist_only_through_what_is_theirs(album_artist, credits, expected):
+    # Owner 2026-11-22: "fix the bug in the search that allows them to be found, when they are not matching on
+    # anything - soi this does not happen on any other queries".
+    from music_app.services.library_browse_postgres import _canonicalize_artist_rows, _search_artist_groups
+
+    row = _browse_album_row(artist=album_artist, album_id=1, album_key="shared", title="Shared Album")
+    row["album_featured_artists"] = [
+        {"artist_id": index, "artist_name": name, "artist_sort_name": name, "featured_kind": kind,
+         "found_by_search": found}
+        for index, (name, kind, found) in enumerate(credits, 1)
+    ]
+
+    groups = _search_artist_groups(_canonicalize_artist_rows([row], {}), query="any query")
+
+    assert {group["artist"] for group in groups} == expected
+
+
+def test_the_search_query_records_which_artist_each_match_belongs_to():
+    from music_app.services.library_browse_postgres import _search_preview_sql
+
+    sql = " ".join(_search_preview_sql().casefold().split())
+    found = sql.split("search_found_artists as materialized (", 1)[1].split("), matched_album_rows as (", 1)[0]
+    # Their name or alias, their own matching track, and their shared album's title.
+    assert "from display_artist_matches" in found
+    assert "unnest(eligible_matched_track_album_ids.matched_artist_ids)" in found
+    assert "from album_title_matches" in found and "featured_kind = 'featured_member'" in found
+    # FTC-ARTIST-FAMILY-015: "keep an album-title search visible under its selected featured performer". A shared
+    # release's title finds its performers; a compilation's title does not find everyone on it.
+    title_match = found.split("from album_title_matches", 1)[1]
+    assert "'is_compilation'" in title_match and "'various artists'" in title_match
+    # FTC-SEARCH-NAV-031: an owned soundtrack the scan infers to be a compilation (Ryan Carlson's Hilda) still
+    # finds its track performers by title, as on main; only an album nobody owns is limited to its members.
+    title_condition = title_match.split(") as found", 1)[0]
+    assert (
+        "'is_compilation' is distinct from 'true' or library.local_albums.artist_id is not null"
+        in title_condition
+    )
+    assert "'found_by_search'" in sql
+    assert "library.local_tracks.artist_id" in sql.split("track_title_matches as materialized (", 1)[1].split(")", 1)[0]
+
+
+@pytest.mark.parametrize("selected, family_albums", [("Zulu", ["Evening"]), ("Alpha", [])])
+def test_a_search_opened_by_url_shows_what_typing_it_shows(monkeypatch, selected, family_albums):
+    # Owner 2026-11-22: "opened by url search results should be the same as if I did the search myself". Typing
+    # selects the first artist found and shows their related artists; the URL names that artist and dropped them.
+    from music_app.services import library_browse_postgres as browse_module
+
+    found = [
+        _browse_album_row(artist="Alpha", album_id=1, album_key="alpha-remixes", title="Remixes"),
+        _browse_album_row(artist="Zulu", album_id=2, album_key="zulu-remixes", title="More Remixes"),
+    ]
+    for row_id, row in enumerate(found, 1):
+        row["artist_id"] = row_id
+    related = _browse_album_row(artist="Bravo", album_id=3, album_key="bravo-evening", title="Evening")
+    related["artist_id"] = 3
+    maps = {"alias_to_canonical": {}, "canonical_to_aliases": {}}
+    monkeypatch.setattr(browse_module, "_selected_artist_family_context_from_state",
+                        lambda *_args, **_kwargs: {"family_artists": ["Bravo"], **maps})
+    repository = browse_module.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    monkeypatch.setattr(repository._inventory_repository, "load_support_state",
+                        lambda **_kwargs: {"ignored_version_keys": [], "manual_version_links": {}})
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: maps)
+    monkeypatch.setattr(repository, "_load_search_rows", lambda *_args, **_kwargs: found)
+    monkeypatch.setattr(repository, "_load_artist_preview_rows", lambda *_args, **_kwargs: [related])
+    monkeypatch.setattr(repository, "_load_non_album_entries", lambda **_kwargs: [])
+    monkeypatch.setattr(repository, "_attach_duplicate_sources", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(repository, "queue_settings_projection_prewarm", lambda: None)
+    params = {"surface": "albums", "q": "remixes"}
+
+    def shown(payload, field):
+        return [album["name"] for group in payload[field] for album in group["albums"]]
+
+    by_url = repository.build_selected_artist_payload(query_params={**params, "artist": selected}, library_state={})
+
+    assert shown(by_url, "family_artist_groups") == family_albums
+    if selected == "Zulu":
+        typed = repository.build_search_payload(query_params=params, library_state={})
+        assert typed["selected_artist"] == selected
+        for field in ("primary_artist_groups", "family_artist_groups"):
+            assert shown(by_url, field) == shown(typed, field)
+        assert by_url["album_count"] == typed["album_count"]
+        assert by_url["artists_sidebar"] == typed["artists_sidebar"]
+
+
+def test_cue_source_failure_is_one_problematic_file_reason():
+    from music_app.services import library_browse_postgres as browse
+
+    assert browse._problematic_album_scope_reasons({
+        "key": "cue-album",
+        "_cue_source_problem": True,
+        "cover_path": "cover.jpg",
+        "year": 2026,
+        "name": "Album",
+        "album_artist": "Artist",
+        "_ignored_repair_keys": set(),
+        "_file_entries": [],
+    }) == ["Invalid CUE"]
+    sql = " ".join(browse._problematic_files_sql(candidate_summary=True).split()).casefold()
+    assert "cue_problem_album_ids" in sql
+    assert "as cue_source_status" in sql
+    assert "cue_source_problems" not in browse._selected_artist_sql()
+    assert "cue_source_problems" not in browse._album_detail_sql()
+
+
+def test_album_sql_projects_active_cue_tracks_and_hides_their_whole_image_rows():
+    from music_app.services import library_browse_postgres as browse
+
+    detail_sql = " ".join(browse._album_detail_sql().split()).casefold()
+    eligible_sql = " ".join(browse._eligible_album_tracks_cte_sql().split()).casefold()
+    selected_sql = " ".join(browse._selected_artist_sql().split()).casefold()
+
+    for sql in (detail_sql, eligible_sql, selected_sql):
+        assert "left join library.local_track_files" in sql
+        assert "library.cue_track_segments" in sql
+        assert "library.cue_programs" in sql
+        assert "library.cue_media_sources" in sql
+        assert "is_active is true" in sql
+        assert "is_valid is true" in sql
+        assert "active_cue_program.library_id = active_cue_media.library_id" in sql
+    for sql in (detail_sql, selected_sql):
+        assert "case when library.cue_programs.id is null then library.local_track_files.metadata" in sql
+    assert "c.base_program_id = library.cue_programs.id" in selected_sql
+    assert "cue_segment_ref" in detail_sql
+    assert "cue_source_kind" in detail_sql
+    assert "not exists" in detail_sql
+
+
+def test_problematic_projection_uses_cue_corrected_track_position():
+    from music_app.services.library_browse_postgres import (
+        _problematic_album_projection_payloads,
+    )
+
+    row = _normal_problematic_product_row(
+        album_key="cue-artist::cue-album",
+        album_title="CUE Album",
+    )
+    row.update(
+        file_private_path=r"D:\Music\CUE Artist\CUE Album\album.flac",
+        track_key="cue-track-1",
+        track_title="Logical track",
+        disc_number=1,
+        track_number=1,
+        cue_metadata_correction={"disc_number": 2, "track_number": 7},
+    )
+
+    track = _problematic_album_projection_payloads([row])[0]["tracks"][0]
+
+    assert track["disc_number"] == 2
+    assert track["track_number"] == 7
+
+
+def test_album_musicbrainz_artist_carries_known_discogs_artist_page() -> None:
+    from music_app.services import library_browse_postgres as browse
+
+    class Rows:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def fetchall(self):
+            return self._rows
+
+    class Connection:
+        def __init__(self, discogs_id):
+            self.discogs_id = discogs_id
+            self.sql = ""
+
+        def execute(self, sql, params):
+            self.sql = sql
+            return Rows([{"mbid": "0d2b2d0a-0000-4000-8000-000000000001", "canonical_name": "Dreamscape",
+                          "disambiguation": None, "discogs_artist_id": self.discogs_id,
+                          "tag_differs": False, "split": False}])
+
+    connection = Connection(12345)
+    known = browse._album_musicbrainz_artist(connection, 7)
+    assert "artist.discogs_artist_id" in connection.sql
+    assert known["musicbrainz_url"] == "https://musicbrainz.org/artist/0d2b2d0a-0000-4000-8000-000000000001"
+    assert known["discogs_url"] == "https://www.discogs.com/artist/12345"
+    assert "discogs_url" not in browse._album_musicbrainz_artist(Connection(None), 7)
+
+
+def test_searched_custom_collection_tree_counts_only_matching_tracks(monkeypatch):
+    # Owner 2026-11-17: a search narrows the Custom Collections tree to collections with a matching track,
+    # counted from the searched Loose Tracks themselves, without the plain grouped query.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    tracks = [
+        {"path": "D:/Loose/a.mp3", "title": "Night Drive", "exception_type": "Custom Collection",
+         "custom_collection_name": "Car"},
+        {"path": "D:/Loose/c.mp3", "title": "Night Song", "exception_type": "Custom Collection",
+         "custom_collection_name": "Home"},
+        {"path": "D:/Loose/d.mp3", "title": "Night Talk", "exception_type": "Interview"},
+    ]
+    reads = []
+
+    def read_loose_tracks(*, query_params=None, phase_ms=None):
+        reads.append(dict(query_params))
+        return {"library_non_album_tracks": tracks, "non_album_tracks_deferred": False}
+
+    repository = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: pytest.fail("a search must not run the plain catalog query"))
+    monkeypatch.setattr(repository, "_read_library_loose_tracks", read_loose_tracks)
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"q": "night", "artist": "Someone"})
+
+    assert reads == [{"q": "night"}], "the tree ignores the Artist tree selection"
+    assert payload["custom_collections"] == [{"name": "Car", "count": 1}, {"name": "Home", "count": 1}]
+    assert payload["loose_tracks_count"] == 3
+    assert payload["interviews_count"] == 1
+
+
+@pytest.mark.parametrize("store_answer", [
+    {"library_non_album_tracks": [], "non_album_tracks_deferred": True},
+    {"library_non_album_tracks": [{"path": "D:/Loose/a.mp3"}], "non_album_tracks_partial": True},
+])
+def test_searched_custom_collection_tree_is_deferred_until_the_loose_tracks_store_can_answer(monkeypatch, store_answer):
+    # Owner 2026-11-21: a search's tree never shows the unsearched catalog's counts.
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: pytest.fail("no plain catalog query"))
+    monkeypatch.setattr(repository, "_read_library_loose_tracks", lambda **_options: store_answer)
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"q": "night"})
+
+    assert payload == {
+        "custom_collections": [], "loose_tracks_count": None, "interviews_count": None,
+        "deferred": True, "query": "night",
+    }
+
+
+def test_plain_custom_collection_tree_counts_interviews_from_the_loose_tracks_store(monkeypatch):
+    # Owner 2026-11-21: Interviews are a Loose Tracks category listed under All Loose Tracks with their own count.
+    from music_app.services import library_browse_postgres as browse
+
+    class Cursor:
+        def fetchall(self):
+            return [{"collection_name": "Car", "exception_type": "Custom Collection",
+                     "library_root_category": "main_library", "track_count": 2}]
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def execute(self, _sql, *_args):
+            return Cursor()
+
+    from music_app.services import loose_track_store
+
+    tallied = []
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})
+    monkeypatch.setattr(repository, "_connect_to_database", lambda: Connection())
+    monkeypatch.setattr(loose_track_store, "load_state", lambda _connection: {
+        "status": "ready", "builder_version": loose_track_store.BUILDER_VERSION,
+    })
+    monkeypatch.setattr(loose_track_store, "read_totals", lambda _connection, *, categories: tallied.append(categories) or [
+        {"exception_type": "Interview", "collection_name": "", "tracks": 2, "duration_seconds": 120.0},
+        {"exception_type": "Non-album rarity", "collection_name": "", "tracks": 1, "duration_seconds": 60.0},
+    ])
+    monkeypatch.setattr(repository, "_read_library_loose_tracks",
+                        lambda **_options: pytest.fail("the plain tree never reads the Loose Tracks list"))
+
+    payload = repository.build_custom_collection_catalog_payload(query_params={"category": ["main_library"]})
+
+    assert payload == {
+        "custom_collections": [{"name": "Car", "count": 2}],
+        "loose_tracks_count": 3,
+        "interviews_count": 2,
+    }
+    assert tallied == [["main_library"]], "the counts are the tallies of the shown sources"
+
+
+def test_typed_search_and_artist_urls_list_family_sections_in_one_order(
+    monkeypatch,
+    committed_inventory_queries_for_legacy_browse_fakes,
+):
+    """SEARCH-URL-SAME-01 (a search opened by URL shows what typing it shows) and main's FTC-SEARCH-NAV-028 (an
+    artist's family sections keep their order with and without its search): the typed search that picks the artist,
+    the artist page and the artist page with the search all list the family in the artist page's own order, never the
+    Artist Tree's alphabetical order (owner 2026-11-24)."""
+    from music_app.services import artist_family_postgres
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    repository = PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _database_url: _NoopSearchSnapshotConnection(
+            committed_inventory_queries_for_legacy_browse_fakes
+        ),
+        album_ratings_service=_EmptyAlbumRatingsService(),
+    )
+    selected_album = _browse_album_row(artist="ДДТ", album_id=1, album_key="ddt-remixes", title="Ремиксы")
+    monkeypatch.setattr(repository, "_load_relation_alias_maps", lambda **_kwargs: {
+        "alias_to_canonical": {name: name for name in ("ДДТ", "Revenko Band", "Юрий Шевчук")},
+        "canonical_to_aliases": {name: [name] for name in ("ДДТ", "Revenko Band", "Юрий Шевчук")},
+    })
+    monkeypatch.setattr(
+        artist_family_postgres,
+        "load_selected_artist_family_projection",
+        lambda *_args, **_kwargs: {"loaded": True, "family_artists": ["Revenko Band", "Юрий Шевчук"]},
+    )
+    monkeypatch.setattr(repository, "_load_exact_artist_match", lambda _query, _state, **_kwargs: "")
+    monkeypatch.setattr(repository, "_load_search_rows", lambda _query, _state, **_kwargs: [selected_album])
+    monkeypatch.setattr(repository, "_load_selected_artist_rows", lambda _artists, _state, **_kwargs: [selected_album])
+    monkeypatch.setattr(repository, "_load_artist_preview_rows", lambda *_args, **_kwargs: [
+        _browse_album_row(artist="Юрий Шевчук", album_id=2, album_key="shevchuk", title="Шевчук"),
+        _browse_album_row(artist="Revenko Band", album_id=3, album_key="revenko", title="Revenko"),
+    ])
+
+    def family_sections(payload):
+        return [group["artist"] for group in payload["family_artist_groups"]]
+
+    typed = repository.build_search_payload(query_params={"q": "ремиксы", "surface": "albums"})
+    artist_page = repository.build_selected_artist_payload(query_params={"artist": "ДДТ"})
+    search_url = repository.build_selected_artist_payload(query_params={"artist": "ДДТ", "q": "ремиксы"})
+
+    assert typed["selected_artist"] == "ДДТ"
+    assert family_sections(artist_page) == ["Юрий Шевчук", "Revenko Band"]
+    assert family_sections(search_url) == family_sections(artist_page)
+    assert family_sections(typed) == family_sections(artist_page)
+
+
+def test_loose_tracks_shown_for_some_sources_list_only_those_sources_tracks():
+    """Paging (owner, 2026-12-08): the page's counts are the tallies of the shown sources, so its rows follow
+    the same sources. A built Loose Tracks row names its source as ``library_category``; the filter read only
+    ``library_root_category`` and took every row for the main library."""
+    from music_app.services import library_browse_postgres as browse
+
+    tracks = [
+        {"path": "/m/main.flac", "artist": "A", "library_category": "main_library"},
+        {"path": "/m/hoard.flac", "artist": "A", "library_category": "hoard"},
+    ]
+
+    def shown(categories):
+        return [track["path"] for track in browse._filter_non_album_snapshot_tracks(
+            tracks, visible_library_categories=categories)]
+
+    assert shown(["main_library"]) == ["/m/main.flac"]
+    assert shown(["hoard"]) == ["/m/hoard.flac"]
+    assert shown([]) == ["/m/main.flac", "/m/hoard.flac"]

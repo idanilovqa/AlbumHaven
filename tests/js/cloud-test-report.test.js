@@ -28,7 +28,7 @@ function sampleInput() {
     },
     environment: {
       runner: 'windows-2025', node: '22.20.0', python: '3.11', chrome: '151.0.7922.138',
-      postgres: '17', imageioFfmpeg: '0.6.0', ffmpeg: '7.1-essentials_build-www.gyan.dev',
+      postgres: '17', imageioFfmpeg: '0.8.2', ffmpeg: '9.0.2-essentials_build-www.gyan.dev',
     },
     functional: [{
       shard: 'gallery-search-visual', passed: 35, failed: 0, skipped: 0,
@@ -226,10 +226,9 @@ test('failed upstream E2E matrix jobs remain authoritative when result payloads 
   assert.equal(buildCloudTestReport(input).verificationEvidence.overallConclusion, 'failure');
 });
 
-test('workflow remains pull-request-only', () => {
+test('workflow runs only for pull requests and the merged head', () => {
   const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-  assert.match(workflow, /^on:\r?\n\s+pull_request:/m);
-  assert.doesNotMatch(workflow, /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m);
+  assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
 });
 
 test('PR workflow omits merged reporting and GitHub Pages deployment', () => {

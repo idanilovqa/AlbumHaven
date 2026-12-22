@@ -16,6 +16,7 @@ from starlette.responses import Response
 from starlette.routing import Match
 
 from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.policy_asgi import require_action
 from music_app.services.policy import ResourceScope
 from music_app.services.auth_session_csrf import issue_session_csrf, matches_session_csrf
@@ -48,6 +49,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/admin/server/preview-storage"): "system.preview_storage.manage",
     ("POST", "/admin/server/preview-storage/cancel"): "system.preview_storage.cancel",
     ("POST", "/admin/server/preview-storage/retry"): "system.preview_storage.retry",
+    ("GET", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.read",
+    ("PUT", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.manage",
     ("GET", "/account"): "account.self.read",
     ("GET", "/account/appearance"): "account.self.appearance.read",
     ("GET", "/account/layout-preferences"): "account.self.appearance.read",
@@ -67,7 +70,15 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/status"): "app.status.read",
     ("POST", "/account/library-warning/dismiss"): "account.self.library_warning.dismiss",
     ("GET", "/view-data"): "library.browse.read",
+    ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
+    ("GET", "/library/custom-collections"): "library.browse.read",
+    ("POST", "/search/highlights"): "library.browse.read",
+    ("GET", "/api/custom-collections/artwork"): "library.browse.read",
+    ("GET", "/api/custom-collections/artwork/image"): "library.browse.read",
+    ("GET", "/utilities/cue-editor"): "library.files.edit_tags",
+    ("GET", "/utilities/problematic-files/duplicate-copy-preview"): "library.inventory.manage",
+    ("POST", "/utilities/problematic-files/duplicate-copy-remove"): "library.inventory.manage",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
@@ -156,7 +167,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/library-settings"): "library.settings.read",
     ("GET", "/library-settings/browse"): "library.filesystem.browse",
     ("POST", "/library-settings"): "library.settings.manage",
-    ("POST", "/library-settings/import-album-ratings"): "library.ratings.import",
     ("POST", "/utilities/rules/version-exceptions/revert"): "library.rules.manage",
     ("POST", "/utilities/rules/problem-ignores/revert"): "library.rules.manage",
     ("POST", "/utilities/rules/problem-ignores"): "library.rules.manage",
@@ -168,6 +178,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/open-album-location"): "library.files.open_location",
     ("POST", "/utilities/repair-album"): "library.files.repair",
     ("POST", "/utilities/edit-tags"): "library.files.edit_tags",
+    ("POST", "/utilities/cue-corrections"): "library.files.edit_tags",
     ("POST", "/utilities/edit-tags/requests/status"): "library.files.edit_tags",
     ("POST", "/utilities/tag-editor/folder-files"): "library.files.edit_tags",
     ("POST", "/utilities/tag-editor/fold-decision"): "library.files.edit_tags",
@@ -180,6 +191,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/gallery/mark-seen"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/start"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/task/{task_id}/cancel"): "library.covers.lookup.cancel",
+    ("PUT", "/albums/{album_ref}/selected-covers"): "library.covers.write",
+    ("GET", "/albums/{album_ref}/selected-covers"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/local-select"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/local-delete"): "library.covers.delete",
     ("POST", "/utilities/cover-lookup/pasted-image-save"): "library.covers.upload",
@@ -191,6 +204,10 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/additional-artwork"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/additional-artwork/remove"): "library.covers.write",
     ("POST", "/utilities/cover-lookup/add-remote"): "library.covers.link",
+    ("POST", "/api/custom-collections/artwork"): "library.covers.upload",
+    ("POST", "/api/custom-collections/artwork/extract"): "library.covers.link",
+    ("POST", "/api/custom-collections/artwork/remote"): "library.covers.link",
+    ("DELETE", "/api/custom-collections/artwork"): "library.covers.delete",
     ("POST", "/utilities/fetch-cover"): "library.covers.fetch",
     ("POST", "/utilities/fetch-covers-unsuccessful"): "library.covers.fetch",
     ("POST", "/utilities/cancel-cover-scan"): "library.covers.fetch.cancel",
@@ -285,7 +302,22 @@ def install_private_route_boundary(app: FastAPI) -> None:
     """Install the public health endpoint and default-private request boundary."""
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
+    async def health(request: Request):
+        supervisor = getattr(request.app.state, "library_watch_supervisor", None)
+        if supervisor is not None and supervisor.requires_server_restart:
+            # The watcher cannot be restarted and automatic recovery is on: the external
+            # health watchdog restarts the server (owner, 2026-12-04).
+            return JSONResponse({"status": "unhealthy", "reason": "library_watcher"}, status_code=503)
+        config = getattr(request.app.state, "config", None)
+        if config is not None:
+            from starlette.concurrency import run_in_threadpool
+
+            from music_app.worker.status import worker_problem
+
+            # In worker mode a missing or stale background worker is unhealthy (design slice 1).
+            problem = await run_in_threadpool(worker_problem, config)
+            if problem:
+                return JSONResponse({"status": "unhealthy", "reason": problem}, status_code=503)
         return {"status": "ok"}
 
     @app.middleware("http")
@@ -303,6 +335,11 @@ def install_private_route_boundary(app: FastAPI) -> None:
             {"Cache-Control": "no-store, max-age=0"}
             if route_path in {"/account/appearance", "/account/layout-preferences", "/api/account/appearance/selection-accent"} else {}
         )
+        if route_path == "/cover" and any(
+            key in request.query_params for key in ("library_id", "album_id", "selection_id")
+        ):
+            # Opaque saved-cover URLs remain stable across authorization changes.
+            preference_headers = {"Cache-Control": "private, no-store"}
         await current_actor_from_request(request)
         resource = _private_resource(request, route_path)
         try:
@@ -366,6 +403,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
             if _same_origin(request):
                 _refresh_session_csrf_cookie(request, rejected)
             return rejected
+        mark_request_step("authenticated")
         response = await call_next(request)
         if request.method.upper() in _READ_METHODS:
             _refresh_session_csrf_cookie(request, response)

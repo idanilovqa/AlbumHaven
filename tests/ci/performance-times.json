@@ -1,7 +1,7 @@
 {
   "artist-tree-scroll-navigation.rootHtmlResponseMs": {
-    "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 },
-    "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }
+    "local": { "targetMs": 150, "graceMs": 50, "hardCeilingMs": 200 },
+    "ci": { "targetMs": 150, "graceMs": 50, "hardCeilingMs": 200 }
   },
   "artist-tree-scroll-navigation.jumpAlignedMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
   "artist-tree-scroll-navigation.continuationCommittedMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
@@ -46,6 +46,7 @@
   "loose-tracks-open.artistPhoneOpenMs": { "local": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 }, "ci": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 } },
   "search-during-scan.idleSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 } },
   "search-during-scan.scanSearchMs": { "local": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 }, "ci": { "targetMs": 550, "graceMs": 200, "hardCeilingMs": 750 } },
+  "search-during-scan.scanArtistSearchMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "notification-history.drawerOpenMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "notification-history.paginationMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "notification-history.searchGalleryReadyMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
@@ -67,10 +68,13 @@
   "selected-artist.notificationDrawerOpenMs": { "local": { "targetMs": 500, "graceMs": 300, "hardCeilingMs": 800 }, "ci": { "targetMs": 500, "graceMs": 300, "hardCeilingMs": 800 } },
   "selected-artist.notificationDrawerCloseMs": { "local": { "targetMs": 500, "graceMs": 300, "hardCeilingMs": 800 }, "ci": { "targetMs": 500, "graceMs": 300, "hardCeilingMs": 800 } },
   "selected-artist.galleryReturnMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
+  "selected-artist.coldHomeMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 } },
+  "selected-artist.albumDetailsCloseMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 } },
   "cover-lookup.modalVisibleMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "cover-lookup.candidateReadyMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "cover-lookup.candidateSelectionMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "cover-lookup.saveAcceptedMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
+  "cover-lookup.reopenAfterSaveMs": { "local": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 }, "ci": { "targetMs": 1000, "graceMs": 400, "hardCeilingMs": 1400 } },
   "cover-lookup.localCardsShownMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "cover-lookup.reopenAllCardsShownMs": { "local": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 }, "ci": { "targetMs": 100, "graceMs": 200, "hardCeilingMs": 300 } },
   "root-album-browse.rootAlbumBrowseApiMs": { "local": { "targetMs": 6000, "graceMs": 400, "hardCeilingMs": 6400 }, "ci": { "targetMs": 6000, "graceMs": 400, "hardCeilingMs": 6400 } },

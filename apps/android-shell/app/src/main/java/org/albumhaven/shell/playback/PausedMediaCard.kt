@@ -109,5 +109,8 @@ class PausedCardSchedule(
 /** Five seconds before One UI's one-minute removal, measured on the owner's phone (see the pull request). */
 const val PLAIN_PAUSED_AFTER_MS = 55_000L
 
-/** Six hours of one pause (owner, 2026-12-04); then the notification goes. */
-const val PAUSED_CARD_LIMIT_MS = 6 * 60 * 60 * 1000L
+/**
+ * A day of one pause (owner, 2026-12-09, "Make it 24 hours"; six hours since 2026-12-04); then the
+ * notification goes, and with it the foreground that keeps Android from freezing the app.
+ */
+const val PAUSED_CARD_LIMIT_MS = 24 * 60 * 60 * 1000L

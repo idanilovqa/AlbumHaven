@@ -2,6 +2,7 @@ const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
+const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
 const port = Number(process.env.PHASE7_AUTH_PORT || 6180);
 const smtpPort = Number(process.env.PHASE7_AUTH_SMTP_PORT || 6181);
@@ -19,19 +20,22 @@ process.env.PHASE7_AUTH_CONTROL_URL = `http://127.0.0.1:${controlPort}`;
 process.env.PHASE7_AUTH_WORKER_URL = `http://127.0.0.1:${workerPort}`;
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   testDir: path.join(__dirname, 'tests', 'e2e', 'phase7', 'auth-lifecycle'),
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'phase7-auth'),
   forbidOnly: Boolean(process.env.CI),
   fullyParallel: false,
   workers: 1,
-  retries: 0,
+  ...FAILURE_ONLY_CAPTURE,
   timeout: 120000,
   expect: { timeout: 10000 },
   reporter: process.env.CI ? [['list'], ['github']] : [['list']],
   use: {
     ...browserUse,
     baseURL: `http://127.0.0.1:${port}`,
-    trace: 'retain-on-failure',
+    trace: FAILURE_ONLY_TRACE,
     screenshot: 'only-on-failure',
   },
   projects: [{ name: 'phase7-auth-lifecycle' }],

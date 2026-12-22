@@ -1877,6 +1877,41 @@ test('unfinished replacement body blocks SSR fallback during a later root contin
   await body;
 });
 
+test('an earlier root page loaded above an anchored page keeps the anchor as authority (FTC-TAGS-050)', async () => {
+  const { ProductionViewObserver, readAppliedAlbumTargetEvidence } = await import(observerUrl);
+  const page = new FakePage();
+  const observer = new ProductionViewObserver(page, page);
+  const root = 'http://127.0.0.1/view-data?surface=albums&category=main_library&gallery_page_size=50';
+  const anchorUrl = `${root}&gallery_anchor_artist=Target`;
+  const anchored = { payload_tier: 'gallery_page', query: '', selected_artist: '', gallery_scope: 'all',
+    visible_library_categories: ['main_library'],
+    gallery_page: { revision: 'r1', next_cursor: 'next', has_more: true, previous_cursor: 'earlier', has_previous: true },
+    artist_groups: [{ artist: 'Target', albums: [{ key: 'target', name: 'Target Album' }] }] };
+  const earlier = { ...anchored,
+    gallery_page: { revision: 'r1', next_cursor: 'anchor', has_more: true, previous_cursor: null, has_previous: false },
+    artist_groups: [{ artist: 'Before', albums: [{ key: 'before', name: 'Before Album' }] }] };
+  for (const [url, payload] of [
+    [anchorUrl, anchored],
+    [`${anchorUrl}&gallery_cursor=earlier&gallery_page_direction=previous&omit_sidebar=1`, earlier],
+  ]) {
+    const pageRequest = request(url);
+    page.emit('request', pageRequest);
+    page.emit('response', response(pageRequest, payload));
+    page.emit('requestfinished', pageRequest);
+    await flushPromises();
+  }
+  // The client prepends the earlier page and keeps the anchored page's forward cursor.
+  const projection = { ...anchored, surface: 'albums',
+    gallery_page: { ...anchored.gallery_page, previous_cursor: null, has_previous: false },
+    artist_groups: [...earlier.artist_groups, ...anchored.artist_groups] };
+  assert.equal(observer.read().latestFullRequestUrl, anchorUrl);
+  const evidence = readAppliedAlbumTargetEvidence(observer.read(), projection, null,
+    { artist: 'Target', album: 'Target Album' });
+  assert.equal(evidence.canonicalReadyMatch, true);
+  assert.equal(readAppliedAlbumTargetEvidence(observer.read(), projection, null,
+    { artist: 'Target', album: 'Missing Album' }).canonicalReadyMatch, false);
+});
+
 test('accumulated root evidence rejects stale page revision and scope', async () => {
   const { matchesAccumulatedRootProjection, readCanonicalAlbumTargetEvidence } = await import(observerUrl);
   const payload = { payload_tier: 'gallery_page', query: '', selected_artist: '', gallery_scope: 'all',

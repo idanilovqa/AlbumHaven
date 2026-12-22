@@ -22,22 +22,22 @@ test('notification history performance data preserves unowned tasks and uses the
   assert.match(spec, /const notificationHistorySize = await seedCoverLookupNotificationHistory\(\);/u);
 });
 
-test('scan and cover refresh idle wait includes queued post-scan cover work', async () => {
+const IDLE_STATUS = {
+  scan_in_progress: false,
+  covers_in_progress: false,
+  pending_cover_refresh_after_scan: false,
+  problematic_index_in_progress: false,
+};
+
+for (const [title, busy] of [
+  ['queued post-scan cover work', { pending_cover_refresh_after_scan: true }],
+  // FTC-PATH-VIS-001: Problematic Files lists the scan's albums only once its index has caught up.
+  ['the Problematic Files index catching up', { problematic_index_in_progress: true }],
+]) test(`scan and cover refresh idle wait includes ${title}`, async () => {
   const { AppBarActions } = await import(pathToFileURL(
     path.join(repoRoot, 'tests/e2e/actions/appBarActions.js'),
   ).href);
-  const statuses = [
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: true,
-    },
-    {
-      scan_in_progress: false,
-      covers_in_progress: false,
-      pending_cover_refresh_after_scan: false,
-    },
-  ];
+  const statuses = [{ ...IDLE_STATUS, ...busy }, IDLE_STATUS];
   let reads = 0;
   const page = {
     url: () => 'https://album-haven.test/',
@@ -63,7 +63,7 @@ test('scan and cover refresh idle wait includes queued post-scan cover work', as
   });
 
   assert.equal(reads, 2);
-  assert.equal(result.pending_cover_refresh_after_scan, false);
+  assert.equal(result, IDLE_STATUS);
 });
 
 test('cover cache diagnostics inspect the opaque production key and exact stored epoch', async () => {
@@ -156,7 +156,7 @@ test('Artist Tree folding waits for the shell transition to settle', async () =>
   assert.equal(result.transitioning, false);
 });
 
-test('sidebar selection actions unfold the Artist Tree before using its links', async () => {
+test('sidebar selection actions show the Artists tree before using its links', async () => {
   const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
   const calls = [];
   const indexedArtist = {
@@ -175,8 +175,7 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
       async click() { calls.push('all-click'); },
     },
   });
-  actions.setArtistTreeFolded = async (folded) => {
-    assert.equal(folded, false);
+  actions.showArtistsTree = async () => {
     calls.push('unfold');
   };
 
@@ -189,6 +188,36 @@ test('sidebar selection actions unfold the Artist Tree before using its links', 
     'unfold', 'named-click',
     'unfold', 'all-scroll', 'all-click',
   ]);
+});
+
+test('showing the Artists tree unfolds a folded panel and switches an unfolded one on its view rail', async () => {
+  const { NavigationPanelActions } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/navigationPanelActions.js')).href);
+  const run = async ({ folded, tree, railShown }) => {
+    const calls = [];
+    const sidebarList = {
+      async getAttribute(name) { assert.equal(name, 'data-navigation-tree'); return tree; },
+    };
+    const actions = new NavigationPanelActions({
+      sidebarList,
+      async readArtistTreeFoldState() { return { folded, transitioning: false }; },
+      // Pointing at the edge brings the hidden view rail back.
+      libraryViewsEdge: { async click() { calls.push('edge'); railShown = true; } },
+      artistsViewButton: {
+        async isVisible() { return railShown; },
+        async click() { calls.push('artists'); tree = 'artists'; },
+      },
+    });
+    actions.setArtistTreeFolded = async (value) => { calls.push(`fold:${value}`); tree = 'artists'; };
+    // The settled tree is asserted through Playwright; only the user actions are recorded here.
+    await actions.showArtistsTree().catch((error) => {
+      if (!/toHaveAttribute|toBeVisible|expect|locator/i.test(String(error?.message || error))) throw error;
+    });
+    return calls;
+  };
+  assert.deepEqual(await run({ folded: true, tree: 'custom-collections', railShown: false }), ['fold:false']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: false }), ['edge', 'artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'custom-collections', railShown: true }), ['artists']);
+  assert.deepEqual(await run({ folded: false, tree: 'artists', railShown: false }), []);
 });
 
 test('cover toast entrance observation is cancelled when native search fails', async () => {
@@ -642,7 +671,9 @@ test('active sidebar viewport evidence uses the scrolling sidebar and excludes t
     navigation,
     /document\.querySelector\(selectors\.globalPlayerSelector\)/,
   );
-  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ selectors\.viewportPadding/);
+  // The tree list scrolls: unscrolled, its first row may sit on the list's top edge; scrolled, rows clear it.
+  assert.match(navigation, /const topPadding = sidebar\.scrollTop > 0 \? selectors\.viewportPadding : 0;/);
+  assert.match(navigation, /activeRect\.top >= sidebarRect\.top \+ topPadding/);
   assert.match(
     navigation,
     /const visibleBottom = Math\.min\([\s\S]*sidebarRect\.bottom - selectors\.viewportPadding,[\s\S]*playerRect\.top - selectors\.viewportPadding[\s\S]*activeRect\.bottom <= visibleBottom/,
@@ -843,6 +874,57 @@ test('Scan Page phase observation reads current titles without nested subprogres
   }
 });
 
+test('Scan Page phase observation counts a stage shorter than one poll by its completed elapsed time', async () => {
+  // OPS-003C (run 47272294216): a quick scan read its tags between two status polls, so the guide drew
+  // "Read tags & metadata" only as complete, with its recorded elapsed time, and never as current.
+  const vm = require('node:vm');
+  const { ScanPage } = await import(pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/scanPage.js')).href);
+  class Element {
+    constructor(label = '', progress = null) {
+      this.textContent = label; this.hidden = false;
+      this.title = { textContent: label };
+      this.progress = progress === null ? null : { textContent: progress };
+    }
+    getBoundingClientRect() { return { width: 100, height: 30 }; }
+    querySelector(selector) {
+      return { strong: this.title, '[data-stage-progress]': this.progress }[selector] || null;
+    }
+  }
+  const scanPage = Object.create(ScanPage.prototype);
+  const loader = new Element();
+  let current = [new Element('Discover files', '12 files found')];
+  let complete = [];
+  let inspect;
+  scanPage.page = {
+    async evaluateHandle(callback, selectors) {
+      const observation = vm.runInNewContext(`(${callback.toString()})(selectors)`, {
+        selectors, HTMLElement: Element,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+        document: {
+          documentElement: {},
+          querySelector: (selector) => (selector === scanPage.loaderSelector ? loader : null),
+          querySelectorAll: (selector) => ({
+            [scanPage.currentPhaseSelector]: current, [scanPage.completePhaseSelector]: complete,
+          }[selector] || []),
+        },
+        MutationObserver: class { constructor(callback) { inspect = callback; } observe() {} disconnect() {} },
+      });
+      return { evaluate: async (read) => read(observation), dispose: async () => {} };
+    },
+  };
+  const observation = await scanPage.startPhaseObservation();
+  // The next render already shows covers: discover and metadata ran, the skipped relations did not.
+  current = [new Element('Update cover art', '0 of 4 albums checked')];
+  complete = [
+    new Element('Discover files', 'elapsed 1s'),
+    new Element('Read tags & metadata', 'elapsed 0s'),
+    new Element('Refresh artist relations', ''),
+  ];
+  inspect();
+  const { titles } = await observation.finish();
+  assert.deepEqual([...titles], ['Discover files', 'Update cover art', 'Read tags & metadata']);
+});
+
 test('dedicated scan action acceptance follows the current secondary Browse and quiet Cancel GalleryBar', async () => {
   const source = read('tests/e2e/actions/scanPageActions.js').replace(/^import .*;\r?$/gm, '').replace('export class ', 'class ');
   const Actions = require('node:vm').runInNewContext(`${source}\nScanPageActions`, {
@@ -932,7 +1014,7 @@ test('incremental scan actions expose separate busy and completion boundaries', 
         async get(pathname, options) {
           assert.equal(pathname, 'http://127.0.0.1:4173/status');
           assert.deepEqual(options, {
-            headers: { Cookie: '__Host-album_haven_session=scan-session' },
+            headers: { Cookie: '__Host-album_haven_session=scan-session', Connection: 'close' },
           });
           interactions.push('status-probe');
           return {
@@ -1050,6 +1132,7 @@ test('functional browser requests explicitly carry secure loopback session cooki
       headers: {
         Accept: 'application/json',
         Cookie: '__Host-album_haven_session=opaque-session; album_haven_session_csrf=csrf-token',
+        Connection: 'close',
       },
       timeout: 1234,
     },
@@ -1316,7 +1399,7 @@ test('cover lookup and loop journeys select exact seeded albums before feature a
     coverLookup,
     /FTC-COVERS-013[\s\S]*holdLaterProviderFixture\(\)[\s\S]*waitForLaterProviderFixtureBlocked\(\)[\s\S]*waitForPartialRemoteCandidates\(\)[\s\S]*waitForTaskActive\(taskTitle\)[\s\S]*selectFirstRemoteCoverAndSave\(\{[\s\S]*?stableCoverLocator:\s*trackModalActions\.trackModal\.detailedCoverImage,[\s\S]*?\}\)[\s\S]*waitForTaskStatus\(taskTitle, '1 covers found'[\s\S]*releaseLaterProviderFixture\(\)[\s\S]*reloadAndOpenDrawer\(\)/,
   );
-  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*selectedCoverPath = await coverPathForReference\(selection\.payload\?\.optimistic_cover_ref\)[\s\S]*modal\.activeLocalCover\.coverPath[\s\S]*selectedCoverPath/);
+  assert.match(coverLookup, /selectedRemoteCover = selection\.candidate[\s\S]*modal\.activeLocalCover\.coverPath\)\.toMatch\(\/\[\\\\\/\]cover\\\.jpg\$\/i\)/);
   assert.match(
     coverLookup,
     /selectedRemoteCandidateId = selection\.candidateId[\s\S]*readRemoteCandidateEvidence\([\s\S]*selectedRemoteCandidateId[\s\S]*persistedSelectedRemoteCover\.sha256[\s\S]*selectedRemoteCover\.sha256/,
@@ -3439,6 +3522,7 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       super();
       this.complete = complete;
       this.naturalWidth = naturalWidth;
+      this.currentSrc = productionSrc;
       this.attributes = new Map([
         ['data-production-cover-src', productionSrc],
         ['loading', loading],
@@ -3523,6 +3607,11 @@ test('decoded gallery window ignores offscreen native-lazy cards until real trav
       hasFirstDecodedVisibleGalleryCover(args),
       true,
       'first-cover paint accepts decoded server markup before hydration metadata arrives',
+    );
+    assert.deepEqual(
+      hasFirstDecodedVisibleGalleryCover({ ...args, sources: true }).sources,
+      ['/cover?path=visible'],
+      'the diagnostic read lists exactly the covers the wait accepts',
     );
     visibleImage.complete = false;
     visibleImage.naturalWidth = 0;
@@ -3877,6 +3966,55 @@ test('mounted gallery checkpoints wait for the final unchanged virtual-grid meas
       true,
       'The checkpoint settles only after an unchanged measurement matches the rendered viewport.',
     );
+  } finally {
+    if (originalDocument === undefined) delete globalThis.document;
+    else globalThis.document = originalDocument;
+    if (originalHTMLElement === undefined) delete globalThis.HTMLElement;
+    else globalThis.HTMLElement = originalHTMLElement;
+    if (originalDiagnostics === undefined) delete globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+    else globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = originalDiagnostics;
+  }
+});
+
+test('after a resize the gallery settles only once the grid has laid out and measured its current width', async () => {
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/poms/galleryPage.js')).href;
+  const { hasSettledVirtualGalleryMeasurement } = await import(moduleUrl);
+  class FakeElement {}
+  const gallery = new FakeElement();
+  Object.assign(gallery, { scrollTop: 3258, clientWidth: 1164 });
+  const originalDocument = globalThis.document;
+  const originalHTMLElement = globalThis.HTMLElement;
+  const originalDiagnostics = globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__;
+  globalThis.HTMLElement = FakeElement;
+  globalThis.document = { querySelector: () => gallery };
+  // FTC-GALLERY-032: the earlier layout at 924 px is settled at the old scroll position; the viewport grew since.
+  const grid = {
+    latestScroll: { renderGeneration: 4, renderRafOwner: 12, scrollTop: 3258 },
+    latestRender: { renderGeneration: 4, renderRafOwner: 12, viewportTop: 3258 },
+    latestMeasurement: { changed: false, renderGeneration: 4, scrollTop: 3258 },
+    lastByType: {
+      'resize-applied': { sequence: 20, layoutWidth: 920 },
+      'measure-completed': { sequence: 21, changed: false },
+    },
+  };
+  globalThis.__ALBUM_HAVEN_VIRTUAL_GRID__ = grid;
+  const args = { galleryScrollSelector: '#albums-scroll', atCurrentWidth: true };
+
+  try {
+    assert.equal(hasSettledVirtualGalleryMeasurement({ galleryScrollSelector: '#albums-scroll' }), true,
+      'Without the option only the latest measurement counts.');
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'The layout at the old width is not the settled gallery: its scroll move is still to come.');
+    grid.lastByType['resize-applied'] = { sequence: 30, layoutWidth: 1160 };
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), false,
+      'A layout at the new width that has not been measured since is not settled.');
+    Object.assign(gallery, { scrollTop: 2399 });
+    grid.lastByType['measure-completed'] = { sequence: 31, changed: false };
+    Object.assign(grid.latestScroll, { scrollTop: 2399 });
+    Object.assign(grid.latestRender, { viewportTop: 2399 });
+    Object.assign(grid.latestMeasurement, { scrollTop: 2399 });
+    assert.equal(hasSettledVirtualGalleryMeasurement(args), true,
+      'Laid out and measured at the current width, at the scroll position that layout moved to.');
   } finally {
     if (originalDocument === undefined) delete globalThis.document;
     else globalThis.document = originalDocument;
@@ -4349,6 +4487,7 @@ test('gallery album scroll uses directional wheel input when an attached virtual
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     },
     {
       attached: true,
@@ -4469,6 +4608,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
     width: 600,
     height: 500,
   });
+  Object.assign(gallery, { scrollTop: 240, clientHeight: 500, scrollHeight: 1800 });
   const card = new FakeElement({
     left: 40,
     top: 80,
@@ -4508,6 +4648,7 @@ test('gallery target viewport snapshot measures attached card and stable gallery
         intersects: true,
         offscreen: false,
         scrollDirection: 0,
+        gallery: { scrollTop: 240, maxScrollTop: 1300 },
       },
     );
     assert.equal(evaluateAllCalls, 1);
@@ -4571,6 +4712,7 @@ test('gallery album scroll accepts a target that intersects after the final atta
         intersects: false,
         offscreen: true,
         scrollDirection: -1,
+        gallery: { scrollTop: 1000, maxScrollTop: 100000 },
       };
     }
     return {
@@ -4750,6 +4892,47 @@ test('gallery album scroll stops after exhausting the measured scroll boundary',
   assert.equal(scrollTop, 1350);
 });
 
+test('gallery album scroll judges the boundary on the geometry the target was measured against', async () => {
+  // FTC-ARTIST-FAMILY-019: the target was measured above the viewport before the virtual grid reset the
+  // new artist's gallery to the top; a scroll read after the reset said "at the top" and the helper
+  // failed after 0 scroll actions instead of following the target.
+  const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
+  const { GalleryActions } = await import(moduleUrl);
+  const wheelDeltas = [];
+  const movementWaits = [];
+  const viewportStates = [
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: -1,
+      gallery: { scrollTop: 750, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: false, offscreen: true, scrollDirection: 1,
+      gallery: { scrollTop: 0, maxScrollTop: 750 } },
+    { attached: true, detached: false, intersects: true, offscreen: false, scrollDirection: 0,
+      gallery: { scrollTop: 450, maxScrollTop: 750 } },
+  ];
+  let scrollTop = 0;
+  const actions = new GalleryActions({
+    async waitForGalleryScrollMovement(previousScrollTop, direction) {
+      movementWaits.push([previousScrollTop, direction]);
+    },
+    sectionByArtistHeading() {
+      return { getByRole: () => ({ first: () => ({ async count() { return 1; } }) }) };
+    },
+  });
+  actions.readGalleryScrollState = async () => ({ scrollTop, clientHeight: 600, maxScrollTop: 750 });
+  actions.scrollGalleryBy = async (deltaY) => {
+    wheelDeltas.push(deltaY);
+    scrollTop = Math.max(0, Math.min(750, scrollTop + deltaY));
+  };
+  actions.readAlbumGalleryViewportState = async () => viewportStates.shift();
+
+  await actions.scrollToAlbumUnderHeading('Control Signal Partner', 'Control Partner Solo');
+
+  assert.equal(viewportStates.length, 0);
+  assert.deepEqual(wheelDeltas, [-450, 450]);
+  assert.deepEqual(movementWaits, [[0, -1], [0, 1]]);
+});
+
 test('gallery album scroll fails after bounded attempts while an attached target stays non-intersecting', async () => {
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/galleryActions.js')).href;
   const { GalleryActions } = await import(moduleUrl);
@@ -4779,6 +4962,7 @@ test('gallery album scroll fails after bounded attempts while an attached target
       intersects: false,
       offscreen: true,
       scrollDirection: 1,
+      gallery: { scrollTop: 120, maxScrollTop: 1800 },
     };
   };
 
@@ -5132,7 +5316,7 @@ test('the long cover notification lifecycle owns enough CI budget to reach cance
 test('the rating authority scan lifecycle owns enough CI budget for queued cover refresh work', () => {
   const albumRatings = read('tests/e2e/specs/albumRatings.spec.js');
   const scenarioStart = albumRatings.indexOf(
-    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while import and scan seed missing ratings'",
+    "test('FTC-ALBUM-TASTE-013 keeps app ratings authoritative while the scan seeds missing ratings'",
   );
   const scenario = albumRatings.slice(scenarioStart);
 
@@ -5383,6 +5567,7 @@ test('cover lookup measures exact no-size production cover bytes through the act
     headers: {
       Accept: 'image/*',
       Cookie: '__Host-album_haven_session=cover-session',
+      Connection: 'close',
     },
   });
   assert.deepEqual(evidence, {
@@ -6003,7 +6188,8 @@ test('Settings measurement prepares the real button action and observes the moda
   const { SettingsModalAppBarActions } = await import(moduleUrl);
   const originalDocument = global.document;
   try {
-    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [] };
+    let tabPending = true;
+    const visibleElement = { offsetWidth: 1, offsetHeight: 0, getClientRects: () => [], hasAttribute: name => tabPending && name === 'data-utility-tab-pending' };
     global.document = {
       querySelector(selector) {
         return ['#utility-modal', '#utility-modal [role="dialog"][aria-label="Settings"]', '#utility-modal [role="tablist"][aria-label="Settings sections"]', '.utility-modal-body'].includes(selector)
@@ -6023,6 +6209,8 @@ test('Settings measurement prepares the real button action and observes the moda
       async waitForPageCondition(callback, options, argument) {
         conditionCalls += 1;
         assert.equal(options.timeout, 4321);
+        assert.equal(callback(argument), false, 'a visible body still hidden for its tab render is not open');
+        tabPending = false;
         assert.equal(callback(argument), true);
       },
     });
@@ -6769,4 +6957,37 @@ test('Edit Tags duration gates use the shared timing-budget helper', () => {
     performanceSpec,
     /expectTimingBudget\(\s*expect,\s*probe\.durationMs,\s*CONCURRENT_PROBE_BUDGET/,
   );
+});
+
+// FTC-ALBUM-DETAILS-031 reads 14 Cover Look Up cards; each read named its file through a new Python
+// process and database connection, twice, about 5 s a card, so the case ran out of its 300 s on a busy
+// runner. A reference names one file for good, so each is looked up once per test process.
+test('cover references are read from the database once per reference', async () => {
+  const { createCoverReferences } = await import(pathToFileURL(
+    path.join(repoRoot, 'tests/e2e/helpers/coverReferences.js'),
+  ).href);
+  const queries = [];
+  const named = [['RefOne', 'C:/Music/Album/cover.jpg'], ['RefTwo', 'C:/Music/Album/back.jpg']];
+  const references = createCoverReferences(async (refs, paths) => {
+    queries.push({ refs, paths });
+    return named.filter(([reference, coverPath]) => refs.includes(reference) || paths.includes(coverPath));
+  });
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    assert.equal(await references.coverPathForReference('RefOne'), 'C:/Music/Album/cover.jpg');
+  }
+  assert.equal(queries.length, 1, 'a card read again names its file without another query');
+  // A file's reference is asked each time (a database reset names it anew), and its answer is kept.
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwo');
+  named[1][0] = 'RefTwoAfterReset';
+  assert.equal(await references.coverReferenceForPath('C:/Music/Album/back.jpg'), 'RefTwoAfterReset');
+  assert.equal(await references.coverPathForReference('RefTwo'), 'C:/Music/Album/back.jpg');
+  assert.equal(queries.length, 3);
+
+  // A reference the server has not named is asked again; an empty one never is.
+  assert.equal(await references.coverPathForReference('RefNew'), '');
+  named.push(['RefNew', 'C:/Music/Album/new.jpg']);
+  assert.equal(await references.coverPathForReference('RefNew'), 'C:/Music/Album/new.jpg');
+  assert.equal(await references.coverPathForReference(''), '');
+  assert.equal(queries.length, 5);
 });

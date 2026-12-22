@@ -10,6 +10,9 @@ import {
   observeSwitchPresentation,
   readGaplessPlaybackDiagnostics,
 } from '../helpers/index.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 const ARTIST = 'Playback Start Signals';
 const ALBUM = 'Length And Repetition';

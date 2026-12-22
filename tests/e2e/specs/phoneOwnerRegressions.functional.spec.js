@@ -1,11 +1,15 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { LibraryHomeFromSettings } from '../poms/libraryHomeFromSettings.js';
+import { StartupProgress } from '../poms/startupProgress.js';
 import { framesFrom, startFrameStateRecorder } from '../helpers/frameStateRecorder.js';
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { expectSquareCorners, measureAnchorCorners } from '../helpers/anchorCornerMeasure.js';
 import { RARITY_ALBUM } from '../helpers/looseTracksScenario.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
+
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // Artists of the functional-core fixture: Mastodon has artist information; Neal Morse is another artist to search.
 const INFO_ARTIST = 'Mastodon';
@@ -236,12 +240,36 @@ test.describe('phone owner regressions', () => {
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
 
-    await stepLogger.step('Search and collapse the search field', async () => {
+    const length = SEARCH_ARTIST.length;
+    await stepLogger.step('Search: the field stays open with the query and gives up focus', async () => {
       await galleryActions.goto(artistPage(INFO_ARTIST));
       await galleryActions.waitForGalleryReady();
       await mobileLayout.search(SEARCH_ARTIST);
       await searchToolbarActions.waitForQuery(SEARCH_ARTIST);
-      if (await mobileLayout.searchInput.isVisible()) await mobileLayout.collapseSearch();
+      await expect(mobileLayout.searchInput).toBeVisible();
+      await expect(mobileLayout.searchInput).not.toBeFocused();
+      await expect(mobileLayout.searchInput).toHaveValue(SEARCH_ARTIST);
+    });
+
+    for (const round of [1, 2]) {
+      await stepLogger.step(`INT-044 round ${round}: a finger on the start of the open field's query focuses it with the caret after the query`, async () => {
+        await mobileLayout.tapSearchTextStart();
+        await expect(mobileLayout.searchInput).toBeFocused();
+        await mobileLayout.expectSearchCaretSettledAt(SEARCH_ARTIST, length);
+        // Once focused, a finger places the caret where it lands.
+        await mobileLayout.tapSearchTextStart();
+        await expect.poll(async () => (await mobileLayout.readSearchCaret()).start).toBeLessThan(length);
+        // Submitting again leaves the field open with the query and without focus, as the search did.
+        await mobileLayout.searchInput.press('Enter');
+        await expect(mobileLayout.searchInput).not.toBeFocused();
+        await expect(mobileLayout.searchInput).toHaveValue(SEARCH_ARTIST);
+      });
+    }
+
+    await stepLogger.step('Collapse the search field', async () => {
+      await mobileLayout.tapSearchTextStart();
+      await expect(mobileLayout.searchInput).toBeFocused();
+      await mobileLayout.collapseSearch();
     });
 
     for (const round of [1, 2, 3]) {
@@ -249,8 +277,7 @@ test.describe('phone owner regressions', () => {
         await mobileLayout.searchButton.tap();
         await expect(mobileLayout.searchInput).toBeVisible();
         await expect(mobileLayout.searchInput).toBeFocused();
-        const length = SEARCH_ARTIST.length;
-        expect(await mobileLayout.readSearchCaret()).toEqual({ value: SEARCH_ARTIST, start: length, end: length, focused: true });
+        await mobileLayout.expectSearchCaretSettledAt(SEARCH_ARTIST, length);
         // The next round starts after a finger put the caret at the start of the query.
         await mobileLayout.tapSearchTextStart();
         await expect.poll(async () => (await mobileLayout.readSearchCaret()).start).toBeLessThan(length);
@@ -366,6 +393,9 @@ test.describe('phone owner regressions', () => {
     await stepLogger.step('ADMIN-SLOW: the Admin page opens within budget', async () => {
       await galleryActions.goto('/');
       await expect(mobileLayout.home).toBeVisible();
+      // The owner taps Settings once the start-up screen has released the page, so the Admin clock
+      // times opening Admin, not the end of start-up still running under that screen.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await mobileLayout.settingsButton.tap();
       await expect(mobileLayout.adminLink).toBeVisible();
       const recorder = await startFrameStateRecorder(page, settings.settingsProbes);

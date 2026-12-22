@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 
 const MINIMUM_PYTEST_CASES = 3037;
 const MINIMUM_PYTEST_MODULES = 147;
@@ -83,11 +84,25 @@ function validateComponentDiscovery(componentCases, matrix) {
     : [`component discovery found ${componentCases.length} cases but ${TEST_DATA_MATRIX} owns ${owned}`];
 }
 
+// setup-uv publishes no floating major tag (`@v10` does not resolve), so the action is pinned by commit.
+const PINNED_UV = [
+  /astral-sh\/setup-uv@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\s*\r?\n\s+version:\s*["']\d+\.\d+\.\d+["']\s*\r?\n\s+enable-cache:\s*false/,
+  'pinned uncached uv',
+];
+
+function uvInstall(requirements) {
+  const file = requirements.replaceAll('.', '\\.');
+  return [
+    new RegExp(`uv pip install --system --compile-bytecode --python "\\$\\{\\{ env\\.pythonLocation \\}\\}" -r ${file}\\s`),
+    `uv install of ${requirements}`,
+  ];
+}
+
 function validateDependencyContract(requirements) {
   const lines = String(requirements || '').split(/\r?\n/).map((line) => line.trim().toLowerCase());
-  return lines.includes('imageio-ffmpeg==0.6.0')
+  return lines.includes('imageio-ffmpeg==0.8.2')
     ? []
-    : ['CI requires imageio-ffmpeg 0.6.0 for the approved bundled FFmpeg contract'];
+    : ['CI requires imageio-ffmpeg 0.8.2 for the approved bundled FFmpeg contract'];
 }
 
 function skipAllowed(skip, allowedSkips) {
@@ -123,14 +138,12 @@ function requirePatterns(source, patterns, label, errors) {
 }
 
 function validateWorkflowContract(workflow) {
-  const errors = [];
-  if (!/^on:\r?\n\s+pull_request:/m.test(workflow)
-    || /^\s{2}(?:push|schedule|workflow_dispatch|pull_request_target):/m.test(workflow)) {
-    errors.push('foundation workflow must remain pull-request-only');
-  }
+  const errors = [...pipelineTriggerErrors(workflow)];
+  // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
+  if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
     [/ExpectedMajorVersion\s+17/, 'PostgreSQL 17'],
-    [/7\.1-essentials_build-www\.gyan\.dev/, 'FFmpeg 7.1-essentials_build-www.gyan.dev'],
+    [/9\.0\.2-essentials_build-www\.gyan\.dev/,'FFmpeg 9.0.2-essentials_build-www.gyan.dev'],
   ], 'foundation workflow', errors);
 
   const jobs = {
@@ -138,9 +151,8 @@ function validateWorkflowContract(workflow) {
     components: jobSource(workflow, 'test_components', 'test_node_windows'),
     windowsNode: jobSource(workflow, 'test_node_windows', 'test_python'),
     python: jobSource(workflow, 'test_python', 'e2e_production_parity'),
-    parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7_auth'),
-    phase7Auth: jobSource(workflow, 'e2e_phase7_auth', 'e2e_phase7_admin'),
-    phase7Admin: jobSource(workflow, 'e2e_phase7_admin', 'e2e_mobile'),
+    parity: jobSource(workflow, 'e2e_production_parity', 'e2e_phase7'),
+    phase7: jobSource(workflow, 'e2e_phase7', 'e2e_mobile'),
     mobile: jobSource(workflow, 'e2e_mobile', 'e2e_functional'),
     functional: jobSource(workflow, 'e2e_functional', 'e2e_performance_ci'),
     performance: jobSource(workflow, 'e2e_performance_ci', 'review_scope'),
@@ -191,8 +203,8 @@ function validateWorkflowContract(workflow) {
       [/node-version:\s*["']22["']/, 'Node.js 22'],
       [/python-version:\s*["']3\.11["']/, 'Python 3.11'],
       [/cache:\s*npm/, 'npm cache'],
-      [/cache:\s*pip/, 'pip cache'],
-      [/cache-dependency-path:\s*requirements\.txt/, 'Python cache dependency path requirements.txt'],
+      PINNED_UV,
+      uvInstall(name === 'Windows Python' ? 'requirements.txt' : 'requirements-runtime.txt'),
       [/-Mode\s+Provision/, 'isolated PostgreSQL provision'],
       [/-Mode\s+Teardown/, 'isolated PostgreSQL teardown'],
       [/\$env:PGPASSWORD\s*=\s*\$null[\s\S]*write-foundation-version-manifest\.cjs\s+--profile=windows/, 'clear inherited PostgreSQL admin password before version manifest'],
@@ -207,7 +219,8 @@ function validateWorkflowContract(workflow) {
     [/python-version:\s*["']3\.11["']/, 'Python 3.11'],
     [/cache:\s*npm/, 'npm cache'],
     [/cache-dependency-path:\s*package-lock\.json/, 'package-lock.json cache dependency path'],
-    [/cache:\s*pip/, 'pip cache'],
+    PINNED_UV,
+    uvInstall('requirements-runtime.txt'),
     [/npm run test:js:all/, 'complete glob-discovered Node suite'],
     [/run: node scripts\/ci\/validate-bounded-interactions\.cjs\s*$/m, 'complete bounded interaction inventory validation'],
     [/run: node scripts\/run-bounded-interactions\.cjs --node-only\s*$/m, 'skip-free bounded interaction JavaScript contracts'],
@@ -239,8 +252,8 @@ function validateWorkflowContract(workflow) {
   ], 'production parity job', errors);
 
   for (const [name, source, command] of [
-    ['Phase 7 auth', jobs.phase7Auth, 'npm run test:e2e:phase7:auth'],
-    ['Phase 7 admin', jobs.phase7Admin, 'npm run test:e2e:phase7:admin'],
+    ['Phase 7 auth', jobs.phase7, 'npm run test:e2e:phase7:auth'],
+    ['Phase 7 admin', jobs.phase7, 'npm run test:e2e:phase7:admin'],
     ['Phone layout', jobs.mobile, 'npm run test:e2e:mobile:layout'],
     ['Phone feedback', jobs.mobile, 'npm run test:e2e:mobile:feedback'],
   ]) {
@@ -266,6 +279,21 @@ function validateWorkflowContract(workflow) {
     ], name, errors);
   }
 
+  // Both Phase 7 suites share one job (P9-CI-051); an always-running last step reports each suite's
+  // own result, which every verification gate reads under the suite's own name.
+  requirePatterns(jobs.phase7, [
+    [/- name: Report Phase 7 suite results\r?\n\s+id: phase7_results\r?\n\s+if: \$\{\{ always\(\) \}\}/, 'always-running suite result report'],
+  ], 'Phase 7 job', errors);
+  for (const suite of ['auth', 'admin']) {
+    if (!jobs.phase7.includes(`${suite}_result: \${{ steps.phase7_results.outputs.${suite}_result }}`)) {
+      errors.push(`Phase 7 job must output the ${suite} suite's own result`);
+    }
+    if (workflow.split(`\${{ needs.e2e_phase7.outputs.${suite}_result || 'skipped' }}`).length - 1 !== 2
+      || !workflow.includes(`e2e_phase7_${suite}: needs.e2e_phase7.outputs.${suite}_result || "skipped",`)) {
+      errors.push(`every verification gate must read the Phase 7 ${suite} suite's own result`);
+    }
+  }
+
   for (const source of [jobs.functional, jobs.performance]) {
     if (!source) continue;
     for (const dependency of ['review_scope', 'pr_agent_review', 'codex_review']) {
@@ -274,7 +302,9 @@ function validateWorkflowContract(workflow) {
       }
     }
   }
-  requirePatterns(jobs.functional, [
+  // Each functional lane writes its own manifest (P9-CI-041), so the lane script is part of the job.
+  const functionalLane = jobs.functional && fs.readFileSync(path.join(__dirname, 'run-functional-lane.ps1'), 'utf8');
+  requirePatterns(jobs.functional && `${jobs.functional}\n${functionalLane}`, [
     [/\$env:PGPASSWORD\s*=\s*\$null[\s\S]*write-foundation-version-manifest\.cjs\s+--profile=windows/, 'clear inherited PostgreSQL admin password before version manifest'],
     [/write-foundation-version-manifest\.cjs\s+--profile=windows/, 'Windows version manifest validation'],
     [/foundation-versions-[^\r\n]*github\.run_attempt/, 'run-attempt version manifest artifact'],
@@ -343,7 +373,7 @@ if (require.main === module) {
   try {
     const repoRoot = path.resolve(__dirname, '..', '..');
     const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
-    const requirements = fs.readFileSync(path.join(repoRoot, 'requirements.txt'), 'utf8');
+    const requirements = fs.readFileSync(path.join(repoRoot, 'requirements-runtime.txt'), 'utf8');
     const errors = [
       ...validateWorkflowContract(workflow),
       ...validateDependencyContract(requirements),

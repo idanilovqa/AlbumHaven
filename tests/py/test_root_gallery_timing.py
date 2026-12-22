@@ -10,6 +10,9 @@ from music_app.services import library_browse_postgres as browse
 from tests.py.test_library_browse_postgres import _browse_album_row, _EmptyAlbumRatingsService
 
 
+pytestmark = pytest.mark.usefixtures("whole_alias_maps_bridge")
+
+
 @pytest.mark.parametrize(
     ("query_params", "expected"),
     [

@@ -30,7 +30,6 @@ const PRELOADED_DERIVED_TARGETS = new Set(['gallery-artwork-diversity']);
 const OWNER_RUNTIME_ENV_KEYS = [
   'MUSIC_DIR',
   'MUSIC_APP_DATA_DIR',
-  'MUSIC_COVER_CACHE_PATH',
   'PLAYWRIGHT_REAL_APP_URL',
 ];
 

@@ -18,7 +18,11 @@ import threading
 from typing import Any, Callable
 from time import monotonic
 
-from isolatedLibraryApp import configure_isolated_environment, ProviderFixtureService
+from isolatedLibraryApp import (
+    configure_isolated_environment,
+    hibp_range_fixture_body,
+    ProviderFixtureService,
+)
 from isolatedPostgres import (
     IsolatedDatabaseOwnershipLock,
     prepare_app_to_serve,
@@ -173,7 +177,7 @@ class _SMTPServer(_CaptureRequestDrain, socketserver.ThreadingTCPServer):
 class _ControlHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path.startswith("/range/"):
-            body = ("0" * 35 + ":1\r\n").encode("ascii")
+            body = hibp_range_fixture_body()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -507,16 +511,25 @@ class _ServedApp:
 
 
 def _serve_app(port: int, *, prepare: bool, tls_cert: str | None = None, tls_key: str | None = None) -> None:
+    import asyncio
     import uvicorn
     from music_app import create_asgi_app
 
     app = create_asgi_app()
     if prepare:
         prepare_app_to_serve(app)
-    uvicorn.run(
+    config = uvicorn.Config(
         app, host="127.0.0.1", port=port, log_level="warning",
-        ssl_certfile=tls_cert, ssl_keyfile=tls_key,
+        ssl_certfile=tls_cert, ssl_keyfile=tls_key, loop="none",
     )
+    server = uvicorn.Server(config)
+    # The Selector loop, as deployments serve (music_app/services/child_process.py): the Proactor loop's accept
+    # loop stops for good when a client resets mid-accept (WinError 64), as the readiness probe in
+    # _ServedApp.start can, and the app then never answers again.
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(server.serve())
+    if not server.started:
+        sys.exit(3)  # As uvicorn.run: _ServedApp.start reports a start that never served.
 
 
 def main() -> None:
@@ -570,6 +583,10 @@ def main() -> None:
             provider_port=args.provider_port,
         )
         (temp_root / "media").mkdir(parents=True, exist_ok=True)
+        if args.mobile_layout_media or args.playback_media or args.android_handover_media:
+            # These inventories seed tags their generated files don't carry, as the preloaded fixtures'
+            # do (isolatedLibraryApp): a startup catch-up that re-reads the whole root would replace them.
+            os.environ.setdefault("ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP", "off")
         # Every suite owns its current normal Postgres root and inventory, even
         # when the auth-only suite intentionally has no playable media.
         playback_inventory = {}

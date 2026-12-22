@@ -6,7 +6,6 @@ The claims run their own SQL on an in-memory SQLite table: these tests need and 
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
-from pathlib import Path
 import re
 import sqlite3
 from types import SimpleNamespace
@@ -61,7 +60,7 @@ class _Table:
 @pytest.fixture
 def player(monkeypatch):
     monkeypatch.setattr(claims, "require_playback_membership", lambda _connection, _actor: (1, 1))
-    monkeypatch.setattr(claims.PostgresPlaybackClaims, "_track", lambda _self, _actor, track: track)
+    monkeypatch.setattr(claims.PostgresPlaybackClaims, "_track", lambda _self, _actor, track, *, reference_issued=False: track)
     table = _Table()
     clock = [NOW]
 
@@ -536,18 +535,6 @@ def test_the_promise_is_never_shown_as_part_of_the_track(player):
 @pytest.mark.parametrize("promise", ["yes", 1, None])
 def test_the_promise_is_a_boolean(player, promise):
     assert refused(lambda: player.start(str(uuid4()), silences_itself=promise)) == 400
-
-
-def test_neither_the_browser_nor_the_app_promises_a_time_to_fall_silent():
-    # A device the server cannot reach is not waited for: a press elsewhere asks it and starts when it says
-    # nothing. So the clients no longer stop by themselves after a time without the server.
-    root = Path(__file__).resolve().parents[2]
-    web = (root / "music_app/static/js/runtime/playback-ownership-helpers.js").read_text(encoding="utf-8")
-    app = (root / "apps/android-shell/app/src/main/java/org/albumhaven/shell/playback/PlaybackNetwork.kt").read_text(
-        encoding="utf-8")
-
-    assert "silencesItself" not in web
-    assert "silencesItself" not in app
 
 
 def test_a_start_replaces_a_holder_that_yielded_only_while_the_claim_is_still_that_holders(player):

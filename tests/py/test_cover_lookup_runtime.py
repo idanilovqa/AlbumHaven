@@ -27,7 +27,6 @@ def config(tmp_path, monkeypatch):
     return {
         "DATA_DIR": paths["data_dir"],
         "MUSIC_DIR": paths["music_dir"],
-        "COVER_CACHE_PATH": paths["cover_cache_path"],
         "TESTING": True,
         "MUSICBRAINZ_USER_AGENT": "AlbumHavenTests/1.0",
         "PERSISTENCE_BACKENDS": {
@@ -54,11 +53,30 @@ def library_state():
     return {}
 
 
+class _KeyedAlbumsRepository:
+    """A committed selection's albums, read back by key (design slice 3)."""
+
+    reads: list[set[str]] = []
+
+    def __init__(self, _config):
+        pass
+
+    def build_album_payloads_by_track_paths(self, paths):
+        self.reads.append(set(paths))
+        return [{"key": "album-1", "source": "postgres"}]
+
+    def build_problematic_album_payload_by_track_paths(self, _paths):
+        return {"key": "problem-1", "source": "postgres"}
+
+
 @pytest.fixture(autouse=True)
 def postgres_runtime_fakes(config, monkeypatch):
+    from music_app.services import library_browse_postgres
     from music_app.services.library_roots import normalize_library_root_settings
 
     config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    _KeyedAlbumsRepository.reads = []
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", _KeyedAlbumsRepository)
 
     def reject_unisolated_candidate_snapshot_connection(_database_url):
         pytest.fail(
@@ -805,13 +823,14 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     logger = object()
     library_state: dict[str, object] = {"albums": []}
     requested_track_paths = {str(tmp_path / "song.mp3")}
+    queued_save = Future()
 
     class FakeSaveExecutor:
         def submit(self, fn, *args, **kwargs):
             calls["fn"] = fn
             calls["args"] = args
             calls["kwargs"] = kwargs
-            return "fake-future"
+            return queued_save
 
     class SearchExecutor:
         def submit(self, *_args, **_kwargs):
@@ -885,7 +904,11 @@ def test_queue_cover_lookup_save_remote_task_submits_runtime_job(monkeypatch, tm
     assert calls["args"][8].display_only is True
     assert calls["args"][8].art_kind == "cover"
     assert calls["kwargs"]["apply_cover_selection_for_tracks"] is fake_apply_cover_selection_for_tracks
-    assert calls["registered"] == ("task-123", "fake-future")
+    assert calls["registered"] == ("task-123", queued_save)
+    # FTC-COVERS-019: the album's next lookup read waits for this save until it finishes.
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == [queued_save]
+    queued_save.set_result(None)
+    assert cover_lookup_runtime.pending_album_cover_saves(tmp_path) == []
     assert calls["task_update"][0] == "task-123"
     assert calls["task_update"][1]["status"] == "running"
     assert calls["task_update"][1]["result_kind"] == ""
@@ -2016,19 +2039,36 @@ def test_run_cover_lookup_task_no_result_settles_within_shared_provider_deadline
     monkeypatch,
     tmp_path: Path,
 ):
+    """The shared provider deadline settles the task while every provider is
+    still running. Proven by order, not by elapsed time: each provider blocks
+    until the task has returned, so the task can only return by abandoning them
+    at the deadline, never before it, and starts no provider after it. A slow
+    runner can only make the task return later."""
     track_path = tmp_path / "song.mp3"
     album = _album_payload(track_path)
     requested_track_paths = {str(track_path)}
     cancel_event = Event()
     updates: list[dict[str, object]] = []
-    provider_calls: list[str] = []
-    provider_delay_seconds = 0.12
-    config["COVER_LOOKUP_PROVIDER_DEADLINE_SECONDS"] = 0.18
+    deadline_seconds = 0.18
+    config["COVER_LOOKUP_PROVIDER_DEADLINE_SECONDS"] = deadline_seconds
+    # (provider, perf_counter at the call): the clock the provider deadline uses.
+    provider_calls: list[tuple[str, float]] = []
+    providers_returned: list[str] = []
+    providers_released = Event()
+    deadlines_at: list[float] = []
+    build_deadline_at = cover_lookup_runtime.build_cover_lookup_provider_deadline_at
+
+    def record_deadline_at(*args, **kwargs):
+        deadlines_at.append(build_deadline_at(*args, **kwargs))
+        return deadlines_at[-1]
+
+    monkeypatch.setattr(cover_lookup_runtime, "build_cover_lookup_provider_deadline_at", record_deadline_at)
 
     class SlowNoResultProviderRegistry:
         def pause(self, provider_name: str):
-            provider_calls.append(provider_name)
-            time.sleep(provider_delay_seconds)
+            provider_calls.append((provider_name, time.perf_counter()))
+            assert providers_released.wait(timeout=5), f"{provider_name} was never released"
+            providers_returned.append(provider_name)
             return []
 
         def search_music_service_matches(self, _query, *, manual_urls=None, should_cancel=None):
@@ -2080,23 +2120,52 @@ def test_run_cover_lookup_task_no_result_settles_within_shared_provider_deadline
         ),
     )
 
-    started_at = time.perf_counter()
-    cover_lookup_runtime._run_cover_lookup_task(
-        "task-bounded-no-result",
-        config,
-        logger,
-        str(config["MUSICBRAINZ_USER_AGENT"]),
-        album,
-        requested_track_paths,
-        cancel_event,
-    )
-    elapsed_seconds = time.perf_counter() - started_at
+    task_errors: list[BaseException] = []
+    returned: list[tuple[float, list[str]]] = []
 
-    assert elapsed_seconds < 0.32
+    def run_task() -> None:
+        try:
+            cover_lookup_runtime._run_cover_lookup_task(
+                "task-bounded-no-result",
+                config,
+                logger,
+                str(config["MUSICBRAINZ_USER_AGENT"]),
+                album,
+                requested_track_paths,
+                cancel_event,
+            )
+            returned.append((time.perf_counter(), list(providers_returned)))
+        except BaseException as error:
+            task_errors.append(error)
+
+    task = Thread(target=run_task, name="cover-lookup-deadline-task")
+    started_at = time.perf_counter()
+    task.start()
+    try:
+        task.join(timeout=5)
+        assert not task.is_alive(), "the task waited for its blocked providers past the deadline"
+    finally:
+        providers_released.set()
+        calls_started = len(provider_calls)
+        drained_by = time.perf_counter() + 5
+        while len(providers_returned) < calls_started and time.perf_counter() < drained_by:
+            time.sleep(0.005)
+        task.join(timeout=5)
+
+    assert task_errors == []
+    [(returned_at, returned_providers)] = returned
+    [deadline_at] = deadlines_at
+    assert returned_providers == [], "the task returned only after a provider had finished"
+    assert returned_at >= deadline_at
+    assert returned_at - started_at >= deadline_seconds
+    assert provider_calls, "the task abandoned providers it never started"
+    assert {name for name, _called_at in provider_calls} <= {
+        "music_services", "bandcamp", "discogs_cover_art_archive",
+    }, "a provider the task only reaches before its deadline was called"
+    assert all(called_at < deadline_at for _name, called_at in provider_calls), provider_calls
     assert updates[-1]["status"] == "completed"
     assert updates[-1]["progress_label"] == "Completed"
     assert updates[-1]["result_kind"] == "no-results"
-    assert provider_calls
 
 
 def test_run_cover_lookup_task_keeps_service_candidates_found_before_deadline(
@@ -2842,8 +2911,9 @@ def test_run_cover_lookup_save_remote_task_preserves_spotify_linked_cover_withou
             "notification_action_taken": False,
             "message": "Selected remote cover art saved as a linked artwork source.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1"}],
-            "updated_problematic_album": {"key": "problem-1"},
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 
@@ -3181,8 +3251,9 @@ def test_run_cover_lookup_save_remote_task_applies_written_local_cover_path(
             "notification_action_taken": True,
             "message": "Selected cover art saved.",
             "result_kind": "cover-updated",
-            "updated_albums": [{"key": "album-1", "cover_path": str(written_cover)}],
-            "updated_problematic_album": None,
+            # Committed: read back by key (design slice 3), not from the runtime mirror.
+            "updated_albums": [{"key": "album-1", "source": "postgres"}],
+            "updated_problematic_album": {"key": "problem-1", "source": "postgres"},
         }
     ]
 
@@ -4688,6 +4759,62 @@ def test_a_finished_lookup_prepares_each_remote_card_preview_once_in_the_backgro
     assert submitted == ["https://images.example/a-250.jpg", "https://images.example/b.jpg"]
 
 
+def test_an_automatic_candidate_keeps_the_card_preview_of_the_image_it_already_downloaded(monkeypatch):
+    """FTC-COVERS-018: the first Cover Look Up open after a watcher lookup downloaded its card from the provider again."""
+    from collections import OrderedDict
+    import logging
+
+    from PIL import Image
+
+    from music_app.services import cover_lookup_runtime as runtime
+    from music_app.services import cover_refresh_execution
+    from music_app.services.cover_provider_candidates import CoverCandidate
+
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE", OrderedDict())
+    monkeypatch.setattr(runtime, "_REMOTE_IMAGE_CACHE_BYTES", 0)
+    statements = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def execute(self, sql, params):
+            statements.append(sql)
+            return SimpleNamespace(fetchone=lambda: None)
+
+    monkeypatch.setattr(runtime, "leased_connection", lambda _url: Connection())
+    original = io.BytesIO()
+    Image.new("RGB", (1200, 1200), (1, 2, 3)).save(original, "JPEG")
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app@127.0.0.1:1/db", "MUSICBRAINZ_USER_AGENT": "t"}
+    url = "https://images.example/apple/1200x1200.jpg"
+
+    def remember(candidate):
+        cover_refresh_execution._remember_automatic_candidate_card_preview(
+            candidate, cover_refresh_execution._automatic_candidate_payload(candidate), config,
+            logging.getLogger(__name__),
+        )
+
+    remember(CoverCandidate(source="apple", url=url, raw_bytes=original.getvalue()))
+    # A candidate whose card shows a separate provider thumbnail keeps nothing: its bytes are another image.
+    remember(CoverCandidate(
+        source="apple", url="https://images.example/full.jpg", raw_bytes=original.getvalue(),
+        debug_payload={"thumbnail_url": "https://images.example/250.jpg"},
+    ))
+
+    def provider_fetch(*_args, **_kwargs):
+        raise AssertionError("the card preview must not be downloaded again")
+
+    preview, mime_type = runtime.remote_cover_card_preview(url, config=config, fetch=provider_fetch)
+    with Image.open(io.BytesIO(preview)) as image:
+        assert max(image.size) == runtime.REMOTE_COVER_PREVIEW_EDGE
+    assert mime_type == "image/jpeg"
+    assert statements == [runtime._DELETE_EXPIRED_REMOTE_PREVIEWS_SQL, runtime._UPSERT_REMOTE_PREVIEW_SQL]
+    assert runtime.cached_remote_cover_image("https://images.example/250.jpg", preview=True) is None
+
+
 def test_a_remote_preview_that_cannot_be_shrunk_is_served_but_never_stored(monkeypatch):
     from collections import OrderedDict
 
@@ -4766,11 +4893,10 @@ def test_postgres_remote_card_preview_survives_a_restart_as_one_row_read_by_its_
 
     from music_app.services import cover_lookup_runtime as runtime
     from tests.e2e.support import isolatedPostgres
-    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+    from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         original = io.BytesIO()
         from PIL import Image

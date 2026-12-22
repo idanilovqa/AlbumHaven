@@ -13,6 +13,7 @@ import {
   readRuntimeView,
   requirePostgresRuntimeEnv,
 } from '../helpers/realAppBenchmarkHelpers.js';
+import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
@@ -53,7 +54,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     searchToolbarActions,
     stepLogger,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
 
     requirePostgresRuntimeEnv('the Neal Morse duplicate-heading regression');
     await galleryActions.goto();
@@ -230,7 +231,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     stepLogger,
     trackModalActions,
   }) => {
-    test.setTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS);
+    test.setTimeout(performanceTestTimeout(LONG_REAL_APP_TEST_TIMEOUT_MS));
 
     requirePostgresRuntimeEnv('the Neal Morse artist-family benchmark');
     await galleryActions.goto();

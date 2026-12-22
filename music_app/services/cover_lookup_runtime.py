@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from concurrent.futures import TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import replace
 from functools import partial
 from datetime import datetime, timezone
@@ -28,6 +28,7 @@ from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.cover_lookup_jobs import CoverLookupRuntimeJob, build_cover_lookup_job_contract
 from music_app.services.cover_lookup_tasks import (
     admit_cover_lookup_task,
+    claim_cover_lookup_completion,
     cover_lookup_admission_state,
     cover_lookup_result,
     discard_cover_lookup_future,
@@ -358,6 +359,39 @@ def queue_cover_lookup_save_remote_task(
         persist_cover_selection_for_tracks=persist_cover_selection_for_tracks,
     )
     register_cover_lookup_future(task_id, future, config=config)
+    track_album_cover_save(album_root, future)
+
+
+# Each album folder's queued save-remote workers (FTC-COVERS-019). Save answers before its worker downloads,
+# writes and selects the cover, so the lookup's next read of that album waits for them instead of showing the
+# selection the save replaces. Held in memory only while a worker runs; a finished one forgets itself.
+_ALBUM_COVER_SAVES: dict[str, set[Future]] = {}
+_ALBUM_COVER_SAVES_LOCK = Lock()
+
+
+def _album_cover_save_key(album_root) -> str:
+    return os.path.normcase(os.path.normpath(str(album_root)))
+
+
+def track_album_cover_save(album_root, future: Future) -> None:
+    key = _album_cover_save_key(album_root)
+    with _ALBUM_COVER_SAVES_LOCK:
+        _ALBUM_COVER_SAVES.setdefault(key, set()).add(future)
+
+    def forget(finished: Future) -> None:
+        with _ALBUM_COVER_SAVES_LOCK:
+            saves = _ALBUM_COVER_SAVES.get(key)
+            if saves is not None:
+                saves.discard(finished)
+                if not saves:
+                    del _ALBUM_COVER_SAVES[key]
+
+    future.add_done_callback(forget)
+
+
+def pending_album_cover_saves(album_root) -> list[Future]:
+    with _ALBUM_COVER_SAVES_LOCK:
+        return list(_ALBUM_COVER_SAVES.get(_album_cover_save_key(album_root), ()))
 
 
 def _run_cover_lookup_job(runtime_job: CoverLookupRuntimeJob) -> None:
@@ -600,10 +634,22 @@ def remote_cover_card_preview(
             return None, None
         # The lightbox opens this original after its card, so it stays remembered too.
         remember_remote_cover_image(image_url, *original)
+    return remember_remote_cover_card_preview(image_url, original, config=config, connect=connect)
+
+
+def remember_remote_cover_card_preview(
+    image_url: str,
+    original: tuple[bytes, str | None],
+    *,
+    config: Mapping[str, object],
+    connect=None,
+) -> tuple[bytes, str | None]:
+    """Shrink an already downloaded original into its card preview and keep it in this process and its row."""
     preview = remote_cover_preview(*original)
     remember_remote_cover_image(image_url, *preview, preview=True)
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if database_url and cover_cache_writable(config) and len(preview[0]) <= _STORED_REMOTE_PREVIEW_MAX_BYTES:
-        _store_remote_cover_preview(database_url, image_url, preview, connect)
+        _store_remote_cover_preview(database_url, image_url, preview, connect or leased_connection)
     return preview
 
 
@@ -737,8 +783,11 @@ def _apply_cover_selection_for_tracks(
     config: Mapping[str, object],
     logger,
     library_state: dict[str, object],
+    committed: bool = False,
     **changes,
 ):
+    """Applies the selection to the runtime state. A `committed` selection (already persisted) answers with its
+    albums read back by key (design slice 3), never from the runtime mirror, which a worker-run scan never fills."""
     dependency_kwargs: dict[str, object] = {}
     if _callback_accepts_parameter(apply_cover_selection_for_tracks, "config"):
         dependency_kwargs["config"] = config
@@ -746,7 +795,17 @@ def _apply_cover_selection_for_tracks(
         dependency_kwargs["logger"] = logger
     if _callback_accepts_parameter(apply_cover_selection_for_tracks, "library_state"):
         dependency_kwargs["library_state"] = library_state
-    return apply_cover_selection_for_tracks(track_paths, **changes, **dependency_kwargs)
+    applied = apply_cover_selection_for_tracks(track_paths, **changes, **dependency_kwargs)
+    from music_app.services.library_browse_postgres import (
+        PostgresLibraryBrowseRepository,
+        is_library_browse_postgres_available,
+    )
+
+    if not committed or not is_library_browse_postgres_available(dict(config)):
+        return applied
+    repository = PostgresLibraryBrowseRepository(dict(config))
+    return (repository.build_album_payloads_by_track_paths(set(track_paths)),
+            repository.build_problematic_album_payload_by_track_paths(set(track_paths)))
 
 
 def _run_cover_lookup_task(
@@ -1277,7 +1336,9 @@ def _run_cover_lookup_task(
                 possible_matches=merge_lookup_matches(retained_candidates, combined_candidates),
                 **candidate_snapshot_changes(),
             )
-        if cancel_event.is_set():
+        # Decided under the task lock: a cancel accepted before this ends the search canceled, and one after it
+        # answers that the search had already finished, never "Canceling..." on a finished search.
+        if not claim_cover_lookup_completion(task_id, cancel_event):
             terminalize_canceled(
                 task_id,
                 config=config,
@@ -1465,6 +1526,7 @@ def _run_cover_lookup_save_remote_task(
                     config=config,
                     logger=logger,
                     library_state=library_state,
+                    committed=persist_cover_selection_for_tracks is not None,
                     **apply_changes,
                 )
 
@@ -1497,15 +1559,17 @@ def _run_cover_lookup_save_remote_task(
             return
         phase_started = time.perf_counter()
         committed_updates = None
+        # The album file found holding the same artwork, which the lookup highlights (owner 2026-12-06).
+        matched_cover: Path | None = None
 
-        def persist_downloaded_cover(written_cover: Path) -> None:
+        def persist_downloaded_cover(written_cover: Path, *, cover_file_written: bool = True) -> None:
             if persist_cover_selection_for_tracks is not None:
                 persist_cover_selection_for_tracks(
                     requested_track_paths,
                     cover_path=written_cover,
                     cover_selection_origin=cover_selection_origin,
                     explicit_selection=cover_selection_origin == "user",
-                    cover_file_written=True,
+                    cover_file_written=cover_file_written,
                     remote_cover_url=None,
                     remote_cover_thumbnail_url=None,
                     remote_cover_source=None,
@@ -1533,6 +1597,7 @@ def _run_cover_lookup_save_remote_task(
                 config=config,
                 logger=logger,
                 library_state=library_state,
+                committed=persist_cover_selection_for_tracks is not None,
                 **apply_changes,
             )
 
@@ -1544,21 +1609,25 @@ def _run_cover_lookup_save_remote_task(
             nonlocal committed_updates
 
             def serialized_action():
-                nonlocal committed_updates
+                nonlocal committed_updates, matched_cover
+                # A user's save of art the album already has selects that file (owner 2026-12-06).
                 promotion = begin_remote_cover_promotion(
                     folder,
                     raw_bytes,
                     serialize_selection=True,
+                    reuse_matching_local=cover_selection_origin == "user",
                 )
                 if promotion is None:
                     return None
                 try:
-                    persist_downloaded_cover(promotion.cover_path)
+                    persist_downloaded_cover(promotion.cover_path, cover_file_written=promotion.wrote_cover)
                 except Exception:
                     rollback_local_image_promotion(promotion)
                     raise
                 complete_local_image_promotion(promotion)
                 committed_updates = apply_downloaded_cover(promotion.cover_path)
+                if promotion.matched_existing:
+                    matched_cover = promotion.cover_path
                 return promotion.cover_path
 
             return serialized_action()
@@ -1640,6 +1709,7 @@ def _run_cover_lookup_save_remote_task(
             result_kind="cover-updated",
             updated_albums=updated_albums,
             updated_problematic_album=updated_problematic_album,
+            **({"matched_cover_path": str(matched_cover)} if matched_cover is not None else {}),
         )
         _record_runtime_phase(phase_timings, phase_counts, "persistence", phase_started, count=1)
         request_cover_lookup_task_stop(task_id)

@@ -18,6 +18,7 @@ PROFILES = ("web_desktop", "mobile", "tv")
 _DEFAULTS = {
     "galleryDisplayPreferences": {"defaultGalleryDisplayMode": "cards", "defaultGalleryScalePercent": 100},
     "mobileGridColumns": 2,
+    "trackTableScalePercent": 100,
     "galleryPlaybackPreferences": {"albumTopsEndBehavior": "continue", "artistPagesEndBehavior": "stop"},
     "shellLayoutPreferences": {"contextualPaneWidthPx": 320, "infoDrawerWidthPx": 360, "artistTreeFolded": None},
     "combineSimilarArtists": {},
@@ -98,6 +99,8 @@ def normalize_changes(value: object) -> dict[str, object]:
             }
         elif key == "mobileGridColumns":
             result[key] = _integer(candidate, 1, 3)
+        elif key == "trackTableScalePercent":
+            result[key] = _integer(candidate, 100, 160)
         elif key == "galleryPlaybackPreferences":
             item = _object(candidate, set(_DEFAULTS[key]))
             result[key] = {name: _choice(setting, ("stop", "continue")) for name, setting in item.items()}

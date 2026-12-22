@@ -23,6 +23,541 @@ function albumTaggedArtistNote(album) {
     : '';
 }
 
+// The duplicate copy a card stands for (owner 2026-12-07): every card of a duplicated album lists the same copies,
+// and the card's own tracks lie in exactly one of them. -1 when its tracks name no single copy (one folder holding
+// FLAC and MP3 copies of one album, or a card without its tracks).
+function albumOwnDuplicateSourceIndex(album, duplicateSources) {
+  const ownPaths = new Set((Array.isArray(album?.tracks) ? album.tracks : [])
+    .map((track) => String(track?.path || '')).filter(Boolean));
+  if (!ownPaths.size) return -1;
+  const owning = duplicateSources.flatMap((source, index) => (
+    (source?.tracks || []).some((track) => ownPaths.has(String(track?.path || ''))) ? [index] : []
+  ));
+  return owning.length === 1 ? owning[0] : -1;
+}
+
+// Album Details' duplicate copies (owner 2026-12-07): each copy is one chip holding its "Copy N · FORMAT" tab, a
+// small folder icon that opens its folder and the Problematic Files "!" that opens its entry there. Three sibling
+// buttons, so neither icon switches the tab. Folders open only from a browser on the computer running Album Haven;
+// elsewhere the icon stays, disabled, so every copy still names its folder.
+function buildDuplicateCopyTabsHtml(duplicateSources, { activeIndex = 0, albumKey = '', canOpenFolders = true } = {}) {
+  return duplicateSources.map((source, index) => {
+    const copyName = `Copy ${index + 1}`;
+    const folder = String(source.folder_path || source.folder_name || `Location ${index + 1}`);
+    const activeClass = index === activeIndex ? ' is-active' : '';
+    const folderHtml = ButtonComponent.renderActionButton({
+      icon: 'folder',
+      size: 'small',
+      presentation: 'bare',
+      ariaLabel: canOpenFolders ? `Open ${copyName} folder` : `${copyName} folder`,
+      className: 'track-modal-duplicate-folder',
+      title: canOpenFolders ? folder : `${folder} (folders open only on the computer running Album Haven)`,
+      disabled: !canOpenFolders,
+      attributes: canOpenFolders ? {
+        'data-open-track-modal-duplicate-folder': '1',
+        'data-album-key': albumKey,
+        'data-duplicate-source-index': String(index),
+      } : { 'data-duplicate-source-index': String(index) },
+    });
+    // Every copy is listed in Problematic Files as Duplicate files; its first file names its entry there.
+    const problemHtml = buildTrackProblemLinkHtml({
+      trackPath: source.tracks?.[0]?.path,
+      title: 'Duplicate files. Open this copy in Problematic Files',
+      ariaLabel: `Open ${copyName} in Problematic Files`,
+      compact: true,
+    });
+    const label = `${copyName}${source.copy_format ? ` · ${source.copy_format}` : ''}`;
+    return `<span class="track-modal-duplicate-copy${activeClass}"><button class="track-modal-duplicate-tab${activeClass}" type="button" data-track-duplicate-source-index="${index}" title="${escapeHtml(folder)}">${escapeHtml(label)}</button>${folderHtml}${problemHtml}</span>`;
+  }).join('');
+}
+
+
+// Owner 2026-12-07: after a two-cover save Album Details showed both covers, then one, then both again: a copy of
+// the album read before the save landed (a gallery view, a release set) carried the older selection. The newest
+// selection the server confirmed for an album stands until a copy with a newer saved revision arrives.
+const confirmedAlbumCoverSelections = new Map();
+
+function rememberConfirmedAlbumCoverSelection(albumId, revision, slots) {
+  const id = Number(albumId || 0);
+  const savedRevision = Math.max(0, Number(revision) || 0);
+  if (!(id > 0) || (confirmedAlbumCoverSelections.get(id)?.revision ?? -1) > savedRevision) return;
+  confirmedAlbumCoverSelections.set(id, { revision: savedRevision, slots: slots.map((slot) => ({ ...slot })) });
+}
+
+// A single-cover save replaces the album's selection without an ordered answer: its own copy speaks again.
+function forgetConfirmedAlbumCoverSelection(albumId) {
+  confirmedAlbumCoverSelections.delete(Number(albumId || 0));
+}
+
+function newestAlbumCoverSelection(album) {
+  const confirmed = confirmedAlbumCoverSelections.get(Number(album?.selected_covers_album_id || album?.album_id || 0));
+  const revision = Number(album?.selected_covers_revision);
+  if (!confirmed || (album?.selected_covers_loaded === true && revision >= confirmed.revision)) return album;
+  return { selected_covers_loaded: true, selected_covers: confirmed.slots };
+}
+
+function resolveAlbumDetailsCoverSlots(source) {
+  const album = newestAlbumCoverSelection(source);
+  if (album?.selected_covers_loaded !== true || !Array.isArray(album.selected_covers)) return [];
+  return album.selected_covers.slice(0, 3).map((slot) => ({
+    selectionId: String(slot?.selectionId || slot?.selection_id || ''),
+    // A downloaded local cover's provider, for its badge (owner 2026-11-17), and the provider's page for the
+    // album that badge links to, when the save recorded one (owner 2026-12-05).
+    ...(slot?.kind ? { kind: String(slot.kind) } : {}),
+    ...(slot?.source ? { source: String(slot.source) } : {}),
+    ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
+    imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
+    // The picture Cover Look Up's card already decoded for this file, right after it was saved.
+    ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
+    unavailable: slot?.unavailable === true || !String(slot?.imageUrl || slot?.image_url || ''),
+  })).filter((slot) => slot.selectionId);
+}
+
+// The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
+// save it is the picture Cover Look Up's card already decoded for the same file, so the artboxes show it at once
+// (owner 2026-12-09: the front showed an empty card, then the new cover drawn in over a white box).
+function albumDetailsCoverPreviewUrl(slot) {
+  if (slot?.previewUrl) return String(slot.previewUrl);
+  const url = String(slot?.imageUrl || '');
+  return url ? `${url}${url.includes('?') ? '&' : '?'}size=480` : '';
+}
+
+// The full-size address the viewer opens for an album's cover, and the one its art is preloaded at: the selected
+// cover shown, else the album's own cover.
+function albumFullSizeArtUrl(album, selectedCover = null) {
+  return String(selectedCover?.imageUrl || (typeof buildAlbumLightboxCoverUrl === 'function'
+    ? buildAlbumLightboxCoverUrl(album) : '') || '').trim();
+}
+
+// The cover stack of one artbox in Album Details' cover column: 0 the album cover, 1 the second artbox. Both artboxes
+// draw, browse and shuffle their own covers with this one stack (owner 2026-12-11).
+function albumDetailsArtboxCoverStack(container, artbox = 0) {
+  return container?.querySelector?.(`.album-details-cover-stack[data-album-details-artbox="${Number(artbox) || 0}"]`) || null;
+}
+
+function buildAlbumDetailsCoverStackHtml(config = {}) {
+  const frontHtml = String(config.frontHtml || '');
+  const artbox = Number(config.artbox) || 0;
+  const slots = resolveAlbumDetailsCoverSlots({
+    selected_covers_loaded: true,
+    selected_covers: Array.isArray(config.slots) ? config.slots : [],
+  });
+  if (slots.length < 2) return frontHtml;
+  const canBrowse = slots.filter((slot) => !slot.unavailable).length > 1;
+  const activeIndex = Math.min(
+    slots.length - 1,
+    Math.max(0, Number.isInteger(config.activeIndex) ? config.activeIndex : 0),
+  );
+  const albumName = String(config.albumName || 'Album');
+  const rearHtml = slots
+    .map((slot, index) => ({ slot, index }))
+    .filter(({ index }) => index !== activeIndex)
+    .map(({ slot, index }, rearIndex) => {
+    const positionClass = rearIndex === 0 ? 'is-top' : 'is-bottom';
+    const label = `Show cover ${index + 1} of ${slots.length} for ${albumName}`;
+    if (slot.unavailable) {
+      return `<span class="album-details-cover-stack__rear ${positionClass} is-unavailable" data-album-details-cover-index="${index}" role="img" aria-label="${escapeHtml(label)} unavailable"></span>`;
+    }
+    const previewUrl = albumDetailsCoverPreviewUrl(slot);
+    // A picture already decoded on the page paints with the card, never waiting as a lazy image.
+    const loading = slot.previewUrl ? '' : ' loading="lazy"';
+    return `<button class="album-details-cover-stack__rear ${positionClass}" type="button" data-album-details-cover-index="${index}" data-album-details-cover-selection="${escapeHtml(slot.selectionId)}" aria-label="${escapeHtml(label)}"><img src="${escapeHtml(previewUrl)}" alt=""${loading} decoding="async"></button>`;
+  }).join('');
+  const previous = canBrowse ? ButtonComponent.renderActionButton({
+    icon: 'previous',
+    ariaLabel: 'Show previous selected cover',
+    className: 'album-details-cover-nav album-details-cover-nav--previous',
+    shape: 'round',
+    presentation: 'bare',
+    attributes: { 'data-album-details-cover-step': '-1' },
+  }) : '';
+  const next = canBrowse ? ButtonComponent.renderActionButton({
+    icon: 'next',
+    ariaLabel: 'Show next selected cover',
+    className: 'album-details-cover-nav album-details-cover-nav--next',
+    shape: 'round',
+    presentation: 'bare',
+    attributes: { 'data-album-details-cover-step': '1' },
+  }) : '';
+  return `<div class="album-details-cover-stack" data-album-details-cover-count="${slots.length}" data-album-details-cover-active-index="${activeIndex}" data-album-details-artbox="${artbox}"><div class="album-details-cover-stack__rear-layer">${rearHtml}</div><div class="album-details-cover-stack__front">${frontHtml}</div><div class="album-details-cover-stack__navigation">${previous}${next}</div></div>`;
+}
+
+function bindAlbumDetailsCoverStackPointer(stack) {
+  if (!stack?.addEventListener || stack.dataset?.pointerTrackingBound === '1') return;
+  if (!stack.dataset) stack.dataset = {};
+  stack.dataset.pointerTrackingBound = '1';
+  const clear = () => {
+    stack.style.removeProperty('--album-cover-pointer-x');
+    stack.style.removeProperty('--album-cover-pointer-y');
+    stack.style.removeProperty('--album-cover-pointer-rotation');
+  };
+  stack.addEventListener('pointermove', (event) => {
+    // The shuffle measured the settled stack; the covers keep that pose until it ends.
+    if (stack.classList?.contains('is-shuffling')) return;
+    const bounds = stack.getBoundingClientRect();
+    const x = Math.max(-1, Math.min(1, ((event.clientX - bounds.left) / bounds.width) * 2 - 1));
+    const y = Math.max(-1, Math.min(1, ((event.clientY - bounds.top) / bounds.height) * 2 - 1));
+    stack.style.setProperty('--album-cover-pointer-x', `${(x * 2).toFixed(3)}px`);
+    stack.style.setProperty('--album-cover-pointer-y', `${(y * 2).toFixed(3)}px`);
+    stack.style.setProperty('--album-cover-pointer-rotation', `${(x * 0.6).toFixed(3)}deg`);
+  });
+  // Owner 2026-11-16: quick clicks on the arrows or rear covers are double clicks that selected the table's "#"
+  // header, and a mouse-focused arrow flashed a ring when it lost focus. A mouse press neither starts a text
+  // selection nor moves focus; the click still browses, and keyboard focus is unchanged.
+  stack.addEventListener('mousedown', (event) => {
+    if (event.button === 0 && event.target?.closest?.('[data-album-details-cover-step], [data-album-details-cover-index]')) {
+      event.preventDefault();
+    }
+  });
+  stack.addEventListener('pointerup', clear);
+  stack.addEventListener('pointerleave', clear);
+  stack.addEventListener('pointercancel', clear);
+}
+
+function albumDetailsCoverRearPose(stack, index) {
+  const rear = stack?.querySelector?.(`.album-details-cover-stack__rear[data-album-details-cover-index="${index}"]`);
+  return rear?.classList?.contains('is-bottom') ? 'is-bottom' : (rear ? 'is-top' : '');
+}
+
+// A cover's pose about its own centre: translate(x, y) rotate(rotate) scale(scaleX, scaleY). Every shuffle keyframe
+// uses this one form, so the browser interpolates each part on its own and covers that share a path stay together.
+function albumDetailsCoverPoseCss(pose) {
+  return `translate(${pose.x}px, ${pose.y}px) rotate(${pose.rotate}deg) scale(${pose.scaleX}, ${pose.scaleY})`;
+}
+
+function albumDetailsCoverBorderBoxExtra(style, sides) {
+  if (style.boxSizing === 'border-box') return 0;
+  return sides.reduce((sum, side) => sum
+    + (parseFloat(style[`padding${side}`]) || 0) + (parseFloat(style[`border${side}Width`]) || 0), 0);
+}
+
+// Where a laid-out cover settles: its untransformed box (centre and border-box size, in viewport pixels) and the
+// pose its stylesheet gives it. The settled stack is the single source of every shuffle start and end frame. A cover
+// that ends on itself has no final transform keyframe: the browser ends it on its own stylesheet value, exactly.
+function measureAlbumDetailsCover(element) {
+  const style = getComputedStyle(element);
+  const values = style.transform && style.transform !== 'none'
+    ? style.transform.slice(style.transform.indexOf('(') + 1, -1).split(',').map(Number)
+    : [1, 0, 0, 1, 0, 0];
+  // A matrix3d keeps its 2D part at 0, 1, 4, 5 (a, b, c, d) and 12, 13 (e, f).
+  const [a, b, c, d, e, f] = values.length === 16 ? [0, 1, 4, 5, 12, 13].map((i) => values[i]) : values;
+  const scaleX = Math.hypot(a, b);
+  const bounds = element.getBoundingClientRect();
+  return {
+    // Covers turn about their centre, so the drawn centre is the box centre moved by the translation (e, f).
+    centerX: bounds.left + bounds.width / 2 - e,
+    centerY: bounds.top + bounds.height / 2 - f,
+    width: parseFloat(style.width) + albumDetailsCoverBorderBoxExtra(style, ['Left', 'Right']),
+    height: parseFloat(style.height) + albumDetailsCoverBorderBoxExtra(style, ['Top', 'Bottom']),
+    pose: { x: e, y: f, rotate: Math.atan2(b, a) * 180 / Math.PI, scaleX, scaleY: (a * d - b * c) / scaleX },
+  };
+}
+
+// The pose that draws `subject`'s box exactly where `target`'s box is drawn in `pose` (target's own by default).
+function albumDetailsCoverPoseOver(subject, target, pose = target.pose) {
+  return {
+    x: target.centerX - subject.centerX + pose.x,
+    y: target.centerY - subject.centerY + pose.y,
+    rotate: pose.rotate,
+    scaleX: pose.scaleX * (target.width / subject.width),
+    scaleY: pose.scaleY * (target.height / subject.height),
+  };
+}
+
+// The front cover's decoded picture, drawn once as the image shows it (its object-fit, the album art fit setting):
+// a canvas never loads.
+function drawAlbumDetailsCoverPicture(image, width, height) {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(width));
+  canvas.height = Math.max(1, Math.round(height));
+  canvas.setAttribute('aria-hidden', 'true');
+  const fit = getComputedStyle(image).objectFit;
+  let drawn = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+  if (fit === 'contain' || fit === 'cover' || fit === 'scale-down') {
+    const fitted = (fit === 'cover' ? Math.max : Math.min)(canvas.width / image.naturalWidth, canvas.height / image.naturalHeight);
+    const ratio = fit === 'scale-down' ? Math.min(1, fitted) : fitted;
+    const scaled = { width: image.naturalWidth * ratio, height: image.naturalHeight * ratio };
+    drawn = { ...scaled, x: (canvas.width - scaled.width) / 2, y: (canvas.height - scaled.height) / 2 };
+  }
+  canvas.getContext('2d')?.drawImage(image, drawn.x, drawn.y, drawn.width, drawn.height);
+  return canvas;
+}
+
+// A copy of the front cover for the leaving cover the shuffle moves, showing the front's decoded picture. A copy of
+// its image loaded the picture again (cover responses are not kept for new images) and showed the leaving cover blank
+// as the shuffle began (owner 2026-12-09: "I see a blink on the front cover, as it reloads"). The image is out of the
+// front while it is copied, so the copy never requests it.
+function copyAlbumDetailsCoverFront(front, decodedImage) {
+  if (typeof HTMLImageElement === 'undefined' || !(decodedImage instanceof HTMLImageElement)) return front.cloneNode(true);
+  const box = decodedImage.getBoundingClientRect();
+  const scale = globalThis.devicePixelRatio || 1;
+  const marker = document.createElement('span');
+  marker.setAttribute('data-album-details-cover-picture', '');
+  decodedImage.replaceWith(marker);
+  const copy = front.cloneNode(true);
+  marker.replaceWith(decodedImage);
+  copy.querySelector('[data-album-details-cover-picture]')?.replaceWith(drawAlbumDetailsCoverPicture(decodedImage, box.width * scale, box.height * scale));
+  return copy;
+}
+
+// A copy of a copied front cover: a cloned canvas is blank until drawn again.
+function copyAlbumDetailsCoverGhost(ghost) {
+  const copy = ghost.cloneNode(true);
+  const pictures = ghost.querySelectorAll?.('canvas') || [];
+  copy.querySelectorAll?.('canvas').forEach((canvas, index) => {
+    if (pictures[index]) canvas.getContext('2d')?.drawImage(pictures[index], 0, 0);
+  });
+  return copy;
+}
+
+// What the stack looks like before a cover switch re-renders it: the shuffle animates from here.
+function captureAlbumDetailsCoverStack(stack) {
+  const front = stack?.querySelector?.('.album-details-cover-stack__front');
+  if (!front) return null;
+  const poses = {};
+  const rearImages = {};
+  stack.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
+    const index = rear.getAttribute('data-album-details-cover-index');
+    poses[index] = albumDetailsCoverRearPose(stack, index);
+    // The decoded rear picture stands in for the rising cover until its own image arrives (owner 2026-11-17:
+    // "the cover that appears from underneath is absent").
+    const image = rear.querySelector('img');
+    if (image?.complete && image.naturalWidth > 0) rearImages[index] = image;
+  });
+  const frontImage = front.querySelector('.track-modal-cover-visual img:not(.album-details-cover-stack__stand-in)');
+  const decodedFront = frontImage?.complete && frontImage.naturalWidth > 0 ? frontImage : null;
+  return {
+    front: copyAlbumDetailsCoverFront(front, decodedFront),
+    frontImage: decodedFront,
+    activeIndex: Number(stack.getAttribute('data-album-details-cover-active-index')),
+    poses,
+    rearImages,
+  };
+}
+
+// The decoded picture a rear card keeps after a cover switch: the front's for the cover that left it, else its own.
+function albumDetailsShuffleKeptPicture(previous, rear) {
+  const index = rear.getAttribute('data-album-details-cover-index');
+  return (String(previous?.activeIndex) === index ? previous.frontImage : previous?.rearImages?.[index]) || null;
+}
+
+// After a cover switch, each rear card keeps the decoded picture element its cover showed before: the cover that left
+// the front keeps the front's, and the cover that moves from one rear place to the other keeps its own. New images
+// loaded the pictures again (the one that left the front even fetched it, at the rear preview's address), and a card
+// showed its empty panel until its image arrived, a blink as the shuffle settled (owner 2026-12-09: "I see a blink on
+// the front cover, as it reloads"). The cover brought forward already keeps its rear picture.
+function keepAlbumDetailsCoverStackPictures(previous, stack) {
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = albumDetailsShuffleKeptPicture(previous, rear);
+    const rearImage = rear.querySelector('img');
+    if (!image || !rearImage || image === rearImage) return;
+    // A rear card's picture is decorative (the card is the labelled control) and owns no load handling.
+    ['onload', 'onerror', 'loading'].forEach((attribute) => image.removeAttribute(attribute));
+    image.alt = '';
+    rearImage.replaceWith(image);
+  });
+}
+
+// The decoded picture each rear card shows and the selected cover it shows, by cover index.
+function collectAlbumDetailsRearPictures(stack) {
+  const pictures = {};
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = rear.querySelector('img');
+    if (!image?.complete || !(image.naturalWidth > 0)) return;
+    pictures[rear.getAttribute('data-album-details-cover-index')] = {
+      image, selectionId: rear.getAttribute('data-album-details-cover-selection'),
+    };
+  });
+  return pictures;
+}
+
+// The decoded picture a redrawn rear card keeps at once: the one it showed, while it shows the same selected cover.
+function albumDetailsRedrawKeptPicture(pictures, rear) {
+  const picture = pictures?.[rear.getAttribute('data-album-details-cover-index')];
+  return picture && picture.selectionId === rear.getAttribute('data-album-details-cover-selection') ? picture.image : null;
+}
+
+// Writes the cover column's markup. A rear card that keeps a decoded picture (keptPicture returns it) never loads its
+// new image: the markup is parsed inert, and those images lose their address before they join the page, where the
+// kept pictures then take their places. Parsed on the page, they fetched the pictures again whenever the browser no
+// longer held them, such as a front cover loaded through the gallery's cover cache (owner 2026-12-09).
+function writeAlbumDetailsCoverMarkup(container, html, keptPicture = null) {
+  const template = keptPicture && typeof container?.replaceChildren === 'function'
+    ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  template.content.querySelectorAll('.album-details-cover-stack__rear').forEach((rear) => {
+    const image = rear.querySelector('img');
+    if (!image || !keptPicture(rear)) return;
+    image.removeAttribute('srcset');
+    image.removeAttribute('src');
+  });
+  container.replaceChildren(template.content);
+}
+
+const albumDetailsRearPictureSwaps = new WeakMap();
+// The pictures rear cards load off the page before they take them, until each settles.
+const albumDetailsRearPicturesLoading = new Set();
+
+// Pictures Album Details loads off the page: a preload treats them as on the page, since the card shows them next.
+function albumDetailsCoverPicturesLoadingOffPage() {
+  return [...albumDetailsRearPicturesLoading];
+}
+
+// A stack drawn again for the same album (its details loaded again after a save or a library change) never blanks a
+// rear card: each keeps the decoded picture it showed. The same selected cover keeps it whatever its new address (a
+// save's Cover Look Up picture, the loaded details' preview), so nothing loads again; another cover takes its place
+// only once its picture has decoded off the page. New lazy images showed the empty card until they arrived
+// (owner 2026-12-09).
+function keepAlbumDetailsRearPictures(pictures, stack) {
+  stack?.querySelectorAll?.('.album-details-cover-stack__rear').forEach((rear) => {
+    const { image: kept, selectionId } = pictures?.[rear.getAttribute('data-album-details-cover-index')] || {};
+    const next = rear.querySelector('img');
+    if (!kept || !next || kept === next) return;
+    next.replaceWith(kept);
+    albumDetailsRearPictureSwaps.delete(kept);
+    if (selectionId === rear.getAttribute('data-album-details-cover-selection') || typeof next.decode !== 'function') return;
+    // A detached lazy image never loads.
+    next.removeAttribute('loading');
+    albumDetailsRearPictureSwaps.set(kept, next);
+    albumDetailsRearPicturesLoading.add(next);
+    // A picture that cannot decode still takes the card, which then shows it as unavailable as before.
+    const swap = () => {
+      albumDetailsRearPicturesLoading.delete(next);
+      if (albumDetailsRearPictureSwaps.get(kept) !== next || !kept.isConnected) return;
+      albumDetailsRearPictureSwaps.delete(kept);
+      kept.replaceWith(next);
+    };
+    next.decode().then(swap, swap);
+  });
+}
+
+// Owner pick 2026-11-17 (mock B, "Card shuffle"): the front cover slides out to the side, tucks behind the
+// stack, and the next cover rises forward into its place. `direction` is 1 (next) or -1 (previous).
+// Start and end frames come from the re-rendered (settled) stack, and the leaving cover finishes as the real rear
+// card, so the end of the shuffle changes no pixel (owner 2026-12-05: "the cover that moves behind does not arrive
+// at proper place ... it looks like all covers jump slightly").
+function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
+  if (!previous || !stack?.animate || typeof window === 'undefined') return false;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return false;
+  const activeIndex = Number(stack.getAttribute('data-album-details-cover-active-index'));
+  const front = stack.querySelector('.album-details-cover-stack__front');
+  if (!front || activeIndex === previous.activeIndex) return false;
+  const dir = direction < 0 ? -1 : 1;
+  // 1100ms: 900ms felt too fast (2026-11-17), 1400ms too slow (2026-11-18). The opening moves at once
+  // instead of easing in from a standstill (owner 2026-11-21: "a little bit faster in the initial period").
+  const timing = { duration: 1100, easing: 'cubic-bezier(.3,.2,.25,1)', fill: 'backwards' };
+  // is-shuffled stays on: removing it would replay the stack's entrance settle, a 2px jump of every cover.
+  stack.classList.add('is-shuffling', 'is-shuffled');
+  // The leaving cover is drawn twice on one path: a copy over the stack and the track table, and one under them.
+  // The over copy fades while the cover tucks in, so the stack and the table cover it gradually instead of in one
+  // frame (owner 2026-12-07: "when front cover disappears to be behind it like it blinks").
+  const ghost = previous.front;
+  const ghostOver = copyAlbumDetailsCoverGhost(ghost);
+  ghostOver.classList.add('is-over');
+  const ghostFrontBox = front.getBoundingClientRect();
+  [ghost, ghostOver].forEach((copy) => {
+    copy.classList.add('album-details-cover-stack__ghost');
+    copy.setAttribute('aria-hidden', 'true');
+    copy.inert = true;
+    stack.append(copy);
+    // Its containing block is the Album Details body (track-modal-and-lightbox.css), not the cover column, which
+    // scrolls when a second artbox is shown and clipped the swing over the track table. It starts on the front
+    // cover's box, wherever that block sits.
+    copy.style.width = `${ghostFrontBox.width}px`;
+    const placed = copy.getBoundingClientRect();
+    copy.style.left = `${ghostFrontBox.left - placed.left}px`;
+    copy.style.top = `${ghostFrontBox.top - placed.top}px`;
+  });
+  const rears = [...stack.querySelectorAll('.album-details-cover-stack__rear')];
+  const settled = new Map([front, ghost, ...rears].map((element) => [element, measureAlbumDetailsCover(element)]));
+  const rearInPose = (pose) => rears.find((rear) => rear.classList.contains(pose));
+  const tuckedRear = stack.querySelector(`.album-details-cover-stack__rear[data-album-details-cover-index="${previous.activeIndex}"]`);
+  // The old front cover leaves to the side over the track table, then tucks in behind the stack (the under copy is
+  // also behind the table), ending on the rear card it becomes. That card follows the same path unseen and shows
+  // over it only near the end, once the path no longer reaches past the cover column: the rear layer paints above
+  // the table.
+  const ghostBox = settled.get(ghost);
+  const away = (x, y, rotate, scale) => ({
+    x: dir * x * ghostBox.width, y: y * ghostBox.height, rotate: dir * rotate, scaleX: scale, scaleY: scale,
+  });
+  // The over copy hands the cover to the under copy across the tuck (tuckStart to the next frame), where the one
+  // copy used to jump paint layers.
+  const tuckStart = 0.42;
+  const leavingPath = [
+    { pose: albumDetailsCoverPoseOver(ghostBox, settled.get(front)), filter: 'none', offset: 0 },
+    { pose: away(0.7, -0.04, 9, 0.96), filter: 'brightness(.95)', offset: tuckStart },
+    { pose: away(0.38, 0.02, 5, 0.94), filter: 'brightness(.8)', offset: 0.55 },
+    {
+      pose: tuckedRear ? albumDetailsCoverPoseOver(ghostBox, settled.get(tuckedRear)) : away(0, 0, 0, 1),
+      filter: 'none',
+      offset: 1,
+    },
+  ];
+  const handoff = [{ offset: 0.92, card: 0, ghost: 1 }, { offset: 0.96, card: 1, ghost: 1 }];
+  const byOffset = (a, b) => a.offset - b.offset;
+  const leavingFrames = (opacityAt) => leavingPath.map(({ pose, ...frame }) => ({
+    ...frame, transform: albumDetailsCoverPoseCss(pose), opacity: opacityAt(frame.offset),
+  }));
+  const leaving = ghost.animate([
+    ...leavingFrames((offset) => (offset < 1 ? 1 : 0)),
+    ...handoff.map(({ offset, ghost: opacity }) => ({ offset, opacity })),
+  ].sort(byOffset), { ...timing, fill: 'forwards' });
+  ghostOver.animate(leavingFrames((offset) => (offset <= tuckStart ? 1 : 0)), { ...timing, fill: 'forwards' });
+  if (tuckedRear) {
+    // Unseen at first, the card must not take clicks meant for the track table it passes over.
+    tuckedRear.style.pointerEvents = 'none';
+    const rearBox = settled.get(tuckedRear);
+    tuckedRear.animate([
+      ...leavingPath.map(({ pose, ...frame }) => ({
+        ...frame,
+        ...(frame.offset === 1 ? {} : { transform: albumDetailsCoverPoseCss(albumDetailsCoverPoseOver(rearBox, ghostBox, pose)) }),
+        opacity: frame.offset < 1 ? 0 : 1,
+      })),
+      ...handoff.map(({ offset, card: opacity }) => ({ offset, opacity })),
+    ].sort(byOffset), timing);
+  }
+  const risingImage = front.querySelector('.track-modal-cover-visual img');
+  const standIn = previous.rearImages?.[String(activeIndex)];
+  if (standIn && risingImage && !(risingImage.complete && risingImage.naturalWidth > 0)) {
+    standIn.classList.add('album-details-cover-stack__stand-in');
+    standIn.setAttribute('aria-hidden', 'true');
+    risingImage.parentElement?.append(standIn);
+    const settle = () => standIn.remove();
+    risingImage.addEventListener('load', settle, { once: true });
+    risingImage.addEventListener('error', settle, { once: true });
+  }
+  // The next cover rises forward from the rear position it held to the front's settled place.
+  const frontBox = settled.get(front);
+  const risingFrom = rearInPose(previous.poses[String(activeIndex)]);
+  front.animate([
+    { transform: albumDetailsCoverPoseCss(risingFrom ? albumDetailsCoverPoseOver(frontBox, settled.get(risingFrom)) : frontBox.pose) },
+    { transform: albumDetailsCoverPoseCss({ x: -3, y: -3, rotate: -0.6, scaleX: 0.985, scaleY: 0.985 }), offset: 0.45 },
+    {},
+  ], timing);
+  // The third cover moves from its old rear position to its new one.
+  rears.forEach((rear) => {
+    if (rear === tuckedRear) return;
+    const from = rearInPose(previous.poses[rear.getAttribute('data-album-details-cover-index')]);
+    if (!from || from === rear) return;
+    const box = settled.get(rear);
+    rear.animate([
+      { transform: albumDetailsCoverPoseCss(albumDetailsCoverPoseOver(box, settled.get(from))) },
+      {},
+    ], timing);
+  });
+  leaving.finished.catch(() => {}).finally(() => {
+    ghost.remove();
+    ghostOver.remove();
+    tuckedRear?.style.removeProperty('pointer-events');
+    stack.classList.remove('is-shuffling');
+  });
+  return true;
+}
+
 function buildAlbumDetailsHeaderHtml(config = {}) {
   const layout = normalizeAlbumDetailsLayout(config.layout);
   const variant = config.variant === 'copy' ? 'copy' : 'album';
@@ -140,22 +675,47 @@ function buildAlbumDetailsHeaderActionsHtml(config = {}) {
   ].join('');
 }
 
-function buildLooseTracksHeaderActionsHtml() {
-  return ButtonComponent.renderActionButton({
+function buildLooseTracksHeaderActionsHtml(config = {}) {
+  const capabilities = typeof window !== 'undefined' ? window.AlbumHavenCapabilities : null;
+  const canEditTags = typeof capabilities?.allows !== 'function'
+    || capabilities.allows('library.files.edit_tags');
+  const editLabel = canEditTags ? 'Edit tags' : 'Edit tags unavailable for your account';
+  const editAttributes = { id: 'non-album-modal-edit-tags' };
+  if (canEditTags) editAttributes['data-open-non-album-tag-editor'] = '1';
+  const selectionStatus = `<span class="album-details-header__selection-status" data-non-album-selection-status hidden><span class="album-details-header__selection-count" data-non-album-selection-count role="status" aria-live="polite"></span>${ButtonComponent.renderActionButton({
+    ariaLabel: 'Clear track selection',
+    title: 'Clear track selection',
     presentation: 'bare',
-    ariaLabel: 'Edit tags',
-    title: 'Edit tags',
-    className: 'track-modal-edit-tags album-details-header__action',
-    iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit',
-    attributes: { id: 'non-album-modal-edit-tags', 'data-open-non-album-tag-editor': '1' },
-  });
+    className: 'album-details-header__selection-clear',
+    iconClass: 'album-details-header__action-icon album-details-header__action-icon--close',
+    attributes: { 'data-clear-non-album-track-selection': '1' },
+  })}</span>`;
+  return [
+    selectionStatus,
+    ButtonComponent.renderActionButton({
+      ariaLabel: editLabel,
+      title: editLabel,
+      disabled: !canEditTags,
+      presentation: 'bare',
+      className: 'track-modal-edit-tags album-details-header__action',
+      iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit',
+      attributes: editAttributes,
+    }),
+    config.showClose === false ? '' : ButtonComponent.renderActionButton({
+      ariaLabel: 'Close loose tracks',
+      presentation: 'bare',
+      className: 'album-details-header__action',
+      iconClass: 'album-details-header__action-icon album-details-header__action-icon--close',
+      attributes: { id: 'non-album-modal-close', 'data-close-non-album-modal': '1' },
+    }),
+  ].join('');
 }
 
 function buildLooseTracksPageHeaderHtml(config = {}) {
   return buildGalleryBarContentsHtml({
     pageHeading: true,
     leadingHtml: config.leadingHtml,
-    title: 'Loose Tracks',
+    title: config.title || 'Loose Tracks',
     titleId: 'non-album-modal-title',
     summary: config.subtitle,
     summaryId: 'non-album-modal-subtitle',

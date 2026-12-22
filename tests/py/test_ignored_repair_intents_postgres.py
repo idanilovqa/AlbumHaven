@@ -8,6 +8,8 @@ the ignored repairs already shows them, so a reload keeps the change.
 from __future__ import annotations
 
 import json
+import sys
+import traceback
 from time import monotonic
 
 import psycopg
@@ -15,7 +17,7 @@ import psycopg.rows
 import pytest
 
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
-from tests.py.test_problematic_index_two_writers_postgres import _Writer, library  # noqa: F401 (live fixture)
+from tests.py.test_problematic_index_two_writers_postgres import HOLD_INVENTORY_PUBLICATION, _Writer, library  # noqa: F401 (live fixture)
 
 ANSWER_SECONDS = 1.0
 
@@ -70,10 +72,42 @@ def _timed(write):
     started = monotonic()
     writer = _Writer(write)
     writer.join(ANSWER_SECONDS * 3)
-    assert not writer.is_alive(), "The write is still waiting for the held publication."
+    assert not writer.is_alive(), f"The write is still waiting for the held publication.\n{_stuck_writer(writer)}"
     if writer.error is not None:
         raise writer.error
     return writer.result, monotonic() - started
+
+
+# The app role's URL (it sees its own sessions' queries), for _stuck_writer (set per test by _diagnostic_library).
+_DIAGNOSTIC_URL = None
+
+
+@pytest.fixture(autouse=True)
+def _diagnostic_library(request):
+    global _DIAGNOSTIC_URL
+    if "library" in request.fixturenames:
+        _DIAGNOSTIC_URL = request.getfixturevalue("library").fixture.runtime_url
+    yield
+    _DIAGNOSTIC_URL = None
+
+
+def _stuck_writer(writer):
+    """Where a writer that outlived its join is: its stack, and every other session's activity and locks."""
+    frame = sys._current_frames().get(writer.ident)
+    stack = "".join(traceback.format_stack(frame)) if frame is not None else "(the writer ended meanwhile)"
+    if _DIAGNOSTIC_URL is None:
+        return f"Writer stack:\n{stack}"
+    with psycopg.connect(_DIAGNOSTIC_URL, row_factory=psycopg.rows.dict_row) as connection:
+        sessions = connection.execute(
+            "select pid, usename, state, wait_event_type, wait_event, now() - xact_start as in_transaction, "
+            "pg_blocking_pids(pid) as blocked_by, left(query, 300) as query from pg_stat_activity "
+            "where datname = current_database() and pid <> pg_backend_pid()").fetchall()
+        locks = connection.execute(
+            "select pid, locktype, mode, granted, relation::regclass::text as relation, classid, objid "
+            "from pg_locks where database = (select oid from pg_database where datname = current_database()) "
+            "and pid <> pg_backend_pid() order by pid, granted").fetchall()
+    rows = "\n".join(map(str, sessions)) + "\nLocks:\n" + "\n".join(map(str, locks))
+    return f"Writer stack:\n{stack}\nSessions:\n{rows}"
 
 
 def _answered(write):
@@ -465,3 +499,29 @@ def test_an_intent_a_drain_could_not_apply_once_the_lock_was_free_is_stuck_after
     assert set(failed) == set(keys)
     assert {item["failure_kind"] for item in failed.values()} == {"stuck"}
     assert _shown(library) == set(), "a stuck intent is no longer shown as made"
+
+
+def test_another_databases_holder_of_the_same_lock_key_does_not_hold_this_library(library, monkeypatch):
+    """Advisory locks are server-wide: the same key held in another database on the server is not this
+    library's publication, so a waiting intent's clock still starts."""
+    from music_app.services import ignored_repair_intents, rule_state_postgres
+    from tests.py.another_database import connect_to_another_database
+
+    monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
+    save = library.save()
+    try:
+        assert _answered(lambda: _ignore(library, _keys(library))) == "pending"
+    finally:
+        save.rollback()
+        save.close()
+    with connect_to_another_database(library.fixture.setup_url) as other:
+        other.execute(HOLD_INVENTORY_PUBLICATION)
+        with psycopg.connect(library.fixture.runtime_url) as connection:
+            assert rule_state_postgres.fail_stuck_ignored_repair_intents(connection, STALL_SECONDS) == []
+            connection.commit()
+        other.rollback()
+    with psycopg.connect(library.fixture.setup_url) as connection:
+        waiting = connection.execute("select count(*), count(due_since) from library.ignored_repair_intents "
+                                     "where failed_at is null").fetchone()
+    assert waiting[0] > 0 and waiting == (waiting[0], waiting[0]), (
+        f"{waiting[0]} waiting intents, {waiting[1]} with their clock started")

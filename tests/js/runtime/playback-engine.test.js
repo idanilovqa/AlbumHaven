@@ -15,6 +15,7 @@ const OPERATIONS = {
   setLoop: ['setStreamingLoop', [true, 1, 2]],
   stop: ['stopStreamingPlayback', ['stopped', { preserveSnapshot: true }]],
   snapshot: ['getStreamingPlaybackSnapshot', []],
+  opened: ['streamingPlaybackOpened', []],
   fail: ['failStreamingEngine', ['socket', { message: 'x' }, 'reason']],
 };
 
@@ -33,10 +34,11 @@ function loadContract({ native = false, route = null, shell = false } = {}) {
   for (const name of [
     'startBrowserStreamingTrack', 'pauseBrowserStreaming', 'resumeBrowserStreaming', 'seekBrowserStreaming',
     'scheduleBrowserStreamingContinuity', 'setBrowserStreamingLoop', 'stopBrowserStreaming',
-    'getBrowserStreamingSnapshot', 'failBrowserStreaming',
+    'getBrowserStreamingSnapshot', 'browserStreamingOpened', 'failBrowserStreaming',
     'startAndroidNativePlaybackTrack', 'pauseAndroidNativePlayback', 'resumeAndroidNativePlayback',
     'seekAndroidNativePlayback', 'scheduleAndroidNativeContinuity', 'setAndroidNativeLoop',
-    'stopAndroidNativePlayback', 'getAndroidNativePlaybackSnapshot', 'failAndroidNativeEngine',
+    'stopAndroidNativePlayback', 'getAndroidNativePlaybackSnapshot', 'androidNativePlaybackOpened',
+    'failAndroidNativeEngine',
     'attachAndroidNativePlayback',
   ]) context[name] = record(name);
   vm.createContext(context);
@@ -49,7 +51,8 @@ test('outside native playback every player call reaches the browser engine with 
   for (const [facade, args] of Object.values(OPERATIONS)) context[facade](...args);
   assert.deepEqual(calls.map(([name]) => name), [
     'pauseBrowserStreaming', 'resumeBrowserStreaming', 'seekBrowserStreaming', 'scheduleBrowserStreamingContinuity',
-    'setBrowserStreamingLoop', 'stopBrowserStreaming', 'getBrowserStreamingSnapshot', 'failBrowserStreaming',
+    'setBrowserStreamingLoop', 'stopBrowserStreaming', 'getBrowserStreamingSnapshot', 'browserStreamingOpened',
+    'failBrowserStreaming',
   ]);
   assert.deepEqual(calls[1], ['resumeBrowserStreaming', 7, 'started', 'role', 'first-sound']);
   assert.deepEqual(calls[4], ['setBrowserStreamingLoop', true, 1, 2]);
@@ -66,7 +69,7 @@ test('with native playback negotiated every player call reaches the Android engi
   assert.deepEqual(calls.map(([name]) => name), [
     'pauseAndroidNativePlayback', 'resumeAndroidNativePlayback', 'seekAndroidNativePlayback',
     'scheduleAndroidNativeContinuity', 'setAndroidNativeLoop', 'stopAndroidNativePlayback',
-    'getAndroidNativePlaybackSnapshot', 'failAndroidNativeEngine',
+    'getAndroidNativePlaybackSnapshot', 'androidNativePlaybackOpened', 'failAndroidNativeEngine',
   ]);
   // Android resumes from its own buffer and loops by the range it was sent.
   assert.deepEqual(calls[1], ['resumeAndroidNativePlayback', 'started']);
@@ -105,4 +108,23 @@ test('only the contract and the two engines know which platform plays', () => {
     .filter(name => name.endsWith('.js') && !engines.has(name))
     .filter(name => platformCalls.test(fs.readFileSync(path.join(runtimeDir, name), 'utf8')));
   assert.deepEqual(offenders, []);
+});
+
+test("a queued CUE track's continuity opens by a segment reference asked for first, never by its cue: path", async () => {
+  // Owner 2026-12-05 "Can't play cue": the next CUE track's continuity opened as `path: "cue:..."`, which names no
+  // file; the server closed the socket and the playing CUE track stopped at 0:00.
+  const { context, calls } = loadContract();
+  context.cueTrackNeedsPlaybackRef = track => !track.playbackRef;
+  context.attachCuePlaybackRef = async (track) => { calls.push(['refs', track.path]); track.playbackRef = 'segment-ref'; };
+  const next = { path: 'cue:2', cueSegmentRef: 'cue:2' };
+
+  await context.scheduleStreamingContinuity(next, { kind: 'queued-next' });
+
+  assert.deepEqual(calls.map(([name]) => name), ['refs', 'scheduleBrowserStreamingContinuity']);
+  assert.equal(calls[1][1].playbackRef, 'segment-ref', 'the continuity names the segment by its reference');
+  calls.length = 0;
+  context.attachCuePlaybackRef = async () => { throw new Error('Playback reference is unavailable.'); };
+  assert.equal(await context.scheduleStreamingContinuity({ path: 'cue:3', cueSegmentRef: 'cue:3' }), null,
+    'no reference, no continuity: the track asks again when it is played');
+  assert.deepEqual(calls, []);
 });

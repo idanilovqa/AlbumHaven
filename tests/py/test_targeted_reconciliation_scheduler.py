@@ -395,3 +395,55 @@ def test_shutdown_is_bounded_and_rejects_new_work_while_active_work_unwinds():
 
     release.set()
     scheduler.shutdown(wait=True, timeout=2)
+
+
+def test_a_catch_up_batch_marks_only_its_failed_roots_and_clears_the_recovered_ones():
+    """Sandbox1, 2026-12-07: one root's failed whole-root catch-up marked all six roots failed. A catch-up
+    that reports each root's outcome marks the failed root, the unavailable root as unavailable, and clears
+    the roots it recovered."""
+    from music_app.services.library_watch import LibraryEvent, LibraryEventKind
+    from music_app.services.library_watch_health import LibraryWatchHealthService
+    from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
+
+    class Store:
+        def __init__(self):
+            self.problems = {}
+
+        def upsert(self, problem):
+            self.problems[problem.root_id] = problem
+
+        def load(self):
+            return list(self.problems.values())
+
+    health = LibraryWatchHealthService(Store())
+    for root in ("main", "d-music", "offline"):
+        health.record_event(LibraryEvent(LibraryEventKind.ROOT_UNAVAILABLE, root, Path("C:/Fixture") / root))
+    cleared = []
+
+    def catch_up(_roots):
+        raise LibraryCatchUpRootsFailedError(failed=frozenset({"d-music"}), unavailable=frozenset({"offline"}))
+
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=lambda _request: None, catch_up=catch_up,
+        record_problem=health.record_problem, clear_recovered=cleared.append,
+    )
+    try:
+        scheduler.request_catch_up(frozenset({"main", "d-music", "offline"}))
+        assert scheduler.wait_for_idle(timeout=2)
+        assert cleared == [frozenset({"main"})]
+        states = {problem.root_id: problem.state for problem in health.load_problems()}
+        assert states["d-music"] == "reconciliation_failed"
+        assert states["offline"] == "root_unavailable"
+    finally:
+        scheduler.shutdown(wait=True, timeout=2)
+
+
+def test_merged_requests_keep_the_net_folder_file_count_changes_of_both():
+    from music_app.services.targeted_reconciliation_scheduler import _merge_requests
+
+    cover, back = Path("C:/Music/Album/cover.jpg"), Path("C:/Music/Album/back.jpg")
+    merged = _merge_requests(
+        TargetedReconciliationRequest(root_id="main", file_count_changes=((back, 1), (cover, -1))),
+        TargetedReconciliationRequest(root_id="main", file_count_changes=((cover, 1),)),
+    )
+    assert merged.file_count_changes == ((back, 1),)

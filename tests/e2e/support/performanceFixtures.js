@@ -387,6 +387,11 @@ function buildCoverLookupLocalSummaryCards(_checkpoints, metricsPayload) {
       note: 'Save action to accepted response and closed modal',
     },
     {
+      label: 'Reopen After Save',
+      value: `${Math.round(Number(metricsPayload?.reopenAfterSaveMs || 0))} ms`,
+      note: 'Cover Lookup action after a save to its loaded gallery',
+    },
+    {
       label: 'Local Cards Shown',
       value: `${Math.round(Number(metricsPayload?.localCardsShownMs || 0))} ms`,
       note: 'Cover Lookup action to every LOCAL card, or the empty state',
@@ -489,6 +494,7 @@ function buildSearchDuringScanSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Search Without A Scan', 'idleSearchMs', 'Enter to the first expected album'],
     ['Search During A Full Rescan', 'scanSearchMs', 'Enter to the first expected album'],
+    ['Exact Artist Search During A Full Rescan', 'scanArtistSearchMs', 'Enter to the artist’s first album'],
   ]);
 }
 
@@ -632,31 +638,6 @@ function buildProblematicFilesFocusedLocalSummaryCards(_checkpoints, metricsPayl
       label: 'Detail Loaded Rows',
       value: String(Number(metricsPayload?.detailLoadedCount || 0)),
       note: 'List rows with detail state',
-    },
-    {
-      label: 'Source',
-      value: String(metricsPayload?.viewDataSource || 'unknown'),
-      note: String(metricsPayload?.persistenceBackend || 'unknown'),
-    },
-  ];
-}
-
-function buildRulesFocusedLocalSummaryCards(_checkpoints, metricsPayload) {
-  return [
-    {
-      label: 'Rules UI Ready',
-      value: `${Math.round(Number(metricsPayload?.rulesApiMs || 0))} ms`,
-      note: 'Visible Settings flow into Rules',
-    },
-    {
-      label: 'Rule Groups',
-      value: String(Number(metricsPayload?.ruleCount || 0)),
-      note: 'Utility projection groups',
-    },
-    {
-      label: 'Ignored Version Keys',
-      value: String(Number(metricsPayload?.ignoredVersionKeyCount || 0)),
-      note: 'Rules payload state',
     },
     {
       label: 'Source',
@@ -1258,6 +1239,7 @@ export const test = base.extend({
         'cover-lookup.candidateReadyMs',
         'cover-lookup.candidateSelectionMs',
         'cover-lookup.saveAcceptedMs',
+        'cover-lookup.reopenAfterSaveMs',
         'cover-lookup.localCardsShownMs',
         'cover-lookup.reopenAllCardsShownMs',
       ],
@@ -1388,6 +1370,7 @@ export const test = base.extend({
       expectedTimingMetricIds: [
         'search-during-scan.idleSearchMs',
         'search-during-scan.scanSearchMs',
+        'search-during-scan.scanArtistSearchMs',
       ],
     });
   },
@@ -1476,24 +1459,6 @@ export const test = base.extend({
       title: 'Problematic Files UI Benchmark',
       intro: 'This local-only performance report captures the visible Settings > Problematic Files UI load path through isolated normal Postgres product tables so the benchmark stays non-empty and repeatable.',
       buildSummaryCards: buildProblematicFilesFocusedLocalSummaryCards,
-    });
-  },
-
-  rulesFocusedLocalReport: async ({ page, performanceReport }, use) => {
-    await useSyntheticPerformanceReportFixture({ page, performanceReport }, use, {
-      runLabel: 'rules-focused-local',
-      reportId: 'rulesFocusedLocal',
-      caseId: 'FTC-UTIL-RULES-002P',
-      title: 'Utility Rules And Tab Readiness UI Benchmark',
-      intro: 'This local-only performance report captures the visible Settings > Rules UI flow, then verifies Loops, Log History, Integrations, and Appearance readiness through the sibling utility tabs.',
-      buildSummaryCards: buildRulesFocusedLocalSummaryCards,
-      expectedTimingMetricIds: [
-        'utility-rules-local-managed-chrome.rulesReadyMs',
-        'utility-rules-local-managed-chrome.loopsReadyMs',
-        'utility-rules-local-managed-chrome.logHistoryReadyMs',
-        'utility-rules-local-managed-chrome.integrationsReadyMs',
-        'utility-rules-local-managed-chrome.appearanceReadyMs',
-      ],
     });
   },
 

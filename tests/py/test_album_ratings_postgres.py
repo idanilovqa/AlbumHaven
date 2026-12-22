@@ -235,38 +235,7 @@ def test_album_rating_load_reuses_caller_owned_connection_without_owning_its_lif
     assert connection.transaction_exits == 0
 
 
-def test_explicit_import_reads_persisted_tag_ratings_and_reports_exact_counts(
-    ratings_module,
-):
-    connection = FakeConnection(
-        write_results=[
-            [{"created": 2, "authority_skipped": 1, "failed": 3}]
-        ],
-        disc_write_results=[[{"created": 4, "authority_skipped": 5}]],
-    )
-
-    result = _service(ratings_module, connection).import_missing_tag_ratings()
-
-    assert result == {
-        "created": 2,
-        "authority_skipped": 1,
-        "failed": 3,
-        "disc_ratings": {"created": 4, "authority_skipped": 5},
-    }
-    assert connection.transaction_entries == 1
-    assert connection.transaction_exits == 1
-    [(sql, params)] = _write_operations(connection)
-    assert "library.local_albums" in sql
-    assert "library.local_albums.metadata -> 'tag_album_rating' as tag_album_rating" in sql
-    assert "library.local_albums.metadata -> 'album_rating'" not in sql
-    assert "insert into app.album_ratings" in sql
-    assert "on conflict (account_id, library_id, album_key) do nothing" in sql
-    assert "returning" in sql
-    assert "between 1 and 10" in sql
-    assert "explicit_import" in sql or "explicit_import" in _flatten_values(params)
-
-
-def test_file_tag_scan_uses_callers_transaction_ignores_absent_and_rejects_invalid_ratings(
+def test_file_tag_scan_uses_callers_transaction_ignores_absent_or_zero_and_rejects_invalid_ratings(
     ratings_module,
 ):
     connection = FakeConnection(
@@ -297,7 +266,8 @@ def test_file_tag_scan_uses_callers_transaction_ignores_absent_and_rejects_inval
         source="file_tag_scan",
     )
 
-    assert result == {"created": 1, "authority_skipped": 1, "failed": 5}
+    # 0 is how taggers store "not rated": skipped like a missing rating, never a failure.
+    assert result == {"created": 1, "authority_skipped": 1, "failed": 4}
     assert connection.transaction_entries == 0
     assert connection.transaction_exits == 0
     [(sql, params)] = _write_operations(connection)
@@ -431,32 +401,6 @@ def _disc_write_operations(connection: FakeConnection) -> list[tuple[str, object
         for sql, params in _normalized_operations(connection)
         if "insert into app.album_disc_ratings" in sql
     ]
-
-
-def test_explicit_import_seeds_disc_ratings_in_the_album_rating_transaction(ratings_module):
-    connection = FakeConnection(
-        write_results=[[{"created": 0, "authority_skipped": 0, "failed": 0}]],
-        disc_write_results=[[{"created": 1, "authority_skipped": 0}]],
-    )
-
-    _service(ratings_module, connection).import_missing_tag_ratings()
-
-    assert connection.transaction_entries == 1
-    [(sql, params)] = _disc_write_operations(connection)
-    assert params is None
-    assert "join bootstrap_context" in sql or "from bootstrap_context" in sql
-    assert "app.bootstrap_owners" in sql
-    assert "library.local_track_files.scan_cache_stale is false" in sql
-    assert "#> '{scan_cache,file_entry,album_rating}'" in sql
-    assert "#>> '{scan_cache,file_entry,disc_number_raw}'" in sql
-    assert "disc_key <> ''" in sql
-    assert "metadata -> 'tag_album_rating'" in sql
-    assert "min(track_rating) = max(track_rating)" in sql
-    assert "album_disc_count > 1" in sql
-    assert "rating <> album_rating" in sql
-    assert "on conflict (account_id, library_id, album_key, disc_key) do nothing" in sql
-    assert "'explicit_import'" in sql
-    assert "update app." not in sql
 
 
 def _album(key, album_rating, discs):

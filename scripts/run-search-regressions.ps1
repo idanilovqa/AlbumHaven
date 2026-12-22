@@ -121,13 +121,21 @@ Invoke-Checked {
         --config=playwright.component.config.js --workers=1
 } 'Search component tests'
 
-foreach ($searchShard in @('gallery-search-visual-1', 'gallery-search-visual-2', 'gallery-search-visual-3')) {
+# The gallery-search-visual suite, wherever the measured assignment places its cases; each shard
+# runs its share with that shard's own isolated setup, exactly as in CI. The runner is called in
+# this process, as run-regression-gate.ps1 calls it: powershell.exe -File cannot bind an array, so
+# every title after the first would arrive as a stray positional argument.
+$searchContract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
+foreach ($searchShard in $searchContract.shards) {
+    $searchCases = @($searchShard.invocations | ForEach-Object { $_.cases } |
+        Where-Object { $_.suite -ceq 'gallery-search-visual' } | ForEach-Object { $_.case })
+    if ($searchCases.Count -eq 0) { continue }
     Invoke-Checked {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $functionalRunner `
-            -Shard $searchShard -PythonPath $PythonPath `
+        & $functionalRunner `
+            -Shard $searchShard.name -Cases $searchCases -PythonPath $PythonPath `
             -FixtureDistribution $fixtureDistributionRoot -PostgresPort $PostgresPort `
             -PostgresMajor $PostgresMajor -Pgbin $Pgbin
-    } "Search functional E2E shard $searchShard"
+    } "Search functional E2E cases in $($searchShard.name)"
 }
 
 New-Item -ItemType Directory -Force -Path $performanceTemp | Out-Null

@@ -10,6 +10,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { validateRepository } = require('../../scripts/ci/validate-bounded-interactions.cjs');
+const { STORAGE_RULE, analyzeJavaScriptSources } = require('../../scripts/ci/bounded-interaction-discovery.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -18,6 +19,131 @@ function inject(overrides, file, anchor, replacement) {
   assert.ok(source.includes(anchor), `seeded defect anchor is missing from ${file}: ${anchor}`);
   overrides[file] = source.replace(anchor, replacement);
 }
+
+// Copies of deleted structured file stores, as they were on main (BI-16).
+// `CoverSearchCache` before #141 (music_app/services/cover_provider_cache.py).
+const SEEDED_COVER_SEARCH_CACHE = `from __future__ import annotations
+
+import json
+import logging
+import os
+import tempfile
+import threading
+from pathlib import Path
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class CoverSearchCache:
+    def __init__(self, cache_path: Path):
+        self.cache_path = cache_path
+        self._payload = self._read()
+        self._dirty = False
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, dict[str, object]]:
+        try:
+            if not self.cache_path.exists():
+                return {"queries": {}}
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("queries"), dict):
+                return payload
+        except Exception:
+            pass
+        return {"queries": {}}
+
+    def set(self, key: str, value: dict[str, object]) -> None:
+        with self._lock:
+            queries = self._payload.setdefault("queries", {})
+            if isinstance(queries, dict):
+                queries[key] = dict(value)
+                self._dirty = True
+
+    def save(self) -> None:
+        with self._lock:
+            if not self._dirty:
+                return
+            temporary_path: Path | None = None
+            try:
+                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.cache_path.parent,
+                    prefix=f".{self.cache_path.name}.", suffix=".tmp", delete=False,
+                ) as temporary_file:
+                    temporary_path = Path(temporary_file.name)
+                    temporary_file.write(json.dumps(self._payload, indent=2))
+                    temporary_file.flush()
+                    os.fsync(temporary_file.fileno())
+                os.replace(temporary_path, self.cache_path)
+                temporary_path = None
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
+            self._dirty = False
+`;
+
+// `json_files.save_json_file`, deleted in #155.
+const SEEDED_JSON_FILES = `from __future__ import annotations
+
+import json
+from pathlib import Path
+import time
+from uuid import uuid4
+
+
+def save_json_file(path: Path | str, payload: object, *, sort_keys: bool = True) -> None:
+    resolved_path = Path(path).expanduser().resolve(strict=False)
+    resolved_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = resolved_path.with_name(f".{resolved_path.name}.{uuid4().hex}.tmp")
+    try:
+        temp_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=sort_keys, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for attempt in range(3):
+            try:
+                temp_path.replace(resolved_path)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.01)
+    finally:
+        try:
+            temp_path.unlink()
+        except FileNotFoundError:
+            pass
+`;
+
+// `revoked_serials` before #152 (music_app/services/android_artifact_access.py), called per attestation.
+const SEEDED_REVOKED_SERIALS = `from __future__ import annotations
+
+import json
+import os
+
+ATTESTATION_STATUS_ENV = "ALBUM_HAVEN_ANDROID_ATTESTATION_STATUS_FILE"
+
+
+class ArtifactAccessError(Exception):
+    def __init__(self, status: int, code: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+def revoked_serials(environ=None) -> frozenset[str]:
+    path = str((os.environ if environ is None else environ).get(ATTESTATION_STATUS_ENV) or "").strip()
+    if not path:
+        return frozenset()
+    try:
+        with open(path, "rb") as handle:
+            entries = json.load(handle).get("entries", {})
+    except (OSError, ValueError, AttributeError):
+        entries = None
+    if not isinstance(entries, dict):
+        raise ArtifactAccessError(503, "attestation_unavailable")
+    return frozenset(str(serial).lower().lstrip("0") or "0" for serial in entries)
+`;
 
 const DEFECTS = [
   {
@@ -129,10 +255,10 @@ const DEFECTS = [
   {
     id: 'BI-01 toReversed copy of shared albums inside a wheel handler',
     language: 'js',
-    file: 'music_app/static/js/runtime/bootstrap-init.js',
+    file: 'music_app/static/js/runtime/bootstrap-event-handlers.js',
     anchor: "document.addEventListener('wheel', (event) => {",
     replacement: "document.addEventListener('wheel', (event) => {\n  state.albums.toReversed();",
-    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-init\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-init\.js#[^:]+:event:wheel$/,
+    expected: /^rejected BI-01 toReversed at music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js:\d+ from js:music_app\/static\/js\/runtime\/bootstrap-event-handlers\.js#[^:]+:event:wheel$/,
   },
   {
     id: 'BI-01 toSpliced copy of shared albums inside a pointermove handler',
@@ -322,11 +448,13 @@ const DEFECTS = [
   {
     id: 'BI-01 grid relayout reached through a local alias of the virtualGrid singleton',
     language: 'js',
-    file: 'music_app/static/js/runtime/mobile-navigation.js',
-    anchor: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n",
-    replacement: "  gallery.addEventListener('touchmove', event => {\n    if (!gesture || event.touches.length !== 2) return;\n"
+    // The pinch handler is proved by its own windowed contract now; the alias is planted in a statically
+    // proved touchmove handler so the singleton's resolution stays covered.
+    file: 'music_app/static/js/runtime/album-details-components.js',
+    anchor: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n",
+    replacement: "  stack.addEventListener('pointermove', (event) => {\n    // The shuffle measured the settled stack; the covers keep that pose until it ends.\n    if (stack.classList?.contains('is-shuffling')) return;\n    const bounds = stack.getBoundingClientRect();\n"
       + '    const seededGrid = virtualGrid;\n    seededGrid.captureScrollAnchor();\n',
-    expected: /^js:runtime\/mobile-navigation\.js#initMobileGalleryPinch: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
+    expected: /^js:runtime\/album-details-components\.js#bindAlbumDetailsCoverStackPointer: \d+ reachable hazard\(s\) need a runtime contract \(.*at music_app\/static\/js\/runtime\/virtual-artist-grid\.js:\d+/,
   },
   {
     id: 'BI-01 thumbnail scan reached through an object literal hook from a touchmove handler',
@@ -465,6 +593,57 @@ const DEFECTS = [
     prelude: '_SEEDED_QUEUE_POOL = ThreadPoolExecutor(max_workers=1)\n\n\ndef _seeded_queue(config, key, action):\n    return _SEEDED_QUEUE_POOL.submit(action)\n\n\n'
       + 'def _seeded_rebuild_gallery(config):\n    return None\n',
     expected: /^unregistered entrypoint py:music_app\/routes\/api_read_asgi_routes\.py#_seeded_rebuild_gallery:background:executor$/,
+  },
+  {
+    // Owner, 12-04 ("alias by key"): a request loaded the library's whole relation alias map (about 19k names) to
+    // group the few artists it showed; a cache miss cost 640 ms of a search on the owner's library.
+    id: 'BI-18 suggested tag validation that loads the whole relation alias map instead of its names by key',
+    language: 'py',
+    file: 'music_app/services/library_browse_postgres.py',
+    anchor: '            relation_alias_maps = self._load_keyed_alias_maps(connection=connection)\n            include_alias_names(relation_alias_maps, artist_names)\n',
+    replacement: '            relation_alias_maps = self._load_relation_alias_maps(connection=connection)\n            include_alias_names(relation_alias_maps, artist_names)\n',
+    expected: /^rejected BI-18 whole-alias-map:_load_relation_alias_maps at music_app\/services\/library_browse_postgres\.py:\d+ from py:music_app\/routes\/[^ ]+:route:/,
+  },
+  {
+    // Owner, 12-04 ("updated on the fly, even with restore case"): a quick scan's end rebuilt whole gallery scopes
+    // (whole alias map, whole membership snapshot) whenever a startup preparation had published behind it.
+    id: 'BI-18 quick scan end that rebuilds the gallery scopes instead of catching their headers up by key',
+    language: 'py',
+    file: 'music_app/services/gallery_projection_postgres.py',
+    anchor: '        result = catch_up.catch_up_lagging_headers(connection, config)\n',
+    replacement: '        result = ensure_gallery_projection_ready(config) or catch_up.catch_up_lagging_headers(connection, config)\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_ensure_gallery_projection_ready at .* from py:music_app\/services\/gallery_projection_postgres\.py#refresh_gallery_after_quick_scan:refresh:name/,
+  },
+  {
+    // Owner, 12-04: the status poll notices a live restore, but only schedules the coverage check; run inline, every
+    // polling tab would read and write the catch-up on its request.
+    id: 'BI-18 status poll that runs the gallery coverage check inline instead of scheduling it',
+    language: 'py',
+    file: 'music_app/services/gallery_membership_catch_up.py',
+    anchor: '    _EXECUTOR.submit(check_coverage, dict(config), connect)\n',
+    replacement: '    check_coverage(dict(config), connect)\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_membership_catch_up\.py#check_coverage at .* from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status/,
+  },
+  {
+    // Owner, 12-04: the relation drain realigned a header behind the journal from a whole-scope snapshot.
+    id: 'BI-18 relation drain that republishes a lagging gallery scope from a whole snapshot',
+    language: 'py',
+    file: 'music_app/services/gallery_membership_catch_up.py',
+    anchor: '    if uncovered:\n',
+    replacement: '    if uncovered:\n        gallery._republish_headers_from_snapshot(connection, context, None, uncovered, {}, "behind")\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#_republish_headers_from_snapshot at .* from py:music_app\/services\/scoped_relation_projection\.py#publish_affected_relation_projection:publisher:name/,
+  },
+  {
+    // Background work out of the server process (design slice 1, owner 12-09): a route only enqueues a job; one that
+    // ran a job handler itself would put the background work back on the request path it was moved off.
+    id: 'BI-19 status read that runs a background job handler inline instead of enqueueing it',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: '    # Where background work runs, its workers and its live jobs',
+    replacement: '    _seeded_rebuild_job(None)\n    # Where background work runs, its workers and its live jobs',
+    prelude: 'from music_app.worker.runner import JobKind as _SeededJobKind\n\n\ndef _seeded_rebuild_job(context):\n    return None\n\n\n'
+      + 'def _seeded_register(registry):\n    registry.add_kind(_SeededJobKind("seeded.rebuild", "projections", _seeded_rebuild_job))\n',
+    expected: /^rejected BI-19 job-handler:py:music_app\/routes\/api_read_asgi_routes\.py#_seeded_rebuild_job at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#status:route:GET \/status/,
   },
   {
     // Owner, 11-18 (PR #107): every page render read layout settings through a new connection, 112-590 ms each.
@@ -721,6 +900,10 @@ const DEFECTS = [
       '        for path in candidate_paths\n'
         + '        if album_identity(entry := file_cache.get(path)) is not None\n'
         + '        and cover_identity(entry) in inherited_identities\n',
+    ], [
+      // The historical defect resolved each cover path on disk; the cover identity is lexical since 2026-12-08.
+      '        return local_path_key(cover_path)\n',
+      '        return os.path.normcase(str(Path(cover_path).resolve(strict=False)))\n',
     ]],
     expected: /^rejected BI-04 library-state-scan-io:file_cache \(Path\.resolve@music_app\/services\/save_tasks\.py:\d+\) at music_app\/services\/save_tasks\.py:\d+ from py:music_app\/services\/save_tasks\.py#finalize_structural_tag_edit_save_task:background:executor via .*refresh_runtime_state > _structurally_inherited_cover_entries.* \(work class affected-set cannot do per-item I\/O over the whole library state\)$/,
   },
@@ -875,19 +1058,256 @@ const DEFECTS = [
     replacement: '        invalidate_targeted_library_projections(\n            library_state,\n            config,\n',
     expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/state\.py#invalidate_targeted_library_projections at .* from py:music_app\/services\/state\.py#(_drain_watcher_cover_refresh_queue:background:while|_refresh_scan_cover_page:refresh:name|_refresh_covers_for_track_paths:refresh:name)/,
   },
+  // Structured file stores. Copies of deleted code, added as modules of their own, so the cases
+  // survive the code's removal. The rule judges every runtime module, reachable or not.
+  {
+    // Before #141: the cover provider cache read its whole JSON file at construction...
+    id: 'BI-16 cover search cache reads its whole JSON file at construction',
+    language: 'py',
+    file: 'music_app/services/seeded_cover_search_cache.py',
+    source: SEEDED_COVER_SEARCH_CACHE,
+    expected: /^rejected BI-16 structured-file-store:json-with-file-io \(json\.loads with Path\.read_text@\d+\) at music_app\/services\/seeded_cover_search_cache\.py:\d+ from py:music_app\/services\/seeded_cover_search_cache\.py#CoverSearchCache\._read$/,
+  },
+  {
+    // ...and rewrote the whole file through a temporary file on each save.
+    id: 'BI-16 cover search cache rewrites its whole JSON file on save',
+    language: 'py',
+    file: 'music_app/services/seeded_cover_search_cache.py',
+    source: SEEDED_COVER_SEARCH_CACHE,
+    expected: /^rejected BI-16 structured-file-store:json-temp-file-replace \(json\.dumps with tempfile\.NamedTemporaryFile@\d+\) at music_app\/services\/seeded_cover_search_cache\.py:\d+ from py:music_app\/services\/seeded_cover_search_cache\.py#CoverSearchCache\.save$/,
+  },
+  {
+    // `json_files.save_json_file`, deleted in #155.
+    id: 'BI-16 a JSON file saved whole through a temporary file',
+    language: 'py',
+    file: 'music_app/services/seeded_json_files.py',
+    source: SEEDED_JSON_FILES,
+    expected: /^rejected BI-16 structured-file-store:json-temp-file-replace \(json\.dumps with Path\.write_text@\d+\) at music_app\/services\/seeded_json_files\.py:\d+ from py:music_app\/services\/seeded_json_files\.py#save_json_file$/,
+  },
+  {
+    // Before #152: Android artifact access parsed the attestation status list file on every request.
+    id: 'BI-16 attestation revocations parsed from a JSON file per request',
+    language: 'py',
+    file: 'music_app/services/seeded_revoked_serials.py',
+    source: SEEDED_REVOKED_SERIALS,
+    expected: /^rejected BI-16 structured-file-store:json-file-object \(json\.load\) at music_app\/services\/seeded_revoked_serials\.py:\d+ from py:music_app\/services\/seeded_revoked_serials\.py#revoked_serials$/,
+  },
+  {
+    // The build manifest may be parsed only by `read_build_manifest`: a second reader is a file store.
+    id: 'BI-16 the sandbox build index parsed outside its one reader',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_reader.py',
+    source: [
+      'from __future__ import annotations',
+      'import json',
+      'import os',
+      'from pathlib import Path',
+      '',
+      'def sandbox_index() -> object:',
+      '    return json.loads(Path(os.environ["ALBUM_HAVEN_ANDROID_SANDBOX_INDEX"]).read_bytes())',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:json-with-file-io \(json\.loads with Path\.read_bytes@\d+\) at music_app\/services\/seeded_sandbox_index_reader\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_reader\.py#sandbox_index$/,
+  },
+  {
+    // The deployment synchronizer writes the manifest; the app never does, even as plain bytes.
+    id: 'BI-16 an app function that writes the sandbox build index',
+    language: 'py',
+    file: 'music_app/services/seeded_sandbox_index_writer.py',
+    source: [
+      'from __future__ import annotations',
+      'from music_app.services.android_sandbox_builds import index_path',
+      '',
+      'def publish_index(body: bytes) -> None:',
+      '    path = index_path()',
+      '    if path is not None:',
+      '        path.write_bytes(body)',
+      '',
+    ].join('\n'),
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/seeded_sandbox_index_writer\.py:\d+ from py:music_app\/services\/seeded_sandbox_index_writer\.py#publish_index$/,
+  },
+  {
+    id: 'BI-16 the manifest module writing a file',
+    language: 'py',
+    file: 'music_app/services/android_sandbox_builds.py',
+    anchor: 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    replacement: 'def _seeded_refresh_index(path: Path, body: bytes) -> None:\n    path.write_bytes(body)\n\n\n'
+      + 'def index_entry(path: Path, sandbox: int) -> dict | None:\n',
+    expected: /^rejected BI-16 structured-file-store:build-manifest-write \(Path\.write_bytes\) at music_app\/services\/android_sandbox_builds\.py:\d+ from py:music_app\/services\/android_sandbox_builds\.py#_seeded_refresh_index$/,
+  },
+  {
+    // U6.3a (owner, 12-04): a scan that skips the walk (fresh cache) rebuilt every relation inline when the
+    // projection was stale; it now hands them to their owner.
+    id: 'BI-04 a skipped scan rebuilding every relation inline',
+    language: 'py',
+    file: 'music_app/services/scan_state.py',
+    anchor: '        if should_refresh_relations:\n            try:\n',
+    replacement: '        if should_refresh_relations:\n            _seeded_full_relation_build([])\n            try:\n',
+    prelude: 'from music_app.services.relation_projection_builder import build_postgres_relation_views as _seeded_full_relation_build\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/relation_projection_builder\.py#build_postgres_relation_views at .* from py:music_app\/services\/scan_state\.py#refresh_library_state:refresh:name/,
+  },
+  {
+    // U6.3a: a quick scan with stale relations fell back to the scan's full publication.
+    id: 'BI-04 a quick scan with stale relations republishing every relation and gallery scope',
+    language: 'py',
+    file: 'music_app/services/scan_state.py',
+    anchor: '                request_relation_catch_up()\n',
+    replacement: '                _seeded_full_publication(None, cfg, {})\n',
+    prelude: 'from music_app.services.gallery_projection_postgres import finish_full_relation_publication as _seeded_full_publication\n',
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/gallery_projection_postgres\.py#finish_full_relation_publication at .* from py:music_app\/services\/scan_state\.py#refresh_library_state:refresh:name/,
+  },
+  {
+    // U6.3a: the reconciliation's keyed replay replacing the whole relation projection.
+    id: 'BI-04 the keyed relation replay replacing the whole projection',
+    language: 'py',
+    file: 'music_app/services/scoped_relation_projection.py',
+    anchor: "            if not pending:\n                return {'initialized': True, 'updated': False}\n",
+    replacement: "            if not pending:\n                replace_scoped_relation_projection(connection, [], {}, metadata={})\n"
+      + "                return {'initialized': True, 'updated': False}\n",
+    expected: /^rejected BI-04 forbidden-work:py:music_app\/services\/scoped_relation_projection\.py#replace_scoped_relation_projection at .* from py:music_app\/services\/(relation_reconciliation\.py#RelationReconciliationOwner\._run:background:thread|state\.py#_run_scheduled_relation_projection_rebuild)/,
+  },
+  // Browser storage (U6.6): every name stored under on the device is declared once in
+  // BROWSER_STORAGE_REGISTRY, and no library API response is stored on the device.
+  {
+    id: `${STORAGE_RULE} a localStorage key the registry does not declare`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/client-preferences-helpers.js',
+    anchor: 'function persistAlbumOpenMode() {\n',
+    replacement: "function persistAlbumOpenMode() {\n  setLocalStorageItem('albumhaven.seededUndeclared.v1', '1');\n",
+    expected: storageRejection('undeclared-storage-name:localStorage:albumhaven\\.seededUndeclared\\.v1', 'runtime/client-preferences-helpers.js',
+      'runtime/browser-storage-helpers.js#setLocalStorageItem:storage:setItem'),
+  },
+  {
+    id: `${STORAGE_RULE} a Cache API cache the registry does not declare`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/player-track-cache.js',
+    anchor: '    const cache = await caches.open(TRACK_CACHE_NAME);\n    await cache.put(',
+    replacement: "    const cache = await caches.open('album-haven-seeded-tracks');\n    await cache.put(",
+    expected: storageRejection('undeclared-storage-name:caches:album-haven-seeded-tracks', 'runtime/player-track-cache.js',
+      'runtime/player-track-cache.js#keepStreamingCachedTrack:storage:open'),
+  },
+  {
+    id: `${STORAGE_RULE} an /api/albums response put into the Cache API`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/player-track-cache.js',
+    anchor: '    void cache.put(url, new Response(buffer)).catch(() => {});\n',
+    replacement: "    void cache.put(url, new Response(buffer)).catch(() => {});\n    const albums = await fetch('/api/albums?page=1');\n    await cache.put('/offline/albums', albums.clone());\n",
+    expected: storageRejection('library-response-stored:/api/albums\\?page=1', 'runtime/player-track-cache.js',
+      'runtime/player-track-cache.js#loadStreamingCachedTrack:storage:put'),
+  },
+  {
+    id: `${STORAGE_RULE} an /api/search JSON answer kept with setItem`,
+    language: 'js',
+    file: 'music_app/static/js/runtime/bootstrap-gallery-event-handlers.js',
+    anchor: '  setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(ui.recentSearchQueries));\n',
+    replacement: '  setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(ui.recentSearchQueries));\n'
+      + '  fetch(`/api/search?q=${encodeURIComponent(value)}`).then(response => response.json())\n'
+      + '    .then(found => setSessionStorageItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(found)));\n',
+    expected: storageRejection('library-response-stored:/api/search\\?q=', 'runtime/bootstrap-gallery-event-handlers.js',
+      'runtime/browser-storage-helpers.js#setSessionStorageItem:storage:setItem'),
+  },
 ];
+
+// Allowed by construction: each must validate without a structured-file-store report.
+const ALLOWED_STRUCTURED_IO = {
+  'music_app/services/seeded_http_json_body.py': [
+    'from __future__ import annotations',
+    'import json',
+    'import urllib.request',
+    '',
+    'def post_json(url: str, payload: dict) -> int:',
+    '    body = json.dumps(payload).encode("utf-8")',
+    '    request = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": "application/json"})',
+    '    with urllib.request.urlopen(request, timeout=5) as response:',
+    '        return response.status',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_http_json_response.py': [
+    'from __future__ import annotations',
+    'import json',
+    'from urllib.request import Request, urlopen',
+    '',
+    'def fetch_json(url: str) -> object:',
+    '    with urlopen(Request(url, headers={"Accept": "application/json"}), timeout=5) as response:',
+    '        return json.load(response)',
+    '',
+    'def fetch_json_inline(url: str) -> object:',
+    '    return json.load(urlopen(url, timeout=5))',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_package_asset.py': [
+    'from __future__ import annotations',
+    'import json',
+    'from pathlib import Path',
+    '',
+    '_ASSETS = Path(__file__).resolve().parent / "assets"',
+    '',
+    'def provider_names() -> dict:',
+    '    return json.loads((_ASSETS / "providers.json").read_text(encoding="utf-8"))',
+    '',
+    'def template_fields() -> dict:',
+    '    with open(Path(__file__).with_name("fields.json"), encoding="utf-8") as handle:',
+    '        return json.load(handle)',
+    '',
+  ].join('\n'),
+  'music_app/services/seeded_image_bytes.py': [
+    'from __future__ import annotations',
+    'from pathlib import Path',
+    '',
+    'def save_cover(path: Path, image: bytes) -> None:',
+    '    temporary = path.with_name(f".{path.name}.tmp")',
+    '    temporary.write_bytes(image)',
+    '    temporary.replace(path)',
+    '',
+    'def read_cover(path: Path) -> bytes:',
+    '    with open(path, "rb") as handle:',
+    '        return handle.read()',
+    '',
+  ].join('\n'),
+};
+
+// A storage rejection reported at the name or library request in [at], from the write in [from].
+function storageRejection(operation, at, from) {
+  const js = file => `music_app\\/static\\/js\\/${file.replaceAll('/', '\\/').replaceAll('.', '\\.')}`;
+  return new RegExp(`^rejected ${STORAGE_RULE} ${operation} at ${js(at)}:\\d+ from js:${js(from)}$`);
+}
 
 function seededOverrides() {
   const js = {};
-  const py = {};
+  const py = { ...ALLOWED_STRUCTURED_IO };
   for (const defect of DEFECTS) {
     const overrides = defect.language === 'js' ? js : py;
+    if (defect.source) {
+      overrides[defect.file] = defect.source;
+      continue;
+    }
     inject(overrides, defect.file, defect.anchor, defect.replacement);
     for (const [anchor, replacement] of defect.also || []) inject(overrides, defect.file, anchor, replacement);
     if (defect.prelude) inject(overrides, defect.file, 'from __future__ import annotations\n', `from __future__ import annotations\n${defect.prelude}`);
   }
   return { jsOverrides: js, pyOverrides: py };
 }
+
+test('the storage rule accepts declared names: a preference key and the offline copy and audio cache of today', () => {
+  const read = file => fs.readFileSync(path.join(ROOT, 'music_app/static/js', file), 'utf8').replaceAll('\r\n', '\n');
+  const sources = Object.fromEntries([
+    'runtime/browser-storage-helpers.js', 'runtime/client-preferences-helpers.js', 'runtime/player-track-cache.js',
+    'runtime/gallery-cover-preview-cache.js', 'app-copy-worker.js',
+  ].map(file => [`music_app/static/js/${file}`, read(file)]));
+  const preferences = 'music_app/static/js/runtime/client-preferences-helpers.js';
+  sources[preferences] = sources[preferences].replace('function persistAlbumOpenMode() {\n',
+    "function persistAlbumOpenMode() {\n  setLocalStorageItem('albumhaven.playerAppearance.v1', '{}');\n");
+  const { hazards, storageWrites } = analyzeJavaScriptSources(sources);
+  assert.deepEqual(hazards.filter(hazard => hazard.rule === STORAGE_RULE), []);
+  const written = new Set(storageWrites.map(write => `${write.declaration.class} ${write.area} ${write.name}${write.exact ? '' : '*'}`));
+  for (const expected of [
+    'preference localStorage albumhaven.playerAppearance.v1',
+    'preference localStorage albumhaven.albumOpenMode.v1',
+    'offline-copy caches album-haven-app-copy-v2.1:*',
+    'offline-copy caches album-haven-gallery-previews-v3',
+    'audio-cache caches album-haven-tracks-v1',
+  ]) assert.ok(written.has(expected), `${expected} was not checked; checked: ${[...written].join(', ')}`);
+});
 
 // A real method under a class that does not own it would silently forbid nothing.
 const MISQUALIFIED_WORK = 'py:music_app/services/library_browse_postgres.py#_SearchPreviewRows.queue_settings_projection_prewarm';
@@ -899,14 +1319,16 @@ function seededRegistry() {
   return registry;
 }
 
-let runs = null;
-const validations = () => {
-  runs ??= Promise.all([validateRepository(), validateRepository({ ...seededOverrides(), registry: seededRegistry() })]);
-  return runs;
-};
+// One clean and one seeded validation per test process, each started on first
+// use and shared by every case that reads it; the clean case never waits for
+// the seeded run.
+let cleanRun = null;
+let seededRun = null;
+const cleanValidation = () => (cleanRun ??= validateRepository());
+const seededValidation = () => (seededRun ??= validateRepository({ ...seededOverrides(), registry: seededRegistry() }));
 
 test('the unmodified repository validates cleanly, so no seeded defect hides behind an existing error', { timeout: 300_000 }, async () => {
-  const [clean] = await validations();
+  const clean = await cleanValidation();
   assert.deepEqual(clean.errors, []);
 });
 
@@ -949,7 +1371,7 @@ test('the guard rejects a test identity that is only a substring of the real tes
 });
 
 test('the guard rejects forbidden work naming a real method under the wrong class', { timeout: 300_000 }, async () => {
-  const [, injected] = await validations();
+  const injected = await seededValidation();
   assert.ok(
     injected.errors.some(error => error.startsWith(`rejected BI-04 unknown-forbidden-work:${MISQUALIFIED_WORK} at `)
       && error.endsWith(` from ${MISQUALIFIED_ENTRYPOINT}`)),
@@ -1011,6 +1433,68 @@ test('the repeated-request rule rejects a repeat that fans out into distinct req
   await assert.rejects(
     () => measureInteractionContract(ALBUM_DETAILS_CONTRACT, seededAlbumOpens({ extraOnRepeat: '/album-details?album_key=beta' })),
     { message: `${ALBUM_DETAILS_CONTRACT}: the repeated interaction fanned out from 1 to 2 requests` },
+  );
+});
+
+// The unrelated-change rule. Owner 2026-12-07 (Sandbox1): background cover lookups moved the library's inventory
+// revision three times in 20 s while a Loose Tracks collection was open, and each move read every loose track of
+// the library again (809 KB, 1.1-1.5 s each). The registered contract repeated its opens in one state only, so
+// the guard passed. Seeded pages stand in for the real one: the defective page keys its list by the inventory
+// revision, the fixed one by the Loose Tracks list's own revision.
+const LOOSE_TRACKS_CONTRACT = 'js:runtime/modal-and-overlay-helpers.js#fetchNonAlbumPayload';
+
+function seededLooseTracksPage({ followsInventoryRevision }) {
+  const { createRequestCapture, jsonResponse } = require('./helpers/request-capture');
+  const scope = (status) => (followsInventoryRevision
+    ? `/library/loose-tracks?collection=Night&inventory_revision=${status.inventory}`
+    : `/library/loose-tracks?collection=Night&loose_revision=${status.loose}`);
+  const show = async (page) => {
+    if (page.held === scope(page.status)) return;
+    page.held = scope(page.status);
+    await page.capture.fetch(page.held);
+  };
+  return {
+    setup: () => ({ capture: createRequestCapture(() => jsonResponse({})), status: { inventory: 7, loose: '5.7' }, held: null }),
+    async act(page) {
+      const before = page.capture.requests.length;
+      await show(page);
+      return { requests: page.capture.urls().slice(before) };
+    },
+    async unrelatedChange(page) {
+      const before = page.capture.requests.length;
+      for (let move = 0; move < 100; move += 1) {
+        page.status = { ...page.status, inventory: page.status.inventory + 1 };
+        await show(page); // each status poll keeps the open page current
+      }
+      return { requests: page.capture.urls().slice(before) };
+    },
+  };
+}
+
+test('the unrelated-change rule rejects an open view read again for a revision it does not show (Loose Tracks, 2026-12-07)', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  await measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: false }));
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, seededLooseTracksPage({ followsInventoryRevision: true })),
+    (error) => {
+      assert.ok(error.message.startsWith(`${LOOSE_TRACKS_CONTRACT}: a change the view does not show sent 100 request(s): `
+        + '/library/loose-tracks?collection=Night&inventory_revision=8, '), error.message);
+      return true;
+    },
+  );
+});
+
+test('a view-holding contract cannot be proved without moving a state its view does not show', async () => {
+  const { measureInteractionContract } = require('./helpers/request-capture');
+  const { unrelatedChange, ...withoutChange } = seededLooseTracksPage({ followsInventoryRevision: false });
+  assert.equal(typeof unrelatedChange, 'function');
+  await assert.rejects(
+    () => measureInteractionContract(LOOSE_TRACKS_CONTRACT, withoutChange),
+    { message: `${LOOSE_TRACKS_CONTRACT}: a contract registered with unrelatedChange must move a state its view does not show (unrelatedChange)` },
+  );
+  await assert.rejects(
+    () => measureInteractionContract(ALBUM_DETAILS_CONTRACT, { ...seededAlbumOpens({}), unrelatedChange: async () => ({ requests: [] }) }),
+    { message: `${ALBUM_DETAILS_CONTRACT}: unrelatedChange is only for entries registered with unrelatedChange` },
   );
 });
 
@@ -1085,9 +1569,20 @@ test('a request-capture contract cannot be proved without repeating its interact
 });
 
 test('the guard reports every seeded historical defect in real application sources', { timeout: 300_000 }, async () => {
-  const [clean, injected] = await validations();
+  const [clean, injected] = await Promise.all([cleanValidation(), seededValidation()]);
   const baseline = new Set(clean.errors);
   const introduced = injected.errors.filter(error => !baseline.has(error));
   const missed = DEFECTS.filter(defect => !introduced.some(error => defect.expected.test(error)));
   assert.deepEqual(missed.map(defect => defect.id), [], `guard missed seeded defects; new errors were:\n${introduced.join('\n')}`);
+});
+
+test('the structured-file-store rule allows HTTP JSON, package assets, image bytes and the build manifest reader', { timeout: 300_000 }, async () => {
+  const injected = await seededValidation();
+  const allowed = [
+    ...Object.keys(ALLOWED_STRUCTURED_IO),
+    'android_sandbox_builds.py#read_build_manifest',
+    'android_sandbox_builds.py#index_entry',
+  ];
+  const reported = injected.errors.filter(error => allowed.some(site => error.includes(site)));
+  assert.deepEqual(reported, []);
 });

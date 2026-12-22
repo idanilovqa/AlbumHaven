@@ -141,7 +141,6 @@ function runPairedSearchCalibration(options = {}, dependencies = {}) {
     ...(source === 'synthetic' ? {
       ALBUM_HAVEN_FIXTURE_PROFILE: 'synthetic-large-library',
       MUSIC_APP_DATA_DIR: '',
-      MUSIC_COVER_CACHE_PATH: '',
       MUSIC_DIR: '',
       PLAYWRIGHT_REAL_APP: '',
       PLAYWRIGHT_REAL_APP_PORT: '5011',

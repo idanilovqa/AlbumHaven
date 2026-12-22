@@ -314,6 +314,12 @@ class RealServerPhone : AutoCloseable {
         )
     }
 
+    /** The cover the media card's session carries for [title], as System UI and One UI's card draw it. */
+    fun mediaCardHasArt(title: String): Boolean = mediaCardSession()?.metadata?.let { metadata ->
+        metadata.getString(MediaMetadata.METADATA_KEY_TITLE) == title &&
+            (metadata.getBitmap(MediaMetadata.METADATA_KEY_ART) ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)) != null
+    } == true
+
     /** The session behind the media card, as System UI and a paired Bluetooth device's AVRCP reach it. */
     fun mediaCardSession(): MediaController? {
         val card = context.getSystemService(NotificationManager::class.java).activeNotifications

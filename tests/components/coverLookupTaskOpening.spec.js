@@ -47,7 +47,7 @@ for (const outcome of ['visible', 'failed']) {
       window.handleLibrarySettingsClick = () => {};
       window.closeUtilityLoopSettingMenu = () => {};
     });
-    for (const file of ['js/button-component.js', 'js/runtime/cover-lookup-modal-and-drawer.js', 'js/runtime/bootstrap-utility-event-handlers.js']) {
+    for (const file of ['js/button-component.js', 'js/runtime/album-artbox.js', 'js/runtime/cover-lookup-modal-and-drawer.js', 'js/runtime/bootstrap-utility-event-handlers.js']) {
       await page.addScriptTag({ path: path.join(staticRoot, file) });
     }
     await page.evaluate(() => {

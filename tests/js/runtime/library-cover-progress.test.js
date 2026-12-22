@@ -148,3 +148,18 @@ require('node:test')('deferred and terminal partial cover results never display 
     assert.doesNotMatch(detail, /ETA|100%/);
   }
 });
+
+require('node:test')('the status title shows the one-time cover picture backfill until /status drops it', () => {
+  const status = vm.createContext({});
+  for (const file of ['loader-status-helpers.js', 'status-ui-helpers.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime', file), 'utf8'), status);
+  }
+  const reading = JSON.stringify(status.buildStatusIndicatorTitleParts({
+    cover_signature_backfill: { done: 300, total: 1200 },
+  }));
+  assert.match(reading, /Reading cover pictures: 300 \/ 1200 folders/);
+  assert.doesNotMatch(reading, /Library ready/);
+  const done = JSON.stringify(status.buildStatusIndicatorTitleParts({ cover_signature_backfill: null }));
+  assert.doesNotMatch(done, /Reading cover pictures/);
+  assert.match(done, /Library ready/);
+});

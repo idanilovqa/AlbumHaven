@@ -186,8 +186,8 @@ class _ProjectionConnection:
     def execute(self, sql, params=None):
         self.database.executed.append((sql, params))
         from music_app.services import scoped_relation_projection as scoped
-        if sql == "select to_regclass('library.gallery_projection_state') is not null as installed":
-            return _Cursor([{'installed': False}])
+        if "join library.gallery_projection_state state on state.library_id = library.id" in sql:
+            return _Cursor([])
         if sql == scoped._CONTEXT:
             return _Cursor([{
                 'library_id': 1, 'metadata': deepcopy(self.scan_cache.get(projection.RELATION_PROJECTION_METADATA_KEY) or {}),
@@ -199,6 +199,15 @@ class _ProjectionConnection:
         if sql.startswith('select id,album_key from library.local_albums'):
             return _Cursor([{'id': album_id, 'album_key': str(album_id)}
                             for album_id in sorted({row['album_id'] for row in self.database.source_rows})])
+        if sql.startswith('with desired as'):  # U6.3b: a table's whole desired row set, written as a diff
+            rows = _unwrap_json(params['rows'])
+            if 'library.local_relation_album_facts' in sql:
+                self.relation_facts = {row['album_id']: row for row in rows}
+            elif 'library.local_relation_compatibility_entries' in sql:
+                self.compatibility_entries = {(row['section'], row['entry_key']): row for row in rows}
+            else:
+                self.relation_entries = {(row['section'], row['entry_key']): row for row in rows}
+            return _Cursor([{'changed': len(rows)}])
         if sql.startswith('delete from library.local_relation_album_facts'):
             self.relation_facts = {}
             return _Cursor()
@@ -263,7 +272,7 @@ class _ProjectionConnection:
         if "owner_artist_id" in sql and "track_file_id" in sql:
             self.database.events.append("source_load")
             return _Cursor(self.database.source_rows)
-        if "replace_local_artist_search_projection" in sql:
+        if "publish_local_artist_search_projection_diff" in sql:
             rows = [
                 {
                     **deepcopy(row),
@@ -273,12 +282,12 @@ class _ProjectionConnection:
                 }
                 for row in _unwrap_json(params["rows"])
             ]
-            if "replace_local_artist_search_projection_current" in sql:
+            if "publish_local_artist_search_projection_diff_current" in sql:
                 self.search_projection = rows
             else:
                 self.legacy_search_projection = rows
             self.database.events.append("search_projection_replace")
-            return _Cursor([{"replacement_row_count": len(rows)}])
+            return _Cursor([{"changed_row_count": len(rows)}])
         if "replacement_row_count" in sql:
             rows = _unwrap_json(params["rows"])
             resolved_count = sum(
@@ -308,7 +317,7 @@ class _ProjectionConnection:
                 "unresolved_selected_samples": unresolved["selected"][:5],
                 "unresolved_family_samples": unresolved["family"][:5],
             }])
-        if "delete_existing as" in sql and "local_artist_family_links" in sql:
+        if ("delete_existing as" in sql or "removed as" in sql) and "local_artist_family_links" in sql:
             if self.database.fail_on_replace:
                 raise RuntimeError("family replacement failed")
             relationship_source = params["relationship_source"]
@@ -1408,6 +1417,43 @@ def test_projection_marked_stale_over_unchanged_sources_is_restored_without_rebu
     })
 
 
+@pytest.mark.parametrize("invalidity", ["changed_source", "unknown_status", "old_builder"])
+def test_projection_marked_stale_is_rebuilt_unless_it_is_restorable(monkeypatch, invalidity):
+    """Only a projection marked stale over unchanged sources, and otherwise
+    valid, is restored; anything else is rebuilt and republished whole."""
+    monkeypatch.setattr(projection, "Jsonb", None)
+    database = _ProjectionDatabase(source_rows=_morse_rows())
+    projection.ensure_relation_projection_ready(_config(), connect=database.connect)
+    metadata = database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]
+    metadata["status"] = "unknown" if invalidity == "unknown_status" else "stale"
+    if invalidity == "changed_source":
+        database.source_rows.append({
+            **database.source_rows[0], "album_id": 3, "track_file_id": 300,
+            "track_path": "C:/Music/Shared/MPG C/song.mp3",
+        })
+    elif invalidity == "old_builder":
+        metadata["builder_version"] = "obsolete"
+    database.events.clear()
+    builds = []
+    original_builder = projection.build_relation_views_from_postgres_rows
+
+    def build(*args, **kwargs):
+        builds.append(True)
+        return original_builder(*args, **kwargs)
+
+    monkeypatch.setattr(projection, "build_relation_views_from_postgres_rows", build)
+
+    result = projection.ensure_relation_projection_ready(_config(), connect=database.connect)
+
+    assert result["startup_rebuilt"] is True
+    assert builds == [True]
+    assert {"family_replace", "search_projection_replace", "scan_cache_save"} <= set(database.events)
+    assert not projection.relation_projection_readiness_stale_reason(database.scan_cache | {
+        "relation_views": result["relation_views"],
+        projection._ARTIST_SEARCH_PROJECTION_ROWS_KEY: database.search_projection,
+    })
+
+
 def test_ensure_relation_projection_ready_healthy_fast_path_loads_only_projection_fields(monkeypatch):
     fingerprint = projection.relation_source_fingerprint(_morse_rows())
     relation_views = _complete_relation_views()
@@ -1865,21 +1911,29 @@ def test_relation_projection_shapes_sources_before_short_locked_publication(monk
             "inventory_advisory_lock",
             "advisory_lock",
             "family_replace",
+            "search_projection_replace",
             "scan_cache_save",
             "commit",
         }
     ]
-    assert rebuild_events[-9:] == [
+    # Search rows are replaced before the snapshot that declares them ready.
+    assert rebuild_events[-11:] == [
         "source_load",
         "fingerprint",
         "pure_build",
         "inventory_advisory_lock",
         "advisory_lock",
         "family_replace",
+        "search_projection_replace",
+        "search_projection_replace",
         "family_replace",
         "scan_cache_save",
         "commit",
     ]
+    metadata = database.scan_cache[projection.RELATION_PROJECTION_METADATA_KEY]
+    assert {row["source_fingerprint"] for row in database.search_projection} == {
+        metadata["source_fingerprint"],
+    }
 
     locks = [sql for sql, _params in database.executed if "pg_advisory_xact_lock" in sql]
     assert locks == [

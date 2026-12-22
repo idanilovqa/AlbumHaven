@@ -6,6 +6,7 @@ const {
 } = require('./scripts/playwright-runtime-flags.cjs');
 const { buildAndAssertProviderWriteSafeEnv } = require('./scripts/playwright-provider-safety.cjs');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
+const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
 
 const port = Number(process.env.PLAYWRIGHT_PORT || 4173);
 const providerPort = Number(process.env.PLAYWRIGHT_PROVIDER_PORT || port + 2);
@@ -34,12 +35,17 @@ const managedBrowserProjectUse = {
     ...(browserProjectUse.launchOptions || {}),
     args: [
       '--disable-gpu',
-      '--enable-features=PerformanceMeasureMemory',
+      // Chrome keeps only the last --enable-features switch, so this one must repeat Playwright's own
+      // CDPScreenshotNewSurface; without it every screenshot took Chrome's old capture path.
+      '--enable-features=PerformanceMeasureMemory,CDPScreenshotNewSurface',
     ],
   },
 };
 
 module.exports = defineConfig({
+  // On a GitHub pull request the default git diff capture shallow-fetches the base commit
+  // into this checkout, cutting the history later merge-base steps read.
+  captureGitInfo: { diff: false },
   metadata: {
     providerBaseURL,
   },
@@ -47,6 +53,7 @@ module.exports = defineConfig({
   outputDir: path.join(__dirname, 'test-results', 'playwright-artifacts', 'default'),
   snapshotPathTemplate: `{testDir}/{testFileDir}/{testFileName}-snapshots/${selectedBrowser}/{arg}-{platform}{ext}`,
   timeout: 240000,
+  ...FAILURE_ONLY_CAPTURE,
   // The default suite shares one production FastAPI/ASGI process plus isolated Postgres fixtures.
   // Keep the main e2e run single-worker so media and cover-task flows do not race.
   workers: 1,
@@ -64,7 +71,7 @@ module.exports = defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     headless: isHeadless,
     viewport: { width: 1440, height: 960 },
-    trace: 'retain-on-failure',
+    trace: FAILURE_ONLY_TRACE,
     screenshot: 'off',
   },
   projects: [

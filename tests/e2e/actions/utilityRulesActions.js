@@ -265,18 +265,6 @@ export class UtilityRulesActions {
     };
   }
 
-  async waitForPendingAlbumExclusion(text) {
-    const row = this.utilityRulesTab.pendingExclusionRowContaining(text);
-    await row.waitFor({ state: 'visible', timeout: 60000 });
-    const revertButton = this.utilityRulesTab.revertButtonForRow(row);
-    await revertButton.waitFor({ state: 'visible', timeout: 60000 });
-    return {
-      ariaBusy: await row.getAttribute('aria-busy'),
-      revertDisabled: await revertButton.isDisabled(),
-      text: String(await row.textContent() || '').trim(),
-    };
-  }
-
   async waitForExclusionAcknowledged(text) {
     const row = this.utilityRulesTab.exclusionRowContaining(text);
     await row.waitFor({ state: 'visible', timeout: 60000 });

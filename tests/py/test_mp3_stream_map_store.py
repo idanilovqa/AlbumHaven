@@ -10,7 +10,7 @@ import pytest
 from music_app.services import mp3_stream_map as stream_maps
 from music_app.services.mp3_stream_map import Mp3StreamMap, configure_stream_map_store
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip, _drop_application_schemas
+from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
 
 def _map(frames: int = 1500, frame_bytes: int = 417) -> Mp3StreamMap:
@@ -99,8 +99,7 @@ def test_a_browse_only_app_reads_kept_maps_but_never_writes_them(monkeypatch):
 @pytest.fixture
 def stream_map_database(monkeypatch):
     setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    _drop_application_schemas(setup_url)
-    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
     try:
         yield runtime_url
     finally:

@@ -43,11 +43,16 @@ test('interaction timing uses an isolated handle and includes action, readiness,
   const f = browserFixture();
   const result = await measureInteractionToPaint(f.page, () => {
     f.advance(10);
-    f.observers[0].callback({ getEntries: () => [{ duration: 70 }] });
+    f.observers[0].callback({ getEntries: () => [{ duration: 70, startTime: 14, name: 'self', attribution: [{ containerType: 'window' }] }] });
   }, () => f.advance(5));
   assert.equal(result.durationMs, 47);
   assert.equal(result.longTaskCount, 2);
   assert.equal(result.maxLongTaskMs, 70);
+  // Each long task says when it began in the measurement, so it can be matched to its frame.
+  assert.deepEqual(JSON.parse(JSON.stringify(result.longTasks)), [
+    { startMs: 4, durationMs: 70, name: 'self', container: 'window' },
+    { startMs: null, durationMs: 25, name: null, container: null },
+  ]);
   assert.equal(f.observers[0].disconnected, true);
   assert.equal(f.frameObservers[0].disconnected, true);
   assert.equal(f.handles[0].disposed, true);
@@ -64,12 +69,25 @@ test('an over-budget interaction names the scripts of its longest frames', async
   const result = await measureInteractionToPaint(f.page, () => {
     f.frameObservers[0].callback({ getEntries: () => [
       { duration: 60, startTime: 0, renderStart: 0, scripts: [] },
-      { duration: 450, startTime: 100, renderStart: 500, scripts: [script(80, 'small'), script(300, 'openCoverLookupModal')] },
+      { duration: 450, startTime: 100, renderStart: 500, styleAndLayoutStart: 520, blockingDuration: 380,
+        firstUIEventTimestamp: 102, scripts: [script(80, 'small'), script(300, 'openCoverLookupModal')] },
     ] });
   });
   assert.equal(result.longFrames.length, 2);
   assert.equal(result.longFrames[0].durationMs, 450);
   assert.equal(result.longFrames[0].renderMs, 50);
+  assert.equal(result.longFrames[0].startMs, 90);
+  assert.equal(result.longFrames[0].blockingDurationMs, 380);
+  assert.equal(result.longFrames[0].firstUIEventMs, 2);
+  assert.equal(result.longFrames[0].renderStartMs, 400);
+  assert.equal(result.longFrames[0].styleAndLayoutStartMs, 420);
+  assert.equal(result.longFrames[0].scriptCount, 2);
+  assert.equal(result.longFrames[0].scriptMs, 380);
+  // A frame without script, render or style phases reports them as absent, not as zero-length.
+  assert.deepEqual(
+    [result.longFrames[1].renderStartMs, result.longFrames[1].styleAndLayoutStartMs, result.longFrames[1].blockingDurationMs],
+    [null, null, null],
+  );
   assert.equal(
     result.longFrames[0].scripts[0],
     '300 ms event-listener BUTTON.onclick openCoverLookupModal runtime-bundle.js?v=1:42 forced layout 30 ms',

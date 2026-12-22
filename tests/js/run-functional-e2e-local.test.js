@@ -92,13 +92,15 @@ function Open-TestListener([int]$Port) {
   $socket.Server.ExclusiveAddressUse = $true
   try { $socket.Start(); return $socket } catch { $socket.Stop(); throw }
 }
+# Bases come from below Windows' dynamic port range (49152-65535): a port the test releases there can be
+# taken by any outbound connection before the code under test probes it again.
+$script:testPortRandom = [System.Random]::new()
 function Open-TestPair {
   for ($attempt = 0; $attempt -lt 100; $attempt += 1) {
     $first = $second = $null
     try {
-      $first = Open-TestListener 0
-      $base = $first.LocalEndpoint.Port
-      if ($base -gt 65533) { $first.Stop(); continue }
+      $base = $script:testPortRandom.Next(20000, 49150)
+      $first = Open-TestListener $base
       $second = Open-TestListener ($base + 2)
       return @{ Base = $base; First = $first; Second = $second }
     } catch {
@@ -169,7 +171,6 @@ test('local functional runner owns safe setup, exact delegation, and teardown', 
   for (const key of [
     'MUSIC_DIR',
     'MUSIC_APP_DATA_DIR',
-    'MUSIC_COVER_CACHE_PATH',
     'PLAYWRIGHT_REAL_APP_URL',
   ]) {
     assert.match(source, new RegExp(`Remove-Item Env:${key}`));
@@ -282,7 +283,7 @@ test('npm aliases and local guide expose only the supported runner', () => {
   assert.equal(fs.existsSync(guidePath), true, 'Missing docs/local-functional-e2e.md');
   const guide = fs.readFileSync(guidePath, 'utf8');
   assert.match(guide, /npm run test:e2e:functional:local:list/);
-  assert.match(guide, /npm run test:e2e:functional:local -- -Shard gallery-search-visual-1/);
+  assert.match(guide, /npm run test:e2e:functional:local -- -Shard functional-1/);
   assert.match(guide, /npm run test:e2e:functional:local -- -Case "FTC-MOBILE-WEB-007/);
   assert.match(guide, /npm run test:e2e:functional:local -- -All/);
   assert.match(guide, /localhost/);

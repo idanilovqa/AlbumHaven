@@ -1,9 +1,23 @@
+import fs from 'node:fs';
 import { authenticateProductionContext } from '../tests/e2e/support/performanceAuthentication.js';
 
 const SESSION_COOKIE_NAMES = [
   '__Host-album_haven_session',
   '__Host-album_haven_csrf',
 ];
+
+// The session the managed start already holds for this image (run-playwright.cjs
+// ALBUM_HAVEN_E2E_WORKER_SESSION_FILE, set by the functional shard runner only), or null.
+function storedSessionState(sessionFile) {
+  if (!sessionFile) return null;
+  try {
+    const cookies = JSON.parse(fs.readFileSync(sessionFile, 'utf8'))?.cookies || [];
+    const session = cookies.filter((cookie) => SESSION_COOKIE_NAMES.includes(cookie.name) && cookie.value);
+    return session.length === SESSION_COOKIE_NAMES.length ? { cookies: session, origins: [] } : null;
+  } catch {
+    return null;
+  }
+}
 
 // Keep genuine login state in worker memory only. Each consumer receives a copy
 // containing authentication cookies, never the login context's application caches.
@@ -12,10 +26,14 @@ export function createWorkerAuthentication({
   baseURL,
   viewport,
   authenticate = authenticateProductionContext,
+  sessionFile = process.env.ALBUM_HAVEN_E2E_WORKER_SESSION_FILE,
 }) {
   let storageStatePromise;
 
   async function captureStorageState() {
+    // The managed start checked this session against the app moments ago (or signed in and wrote it).
+    const stored = storedSessionState(sessionFile);
+    if (stored) return stored;
     const context = await browser.newContext({
       baseURL,
       viewport: viewport || { width: 1440, height: 960 },

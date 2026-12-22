@@ -13,7 +13,7 @@ import { withTrackPaths } from '../helpers/trackReferences.js';
 import { rememberRecentCoverMissesExcept } from '../helpers/rescanCoverPassScope.js';
 
 let ownedFixture;
-let restoreRecentCoverMisses = null;
+let coverPassScope = null;
 
 async function expectCompleteSourceTracks(payload, fixture, trackModalActions, tagEditorActions = null) {
   // Pages name tracks by reference; each is compared as the fixture file it names.
@@ -40,7 +40,18 @@ async function expectCompleteSourceTracks(payload, fixture, trackModalActions, t
   }
   expect(new Set(duplicatePaths)).toEqual(new Set(expectedPaths));
   await expect(trackModalActions.trackModal.duplicateSourceTabs).toHaveCount(2);
-  const initialIndex = /\bis-active\b/u.test(await trackModalActions.trackModal.duplicateSourceTabs.nth(1).getAttribute('class') || '') ? 1 : 0;
+  // Owner (2026-12-07): Album Details opens on the copy of the card it was opened from, the copy holding its tracks.
+  const initialIndex = album.duplicate_sources.findIndex(source => (
+    source.tracks.some(track => selectedPaths.includes(track.path))
+  ));
+  expect(initialIndex).toBeGreaterThanOrEqual(0);
+  await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(initialIndex)).toHaveClass(/\bis-active\b/u);
+  await expect(trackModalActions.trackModal.duplicateSourceTabs.nth(1 - initialIndex)).not.toHaveClass(/\bis-active\b/u);
+  await trackModalActions.waitForLoadedSummary();
+  await expect(trackModalActions.trackModal.trackRows).toHaveCount(4);
+  const openedPaths = (await withTrackPaths(await Promise.all([0, 1, 2, 3].map(row => trackModalActions.readTrackAt(row)))))
+    .map(track => track.path);
+  expect(new Set(openedPaths)).toEqual(new Set(selectedPaths));
   const displayedPaths = [];
   const tagEditorSources = [];
   for (let index = 0; index < 2; index += 1) {
@@ -90,34 +101,41 @@ test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =
   await managedAppLifecycle.stop();
   try {
     ownedFixture = await createAlbumSourceOwnershipFixture(`E2E Album Source Ownership ${randomUUID().replaceAll('-', '')}`);
-    // Each rescan's cover lookup searches only this case's own albums.
-    restoreRecentCoverMisses = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   } finally {
     await managedAppLifecycle.restart();
   }
+  // Each rescan's cover lookup searches only this case's own albums.
+  coverPassScope = await rememberRecentCoverMissesExcept({ trackPathPrefixes: [ownedFixture.owner] });
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
   await appBarActions.triggerFullRescanAndWait();
   await appBarActions.waitForScanAndCoverRefreshIdle();
+  await coverPassScope.expectOnlyOwnedAlbumsSearched();
 });
 
 test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) => {
-  await managedAppLifecycle.stop();
+  const scope = coverPassScope;
+  coverPassScope = null;
   try {
-    if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
+    // What the case's own rescans searched.
+    if (scope) await scope.expectOnlyOwnedAlbumsSearched();
   } finally {
-    ownedFixture = null;
-    await managedAppLifecycle.restart();
-  }
-  try {
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    await appBarActions.triggerFullRescanAndWait();
-    await appBarActions.waitForScanAndCoverRefreshIdle();
-  } finally {
-    const restore = restoreRecentCoverMisses;
-    restoreRecentCoverMisses = null;
-    if (restore) await restore();
+    await managedAppLifecycle.stop();
+    try {
+      if (ownedFixture) await removeAlbumSourceOwnershipFixture(ownedFixture);
+    } finally {
+      ownedFixture = null;
+      await managedAppLifecycle.restart();
+    }
+    try {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await appBarActions.triggerFullRescanAndWait();
+      await appBarActions.waitForScanAndCoverRefreshIdle();
+      if (scope) await scope.expectOnlyOwnedAlbumsSearched();
+    } finally {
+      if (scope) await scope.restore();
+    }
   }
 });
 
@@ -376,7 +394,8 @@ test('FTC-COVERS-029 duplicate physical sources keep Cover Lookup and saved cove
   await stepLogger.step('Save only to the selected release and leave the sibling source untouched', async () => {
     const saved = await coverLookupActions.selectLocalCoverByNameAndSave('manual-choice.png');
     expect(saved.candidate.sourcePath).toBe(path.join(selectedRoot, 'manual-choice.png'));
-    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'cover.jpg'));
+    // Owner 2026-12-06: the chosen file itself is the cover; nothing is copied to cover.jpg.
+    expect(saved.selectedCoverPath).toBe(path.join(selectedRoot, 'manual-choice.png'));
     expect(await coverPathForReference(saved.updatedAlbum.cover_ref)).toBe(saved.selectedCoverPath);
     expect(await fs.readFile(path.join(siblingRoot, 'cover.png'))).toEqual(siblingCoverBytes);
     const siblingCanonicalExists = await fs.stat(path.join(siblingRoot, 'cover.jpg'))

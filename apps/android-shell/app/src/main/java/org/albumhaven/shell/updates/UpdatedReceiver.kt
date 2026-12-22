@@ -32,8 +32,9 @@ internal fun heldByAnotherApp(windowTops: List<String>, ownPackage: String) =
 /**
  * After an in-app update (one that kept the page Update was pressed on), the new version opens
  * itself on that page when it may appear on top; otherwise a notification offers to open it.
- * Android's replacement broadcast normally starts it; [UpdateFollowUpJob] starts it when Android
- * lost that broadcast. Whichever comes first follows up, once.
+ * Android's replacement broadcast normally starts it; the installer's success report
+ * ([UpdateInstallReceiver]) and [UpdateFollowUpJob] start it when Android lost that broadcast.
+ * Whichever comes first follows up, once.
  */
 object UpdatedFollowUp {
     /**

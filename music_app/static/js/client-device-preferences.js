@@ -11,6 +11,7 @@
     'albumhaven.playerAppearance.v1': 'playerAppearance',
     'albumhaven.mobileGridColumns.v1': 'mobileGridColumns',
     'albumhaven.gallerySources.v1': 'gallerySources',
+    'albumhaven.trackTableScalePercent.v1': 'trackTableScalePercent',
   });
   const STRING_FIELDS = new Set(['albumOpenMode', 'compactPlayerMode']);
   const clone = (value) => JSON.parse(JSON.stringify(value));
@@ -57,6 +58,15 @@
     let timer = null;
     let inFlight = null;
     let syncState = bootstrap.load_failed ? 'unavailable' : 'saved';
+    // Why the last save failed, when the server was never reached (owner, 2026-12-06: offline and
+    // server unavailable are told apart): `offline` for the device without a network, which waits for
+    // it to return; `serverUnavailable` for a network error while the device is online, which retries
+    // by itself like a slow or failed answer from the server, after a wait that grows to a minute
+    // (owner, 2026-12-05: a slow server is not offline).
+    let offline = false;
+    let serverUnavailable = false;
+    let retryTimer = null;
+    let retryDelayMs = 0;
     const profile = () => classifyProfile({
       viewportWidth: env.innerWidth,
       userAgent: env.navigator?.userAgent,
@@ -64,11 +74,13 @@
       maxTouchPoints: env.navigator?.maxTouchPoints,
       clientSurfaceClass: bootstrap.client_surface_class,
     });
-    const notify = (value) => {
+    const notify = (value, failure = null) => {
       syncState = value;
+      offline = Boolean(failure?.offline);
+      serverUnavailable = Boolean(failure?.serverUnavailable);
       env.document?.documentElement?.setAttribute?.('data-preferences-sync', value);
       if (typeof env.CustomEvent === 'function') {
-        env.document?.dispatchEvent?.(new env.CustomEvent('album-haven:preferences-sync', { detail: { state: value } }));
+        env.document?.dispatchEvent?.(new env.CustomEvent('album-haven:preferences-sync', { detail: { state: value, offline, serverUnavailable } }));
       }
     };
     const read = (field, fallback, selected = profile()) => {
@@ -120,11 +132,14 @@
             savedRevisions.set(selected, revision);
             notify(pending.size ? 'pending' : 'saved');
             return true;
-          } catch (_error) {
+          } catch (error) {
             pending.set(selected, { ...changes, ...(pending.get(selected) || {}) });
             if (timer !== null) env.clearTimeout(timer);
             timer = null;
-            notify('unsaved');
+            const deviceOffline = env.navigator?.onLine === false;
+            notify('unsaved', { offline: deviceOffline, serverUnavailable: !deviceOffline && error?.name === 'TypeError' });
+            // Offline waits for `online` or the server's next answer; anything else retries by itself.
+            if (!deviceOffline) scheduleRetry();
             return false;
           }
         })();
@@ -133,8 +148,30 @@
       }
       return true;
     }
+    // A page the Android app opened from its copy holds the preferences of when it was kept; once the server
+    // answers, the account's saved ones replace them (app-copy.js). Nothing changes while a change of this page
+    // is still being saved, nor on another account's answer or none. True when a preference changed.
+    async function refresh() {
+      if (!enabled || pending.size || inFlight || timer !== null) return false;
+      const fetch = options.fetch || env.fetch.bind(env);
+      try {
+        const response = await fetch('/account/layout-preferences', {
+          credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' },
+        });
+        if (!response.ok || response.redirected) return false;
+        const payload = await response.json();
+        if (Number(payload?.account_id) !== accountId || pending.size || inFlight || timer !== null) return false;
+        const saved = payload.profiles && typeof payload.profiles === 'object' ? payload.profiles : {};
+        if (JSON.stringify(saved) === JSON.stringify(profiles)) return false;
+        Object.keys(profiles).forEach((key) => { delete profiles[key]; });
+        Object.assign(profiles, clone(saved));
+        return true;
+      } catch (_error) {
+        return false;
+      }
+    }
     const api = {
-      enabled, profile, read, write, flush,
+      enabled, profile, read, write, flush, refresh,
       handles: (key) => enabled && Object.hasOwn(STORAGE_KEYS, key),
       getItem(key) {
         const field = STORAGE_KEYS[key];
@@ -150,6 +187,8 @@
         catch (_error) { return false; }
       },
       get syncState() { return syncState; },
+      get offline() { return offline; },
+      get serverUnavailable() { return serverUnavailable; },
     };
     if (enabled) notify(syncState);
     env.addEventListener?.('pagehide', () => { void flush(); });
@@ -157,10 +196,18 @@
     // server that was down (or a tunnel restarting) never fires `online` on a device that kept its
     // network. Settings that could not be loaded are saved from then on, so the notice goes too.
     const retry = () => {
+      if (retryTimer !== null) env.clearTimeout(retryTimer);
+      retryTimer = null;
       void flush().then((saved) => {
+        if (saved) retryDelayMs = 0;
         if (saved && syncState === 'unavailable') notify('saved');
       });
     };
+    function scheduleRetry() {
+      if (retryTimer !== null) return;
+      retryDelayMs = Math.min(60000, retryDelayMs ? retryDelayMs * 2 : 5000);
+      retryTimer = env.setTimeout(retry, retryDelayMs);
+    }
     env.addEventListener?.('online', retry);
     env.addEventListener?.('album-haven:server-reachable', retry);
     return api;

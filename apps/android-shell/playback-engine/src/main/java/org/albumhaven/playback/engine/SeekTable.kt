@@ -1,25 +1,5 @@
 package org.albumhaven.playback.engine
 
-/** The bytes of an encoded stream from its first byte, as they arrive. */
-class ByteStore(initialCapacity: Int = 64 * 1024) {
-    var bytes = ByteArray(initialCapacity)
-        private set
-    var size = 0
-        private set
-
-    fun append(source: ByteArray, offset: Int, length: Int) {
-        if (size + length > bytes.size) {
-            var capacity = bytes.size
-            while (capacity < size + length) capacity *= 2
-            bytes = bytes.copyOf(capacity)
-        }
-        System.arraycopy(source, offset, bytes, size, length)
-        size += length
-    }
-
-    fun copyOfRange(from: Int, to: Int): ByteArray = bytes.copyOfRange(from, to)
-}
-
 /**
  * The server's seek table of a stream (`seek-table`, music_app/services/playback_seek_table.py):
  * decoding the stream's bytes from offsets[i] yields decoder output from samples[i] on. The last

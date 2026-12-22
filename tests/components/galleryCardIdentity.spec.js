@@ -10,6 +10,7 @@ async function mountGallery(page, { artist, albums, singleArtist = false }) {
     window.escapeHtml = value => String(value ?? '').replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
   });
+  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
   for (const filename of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', filename) });
   }

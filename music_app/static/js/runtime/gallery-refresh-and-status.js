@@ -167,6 +167,25 @@ function retainRootGalleryAnchorMetadata(currentPage = {}, nextPage = {}) {
   };
 }
 
+// A continuation the server failed (a 5xx, a gateway timeout: slow, never Offline) is asked again by
+// itself, after a wait that grows to half a minute: "Scroll to retry" left a gallery with too little
+// loaded to scroll empty until a reload (owner, 2026-12-05, All artists at 100% CPU).
+const ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS = 2000;
+const ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS = 30000;
+let rootGalleryContinuationRetry = { timer: 0, delayMs: 0 };
+function retryRootGalleryContinuationLater() {
+  if (rootGalleryContinuationRetry.timer) return;
+  const delayMs = Math.min(ROOT_GALLERY_CONTINUATION_RETRY_MAX_MS,
+    rootGalleryContinuationRetry.delayMs ? rootGalleryContinuationRetry.delayMs * 2 : ROOT_GALLERY_CONTINUATION_RETRY_FIRST_MS);
+  rootGalleryContinuationRetry = {
+    delayMs,
+    timer: scheduleBrowserTimeout(() => {
+      rootGalleryContinuationRetry.timer = 0;
+      void loadNextRootGalleryPage();
+    }, delayMs) || 0,
+  };
+}
+
 // The startup page holds its first continuation until the browser is idle after the first render,
 // so fetching and appending the next page never competes with the first visible artwork.
 let rootGalleryContinuationHeldForStartup = false;
@@ -175,6 +194,9 @@ function holdRootGalleryContinuationUntilIdle() {
   const release = () => {
     rootGalleryContinuationHeldForStartup = false;
     void loadNextRootGalleryPage();
+    void loadDeferredRootArtistTree().catch((error) => {
+      console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+    });
   };
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(release, { timeout: 500 });
@@ -244,6 +266,7 @@ async function loadNextRootGalleryPage() {
     const ownsDataResponse = restarted ? ownsRootBrowseIdentity : ownsResponse;
     const data = await readGalleryResponse(response, ownsDataResponse);
     if (!ownsDataResponse()) return false;
+    rootGalleryContinuationRetry.delayMs = 0;
     setGalleryEndOffline('');
     if (!data.gallery_page || !data.gallery_page.revision
       || (!restarted && data.gallery_page.revision !== request.revision)
@@ -299,7 +322,10 @@ async function loadNextRootGalleryPage() {
     if (!ownsResponse() || error?.name === 'AbortError') return false;
     // The end of the kept gallery says why nothing more loads, and stays until something does.
     if (error?.serverUnreachable || isOfflineShown()) setGalleryEndOffline(serverUnreachableMessage('more albums'));
-    else showToast('Unable to load more albums. Scroll to retry.', 'error', 3200);
+    else {
+      showToast('More albums did not load yet. Trying again.', 'info', 3200);
+      retryRootGalleryContinuationLater();
+    }
     return false;
   } finally {
     if (rootGalleryPageRequest === request) rootGalleryPageRequest = null;
@@ -432,6 +458,8 @@ let libraryStatusAction = null;
 let statusReadRevision = 0;
 let statusPollSequence = 0;
 let statusPollTimer = null;
+// The next poll answers a live library change: it reads status without waiting for foreground covers.
+let statusPollAnswersLiveChange = false;
 
 function scheduleStatusPoll(delay) {
   const dueAt = Date.now() + delay;
@@ -445,6 +473,28 @@ function scheduleStatusPoll(delay) {
     statusPollTimer = null;
     return pollStatus();
   }, delay);
+}
+
+// A live change from another tab or device refreshes exactly like an inventory change seen by
+// the status poll, but now instead of at the next poll; the poll keeps its busy and navigation
+// guards and owns the view, album and Problematic Files refreshes. Album details fetched at or after
+// `inventoryRevision`, the newest revision the changes name, stay (as the poll keeps them: 888fe247b), so
+// this tab's own save never drops details it fetched after the save; without one, every album goes. A
+// ratings change drops only the albums it names (`ratedAlbumKeys`, old and new keys of a re-keyed album).
+function requestLibraryChangeViewRefresh(inventoryRevision = Infinity, ratedAlbumKeys = []) {
+  if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
+    invalidateAllHydratedTrackModalAlbumDetails(inventoryRevision, ratedAlbumKeys);
+  }
+  state.ui.pendingInventoryMutationViewRefresh = true;
+  state.ui.pendingLiveChangeModalRefresh = true;
+  const utility = state.utility;
+  if (utility.loaded || utility.loading) {
+    utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
+  }
+  // A structural save shows in a second commit, just after the first refresh drew cards whose covers now load:
+  // waiting for them (up to 1.2 s) put a merge or split in another tab past 2 s (owner LIVE-UPDATES-01).
+  statusPollAnswersLiveChange = true;
+  scheduleStatusPoll(0);
 }
 
 function claimLibraryStatusAction(pendingStart) {
@@ -538,6 +588,8 @@ function finishPendingViewTransition(requestId, options = {}) {
   state.ui.pendingViewTransition = false;
   state.ui.pendingGallerySearch = false;
   state.ui.pendingViewTransitionRequestId = 0;
+  // The settled view is the main panel now: the side bar follows it (its redraw ran while the view was loading).
+  if (typeof syncLibraryNavigationToMainPanel === 'function') syncLibraryNavigationToMainPanel();
   if (wasSearching || options.restoreCurrentGallery === true) {
     renderLibraryLoader({
       ...(state.status || {}),
@@ -545,6 +597,19 @@ function finishPendingViewTransition(requestId, options = {}) {
     });
   }
   return true;
+}
+
+// The user's navigation holds the view request slot: its request is in flight, queued, or a side-bar click is about
+// to send it. A deferred follow-up never takes the slot from it.
+function userNavigationOwnsViewRequestSlot() {
+  return Boolean(
+    state.ui.pendingViewRequest
+    || hasPendingSidebarNavigation()
+    || (
+      String(state.ui.activeViewRequestUrl || '').trim()
+      && state.ui.activeViewRequestStartupRefresh !== true
+    )
+  );
 }
 
 function hasPendingSidebarNavigation() {
@@ -806,7 +871,16 @@ async function performPendingCoverCompletionViewRefresh() {
   return true;
 }
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+// A view request the page sent itself, its start-up hydration or a background refresh, and no click waiting behind it.
+function pageOwnsViewRequestInFlight() {
+  return Boolean(state.ui.activeViewRequestStartupRefresh || state.ui.activeViewRequestBackgroundRefresh)
+    && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
+}
+
+// replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
+// copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
+// A request the user started is never replaced.
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -816,7 +890,8 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       typeof hasPendingTagEditViewMutations === 'function'
       && hasPendingTagEditViewMutations()
     );
-    if (state.busy || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
+    if ((state.busy && !(replaceInFlight && pageOwnsViewRequestInFlight()))
+      || hasPendingSidebarNavigation() || tagEditOwnsGalleryResources) {
       return false;
     }
     const originatingRevision = readViewStateRevision();
@@ -824,6 +899,7 @@ async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
+      backgroundRefresh: true,
     });
     if (refreshApplied) return true;
     if (
@@ -1038,14 +1114,7 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
       !String(state.view.query || '').trim()
       && !String(state.view.selected_artist || '').trim()
     );
-    const userNavigationOwnsRequestSlot = Boolean(
-      state.ui.pendingViewRequest
-      || hasPendingSidebarNavigation()
-      || (
-        String(state.ui.activeViewRequestUrl || '').trim()
-        && state.ui.activeViewRequestStartupRefresh !== true
-      )
-    );
+    const userNavigationOwnsRequestSlot = userNavigationOwnsViewRequestSlot();
     const requiredCurrentGeneration = Boolean(
       state.awaitingInitialDataRefresh
       && rootViewStillOwnsStartupHydration
@@ -1127,10 +1196,59 @@ function dispatchStartupHydrationFollowup(followup, delayMs = 0) {
   Promise.resolve().then(runDispatch);
 }
 
+// The tree's own revision (the server's gallery source generation, carried by each status poll): it moves only
+// when what the tree lists can change, never for album-only work such as a cover lookup or a gallery catch-up
+// batch, which move the inventory revision (owner 2026-12-08: the whole tree, 531 KB, was read on every move).
+function artistTreeStatusRevision(status = state.status) {
+  const revision = status?.artist_tree_revision;
+  return typeof revision === 'string' && revision ? revision : null;
+}
+
+// Every read of the library's whole artist tree goes through here. A scope not yet published answers pending with
+// the gallery publication it missed; the read then waits under its own key until /status reports a later
+// publication (owner, 2026-12-16: "i need proper architecture"): one request per publication, no retry loop and
+// no give-up timer. Resolves to the response, or to null while the read waits. `resume` asks again; without it the
+// status poll's own call asks again once the wait is cleared.
+async function fetchArtistTree(key, url, init, resume = null) {
+  const response = await fetchProjectionOnce(url, init);
+  if (response.status !== 503 || isDeviceCopyAnswer(response)) return response;
+  const pending = await response.clone().json().catch(() => null);
+  if (pending?.code !== 'gallery_projection_pending') return response;
+  const revision = pending.publication_revision;
+  state.ui.artistTreePublicationWaits = {
+    ...state.ui.artistTreePublicationWaits,
+    [key]: { revision: typeof revision === 'string' ? revision : null, resume },
+  };
+  return null;
+}
+
+function artistTreeAwaitsPublication(key) {
+  return Boolean(state.ui.artistTreePublicationWaits?.[key]);
+}
+
+// From the status poll: a tree read that missed an earlier publication than /status reports asks again, once.
+function resumeArtistTreeReadsAfterPublication(status = state.status) {
+  const revision = status?.gallery_publication_revision;
+  const waits = state.ui.artistTreePublicationWaits;
+  if (typeof revision !== 'string' || !revision || !waits) return;
+  const due = Object.entries(waits).filter(([, wait]) => wait.revision !== revision);
+  if (!due.length) return;
+  state.ui.artistTreePublicationWaits = Object.fromEntries(
+    Object.entries(waits).filter(([, wait]) => wait.revision === revision));
+  due.forEach(([, wait]) => wait.resume?.());
+}
+
 // Watcher changes reach the tree on their own, without reloading the gallery or an open album.
 async function refreshArtistTreeAfterInventoryMutation(revision) {
+  const statusTreeRevision = artistTreeStatusRevision();
+  if (statusTreeRevision && state.ui.appliedArtistTreeRevision === statusTreeRevision) {
+    state.ui.pendingArtistTreeRefresh = false;
+    return;
+  }
+  // The tree's own revision, when the server reports one, decides alone: the catch-up that brings the published
+  // list up to date moves it without a later inventory revision (owner, 2026-12-17).
   const treeRevision = Number(state.ui.appliedArtistTreeInventoryMutationRevision);
-  if (Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
+  if (!statusTreeRevision && Number.isSafeInteger(treeRevision) && treeRevision >= revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
@@ -1140,15 +1258,17 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
     state.ui.pendingArtistTreeRefresh = false;
     return;
   }
-  // A gallery request in flight owns the view; the tree waits for the next poll.
+  // A gallery request in flight owns the view, and a tree waiting on a publication asks only once that lands;
+  // either way the tree waits for a later poll.
   const viewBusy = () => Boolean(state.ui.pendingViewTransition || state.ui.activeViewRequestUrl);
-  if (viewBusy()) return;
+  if (viewBusy() || artistTreeAwaitsPublication('inventory')) return;
   const viewRevision = readViewStateRevision();
   const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'sidebar' });
   // The purpose header marks a tree-only read; a failed read is retried by the next poll.
-  const response = await fetch(treeUrl, {
+  const response = await fetchArtistTree('inventory', treeUrl, {
     headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
   });
+  if (!response) return;
   const data = await response.json();
   if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -1165,7 +1285,68 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   state.ui.appliedArtistTreeInventoryMutationRevision = Number.isSafeInteger(responseRevision)
     ? responseRevision
     : revision;
+  if (statusTreeRevision) state.ui.appliedArtistTreeRevision = statusTreeRevision;
   state.ui.pendingArtistTreeRefresh = false;
+  renderSidebar();
+}
+
+// The library's tree waits for its scope's first publication (owner, 2026-12-19, question 13): the library view
+// owns the wait, so a navigation meanwhile keeps it, and the sidebar shows placeholder rows until the status poll
+// that reports the publication reads the tree (loadDeferredRootArtistTree).
+function awaitFirstArtistTreePublication() {
+  state.ui.rootArtistTreeDeferred = true;
+  if (state.ui.rootArtistTreeBuilding) return;
+  state.ui.rootArtistTreeBuilding = true;
+  renderSidebar();
+}
+
+// The paged root page arrives with only the tree's first rows (artists_sidebar_deferred); the whole tree
+// follows once the first screen is up, and a failed read is retried by the next status poll (one still
+// unpublished, by the poll that reports its publication). A later view keeps it, as it keeps any tree it was
+// not sent.
+async function loadDeferredRootArtistTree() {
+  if (!state.ui.rootArtistTreeDeferred || state.ui.rootArtistTreeLoading
+    || artistTreeAwaitsPublication('deferred-root')) return;
+  state.ui.rootArtistTreeLoading = true;
+  let data;
+  try {
+    const treeUrl = buildApiUrl({ ...state.view, selected_artist: '' }, { payloadTier: 'artist_tree' });
+    const response = await fetchArtistTree('deferred-root', treeUrl, {
+      headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
+    });
+    if (!response) {
+      awaitFirstArtistTreePublication();
+      return;
+    }
+    data = await response.json();
+    if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
+      throw new Error(data?.error || 'Failed to load the artist tree.');
+    }
+  } finally {
+    state.ui.rootArtistTreeLoading = false;
+  }
+  state.ui.rootArtistTreeDeferred = false;
+  state.ui.rootArtistTreeBuilding = false;
+  // The boot view's flag no longer describes any view once the whole tree is here.
+  const tree = {
+    artists_sidebar: typeof withPendingArtistTreeEdits === 'function'
+      ? withPendingArtistTreeEdits(data.artists_sidebar)
+      : data.artists_sidebar,
+    artist_count: data.artist_count,
+    artists_sidebar_deferred: false,
+  };
+  if (state.view) state.view.artists_sidebar_deferred = false;
+  // An artist opened from the rows shown meanwhile kept them as the sidebar's (sidebarArtistsOverride), and the
+  // sidebar lists those before the view's own: the whole tree replaces them too.
+  if (Array.isArray(state.gallery?.sidebarArtistsOverride) && state.gallery.sidebarArtistsOverride.length) {
+    state.gallery.sidebarArtistsOverride = tree.artists_sidebar;
+  }
+  // A search tree lists only its matches: the whole tree waits for the search to be cleared.
+  if (String(state.view?.query || '').trim()) {
+    if (state.ui.preSearchView) Object.assign(state.ui.preSearchView, tree);
+    return;
+  }
+  Object.assign(state.view, tree);
   renderSidebar();
 }
 
@@ -1202,7 +1383,7 @@ function fetchGalleryViewResponse(url, signal) {
 
 async function readGalleryResponse(response, ownsResponse) {
   if (response.status === 401) {
-    if (ownsResponse()) window.location.assign('/login');
+    if (ownsResponse() && !window.AlbumHavenAppearance?.instance?.sessionExpired?.()) window.location.assign('/login');
     throw new Error('Sign in again to continue.');
   }
   const responsePayload = await response.json();
@@ -1346,8 +1527,16 @@ function showUnreachableView(apiUrl, push) {
 }
 
 async function fetchAndRender(url, push = true, options = {}) {
-  cancelRootGalleryPageRequest();
   const requestOptions = (options && typeof options === 'object') ? options : {};
+  // A deferred start-up hydration, whichever path dispatches it, drops itself while the user's navigation holds the
+  // slot: it would abort that request, and the click would be lost (FTC-LOOSE-OWNER-002). The navigation brings the
+  // view the user chose, which completes start-up readiness.
+  if (requestOptions.startupRefresh === true && userNavigationOwnsViewRequestSlot()) {
+    clearStartupHydrationFollowup();
+    state.awaitingInitialDataRefresh = false;
+    return false;
+  }
+  cancelRootGalleryPageRequest();
   // A view the user has already chosen (it shows as selected) is named in the address when its request starts,
   // so a reload before the response keeps the choice; the response then pushes no second entry.
   if (requestOptions.pushViewNow) {
@@ -1366,8 +1555,12 @@ async function fetchAndRender(url, push = true, options = {}) {
   let apiUrl = url.startsWith('/view-data') || url.startsWith('/home-data')
     ? url
     : buildApiUrl(parseBrowserUrlState(url));
-  const galleryScrollTop = Number(document.getElementById('albums-scroll')?.scrollTop || 0);
-  const rootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions)
+  // Reading scrollTop forces a layout, so only a root window refresh, which needs it, reads it.
+  const refreshesRootWindow = refreshesRootGalleryWindow(apiUrl, requestOptions);
+  const galleryScrollTop = refreshesRootWindow
+    ? Number(document.getElementById('albums-scroll')?.scrollTop || 0)
+    : 0;
+  const rootWindow = refreshesRootWindow
     ? rootGalleryViewportArtists(
       state.view.artist_groups,
       typeof virtualGrid === 'undefined' ? null : virtualGrid?.captureScrollAnchor?.(),
@@ -1480,6 +1673,7 @@ async function fetchAndRender(url, push = true, options = {}) {
   state.ui.activeViewRequestUrl = apiUrl;
   state.ui.activeViewRequestPush = Boolean(push);
   state.ui.activeViewRequestStartupRefresh = Boolean(requestOptions.startupRefresh);
+  state.ui.activeViewRequestBackgroundRefresh = Boolean(requestOptions.backgroundRefresh);
   state.ui.activeViewRequestStartupHydrationTier = state.ui.activeViewRequestStartupRefresh
     ? String(requestOptions.startupHydrationTier || 'full')
     : '';
@@ -1510,7 +1704,28 @@ async function fetchAndRender(url, push = true, options = {}) {
     markStartupFollowup('fetch_started', requestOptions, {
       endpoint: apiUrl,
     });
-    let response = await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    // A request that keeps the mounted view reads only the library's tree (a selected page's root sidebar follow-up,
+    // the tree after a search): an unpublished scope waits for its publication, and the view it was asked for, if
+    // still shown, asks again then. The start-up tree is the library view's own: while its scope is first
+    // published, the gallery follows without it and the library's tree waits (awaitFirstArtistTreePublication).
+    const startupTreeRead = Boolean(requestOptions.startupRefresh && requestOptions.startupHydrationTier === 'sidebar');
+    let response = retainsMountedSelectedViewState
+      ? await fetchArtistTree('view', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal },
+        () => {
+          if (readViewStateRevision() !== requestViewStateRevision) return;
+          void fetchAndRender(apiUrl, push, { ...requestOptions, retainMountedSelectedViewState: { ...state.view } })
+            .catch(() => {});
+        })
+      : startupTreeRead
+        ? await fetchArtistTree('deferred-root', apiUrl, { headers: { Accept: 'application/json' }, signal: controller?.signal })
+        : await fetchGalleryViewResponse(apiUrl, controller?.signal);
+    if (!response) {
+      if (startupTreeRead) {
+        awaitFirstArtistTreePublication();
+        queueStartupHydrationFollowup(requestOptions.startupHydrationFollowupEndpoint, { startupHydrationTier: 'full' });
+      }
+      return false;
+    }
     const ownsInitialResponse = () => requestOwnsCurrentViewState(requestId, requestViewStateRevision);
     if (rootWindow) {
       const recovered = await recoverRootGalleryWindow(
@@ -1670,6 +1885,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       && appliedInventoryMutationRevision >= 0
       && Array.isArray(payloadToApply?.artists_sidebar)) {
       state.ui.appliedArtistTreeInventoryMutationRevision = appliedInventoryMutationRevision;
+      if (artistTreeStatusRevision()) state.ui.appliedArtistTreeRevision = artistTreeStatusRevision();
     }
     // A stale projection's albums lag its revision; counting it as applied kept the gallery from refetching.
     if (responseProjectionIsCurrent
@@ -1846,6 +2062,8 @@ async function fetchAndRender(url, push = true, options = {}) {
           revealSidebarSelection: true,
           retainMountedSelectedViewState: { ...state.view },
           skipPendingViewTransition: true,
+          // The tree completes the request that asked for it: a Sources switch keeps its menu open.
+          preserveGalleryOptionsMenu: requestOptions.preserveGalleryOptionsMenu === true,
         },
         originatingViewStateRevision: readViewStateRevision(),
       };
@@ -1876,7 +2094,17 @@ async function fetchAndRender(url, push = true, options = {}) {
       return false;
     }
     clearStartupHydrationFollowup();
-    if (requestOptions.startupRefresh) window.AlbumHavenStartupProgress?.fail();
+    // The startup screen asks the same request again while the server answers, however slowly, and
+    // says Offline or Server unavailable only under the reachability rule (owner 2026-12-06).
+    if (requestOptions.startupRefresh) {
+      void window.AlbumHavenStartupProgress?.fail({
+        serverUnreachable: error?.serverUnreachable === true,
+        retry: () => {
+          if (terminalFullStartupHydration) state.awaitingInitialDataRefresh = true;
+          fetchAndRender(apiUrl, push, requestOptions).catch(() => {});
+        },
+      });
+    }
     if (typeof clearPendingSidebarSelection === 'function') {
       clearPendingSidebarSelection();
       renderSidebar();
@@ -1915,6 +2143,7 @@ async function fetchAndRender(url, push = true, options = {}) {
       state.ui.activeViewRequestUrl = '';
       state.ui.activeViewRequestPush = false;
       state.ui.activeViewRequestStartupRefresh = false;
+      state.ui.activeViewRequestBackgroundRefresh = false;
       state.ui.activeViewRequestStartupHydrationTier = '';
       state.busy = false;
       state.ui.activeViewPayloadReady = false;
@@ -2422,8 +2651,6 @@ async function pollStatus() {
     'inventory_mutation_revision',
   );
   const knownInventoryRevision = Number(knownStatus.inventory_mutation_revision || 0);
-  // A list read while the index pass runs answers from the index as it was (FTC-UTIL-PROBLEMS-014).
-  const knownProblematicIndexBusy = knownStatus.problematic_index_in_progress === true;
   const knownBusy = Boolean(
     knownStatus.scan_in_progress
     || knownStatus.relations_in_progress
@@ -2432,9 +2659,12 @@ async function pollStatus() {
   const coverScheduler = typeof galleryCoverLoadScheduler !== 'undefined'
     ? galleryCoverLoadScheduler
     : null;
+  const answersLiveChange = statusPollAnswersLiveChange;
+  statusPollAnswersLiveChange = false;
   try {
     if (
       !knownBusy
+      && !answersLiveChange
       && coverScheduler?.isForegroundIdle?.() === false
       && typeof coverScheduler.whenForegroundIdle === 'function'
     ) {
@@ -2470,6 +2700,7 @@ async function pollStatus() {
     if (!ownsStatus()) return;
     updateStatusIndicator({ ...data, status_connection_lost: false });
     const normalizedStatus = state.status;
+    if (typeof observeLibraryLiveEventsHead === 'function') observeLibraryLiveEventsHead(data.live_events_head);
     const currentInventoryRevision = Number(
       normalizedStatus.inventory_mutation_revision || 0,
     );
@@ -2487,16 +2718,31 @@ async function pollStatus() {
         state.ui.pendingInventoryMutationViewRefresh = true;
       }
     }
-    if (inventoryAdvanced) state.ui.pendingArtistTreeRefresh = true;
+    // The tree reads again only when its own revision moved; a server without one counts every inventory advance.
+    const statusTreeRevision = artistTreeStatusRevision(normalizedStatus);
+    if (statusTreeRevision && !state.ui.appliedArtistTreeRevision) {
+      // Like the inventory revision, the first observed tree revision is a baseline: the loaded tree reflects it.
+      state.ui.appliedArtistTreeRevision = statusTreeRevision;
+    } else if (statusTreeRevision ? statusTreeRevision !== state.ui.appliedArtistTreeRevision : inventoryAdvanced) {
+      state.ui.pendingArtistTreeRefresh = true;
+    }
+    // A tree read answered pending asks again only now that a later publication is reported: the deferred root tree
+    // and the inventory tree from this poll's own calls below, a view's tree through its resume.
+    resumeArtistTreeReadsAfterPublication(normalizedStatus);
     const utility = state.utility;
     const healthChanged = knownWatcherHealth !== null
       && knownWatcherHealth !== watcherHealthRefreshSignature(normalizedStatus);
-    const problematicIndexSettled = knownProblematicIndexBusy
-      && normalizedStatus.problematic_index_in_progress !== true;
+    // A list read while an evaluation held the index answers from the index as it was; the evaluation moves
+    // the index revision, and only that reads the list again (FTC-UTIL-PROBLEMS-014).
+    const listedIndexRevision = utility.problematicIndexRevision ?? null;
+    const currentIndexRevision = normalizedStatus.problematic_index_revision ?? null;
+    const problematicIndexMoved = utility.loaded && !utility.loading
+      && listedIndexRevision !== null && currentIndexRevision !== null
+      && currentIndexRevision !== listedIndexRevision;
     if (typeof refreshLooseTrackProblemFlagsOnIndexIdle === 'function') {
       refreshLooseTrackProblemFlagsOnIndexIdle(normalizedStatus);
     }
-    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexSettled)) {
+    if ((utility.loaded || utility.loading) && (inventoryAdvanced || healthChanged || problematicIndexMoved)) {
       utility.problematicStatusRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0) + 1;
     }
     const requestedRefreshRevision = Number(utility.problematicStatusRefreshRevision || 0);
@@ -2504,7 +2750,7 @@ async function pollStatus() {
       try {
         // An earlier in-flight summary cannot satisfy a later status change.
         // Failed/superseded loads return null; keep the change pending for the next poll.
-        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true });
+        const refreshedItems = await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
         if (state.utility === utility && Array.isArray(refreshedItems)) {
           utility.problematicStatusSyncedRevision = requestedRefreshRevision;
@@ -2646,8 +2892,9 @@ async function pollStatus() {
         await dispatchPendingCoverCompletionViewRefresh(true);
         if (!ownsStatus()) return;
       }
-      if (state.utility.loaded) {
-        await loadProblematicFiles(true);
+      // Only a cover run that changed something can change a Problematic Files row.
+      if (state.utility.loaded && coversChangedSinceIdle) {
+        await loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
         if (!ownsStatus()) return;
       }
       const coverOutcome = String(normalizedStatus.covers_outcome || '').trim().toLowerCase();
@@ -2675,6 +2922,7 @@ async function pollStatus() {
       && !hasPendingSidebarNavigation()
     ) {
       state.ui.pendingInventoryMutationViewRefresh = false;
+      const appliedRevisionBeforeRefresh = state.ui.appliedViewInventoryMutationRevision;
       try {
         const refreshApplied = await refreshCurrentViewAfterBackgroundCompletion({
           preserveScroll: true,
@@ -2685,6 +2933,18 @@ async function pollStatus() {
           state.ui.pendingInventoryMutationViewRefresh = true;
         } else if (typeof invalidateAllHydratedTrackModalAlbumDetails === 'function') {
           invalidateAllHydratedTrackModalAlbumDetails(Number(state.status?.inventory_mutation_revision || 0));
+          // A live change that moved no inventory revision (a cover, a rating) still has to
+          // reach the open album; a newer revision already refreshed it while applying.
+          const refreshOpenAlbum = state.ui.pendingLiveChangeModalRefresh
+            && state.ui.appliedViewInventoryMutationRevision === appliedRevisionBeforeRefresh;
+          state.ui.pendingLiveChangeModalRefresh = false;
+          if (refreshOpenAlbum) {
+            // The refreshed view stands even if the open album cannot be reloaded.
+            await refreshOpenTrackModalAfterInventoryMutation().catch((modalRefreshError) => {
+              console.error('[AlbumHaven][LiveEvents] Failed to refresh the open album.', modalRefreshError);
+            });
+            if (!ownsStatus()) return;
+          }
         }
       } catch (inventoryRefreshError) {
         if (!ownsStatus()) return;
@@ -2694,6 +2954,11 @@ async function pollStatus() {
           inventoryRefreshError,
         );
       }
+    }
+    if (!rootGalleryContinuationHeldForStartup) {
+      void loadDeferredRootArtistTree().catch((error) => {
+        console.error('[AlbumHaven][Gallery] Failed to load the artist tree.', error);
+      });
     }
     if (state.ui.pendingArtistTreeRefresh && inventoryRefreshAllowed && !state.busy && !hasPendingSidebarNavigation()) {
       try {

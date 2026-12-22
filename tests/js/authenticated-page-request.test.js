@@ -56,4 +56,6 @@ test('authenticated POST preserves payload and sends the browser session cookies
   );
   assert.equal(captured.options.headers.Origin, 'http://127.0.0.1:5101');
   assert.equal(captured.options.headers['X-Album-Haven-CSRF'], 'csrf-token');
+  // A pooled idle connection can be reset by the server's keep-alive close (FTC-COVERS-016).
+  assert.equal(captured.options.headers.Connection, 'close');
 });

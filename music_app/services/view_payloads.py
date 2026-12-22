@@ -62,7 +62,6 @@ from music_app.services.playlist_read_seams import (
     resolve_active_view_surface,
 )
 from music_app.services.discovery_center_read_seams import build_discovery_center_page_payload
-from music_app.services.recent_listen_read_seams import build_recent_listen_payloads
 from music_app.services.shell_layout_seams import build_shell_layout_payload
 from music_app.services.state import (
     format_timestamp,
@@ -3084,13 +3083,6 @@ def build_home_payload(
     payload["family_artist_groups"] = []
     payload["selected_artist"] = ""
     payload["all_artists_active"] = False
-    if public_safe:
-        payload.update({
-            "recent_local_albums": [],
-            "recent_not_local_albums": [],
-        })
-    else:
-        payload.update(build_recent_listen_payloads(config, st.get("albums", [])))
     return payload
 
 
@@ -3113,6 +3105,11 @@ def build_news_payload(
         logger=logger,
         library_state=library_state,
     )
+    return apply_news_surface(payload, tab=tab, source=source)
+
+
+def apply_news_surface(payload: dict[str, object], *, tab: object = None, source: object = None) -> dict[str, object]:
+    """Turn a Home payload into the News page: its main content is the discovery center."""
     shell_layout = dict(payload.get("shell_layout") or {})
     shell_slots = dict(shell_layout.get("slots") or {})
     shell_slots["main_content"] = {

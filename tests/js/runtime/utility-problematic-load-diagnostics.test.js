@@ -363,10 +363,22 @@ function loadHelper(overrides = {}) {
       listBuilderSource.indexOf('function getFilteredProblematicAlbums('),
     ), context, { filename: listBuilderPath });
   }
+  // The settled saves a reload keeps over its pending items, and the list replacement they use.
+  if (typeof context.keepSettledProblematicSaves !== 'function') {
+    for (const [from, to] of [
+      ['function getAlbumTrackPaths(', 'function albumsHaveExactTrackMembership('],
+      ['function albumsShareTrackPath(', 'function findAlbumByTrackPaths('],
+      ['function replaceProblematicEntries(', 'function applyRepairResultToProblematicFiles('],
+    ]) {
+      vm.runInContext(listBuilderSource.slice(listBuilderSource.indexOf(from), listBuilderSource.indexOf(to)),
+        context, { filename: listBuilderPath });
+    }
+  }
   return { context, calls };
 }
 
 test('reopening Problematic Files preserves the current query', () => {
+  // Main 754510f36; FTC-UTIL-PROBLEMS-001 reopens Settings and finds its search kept.
   const overlay = { hidden: true };
   const { context } = loadHelper({
     document: {
@@ -379,8 +391,11 @@ test('reopening Problematic Files preserves the current query', () => {
   context.state.utility.searchQuery = 'art';
 
   context.openUtilityModal({ forceLoad: false });
-
   assert.equal(context.state.utility.searchQuery, 'art');
+
+  overlay.hidden = true;
+  context.openUtilityModal({ forceLoad: false, resetSearch: true });
+  assert.equal(context.state.utility.searchQuery, '', 'a route that asks for a fresh list still gets one');
 });
 
 test('Problematic Files reads pages only: neither a background load nor an opened tab downloads the complete list', async () => {
@@ -405,6 +420,34 @@ test('Problematic Files reads pages only: neither a background load nor an opene
   await context.loadActiveUtilityTab(false);
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50'], 'the opened tab reuses its first page');
   assert.equal(context.state.utility.problematicFilesComplete, false, 'more pages remain to load as the list scrolls');
+});
+
+test('opening Problematic Files with its search emptied sends only paged requests, follow-on work included', async () => {
+  // Owner 2026-12-05 ("PF used to load instantaneous"): an unbounded /utilities/problematic-files costs 12 s and
+  // 2.2 MB on a production copy. With the search emptied, the first page, its
+  // Artist page and any server search that follow must each name a page limit.
+  const timers = [];
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    scheduleBrowserTimeout(callback) { timers.push(callback); return timers.length; },
+    async fetch(url) {
+      requested.push(String(url));
+      return json({ complete: false, has_more: true, next_cursor: 'next', items: [{ key: 'a', name: 'A', detail_loaded: false }] });
+    },
+  });
+  context.state.utility.searchQuery = '';
+
+  await context.loadActiveUtilityTab(true);
+  while (timers.length) {
+    timers.shift()();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(requested.includes('/utilities/problematic-files?limit=50'), 'the first page');
+  assert.ok(requested.some((url) => url.includes('artists=true')), 'the follow-on Artist page ran');
+  const lists = requested.filter((url) => url.startsWith('/utilities/problematic-files') && !url.includes('/detail'));
+  assert.deepEqual(lists.filter((url) => !/[?&]limit=\d+/.test(url)), [], 'no unbounded list request');
 });
 
 test('a refresh re-reads the shown rows in one page and one commit, never a shorter page first', async () => {
@@ -1062,6 +1105,35 @@ test('a bounded continuation preserves selected MusicBrainz detail and manual va
   assert.equal(context.state.utility.problematicFiles[0].musicbrainz_ui.validated.canonical_name, artist.name);
 });
 
+// FTC-DUPES-005: a search result's detail is open when the list's next page brings in the same album. The page's
+// copy joins with the loaded detail: the open entry never returns to Loading or reads its detail again.
+test('a later page joins an album whose detail the search results already loaded', async () => {
+  const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });
+  const searched = { key: 'solo::quiet light', name: 'Quiet Light', detail_loaded: false };
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch(url) {
+      if (String(url).endsWith('?limit=50')) {
+        return response({ complete: false, has_more: true, next_cursor: 'page-2', items: [{ key: 'first', detail_loaded: false }] });
+      }
+      return response({ complete: true, has_more: false, next_cursor: '', items: [{ ...searched }] });
+    },
+  });
+
+  await context.loadProblematicFiles(true);
+  const loaded = {
+    ...searched, detail_loaded: true, problem_reasons: ['Duplicate files'], album_problem_rows: [{ reason: 'Duplicate files' }],
+  };
+  context.state.utility.problematicServerSearchItems = [loaded];
+  context.state.utility.selectedProblematicKey = searched.key;
+
+  await context.loadNextProblematicFilesPage();
+
+  const listed = context.state.utility.problematicFiles.find((item) => item.key === searched.key);
+  assert.equal(listed.detail_loaded, true);
+  assert.deepEqual([...listed.problem_reasons], ['Duplicate files']);
+});
+
 test('bounded page schedules a separate nonblocking owner Artist page', async () => {
   const timers = [];
   const requested = [];
@@ -1199,6 +1271,124 @@ test('a settled two-character search can continue the album owner independently'
 
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50&cursor=page-2']);
   assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['first', 'needle-51']);
+});
+
+// FTC-UTIL-PROBLEMS-009: ten rows, read two at a time; the first load and a refresh read from the start.
+function loadPagedProblematicList({ refreshRows }) {
+  const response = (payload) => ({ ok: true, status: 200, async json() { return payload; } });
+  const rows = (from, to) => Array.from({ length: to - from }, (_, index) => ({
+    key: `k${String(from + index + 1).padStart(2, '0')}`, name: `K${from + index + 1}`, detail_loaded: false,
+  }));
+  const answer = (from, to) => ({
+    complete: false, has_more: to < 10, next_cursor: to < 10 ? `c${to}` : '', items: rows(from, Math.min(to, 10)),
+  });
+  const requested = [];
+  const pending = [];
+  let summaries = 0;
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    fetch(url) {
+      const text = String(url);
+      requested.push(text);
+      if (text.includes('artists=true')) return Promise.resolve(response({ has_more: false, next_cursor: '', items: [] }));
+      const cursor = /cursor=c(\d+)/.exec(text);
+      summaries += cursor ? 0 : 1;
+      const payload = cursor ? answer(Number(cursor[1]), Number(cursor[1]) + 2) : answer(0, summaries === 1 ? 2 : refreshRows);
+      return new Promise((resolve) => pending.push({ url: text, answer: () => resolve(response(payload)) }));
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const answerNext = async (fragment) => {
+    await settle();
+    const index = pending.findIndex((entry) => entry.url.includes(fragment));
+    assert.notEqual(index, -1, `a request with ${fragment} is in flight`);
+    pending.splice(index, 1)[0].answer();
+    await settle();
+  };
+  const keys = () => Array.from(context.state.utility.problematicFiles, (item) => item.key);
+  const pageToEnd = async () => {
+    while (context.state.utility.problematicHasMore) {
+      const page = context.loadNextProblematicFilesPage();
+      await answerNext(`cursor=${context.state.utility.problematicNextCursor}`);
+      await page;
+    }
+  };
+  return { context, requested, answerNext, keys, pageToEnd };
+}
+
+async function showFourRows(list) {
+  const first = list.context.loadProblematicFiles(true);
+  await list.answerNext('?limit=50');
+  await first;
+  const second = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('cursor=c2');
+  await second;
+  assert.deepEqual(list.keys(), ['k01', 'k02', 'k03', 'k04']);
+}
+
+const ALL_TEN = ['k01', 'k02', 'k03', 'k04', 'k05', 'k06', 'k07', 'k08', 'k09', 'k10'];
+const pageUrls = (requested) => requested.filter((url) => url.includes('cursor='));
+
+test('a page asked for while a refresh loads is dropped when the refresh moves the cursor, so no rows are skipped', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 2 });
+  await showFourRows(list);
+
+  const refresh = list.context.loadProblematicFiles(true);
+  const stalePage = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('?limit=50'); // the refresh lands first: rows 1-2, cursor c2
+  await refresh;
+  await list.answerNext('cursor=c4'); // then the page asked from the old cursor: rows 5-6
+  assert.equal(await stalePage, null);
+  assert.deepEqual(list.keys(), ['k01', 'k02']);
+  assert.equal(list.context.state.utility.problematicNextCursor, 'c2');
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
+  assert.deepEqual(pageUrls(list.requested), [
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c6',
+    '/utilities/problematic-files?limit=50&cursor=c8',
+  ]);
+});
+
+test('a page asked for while a refresh loads still lands when the refresh keeps the cursor', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 4 });
+  await showFourRows(list);
+
+  const refresh = list.context.loadProblematicFiles(true);
+  const page = list.context.loadNextProblematicFilesPage();
+  await list.answerNext('?limit=50'); // the refresh re-reads rows 1-4, cursor c4
+  await refresh;
+  await list.answerNext('cursor=c4');
+  assert.deepEqual(Array.from(await page, (item) => item.key), ['k05', 'k06']);
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
+  assert.deepEqual(pageUrls(list.requested), [
+    '/utilities/problematic-files?limit=50&cursor=c2',
+    '/utilities/problematic-files?limit=50&cursor=c4',
+    '/utilities/problematic-files?limit=50&cursor=c6',
+    '/utilities/problematic-files?limit=50&cursor=c8',
+  ], 'no page is asked for twice');
+});
+
+test('a page started before a refresh is dropped by the refresh even when it answers first', async () => {
+  const list = loadPagedProblematicList({ refreshRows: 2 });
+  await showFourRows(list);
+
+  const stalePage = list.context.loadNextProblematicFilesPage();
+  const refresh = list.context.loadProblematicFiles(true);
+  await list.answerNext('cursor=c4');
+  assert.equal(await stalePage, null);
+  assert.deepEqual(list.keys(), ['k01', 'k02', 'k03', 'k04'], 'the shown list stays until the refresh lands');
+  await list.answerNext('?limit=50');
+  await refresh;
+
+  await list.pageToEnd();
+  assert.deepEqual(list.keys(), ALL_TEN);
 });
 
 test('the next bounded Problematic Files page appends once without duplicates or selection churn', async () => {
@@ -3084,6 +3274,52 @@ test('pending tag save settles before preview navigation uses refreshed canonica
   }
 });
 
+// FTC-TAGS-020 (12-13, runs 49075972246 and 49076496242): a track moved by a split is opened from its new
+// album while the save runs. The save's own refresh reads the list right after the commit, while the index
+// still serves the source album's row from before the move (`pending`, still listing the moved track).
+test('a list read before the index evaluated a split keeps the moved track on its opened album', async () => {
+  const h = createTargetNavigationHarness();
+  const moved = '/synthetic/source/moved.flac';
+  const remaining = '/synthetic/source/remaining.flac';
+  const source = { key: 'source', name: 'Source', detail_loaded: false,
+    track_paths: [moved, remaining], problematic_track_paths: [moved, remaining] };
+  const split = { key: 'source5', name: 'Source5', detail_loaded: false,
+    track_paths: [moved], problematic_track_paths: [moved] };
+  const save = createDeferred();
+  h.context.fetch = async (url) => {
+    h.requests.push(String(url));
+    const key = new URL(String(url), 'http://synthetic.test').searchParams.get('album_key');
+    if (key) {
+      return h.response({ ...(key === split.key ? split : source), detail_loaded: true,
+        tracks: [{ path: moved, title: 'Moved' }], repair_preview_rows: [], track_problem_rows: [] });
+    }
+    // The row the save changed, as the index held it before evaluating the change.
+    return h.response({ complete: true, has_more: false, items: [{ ...source, pending: true }] });
+  };
+  Object.assign(h.context.state.utility, {
+    loaded: true,
+    problematicFilesComplete: true,
+    problematicFiles: [source],
+    pendingProblematicSaveTasks: {
+      edit: { promise: save.promise, acceptedPromise: Promise.resolve(), trackPaths: [moved], optimisticAlbums: [split] },
+    },
+  });
+
+  const navigation = h.context.openUtilityModalForTrack(moved);
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  // The save completed: its refresh commits the read.
+  await h.context.loadProblematicFiles(true, { render: false });
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key);
+  assert.ok(h.context.state.utility.problematicFiles.some((item) => item.key === split.key),
+    'a read from before the save evaluated cannot drop the album the save moved the track to');
+  save.resolve();
+  await navigation;
+
+  assert.equal(h.context.state.utility.selectedProblematicKey, split.key,
+    'the pending row of the source album does not take the moved track back');
+  assert.ok(h.opens.every((open) => open.key === split.key), JSON.stringify(h.opens));
+});
+
 test('full summary continuation retains an in-flight target detail when summary content is unchanged', async () => {
   const h = createTargetNavigationHarness();
   const detailResponse = createDeferred();
@@ -3440,4 +3676,89 @@ test('a filter page that adds no shown row still lets the list at its end ask fo
     '/utilities/problematic-files?limit=50&reason=Missing+year&cursor=2',
   ]);
   assert.equal(context.state.utility.problematicServerSearchHasMore, false);
+});
+
+test('a background refresh keeps the open detail whose album row did not change, and reads a changed one again (owner, 12-08)', async () => {
+  // Sandbox1: every inventory change elsewhere (four a second) read the open album's detail again, so the
+  // Duplicate files detail of one album reloaded constantly. Only the album's own changed row may reload it.
+  const requested = [];
+  let rowName = 'Прекрасная Любовь';
+  const { context } = loadHelper({ async fetch(url) {
+    requested.push(String(url));
+    if (String(url).includes('album_key=')) {
+      return { ok: true, status: 200, async json() {
+        return { key: 'love', name: rowName, detail_loaded: true, tracks: [],
+          repair_preview_rows: [], track_problem_rows: [], problematic_track_paths: [] };
+      } };
+    }
+    return { ok: true, status: 200, async json() {
+      return { items: [{ key: 'other', name: 'Other', detail_loaded: false },
+        { key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: false }] };
+    } };
+  } });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'love',
+    problematicFiles: [{ key: 'love', name: rowName, problem_reasons: ['Duplicate files'], detail_loaded: true }] });
+  const background = { preserveSelectedDetail: true, keepUnchangedDetail: true };
+  await context.loadProblematicFiles(true, background); // the first refresh records the rows it read
+  const detailReads = () => requested.filter((url) => url.includes('album_key=')).length;
+  const afterFirst = detailReads();
+  for (let change = 0; change < 5; change += 1) await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst, 'an unchanged album row must not read its open detail again');
+  assert.equal(context.state.utility.problematicFiles.find((item) => item.key === 'love').detail_loaded, true,
+    'the open detail stays shown');
+  rowName = 'Прекрасная Любовь (renamed)';
+  await context.loadProblematicFiles(true, background);
+  assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
+});
+
+test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {
+  const pages = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch() { return json(pages.shift()); },
+  });
+  const paths = ['Owner/Fix 11/01.flac'];
+  const before = { key: 'fix-11', name: 'Fix 11', track_paths: paths, detail_loaded: false,
+    problem_reasons: ['Missing year', 'Missing cover art'] };
+  const answer = { key: 'fix-11::year::2001', name: 'Fix 11', track_paths: paths, detail_loaded: false,
+    problem_reasons: ['Missing cover art'] };
+  const other = { key: 'other', name: 'Other', track_paths: ['Owner/Other/01.flac'], detail_loaded: false,
+    problem_reasons: ['Missing year'] };
+  const listed = () => JSON.parse(JSON.stringify(
+    context.state.utility.problematicFiles.map((item) => [item.key, item.problem_reasons])));
+  context.rememberSettledProblematicSave('fix-11', new Set(paths), answer);
+
+  // The index had not evaluated the save yet: its row is the one from before the save.
+  pages.push({ complete: true, has_more: false, items: [{ ...before, pending: true }, other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listed(), [[answer.key, answer.problem_reasons], [other.key, other.problem_reasons]],
+    'the save\'s answer stays in place of the pending row');
+
+  // The index evaluated the album: its row is the server's from now on.
+  const evaluated = { ...answer, problem_reasons: ['Missing cover art', 'Low bitrate'] };
+  pages.push({ complete: true, has_more: false, items: [evaluated, other] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.deepEqual(listed(), [[evaluated.key, evaluated.problem_reasons], [other.key, other.problem_reasons]]);
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0, 'the evaluated save is no longer kept');
+});
+
+test('a save whose album left the list stays gone while the index still serves its pending row', async () => {
+  const pages = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch() { return json(pages.shift()); },
+  });
+  const paths = ['Owner/Fixed/01.flac'];
+  context.rememberSettledProblematicSave('fixed', new Set(paths), null);
+  pages.push({ complete: true, has_more: false, items: [
+    { key: 'fixed', name: 'Fixed', track_paths: paths, detail_loaded: false, problem_reasons: ['Missing year'], pending: true },
+  ] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicFiles.length, 0, 'the fixed album does not come back');
+  // A complete read without the album shows it evaluated.
+  pages.push({ complete: true, has_more: false, items: [] });
+  await context.loadProblematicFiles(true, { render: false });
+  assert.equal(context.state.utility.problematicSettledSaves.length, 0);
 });

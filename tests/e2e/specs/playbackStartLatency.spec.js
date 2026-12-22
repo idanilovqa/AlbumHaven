@@ -4,6 +4,7 @@ import {
   expectTimingBudget,
   measureAlbumTrackPlaybackStart,
 } from '../helpers/index.js';
+import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
 
 const CASE_ID = 'FTC-PLAYER-026';
 const ARTIST = 'Playback Start Signals';
@@ -19,7 +20,7 @@ const CLICK_TO_SOUND_BUDGET = defineTimingBudget({
 
 // A failure keeps its trace, but without DOM snapshots: at 4x CPU, the snapshots taken around the
 // Play click held the page's thread for about 0.4 s while the song started, time no listener spends.
-test.use({ trace: { mode: 'retain-on-failure', snapshots: false } });
+test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 
 // The selected song is shown, plays on past its start, and keeps rendering real samples.
 // Where a start spent its time, for diagnosis: each control and the first audio bytes after the click.
@@ -40,14 +41,45 @@ function startStages(playbackEvidence, eventMark, clickedAtEpochMs) {
     .join(', ');
 }
 
+// What one press asked of the server (Sandbox1, 2026-12-08: a press opened its song at a guessed rate,
+// was refused and opened it again): one claim, at most one stream open for the song (a switch may
+// sound from bytes already primed for it), and no refused open.
+function pressRequests(playbackEvidence, eventMark, claims) {
+  const events = playbackEvidence.eventsSince(eventMark);
+  return {
+    // A claim asks for its song by path; its answer gives the reference by which every later PUT of that claim
+    // names it: a report of where it plays, or the 4 s heartbeat's renewal, which while the switch is still
+    // pending carries no place (hosted run 49756519564 counted that renewal as a second claim).
+    claims: claims.filter((body) => body.track?.path).length,
+    currentOpens: events.filter((event) => event.direction === 'sent' && event.type === 'open'
+      && event.role === 'current').length,
+    rateMismatches: events.filter((event) => event.direction === 'received' && event.type === 'rate-mismatch').length,
+  };
+}
+
 async function measureStart(context, rowIndex, label) {
   const { page, trackModalActions, playbackEvidence } = context;
   const eventMark = playbackEvidence.eventMark();
+  const claims = [];
+  const onRequest = (request) => {
+    if (request.method() === 'PUT' && new URL(request.url()).pathname === '/playback/state') {
+      claims.push(request.postDataJSON() || {});
+    }
+  };
+  page.on('request', onRequest);
   const clickedAtEpochMs = Date.now();
-  const attempt = await measureAlbumTrackPlaybackStart({
-    page, trackModalActions, traffic: playbackEvidence, rowIndex, label,
-  });
+  let attempt;
+  try {
+    attempt = await measureAlbumTrackPlaybackStart({
+      page, trackModalActions, traffic: playbackEvidence, rowIndex, label,
+    });
+  } finally {
+    page.off('request', onRequest);
+  }
   attempt.stages = startStages(playbackEvidence, eventMark, clickedAtEpochMs);
+  attempt.requests = pressRequests(playbackEvidence, eventMark, claims);
+  attempt.statePuts = claims.map((body) => `${body.state || '?'}${body.claimToken ? ' token' : ''}${
+    body.track ? ` track ${body.track.path ? 'path' : 'ref'}` : ''}${body.takeover ? ' takeover' : ''}${body.position ? ' position' : ''}`).join(', ');
   return attempt;
 }
 
@@ -106,9 +138,16 @@ test(`${CASE_ID} the first song after the page opens and a switch to another son
     for (const attempt of [first, switched]) {
       testInfo.annotations.push({
         type: `click to sound, ${attempt.label} (ms)`,
-        description: `${Math.round(attempt.elapsedMs)} (${attempt.stages})`,
+        description: `${Math.round(attempt.elapsedMs)} (${attempt.stages}; state PUTs: ${attempt.statePuts})`,
       });
-      stepLogger.note(`${attempt.label}: ${Math.round(attempt.elapsedMs)} ms; ${attempt.stages}`, 1);
+      stepLogger.note(`${attempt.label}: ${Math.round(attempt.elapsedMs)} ms; ${attempt.stages}; state PUTs: ${attempt.statePuts}`, 1);
+    }
+    for (const attempt of [first, switched]) {
+      const { claims, currentOpens, rateMismatches } = attempt.requests;
+      expect({ claims, rateMismatches }, `${attempt.label}: one claim, no refused open`).toEqual({
+        claims: 1, rateMismatches: 0,
+      });
+      expect(currentOpens, `${attempt.label}: no second open of the song`).toBeLessThanOrEqual(1);
     }
     expectTimingBudget(expect, first.elapsedMs, CLICK_TO_SOUND_BUDGET, 'First song click to sound');
     expectTimingBudget(expect, switched.elapsedMs, CLICK_TO_SOUND_BUDGET, 'Switch click to sound');

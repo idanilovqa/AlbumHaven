@@ -1007,3 +1007,29 @@ def test_apple_trace_caps_at_eight_events_and_clears_after_finish():
     assert events[0] == {"context": "request-0", "status": "ok", "elapsed_ms": 0.13}
     assert events[-1]["context"] == "request-7"
     assert apple.finish_apple_request_trace() == []
+
+
+def test_apple_lookup_match_keeps_the_album_page_from_collection_view_url():
+    # The source badge links to this page (owner 2026-12-05); tracking parameters are dropped.
+    from music_app.services import cover_provider_apple as apple
+
+    def getter(url, *_args, **_kwargs):
+        if "entity=musicArtist" in url:
+            return {"results": [{"artistId": 11, "artistName": "Test Artist"}]}
+        return {"results": [{
+            "wrapperType": "collection", "artistName": "Test Artist", "collectionName": "Test Album",
+            "releaseDate": "2001-01-01T00:00:00Z",
+            "artworkUrl100": "https://images.example/art/100x100bb.jpg",
+            "collectionViewUrl": "https://music.apple.com/us/album/test-album/123?uo=4",
+        }]}
+
+    matches, _raw = apple.collect_apple_artist_lookup_matches(
+        "Test Artist", "Test Artist", "Test Album", None, 2001, "AlbumHavenTests/1.0",
+        enforce_year=False, http_get_json=getter, match_score=lambda **_kwargs: 0.9,
+        parse_year=lambda value: int(str(value)[:4]) if value else None,
+        similarity=lambda *_args: 1.0, log_event=None,
+    )
+
+    assert [meta["album_url"] for _score, _url, meta in matches] == [
+        "https://music.apple.com/us/album/test-album/123",
+    ]

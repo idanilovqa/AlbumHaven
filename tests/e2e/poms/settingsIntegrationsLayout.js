@@ -2,8 +2,7 @@ import { expect } from '@playwright/test';
 import { BasePage } from './basePage.js';
 
 const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.',
-  'Choose where albums are moved into your libraries.', 'Corrects text metadata across your whole library.',
-  'Copy file-tag ratings into albums that do not already have an app rating. Existing app ratings remain unchanged.'];
+  'Choose where albums are moved into your libraries.', 'Corrects text metadata across your whole library.'];
 const TYPE_PROPERTIES = ['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'textTransform', 'color'];
 
 // Settings › Integrations detail layout, read from the production page, with the
@@ -18,7 +17,6 @@ export class SettingsIntegrationsLayout extends BasePage {
     this.galleryLine = this.galleryLabel.locator('.gallery-divider__line');
     this.dialog = page.locator('#utility-modal .utility-modal-dialog');
     this.settingsLabel = this.detail.locator('.subsection-label').first();
-    this.importRatings = this.detail.locator('[data-import-album-ratings]');
   }
 
   // Typography of the PF section title (read on Problematic Files) and of the gallery
@@ -40,8 +38,8 @@ export class SettingsIntegrationsLayout extends BasePage {
     }), { properties: TYPE_PROPERTIES, lineNode: line });
   }
 
-  // Headings (h4), subsection labels (h5), the root rows with Add path, the Album
-  // ratings import row, the Last.FM status line and any leftover one-sided rule.
+  // Headings (h4), subsection labels (h5), the root rows with Add path, whether an
+  // Album ratings import row is left, the Last.FM status line and any one-sided rule.
   async readDetailLayout() {
     // parity-check: allow-read-only-measurement-evaluate -- measure the rendered Integrations detail
     return this.detail.evaluate((detail, properties) => {
@@ -72,7 +70,6 @@ export class SettingsIntegrationsLayout extends BasePage {
       const firstHeading = detail.querySelector('h4');
       const identity = detail.querySelector('.settings-lastfm-identity');
       const ratings = detail.querySelector('[data-import-album-ratings]');
-      const ratingsDescription = ratings?.parentElement.querySelector('.library-settings-section-description');
       return {
         contentLeft, contentRight, plainRules,
         headings: Array.from(detail.querySelectorAll('h4')).map(describe),
@@ -88,7 +85,7 @@ export class SettingsIntegrationsLayout extends BasePage {
               row: box(row), description,
             };
           }),
-        ratings: ratings && ratingsDescription && { button: box(ratings), description: box(ratingsDescription) },
+        ratingsImport: Boolean(ratings),
         opensWithHeading: Boolean(firstHeading) && detail.textContent.trim().startsWith(firstHeading.textContent.trim()),
         text: detail.textContent.replace(/\s+/g, ' '),
         lastfm: identity && {
@@ -171,11 +168,8 @@ export function expectLibraryRows(result) {
     if (row.description) expect(row.description.top - row.row.bottom, `${row.label} description close under the name`).toBeLessThanOrEqual(4);
   }
   for (const copy of LIBRARY_COPY) expect(result.text, `library copy ${copy}`).toContain(copy);
-  // Owner: "Import ratings" sits beside its description, on its line.
-  expect(result.ratings, 'Album ratings import row').not.toBeNull();
-  expect(result.ratings.button.left, 'Import ratings right of its description').toBeGreaterThanOrEqual(result.ratings.description.right);
-  expect(result.ratings.button.middle, 'Import ratings beside its description').toBeGreaterThan(result.ratings.description.top);
-  expect(result.ratings.button.middle, 'Import ratings beside its description').toBeLessThan(result.ratings.description.bottom);
+  // Owner (2026-12-04): Import ratings is removed; scans and the watcher copy tag ratings.
+  expect(result.ratingsImport, 'no Album ratings import row').toBe(false);
 }
 
 export function expectLastfmStatus(result) {

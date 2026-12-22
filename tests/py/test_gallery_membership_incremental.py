@@ -4,6 +4,9 @@ import re
 import pytest
 from music_app.services import gallery_projection_postgres as gallery
 from music_app.services import library_browse_postgres as browse
+from tests.py.test_root_gallery_pagination import (
+    LONG_ARTIST_THEN_SHORT_ONES, long_artist_then_short_rows, walk_from_anchor,
+)
 
 
 def test_scoped_missing_gallery_candidates_are_filtered_before_materialization():
@@ -29,9 +32,8 @@ def test_every_named_album_read_finds_eligible_tracks_by_key(build):
     assert eligible.startswith(
         "select candidate_track.library_id, candidate_track.album_id, candidate_track.id as track_id")
     assert "from search_candidate_album_ids join bootstrap_context" in eligible
-    assert ("select keyed.* from library.local_tracks keyed where keyed.library_id = "
-            "search_candidate_album_ids.library_id and keyed.album_id = search_candidate_album_ids.album_id "
-            "offset 0") in eligible
+    assert ("select keyed.* from library.local_tracks keyed "
+            "where keyed.album_id = search_candidate_album_ids.album_id offset 0") in eligible
     assert ("select keyed.* from library.local_track_files keyed where keyed.track_id = candidate_track.id "
             "and keyed.scan_cache_stale is false offset 0") in eligible
     body = eligible.split(") as candidate_file", 1)[1].split("eligible_album_tracks", 1)[0]
@@ -84,7 +86,7 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
                 return Cursor([{"scope_key": scope_key,
                                 "view_state": state, "revision": "a" * 64, "source_generation": 7}])
             if "local_relation_projection_entries" in sql:
-                assert params == (1, ['New Artist', 'guest alias', 'missing alias'])
+                assert params == {'library_id': 1, 'names': ['New Artist', 'guest alias', 'missing alias']}
                 assert "entry_key=any" in sql
                 return Cursor([{'entry_key': 'guest alias', 'payload': 'Guest Canonical'},
                                {'entry_key': 'missing alias', 'payload': 'Missing Canonical'}])
@@ -117,9 +119,8 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
     monkeypatch.setattr(browse, "_missing_album_projection_payloads", lambda rows, **_kwargs: rows)
     monkeypatch.setattr(browse, "_root_gallery_membership_sql", membership_query)
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _connection: {
-        "library_id": 1, "generation": 8,
+        "library_id": 1, "generation": 8, "incremental_membership": True,
     })
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _connection: True)
     count = gallery.patch_gallery_membership_in_transaction(
         Connection(), {}, affected_album_ids=[17, 18],
         affected_album_keys=["old artist::old", "new artist::new"],
@@ -154,9 +155,8 @@ def test_gallery_patch_does_not_promote_a_stale_baseline(monkeypatch):
                             "revision": "a" * 64, "source_generation": 6}])
 
     monkeypatch.setattr(gallery, "gallery_projection_context", lambda _: {
-        "library_id": 1, "generation": 8,
+        "library_id": 1, "generation": 8, "incremental_membership": True,
     })
-    monkeypatch.setattr(gallery, "_membership_installed", lambda _: True)
     with pytest.raises(RuntimeError, match="baseline is unavailable"):
         gallery.patch_gallery_membership_in_transaction(
             Connection(), {}, affected_album_ids=[17], affected_album_keys=["old"],
@@ -177,6 +177,7 @@ class _MembershipTables:
                                      "occurrence_count": 0})
             self.artists[-1]["occurrence_count"] += 1
         self.statements = []
+        self.artist_limits = []
 
     @staticmethod
     def _order(entry):
@@ -202,7 +203,8 @@ class _MembershipTables:
                 1 for entry in self.entries
                 if entry["artist_id"] == target["artist_id"] and self._order(entry) < self._order(target))}])
         if "select artist_id, occurrence_count from library.gallery_membership_artists" in sql:
-            ids = [artist["artist_id"] for artist in self.artists]
+            self.artist_limits.append(params["limit"])
+            ids =[artist["artist_id"] for artist in self.artists]
             if params["artist_id"] is None:
                 rows = self.artists
             elif " desc" in sql:
@@ -241,8 +243,12 @@ def _gallery_snapshot(state):
 
 
 def _cursor_position(cursor):
-    """A cursor's revision and offset: the incremental membership's also carries its entry's key."""
-    return None if cursor is None else browse._root_gallery_cursor_token(cursor)[1:3]
+    """A cursor's revision, offset and a previous page's end: the incremental membership's also carries its
+    entry's key."""
+    if cursor is None:
+        return None
+    token = browse._root_gallery_cursor_token(cursor)
+    return (*token[1:3], *token[4:])
 
 
 def _comparable(page):
@@ -276,8 +282,9 @@ def test_incremental_pages_match_existing_anchor_and_cursor_contract(params):
             actual = gallery._load_membership_page(tables, {"library_id": 1}, state, request, header)
             expected_request = dict(request)
             if request.get("gallery_cursor"):
-                position = browse._root_gallery_cursor_token(request["gallery_cursor"])[1:3]
-                expected_request["gallery_cursor"] = browse._root_gallery_cursor(*position)
+                revision, offset, *end = _cursor_position(request["gallery_cursor"])
+                expected_request["gallery_cursor"] = browse._root_gallery_cursor(
+                    revision, offset, end=end[0] if end else None)
             expected = browse._select_root_gallery_snapshot_page(snapshot, expected_request)
             assert _comparable(actual) == _comparable(expected)
             yield actual
@@ -289,6 +296,34 @@ def test_incremental_pages_match_existing_anchor_and_cursor_contract(params):
     assert len(backward) > 1 or backward[0][3].get("previous_cursor") is None
     seen = [row["album_key"] for page in forward for row in page[0]]
     assert seen == [row["album_key"] for row in snapshot["ordered"]][-len(seen):], "next pages walk to the end once"
+
+
+@pytest.mark.parametrize("size", range(2, 13))
+@pytest.mark.parametrize("anchor", [artist for artist, _ in LONG_ARTIST_THEN_SHORT_ONES])
+def test_incremental_previous_pages_from_an_anchored_page_meet_it_without_a_gap(anchor, size):
+    state = {"gallery_scope": "all", "visible_library_categories": []}
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, state)
+    tables = _MembershipTables(snapshot)
+    shown = walk_from_anchor(lambda params: gallery._load_membership_page(
+        tables, {"library_id": 1}, state, params, {**snapshot, "source_generation": 7}), size, anchor)
+    assert shown == [item["album_key"] for item in snapshot["ordered"]]
+
+
+def test_an_incremental_previous_cursor_whose_end_is_not_its_page_boundary_is_refused():
+    state = {"gallery_scope": "all", "visible_library_categories": []}
+    snapshot = browse._prepare_root_gallery_snapshot(long_artist_then_short_rows(), [], {}, state)
+    tables, header = _MembershipTables(snapshot), {**snapshot, "source_generation": 7}
+    params = {"gallery_page_size": "5"}
+    anchored = gallery._load_membership_page(
+        tables, {"library_id": 1}, state, {**params, "gallery_anchor_artist": "F Target"}, header)
+    _, revision, offset, key, end = browse._root_gallery_cursor_token(anchored[3]["previous_cursor"])
+    tables.artist_limits.clear()
+    for forged in (end + 1, len(snapshot["ordered"]), end - 1):
+        with pytest.raises(ValueError, match="Invalid gallery cursor"):
+            gallery._load_membership_page(tables, {"library_id": 1}, state, {
+                **params, "gallery_page_direction": "previous",
+                "gallery_cursor": browse._root_gallery_cursor(revision, offset, tuple(key), end=forged)}, header)
+    assert tables.artist_limits and max(tables.artist_limits) <= 5, "a forged end never reads past one page"
 
 
 def test_a_group_bounded_page_from_a_mid_artist_cursor_starts_at_that_artist():

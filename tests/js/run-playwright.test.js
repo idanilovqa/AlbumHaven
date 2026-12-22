@@ -94,6 +94,9 @@ async function runBrowserlessRunnerEntrypointProbe({
       workers: 1,
       retries: 0,
       reporter: [['list'], [${JSON.stringify(reporterPath)}]],
+      // The probe sits inside this checkout: on a GitHub pull request the default diff capture
+      // would shallow-fetch the base commit into it (tests/js/playwright-git-capture.test.js).
+      captureGitInfo: { diff: false },
     };
   `, 'utf8');
   try {
@@ -309,242 +312,124 @@ function waitForChildEvent(child, eventName, timeoutMs = 5000) {
   });
 }
 
-test('stopProcessTree accepts taskkill status 0 without invoking the fallback', () => {
-  const fallbackCalls = [];
+function identitiesOf(entries) {
+  return (pids) => new Map(pids.filter((pid) => entries.has(pid)).map((pid) => [pid, entries.get(pid)]));
+}
 
-  _private.stopProcessTree(1234, {
-    runCommandFn() {
-      return { status: 0, stdout: 'SUCCESS', stderr: '' };
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
-  });
-
-  assert.deepEqual(fallbackCalls, []);
-});
-
-test('stopProcessTree invokes SIGKILL fallback when taskkill exits 1 with access denied', () => {
-  const fallbackCalls = [];
-
-  _private.stopProcessTree(2345, {
-    runCommandFn() {
-      return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
-    readProcessTreeIdentitiesFn() {
-      return [{ pid: 2345, creationIdentity: 'root-identity', depth: 0 }];
-    },
-    readProcessCreationIdentityFn() {
-      return 'root-identity';
-    },
-  });
-
-  assert.deepEqual(fallbackCalls, [[2345, 'SIGKILL']]);
-});
-
-test('stopProcessTree bounds taskkill and uses the identity-safe fallback after command timeout', () => {
-  const fallbackCalls = [];
-  let taskkillOptions = null;
-  const timeoutError = new Error('taskkill timed out');
-  timeoutError.code = 'ETIMEDOUT';
-
-  _private.stopProcessTree(2345, {
-    expectedCreationIdentity: 'root-identity',
-    runCommandFn(_command, _args, options) {
-      taskkillOptions = options;
-      return { status: null, stdout: '', stderr: '', error: timeoutError };
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
-    readProcessTreeIdentitiesFn() {
-      return [{ pid: 2345, creationIdentity: 'root-identity', depth: 0 }];
-    },
-    readProcessCreationIdentityFn() {
-      return 'root-identity';
-    },
-  });
-
-  assert.equal(taskkillOptions.timeout, 15000);
-  assert.deepEqual(fallbackCalls, [[2345, 'SIGKILL']]);
-});
-
-test('stopProcessTree accepts ESRCH from the SIGKILL fallback', () => {
-  const missingProcessError = new Error('No such process');
-  missingProcessError.code = 'ESRCH';
-
-  assert.doesNotThrow(() => {
-    _private.stopProcessTree(3456, {
-      runCommandFn() {
-        return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-      },
-      processKillFn() {
-        throw missingProcessError;
-      },
-      readProcessTreeIdentitiesFn() {
-        return [{ pid: 3456, creationIdentity: 'root-identity', depth: 0 }];
-      },
-      readProcessCreationIdentityFn() {
-        return 'root-identity';
-      },
-    });
-  });
-});
-
-test('stopProcessTree fallback terminates identity-matched descendants before their parent', () => {
-  const fallbackCalls = [];
-
-  _private.stopProcessTree(2345, {
-    runCommandFn() {
-      return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-    },
-    readProcessTreeIdentitiesFn() {
+test('stopProcessTree never runs taskkill: it kills the snapshot leaves first, one PID at a time', () => {
+  const killed = [];
+  const discovery = [];
+  const killedPids = _private.stopProcessTree(2345, {
+    expectedCreationIdentity: 'root',
+    runCommandFn() { throw new Error('stopProcessTree runs no command of its own'); },
+    readProcessTreeIdentitiesFn(pid, options) {
+      discovery.push({ pid, options });
       return [
         { pid: 2345, creationIdentity: 'root', depth: 0 },
         { pid: 3456, creationIdentity: 'child', depth: 1 },
         { pid: 4567, creationIdentity: 'grandchild', depth: 2 },
       ];
     },
-    readProcessCreationIdentityFn(pid) {
-      return new Map([
-        [2345, 'root'],
-        [3456, 'child'],
-        [4567, 'grandchild'],
-      ]).get(pid);
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
+    readProcessCreationIdentitiesFn: identitiesOf(new Map([[2345, 'root'], [3456, 'child'], [4567, 'grandchild']])),
+    processKillFn(...args) { killed.push(args); },
   });
 
-  assert.deepEqual(fallbackCalls, [
-    [4567, 'SIGKILL'],
-    [3456, 'SIGKILL'],
-    [2345, 'SIGKILL'],
-  ]);
+  assert.deepEqual(killed, [[4567, 'SIGKILL'], [3456, 'SIGKILL'], [2345, 'SIGKILL']]);
+  assert.deepEqual(killedPids, [4567, 3456, 2345]);
+  assert.deepEqual(discovery, [{
+    pid: 2345,
+    options: { timeoutMs: 15000, rootCreationIdentity: 'root' },
+  }]);
 });
 
-test('stopProcessTree fallback skips descendants whose PID identity changed after discovery', () => {
-  const fallbackCalls = [];
-
-  _private.stopProcessTree(2345, {
-    runCommandFn() {
-      return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-    },
+test('stopProcessTree skips a process whose PID identity changed after the snapshot', () => {
+  const killed = [];
+  const killedPids = _private.stopProcessTree(2345, {
     readProcessTreeIdentitiesFn() {
       return [
         { pid: 2345, creationIdentity: 'root', depth: 0 },
         { pid: 3456, creationIdentity: 'original-child', depth: 1 },
+        { pid: 4567, creationIdentity: 'exited-child', depth: 1 },
       ];
     },
-    readProcessCreationIdentityFn(pid) {
-      return pid === 2345 ? 'root' : 'reused-child';
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
+    readProcessCreationIdentitiesFn: identitiesOf(new Map([[2345, 'root'], [3456, 'reused-child']])),
+    processKillFn(...args) { killed.push(args); },
   });
 
-  assert.deepEqual(fallbackCalls, [[2345, 'SIGKILL']]);
+  assert.deepEqual(killed, [[2345, 'SIGKILL']]);
+  assert.deepEqual(killedPids, [2345]);
 });
 
-test('stopProcessTree skips fallback when the expected PID identity changes after taskkill fails', () => {
-  const identities = ['expected-root', 'expected-root', 'reused-root'];
-  let discoveryCalls = 0;
-  let fallbackCalls = 0;
-
-  _private.stopProcessTree(2345, {
+test('stopProcessTree kills nothing when the snapshot root is not the expected process', () => {
+  let identityReads = 0;
+  let kills = 0;
+  const killedPids = _private.stopProcessTree(2345, {
     expectedCreationIdentity: 'expected-root',
-    readProcessCreationIdentityFn() {
-      return identities.shift();
-    },
-    runCommandFn() {
-      return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-    },
-    readProcessTreeIdentitiesFn() {
-      discoveryCalls += 1;
-      return [{ pid: 2345, creationIdentity: 'expected-root', depth: 0 }];
-    },
-    processKillFn() {
-      fallbackCalls += 1;
-    },
-  });
-
-  assert.equal(discoveryCalls, 1);
-  assert.equal(fallbackCalls, 0);
-});
-
-test('stopProcessTree uses the pre-taskkill snapshot to terminate a surviving descendant', () => {
-  const fallbackCalls = [];
-  let rootIdentityReads = 0;
-
-  _private.stopProcessTree(2345, {
-    expectedCreationIdentity: 'expected-root',
-    readProcessCreationIdentityFn(pid) {
-      if (pid === 3456) {
-        return 'expected-child';
-      }
-      if (pid === 4567) {
-        return 'reused-child';
-      }
-      rootIdentityReads += 1;
-      return rootIdentityReads <= 2 ? 'expected-root' : null;
-    },
     readProcessTreeIdentitiesFn() {
       return [
-        { pid: 2345, creationIdentity: 'expected-root', depth: 0 },
-        { pid: 3456, creationIdentity: 'expected-child', depth: 1 },
-        { pid: 4567, creationIdentity: 'original-child', depth: 1 },
+        { pid: 2345, creationIdentity: 'reused-root', depth: 0 },
+        { pid: 3456, creationIdentity: 'child', depth: 1 },
       ];
     },
-    runCommandFn() {
-      return {
-        status: 1,
-        stdout: 'SUCCESS: The process with PID 2345 was terminated.',
-        stderr: 'ERROR: The process with PID 3456 could not be terminated.',
-      };
-    },
-    processKillFn(...args) {
-      fallbackCalls.push(args);
-    },
+    readProcessCreationIdentitiesFn() { identityReads += 1; return new Map(); },
+    processKillFn() { kills += 1; },
   });
 
-  assert.deepEqual(fallbackCalls, [[3456, 'SIGKILL']]);
+  assert.equal(identityReads, 0);
+  assert.equal(kills, 0);
+  assert.deepEqual(killedPids, []);
 });
 
-test('stopProcessTree reports taskkill and SIGKILL diagnostics when both attempts fail', () => {
-  const fallbackError = new Error('fallback operation not permitted');
-  fallbackError.code = 'EPERM';
+test('stopProcessTree accepts ESRCH from a kill', () => {
+  const missingProcessError = Object.assign(new Error('No such process'), { code: 'ESRCH' });
 
+  // A process that was already gone was not killed by this stop.
+  assert.deepEqual(_private.stopProcessTree(3456, {
+    processKillFn() { throw missingProcessError; },
+    readProcessTreeIdentitiesFn() { return [{ pid: 3456, creationIdentity: 'root-identity', depth: 0 }]; },
+    readProcessCreationIdentitiesFn: identitiesOf(new Map([[3456, 'root-identity']])),
+  }), []);
+});
+
+test('stopProcessTree names a failed discovery', () => {
   assert.throws(
-    () => {
-      _private.stopProcessTree(4567, {
-        runCommandFn() {
-          return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-        },
-        processKillFn() {
-          throw fallbackError;
-        },
-        readProcessTreeIdentitiesFn() {
-          return [{ pid: 4567, creationIdentity: 'root-identity', depth: 0 }];
-        },
-        readProcessCreationIdentityFn() {
-          return 'root-identity';
-        },
-      });
-    },
-    (error) => {
-      assert.match(error.message, /taskkill.*Access is denied/is);
-      assert.match(error.message, /fallback errors=.*fallback operation not permitted/is);
-      return true;
-    },
+    () => _private.stopProcessTree(4567, {
+      readProcessTreeIdentitiesFn() { throw new Error('Process tree exceeds 256 processes.'); },
+      processKillFn() { throw new Error('nothing is killed without a snapshot'); },
+    }),
+    /Failed to stop process tree 4567\. discovery error=.*exceeds 256 processes/s,
   );
 });
 
-test('stopProcessTree SIGKILL fallback ends a disposable Windows child before cleanup continues', {
+test('stopProcessTree reports kill errors and marks a failure as a refusal only when every kill was refused', () => {
+  const refusal = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  const other = Object.assign(new Error('kill EINVAL'), { code: 'EINVAL' });
+  const tree = [
+    { pid: 4567, creationIdentity: 'root-identity', depth: 0 },
+    { pid: 4568, creationIdentity: 'child-identity', depth: 1 },
+  ];
+  const identities = identitiesOf(new Map([[4567, 'root-identity'], [4568, 'child-identity']]));
+
+  assert.throws(
+    () => _private.stopProcessTree(4567, {
+      processKillFn() { throw refusal; },
+      readProcessTreeIdentitiesFn() { return tree; },
+      readProcessCreationIdentitiesFn: identities,
+    }),
+    (error) => error.code === 'EPERM' && /kill errors=.*kill EPERM/s.test(error.message),
+  );
+  const errors = { 4567: refusal, 4568: other };
+  assert.throws(
+    () => _private.stopProcessTree(4567, {
+      processKillFn(pid) { throw errors[pid]; },
+      readProcessTreeIdentitiesFn() { return tree; },
+      readProcessCreationIdentitiesFn: identities,
+    }),
+    (error) => error.code === undefined && /kill EINVAL/.test(error.message),
+  );
+});
+
+test('stopProcessTree ends a disposable Windows child before cleanup continues', {
   skip: process.platform !== 'win32',
   timeout: 10000,
 }, async () => {
@@ -564,20 +449,14 @@ test('stopProcessTree SIGKILL fallback ends a disposable Windows child before cl
     const exitPromise = waitForChildEvent(child, 'exit');
 
     _private.stopProcessTree(child.pid, {
-      runCommandFn() {
-        return { status: 1, stdout: '', stderr: 'ERROR: Access is denied.' };
-      },
       readProcessTreeIdentitiesFn() {
         return [{ pid: child.pid, creationIdentity, depth: 0 }];
       },
-      readProcessCreationIdentityFn() {
-        return creationIdentity;
-      },
+      readProcessCreationIdentitiesFn: identitiesOf(new Map([[child.pid, creationIdentity]])),
     });
 
     const [exitCode, signal] = await exitPromise;
-    assert.ok(exitCode !== null || signal !== null, 'expected the fallback to terminate the child');
-    assert.equal(child.exitCode !== null || child.signalCode !== null, true);
+    assert.ok(exitCode !== null || signal !== null, 'expected the kill to terminate the child');
     lifecycle.push('cleanup.continue');
     assert.deepEqual(lifecycle, ['child.exit', 'cleanup.continue']);
   } finally {
@@ -682,33 +561,28 @@ test('reclaimPort snapshots creation identities before terminating each owner', 
   ]);
 });
 
-test('reclaimPort internal identity guard skips taskkill when the PID is reused after caller precheck', () => {
-  const identities = ['expected-owner', 'reused-owner'];
-  let taskkillCalls = 0;
+test('reclaimPort kills nothing when the PID is reused after the caller precheck', () => {
+  let kills = 0;
 
   const reclaimed = _private.reclaimPort(4173, {
     readPortOwningProcessIdentitiesFn() {
       return [{ pid: 2468, creationIdentity: 'expected-owner' }];
     },
     readProcessCreationIdentityFn() {
-      return identities.shift();
+      return 'expected-owner';
     },
     stopProcessTreeFn(pid, options) {
       _private.stopProcessTree(pid, {
         ...options,
-        readProcessCreationIdentityFn() {
-          return identities.shift();
-        },
-        runCommandFn() {
-          taskkillCalls += 1;
-          return { status: 0, stdout: 'SUCCESS', stderr: '' };
-        },
+        readProcessTreeIdentitiesFn() { return [{ pid, creationIdentity: 'reused-owner', depth: 0 }]; },
+        readProcessCreationIdentitiesFn: identitiesOf(new Map([[pid, 'reused-owner']])),
+        processKillFn() { kills += 1; },
       });
     },
   });
 
   assert.deepEqual(reclaimed, [{ pid: 2468, creationIdentity: 'expected-owner' }]);
-  assert.equal(taskkillCalls, 0);
+  assert.equal(kills, 0);
 });
 
 test('reclaimPort skips absent and reused owners immediately before tree termination', () => {
@@ -739,14 +613,28 @@ test('reclaimPort skips absent and reused owners immediately before tree termina
   assert.deepEqual(stopCalls, [9753]);
 });
 
-test('readPortOwningProcesses reports only unique positive listening owner PIDs', () => {
+test('readPortOwningProcesses reports only unique positive listening owner PIDs of the exact port', () => {
   const commands = [];
   const owners = _private.readPortOwningProcesses(4173, {
     runCommandFn(command, args) {
       commands.push({ command, args });
       return {
         status: 0,
-        stdout: '111\n222\n111\n0\n',
+        stdout: [
+          '',
+          'Active Connections',
+          '',
+          '  Proto  Local Address          Foreign Address        State           PID',
+          '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       111',
+          '  TCP    [::]:4173              [::]:0                 LISTENING       222',
+          '  TCP    0.0.0.0:4173           0.0.0.0:0              LISTENING       111',
+          '  TCP    127.0.0.1:41730        0.0.0.0:0              LISTENING       333',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50000        ESTABLISHED     444',
+          '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0',
+          '  TCP    127.0.0.1:50002        127.0.0.1:4173         ESTABLISHED     555',
+          '  UDP    0.0.0.0:4173           *:*                                    666',
+          '',
+        ].join('\r\n'),
         stderr: '',
       };
     },
@@ -754,69 +642,77 @@ test('readPortOwningProcesses reports only unique positive listening owner PIDs'
 
   assert.deepEqual(owners, [111, 222]);
   assert.equal(commands.length, 1);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Select-Object -ExpandProperty OwningProcess -Unique/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
+  assert.match(commands[0].command, /NETSTAT\.EXE$/);
+  assert.deepEqual(commands[0].args, ['-ano']);
 });
 
-test('readPortOwningProcessIdentities parses Windows owner creation identities', () => {
+test('readPortOwningProcesses ignores the localized state column', () => {
+  const owners = _private.readPortOwningProcesses(4173, {
+    runCommandFn: () => ({
+      status: 0,
+      stdout: '  TCP    127.0.0.1:4173         0.0.0.0:0              ABHÖREN         777\r\n',
+      stderr: '',
+    }),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
+test('readPortOwningProcesses fails closed when netstat fails', () => {
+  assert.throws(
+    () => _private.readPortOwningProcesses(4173, {
+      runCommandFn: () => ({ status: 1, stdout: '', stderr: 'denied' }),
+    }),
+    /Failed to list owners of port 4173: netstat exited 1/,
+  );
+});
+
+const NETSTAT_LISTENER_2468 = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       2468\r\n'
+  + '  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n';
+
+// The first command is netstat; PowerShell runs only for the listening owners it found.
+function portIdentityCommands(netstatStdout, powershellResult) {
   const commands = [];
-  const owners = _private.readPortOwningProcessIdentities(4173, {
+  return {
+    commands,
     runCommandFn(command, args) {
       commands.push({ command, args });
-      return {
-        status: 0,
-        stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]',
-        stderr: '',
-      };
+      return /NETSTAT\.EXE$/.test(command)
+        ? { status: 0, stdout: netstatStdout, stderr: '' }
+        : powershellResult;
     },
+  };
+}
+
+test('readPortOwningProcessIdentities captures creation identities of the netstat listeners only', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 0, stdout: '[{"pid":2468,"creationIdentity":"638880000000000000"}]', stderr: '',
   });
+  const owners = _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn });
 
   assert.deepEqual(owners, [{ pid: 2468, creationIdentity: '638880000000000000' }]);
-  assert.match(commands[0].args[1], /Get-NetTCPConnection -LocalPort 4173 -State Listen/);
-  assert.match(commands[0].args[1], /Where-Object \{ \[int\]\$_ -gt 0 \}/);
-  assert.match(commands[0].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
+  assert.equal(probe.commands.length, 2);
+  assert.match(probe.commands[1].args[1], /^\$ownerPids = @\(2468\);/);
+  assert.match(probe.commands[1].args[1], /\$ownerStartTime\.ToUniversalTime\(\)\.Ticks/);
 });
 
-test('readPortOwningProcessIdentities excludes PID zero TIME_WAIT rows before process lookup', () => {
-  let powershellCommand = '';
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn(_command, args) {
-      powershellCommand = args[1];
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
-  assert.ok(
-    powershellCommand.indexOf('Where-Object { [int]$_ -gt 0 }')
-      < powershellCommand.indexOf('Get-Process -Id $ownerPid'),
-    'PID zero must be filtered before any process identity lookup',
-  );
-  assert.match(powershellCommand, /-State Listen/);
+test('readPortOwningProcessIdentities spawns no PowerShell for an idle port or PID zero TIME_WAIT rows', () => {
+  const idle = portIdentityCommands('  TCP    127.0.0.1:4173         127.0.0.1:50001        TIME_WAIT       0\r\n', null);
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: idle.runCommandFn }), []);
+  assert.equal(idle.commands.length, 1, 'only netstat runs');
 });
 
 test('readPortOwningProcessIdentities skips an owner that exits during identity capture', () => {
-  const owners = _private.readPortOwningProcessIdentities(4173, {
-    runCommandFn() {
-      return { status: 0, stdout: '[]', stderr: '' };
-    },
-  });
-
-  assert.deepEqual(owners, []);
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, { status: 0, stdout: '[]', stderr: '' });
+  assert.deepEqual(_private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }), []);
 });
 
 test('readPortOwningProcessIdentities fails when a live owner has no creation identity', () => {
+  const probe = portIdentityCommands(NETSTAT_LISTENER_2468, {
+    status: 1, stdout: '', stderr: 'Process 2468 has no creation identity.',
+  });
   assert.throws(
-    () => _private.readPortOwningProcessIdentities(4173, {
-      runCommandFn() {
-        return {
-          status: 1,
-          stdout: '',
-          stderr: 'Process 2468 has no creation identity.',
-        };
-      },
-    }),
+    () => _private.readPortOwningProcessIdentities(4173, { runCommandFn: probe.runCommandFn }),
     /Failed to snapshot owners of port 4173.*no creation identity/,
   );
 });
@@ -1108,6 +1004,75 @@ test('managed performance attempt preserves and finally removes its runner-owned
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('a settle-only attempt starts and stops the managed app without running Playwright', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-settle-only-'));
+  const ownedRoot = _private.createOwnedIsolatedE2ETempRoot({
+    tempRoot,
+    readProcessCreationIdentityFn: () => TEST_PROCESS_CREATION_IDENTITY,
+  });
+  const child = createFakeChildProcess(4251);
+  const events = [];
+  try {
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test', '--config=playwright.config.js', '--project=functional'],
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+      runTimeoutMs: 1000,
+      managesScanApp: false,
+      managesIsolatedApp: true,
+      preservesPreloadedDatabase: true,
+      servesRealApp: false,
+      supportAppPort: 4173,
+      realAppPort: 5001,
+      isolatedAppPort: 5001,
+      isolatedProviderPort: 5003,
+      managedPorts: [5001, 5003],
+      ownedIsolatedTempRoot: ownedRoot,
+      isHeadless: true,
+      browserName: 'chrome',
+      async startManagedIsolatedAppFn() { events.push('start'); return child; },
+      async stopManagedIsolatedAppFn() { events.push('stop'); },
+      async runPlaywrightProcessFn() { throw new Error('a settle-only start runs no Playwright'); },
+      cleanupIsolatedLibraryDatabaseFn() { events.push('database-cleanup'); },
+      cleanupIsolatedE2ETempRootsFn(_ignoredTempRoot, ownedRoots) {
+        return _private.cleanupIsolatedE2ETempRoots(tempRoot, ownedRoots);
+      },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    assert.deepEqual(events.filter((event) => event !== 'database-cleanup'), ['start', 'stop']);
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.lifecycle.exitReason, 'settled-start');
+    assert.equal(_private.hasCompletedSettledStart(result), true);
+    assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+    const stderr = { write() {} };
+    assert.equal(_private.finalizeMainResult(result, { processObject: { exitCode: 0 }, stderr }), 0);
+    const unproven = structuredClone(result);
+    unproven.lifecycle.managedAttempt.isolatedAppCleanup.status = 'failed';
+    assert.equal(_private.hasCompletedSettledStart(unproven), false);
+    assert.notEqual(_private.finalizeMainResult(unproven, { processObject: { exitCode: 0 }, stderr }), 0);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('the settle-only flag never skips Playwright for a run the wrapper does not manage', async () => {
+  let ran = false;
+  await _private.runManagedPlaywrightAttempt({
+    passthroughArgv: ['test'],
+    childEnv: { ALBUM_HAVEN_E2E_SETTLE_ONLY: '1' },
+    runTimeoutMs: 1000,
+    managesScanApp: false,
+    managesIsolatedApp: false,
+    servesRealApp: false,
+    supportAppPort: 4173,
+    realAppPort: 5001,
+    managedPorts: [],
+    isHeadless: true,
+    browserName: 'chromium',
+    async runPlaywrightProcessFn() { ran = true; return { exitCode: 0, lifecycle: {} }; },
+  });
+  assert.equal(ran, true);
 });
 
 test('managed scan readiness failure still tears down its runner-owned leased root', async () => {
@@ -2467,6 +2432,157 @@ for (const snapshotFailure of [false, true]) test(`tests-complete without run-fi
   assert.match(result.combinedOutput, /\[playwright-wrapper-diagnostic\]/);
 });
 
+test('releaseOrphanedCrashpadHandlers stops only orphaned crashpad handlers under the run root', () => {
+  const root = path.resolve('C:/temp/album-haven-e2e-abc123');
+  const longRoot = 'C:/Users/runneradmin/AppData/Local/Temp/album-haven-e2e-abc123';
+  const handler = (pid, parentAlive, args, creationIdentity = `start-${pid}`) => ({
+    pid, parentAlive, creationIdentity, commandLine: `chrome.exe --type=crashpad-handler ${args}`,
+  });
+  const stopped = [];
+  const released = _private.releaseOrphanedCrashpadHandlers(root, {
+    realpathFn: () => longRoot,
+    readCrashpadHandlersFn: () => [
+      handler(11, false, `"--database=${root}\\playwright_chromiumdev_profile-x\\Crashpad"`),
+      handler(12, false, `--user-data-dir=${longRoot.toUpperCase()}/playwright_chromiumdev_profile-y`),
+      handler(21, true, `--database=${root}\\playwright_chromiumdev_profile-z\\Crashpad`),
+      handler(22, false, '--database=C:\\temp\\album-haven-e2e-other1\\Crashpad'),
+      handler(23, false, `--database=${root}0\\Crashpad`),
+      handler(24, false, `--database=${root}\\Crashpad`, ''),
+      handler(25, undefined, `--database=${root}\\Crashpad`),
+      { pid: 26, parentAlive: false, creationIdentity: 'start-26', commandLine: `chrome.exe --type=renderer --user-data-dir=${root}\\p` },
+    ],
+    stopProcessTreeFn(pid, options) {
+      stopped.push({ pid, options });
+    },
+  });
+
+  assert.deepEqual(released, [11, 12]);
+  assert.deepEqual(stopped, [
+    { pid: 11, options: { expectedCreationIdentity: 'start-11' } },
+    { pid: 12, options: { expectedCreationIdentity: 'start-12' } },
+  ]);
+});
+
+function startCrashpadReleaseRun({ releaseFn, platform = 'win32', ownedTempRoot = 'C:/temp/album-haven-e2e-run001' } = {}) {
+  const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+  const timerHarness = createTimerHarness();
+  const events = [];
+  const spawnOptions = [];
+  const runPromise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'],
+    {},
+    600000,
+    {
+      ownedTempRoot,
+      spawnFn: (_command, _args, options) => {
+        spawnOptions.push(options);
+        return child;
+      },
+      processObject: { pid: process.pid, exitCode: null, platform },
+      releaseOrphanedCrashpadHandlersFn(root) {
+        events.push({ type: 'release', root });
+        return releaseFn(root);
+      },
+      readProcessTreeIdentitiesFn: () => [],
+      readPortOwningProcessIdentitiesFn: () => [],
+      readProcessCreationIdentityFn: () => null,
+      stopProcessTreeFn(pid) {
+        events.push({ type: 'stop', pid });
+      },
+      reclaimPortFn: () => [],
+      waitForReclaimedProcessesExitedFn: async () => {},
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write() {} },
+      stderr: { write(text) { events.push({ type: 'stderr', text }); } },
+    },
+  );
+  const releaseTimers = () => timerHarness.timers.filter((timer) => timer.delay === 5000);
+  const emitTestsComplete = () => child.stdout.emit('data', Buffer.from(
+    `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`,
+  ));
+  return { child, timerHarness, events, spawnOptions, runPromise, releaseTimers, emitTestsComplete };
+}
+
+test('an orphaned crashpad handler of this run is released after tests-complete and the run passes', async () => {
+  const ownedTempRoot = path.resolve('C:/temp/album-haven-e2e-run001');
+  const run = startCrashpadReleaseRun({
+    ownedTempRoot,
+    releaseFn() {
+      // Releasing the orphan closes the inherited pipe; Playwright then finishes normally.
+      setImmediate(() => {
+        run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+        run.child.emit('exit', 0, null);
+        run.child.emit('close', 0, null);
+      });
+      return [9101, 9102];
+    },
+  });
+
+  assert.equal(run.spawnOptions[0].env.TEMP, ownedTempRoot);
+  assert.equal(run.spawnOptions[0].env.TMP, ownedTempRoot);
+  assert.deepEqual(run.releaseTimers(), [], 'nothing may be released before tests-complete');
+  run.emitTestsComplete();
+  run.emitTestsComplete();
+  assert.equal(run.releaseTimers().length, 1);
+  assert.deepEqual(run.events, []);
+  run.releaseTimers()[0].fn();
+
+  const result = await run.runPromise;
+  assert.deepEqual(run.events.filter((event) => event.type === 'release'), [{ type: 'release', root: ownedTempRoot }]);
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 2, pids: [9101, 9102] });
+  assert.doesNotMatch(diagnostic.text, /temp|album-haven-e2e/i);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
+  assert.equal(run.events.some((event) => event.type === 'stop'), false);
+});
+
+for (const scenario of ['non-windows', 'no-owned-root', 'child-closed-first']) test(`crashpad release does not run (${scenario})`, async () => {
+  const run = startCrashpadReleaseRun({
+    platform: scenario === 'non-windows' ? 'linux' : 'win32',
+    ownedTempRoot: scenario === 'no-owned-root' ? '' : 'C:/temp/album-haven-e2e-run001',
+    releaseFn: () => assert.fail('release must not run'),
+  });
+  if (scenario === 'no-owned-root') assert.equal(run.spawnOptions[0].env.TEMP, undefined);
+  run.emitTestsComplete();
+  run.child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  run.child.emit('exit', 0, null);
+  run.child.emit('close', 0, null);
+  const result = await run.runPromise;
+  for (const timer of run.releaseTimers()) {
+    assert.equal(timer.cleared, true);
+    timer.fn();
+  }
+  assert.equal(result.exitCode, 0);
+  assert.equal(run.events.some((event) => event.type === 'release'), false);
+});
+
+test('a failed crashpad release falls back to the finalization-timeout failure', async () => {
+  const run = startCrashpadReleaseRun({
+    releaseFn() {
+      throw new Error('C:/private/music --token=fixture-secret');
+    },
+  });
+  run.emitTestsComplete();
+  run.releaseTimers()[0].fn();
+  const diagnostic = run.events.find((event) => event.text?.startsWith('[playwright-wrapper-crashpad-release] '));
+  assert.deepEqual(JSON.parse(diagnostic.text.split('] ')[1]), { released: 0, error: { name: 'Error' } });
+  assert.doesNotMatch(diagnostic.text, /private|fixture-secret/);
+
+  await run.timerHarness.timers.find((timer) => timer.delay === 15000).fn();
+  await Promise.resolve();
+  const finalizationTimer = run.timerHarness.timers.find((timer) => timer.delay === 45000 && !timer.cleared);
+  assert.ok(finalizationTimer);
+  await finalizationTimer.fn();
+  const result = await run.runPromise;
+  const stderrText = run.events.map((event) => event.text || '').join('');
+  assert.equal(result.exitCode, 1);
+  assert.match(stderrText, /"reason":"missing-run-final"/);
+  assert.match(stderrText, /"stopReason":"finalization-timeout"/);
+  assert.deepEqual(run.events.filter((event) => event.type === 'stop'), [{ type: 'stop', pid: run.child.pid }]);
+});
+
 test('recorded managed service PID reuse never stops the replacement process', async () => {
   const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
   const timerHarness = createTimerHarness();
@@ -2577,6 +2693,70 @@ test('run-final preserves the tests-complete ownership snapshot when the exiting
   assert.equal((await runPromise).exitCode, 0);
   assert.equal(reclaimOptions.length, 2);
   assert.deepEqual(reclaimOptions[0].allowedOwners, [owner]);
+});
+
+test('a slow completion snapshot neither stops the output relay nor reaches cleanup before it settles', async () => {
+  // Windows Contract job 153540725266: a synchronous PowerShell snapshot at tests-complete held the
+  // wrapper's event loop past its own run timeout, so run-final was never relayed.
+  const child = createFakeChildProcess();
+  const timerHarness = createTimerHarness();
+  const owner = { pid: child.pid, creationIdentity: 'captured-owner', depth: 0 };
+  const pendingSnapshots = [];
+  const reclaimOptions = [];
+  const relayed = [];
+  const runPromise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'], {}, 1000, {
+      spawnFn: () => child,
+      readProcessTreeIdentitiesFn() {
+        return new Promise((resolve) => pendingSnapshots.push(resolve));
+      },
+      reclaimPortFn(_port, options) {
+        reclaimOptions.push(options);
+        return [];
+      },
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write(text) { relayed.push(String(text)); } }, stderr: { write() {} },
+    },
+  );
+  const testsComplete = `[album-haven-playwright-result] {"version":1,"phase":"tests-complete","nonce":"${TEST_RESULT_NONCE}","status":"passed","total":1,"completed":1,"failed":0,"skipped":0,"errors":0}\n`;
+  child.stdout.emit('data', Buffer.from(testsComplete));
+  child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  assert.equal(pendingSnapshots.length, 2, 'each completion phase starts its snapshot at once');
+  assert.match(relayed.join(''), /"phase":"run-final"/);
+  child.emit('exit', 0);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reclaimOptions.length, 0, 'port cleanup waits for the pending snapshots');
+  pendingSnapshots[0]([owner]);
+  pendingSnapshots[1]([]);
+  assert.equal((await runPromise).exitCode, 0);
+  assert.ok(reclaimOptions.length > 0);
+  assert.ok(reclaimOptions.every((options) => options.allowedOwners.length === 1
+    && options.allowedOwners[0] === owner));
+});
+
+test('readProcessTreeIdentitiesAsync reads the snapshot without blocking and keeps its bound', async () => {
+  const calls = [];
+  const owners = await _private.readProcessTreeIdentitiesAsync(4242, {
+    runCommandFn: async (command, args, options) => {
+      calls.push({ command, options });
+      return { status: 0, stdout: JSON.stringify([{ pid: 4242, parentPid: 0, processName: 'node', creationIdentity: '1', depth: 0 }]) };
+    },
+  });
+  assert.deepEqual(owners.map(({ pid }) => pid), [4242]);
+  assert.match(calls[0].command, /powershell\.exe$/i);
+  assert.equal(calls[0].options.timeout, 15000);
+  await assert.rejects(
+    _private.readProcessTreeIdentitiesAsync(4242, { runCommandFn: async () => ({ status: 1, stderr: 'denied' }) }),
+    /Failed to snapshot process tree 4242: denied/,
+  );
+
+  const started = Date.now();
+  const timedOut = await _private.runCommandAsync(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { timeout: 200 });
+  assert.equal(timedOut.error?.code, 'ETIMEDOUT');
+  assert.ok(Date.now() - started < 10000);
+  const completed = await _private.runCommandAsync(process.execPath, ['-e', 'process.stdout.write("ok"); process.exit(3)']);
+  assert.deepEqual([completed.status, completed.stdout, completed.error], [3, 'ok', null]);
 });
 
 test('resolvePlaywrightCompletionExitCode accepts an authoritative final pass after retry and setup output', () => {
@@ -3289,6 +3469,59 @@ test('functional fixture HTTP authentication uses the real CSRF-protected login 
   assert.match(requests[1].options.body, /return_to=%2Fhealth/);
 });
 
+test('a functional start reuses the stored worker session while the app accepts it and says when it signs in', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-session-'));
+  const sessionFile = path.join(root, 'worker-session', 'started.json');
+  const loginPage = {
+    ok: true, statusCode: 200, body: '<input type="hidden" name="csrf_token" value="preauth-token">',
+    setCookieHeaders: ['__Host-album_haven_login_csrf=preauth-token; Path=/; HttpOnly'],
+  };
+  const loggedIn = (token) => ({
+    ok: false, statusCode: 303, body: '',
+    setCookieHeaders: [
+      `__Host-album_haven_session=${token}; Max-Age=2592000; Path=/; HttpOnly; SameSite=lax`,
+      `__Host-album_haven_csrf=csrf-${token}; Max-Age=2592000; Path=/; SameSite=lax`,
+    ],
+  });
+  const lines = [];
+  const start = async (responses) => {
+    const urls = [];
+    const headers = await _private.authenticateFunctionalFixture(4324, {
+      sessionFile,
+      diagnosticWriteFn: (line) => lines.push(line),
+      fetchHttpResponseCompleteFn: async (url, options) => {
+        urls.push(`${options.method || 'GET'} ${new URL(url).pathname}`);
+        return responses.shift();
+      },
+    });
+    return { headers, urls };
+  };
+  try {
+    const first = await start([loginPage, loggedIn('one')]);
+    assert.deepEqual(first.headers, { Cookie: '__Host-album_haven_session=one' });
+    const stored = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
+    assert.deepEqual(stored.cookies.map(({ name, value, domain, path: cookiePath, httpOnly, sameSite }) => (
+      [name, value, domain, cookiePath, httpOnly, sameSite])), [
+      ['__Host-album_haven_session', 'one', '127.0.0.1', '/', true, 'Lax'],
+      ['__Host-album_haven_csrf', 'csrf-one', '127.0.0.1', '/', false, 'Lax'],
+    ]);
+    assert.ok(stored.cookies.every((cookie) => cookie.expires > Date.now() / 1000));
+
+    const reused = await start([{ ok: true, statusCode: 200, body: '{}' }]);
+    assert.deepEqual(reused, { headers: { Cookie: '__Host-album_haven_session=one' }, urls: ['GET /status'] });
+
+    const renewed = await start([{ ok: false, statusCode: 401, body: '' }, loginPage, loggedIn('two')]);
+    assert.deepEqual(renewed.urls, ['GET /status', 'GET /login', 'POST /login']);
+    assert.equal(JSON.parse(fs.readFileSync(sessionFile, 'utf8')).cookies[0].value, 'two');
+    assert.deepEqual(lines.map((line) => JSON.parse(line.slice(line.indexOf('{')))), [
+      { reused: false, reason: 'missing' }, { reused: true }, { reused: false, reason: 'rejected-401' },
+    ]);
+    assert.ok(lines.every((line) => !/one|two/.test(line)), 'no session value reaches the log');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('functional fixture startup waits for a stable idle production status before Playwright', async () => {
   const child = createFakeChildProcess(5456);
   const responses = [
@@ -3634,6 +3867,8 @@ test('stopManagedIsolatedApp refuses PID reuse without stopping the replacement 
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'replacement-process';
       },
@@ -3661,6 +3896,8 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
 
   await assert.rejects(
     _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      requestManagedIsolatedAppShutdownFn: async () => false,
+      timingWriteFn() {},
       readProcessCreationIdentityFn() {
         return 'original-python';
       },
@@ -3705,6 +3942,305 @@ test('stopManagedIsolatedApp uses bind-only port checks after verified process-t
     { port: 4324, ownerProbeResult: [] },
   ]);
 });
+
+test('stopManagedIsolatedApp stops a started app cleanly, with one process snapshot and both ports at once', async () => {
+  const child = createFakeChildProcess(5701);
+  child.exitCode = null;
+  child.albumHavenCreationIdentity = 'original-python';
+  const requests = [];
+  const timings = [];
+  const portsStarted = [];
+  let releasePorts;
+  const bothStarted = new Promise((resolve) => { releasePorts = resolve; });
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async fetchHttpResponseCompleteFn(url, options) {
+      requests.push({ url, method: options.method, body: JSON.parse(options.body) });
+      child.exitCode = 0;
+      child.emit('exit', 0);
+      return { ok: true, statusCode: 200, body: '{"shutdown":"requested"}' };
+    },
+    readProcessCreationIdentityFn() { throw new Error('a clean stop reads no PID identity'); },
+    stopProcessTreeFn() { throw new Error('a clean stop kills nothing'); },
+    readProcessTreeIdentitiesFn(pid) {
+      assert.equal(pid, 5701);
+      return [];
+    },
+    async waitForPortReleasedFn(port) {
+      portsStarted.push(port);
+      if (portsStarted.length === 2) releasePorts();
+      await bothStarted;
+      return true;
+    },
+    timingWriteFn(line) { timings.push(line); },
+  });
+  assert.deepEqual(requests, [{
+    url: 'http://127.0.0.1:4324/app-fixture/control', method: 'POST', body: { action: 'shutdown' },
+  }]);
+  assert.deepEqual(portsStarted, [4322, 4324]);
+  assert.equal(stop, 'clean');
+  assert.equal(timings.length, 1);
+  const timing = JSON.parse(timings[0].replace('[managed-app-stop-timing] ', ''));
+  assert.equal(timing.stop, 'clean');
+  assert.deepEqual(Object.keys(timing), ['stop', 'processesMs', 'exitMs', 'snapshotMs', 'portsMs']);
+  assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
+});
+
+test('stopManagedIsolatedApp stops only descendants created while the app ran, never an older or later process', async () => {
+  const child = createFakeChildProcess(5702);
+  const bootTime = _private.creationTicksAt(Date.now() - 3600000).toString();
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const before = _private.creationTicksAt(Date.now() - 30000).toString();
+  const after = _private.creationTicksAt(Date.now() + 3600000).toString();
+  const stopped = [];
+  const waited = [];
+  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 5702, parentPid: 0, depth: 0, creationIdentity: after },
+        { pid: 7701, parentPid: 5702, depth: 1, creationIdentity: before },
+        { pid: 7702, parentPid: 5702, depth: 1, creationIdentity: after },
+        // A boot-time process whose dead parent's PID the app reused (FTC-TAGS-066, run 50428480151).
+        { pid: 5516, parentPid: 5702, depth: 1, creationIdentity: bootTime },
+        { pid: 5517, parentPid: 5516, depth: 2, creationIdentity: bootTime },
+      ];
+    },
+    stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+    async waitForReclaimedProcessesExitedFn(owners) { waited.push(owners.map(({ pid }) => pid)); },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+  });
+  assert.deepEqual(stopped, [{ pid: 7701, options: { expectedCreationIdentity: before } }]);
+  assert.deepEqual(waited, [[7701]]);
+});
+
+// Run 50511889567, functional-job-17: the app's PID was the dead parent PID a boot-time process still listed,
+// so a ParentProcessId walk reached services.exe and the services and Postgres backends it started while
+// the app ran.
+function staleParentIncident() {
+  const at = (msAgo) => _private.creationTicksAt(Date.now() - msAgo).toString();
+  const appStart = at(60000);
+  const processes = [
+    { pid: 5702, parentPid: 4, processName: 'python', creationIdentity: at(-3600000) },
+    { pid: 5516, parentPid: 5702, processName: 'wininit', creationIdentity: at(3600000) },
+    { pid: 944, parentPid: 5516, processName: 'services', creationIdentity: at(3600000) },
+    { pid: 12680, parentPid: 944, processName: 'sppsvc', creationIdentity: at(30000) },
+    { pid: 3100, parentPid: 944, processName: 'pg_ctl', creationIdentity: at(3600000) },
+    { pid: 3101, parentPid: 3100, processName: 'postgres', creationIdentity: at(3600000) },
+    { pid: 4410, parentPid: 3101, processName: 'postgres', creationIdentity: at(20000) },
+    { pid: 7701, parentPid: 5702, processName: 'ffmpeg', creationIdentity: at(30000) },
+    { pid: 7702, parentPid: 7701, processName: 'conhost', creationIdentity: at(29000) },
+  ];
+  return { appStart, processes };
+}
+
+test('stopManagedIsolatedApp walks only real descendants past a stale parent PID, and kills only those', async () => {
+  const { appStart, processes } = staleParentIncident();
+  const child = createFakeChildProcess(5702);
+  child.albumHavenCreationIdentity = appStart;
+  const running = new Map(processes.map((entry) => [entry.pid, entry]));
+  const walk = (pid, options = {}) => _private.readProcessTreeIdentities(pid, {
+    ...options, listProcessesFn: () => [...running.values()], onProtectedFn() {},
+  });
+  const killed = [];
+  const waited = [];
+  await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn: walk,
+    stopProcessTreeFn(pid, options) {
+      _private.stopProcessTree(pid, {
+        ...options,
+        readProcessTreeIdentitiesFn: walk,
+        readProcessCreationIdentitiesFn: (pids) => new Map(pids.filter((treePid) => running.has(treePid))
+          .map((treePid) => [treePid, running.get(treePid).creationIdentity])),
+        processKillFn(killedPid) { killed.push(killedPid); running.delete(killedPid); },
+      });
+    },
+    async waitForReclaimedProcessesExitedFn(owners) { waited.push(owners.map(({ pid }) => pid)); },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+  });
+  assert.deepEqual(killed, [7702, 7701]);
+  assert.deepEqual(waited, [[7701, 7702]]);
+});
+
+test('descendantsByCreationOrder follows a link only to a child created no earlier than its parent', () => {
+  const tree = _private.descendantsByCreationOrder(10, [
+    { pid: 10, parentPid: 1, processName: 'node', creationIdentity: '100' },
+    { pid: 11, parentPid: 10, processName: 'chrome', creationIdentity: '100' },
+    { pid: 12, parentPid: 11, processName: 'chrome', creationIdentity: '150' },
+    { pid: 13, parentPid: 10, processName: 'old', creationIdentity: '99' },
+    { pid: 14, parentPid: 13, processName: 'under-old', creationIdentity: '200' },
+    { pid: 15, parentPid: 10, processName: 'unreadable', creationIdentity: null },
+    { pid: 16, parentPid: 15, processName: 'under-unreadable', creationIdentity: '200' },
+  ]);
+  assert.deepEqual(tree.map(({ pid, parentPid, depth }) => [pid, parentPid, depth]), [
+    [10, 0, 0], [11, 10, 1], [12, 11, 2],
+  ]);
+});
+
+test('descendantsByCreationOrder measures the root by the given start when its PID has exited or been reused', () => {
+  const processes = [
+    { pid: 20, parentPid: 1, processName: 'reuser', creationIdentity: '500' },
+    { pid: 21, parentPid: 20, processName: 'survivor', creationIdentity: '300' },
+    { pid: 22, parentPid: 20, processName: 'older', creationIdentity: '100' },
+  ];
+  const tree = _private.descendantsByCreationOrder(20, processes, { rootCreationIdentity: '200' });
+  assert.deepEqual(tree.map(({ pid, depth }) => [pid, depth]), [[20, 0], [21, 1]]);
+  assert.deepEqual(_private.descendantsByCreationOrder(20, processes.slice(1), { rootCreationIdentity: '200' })
+    .map(({ pid }) => pid), [21]);
+});
+
+test('descendantsByCreationOrder never lists or walks a protected system image, and reports it', () => {
+  const reported = [];
+  const tree = _private.descendantsByCreationOrder(30, [
+    { pid: 30, parentPid: 1, processName: 'node', creationIdentity: '100' },
+    { pid: 31, parentPid: 30, processName: 'svchost', creationIdentity: '200' },
+    { pid: 32, parentPid: 31, processName: 'child-of-svchost', creationIdentity: '300' },
+    { pid: 33, parentPid: 30, processName: 'ffmpeg', creationIdentity: '200' },
+  ], { onProtectedFn(detail) { reported.push(detail); } });
+  assert.deepEqual(tree.map(({ pid }) => pid), [30, 33]);
+  assert.deepEqual(reported, [{ pid: 31, parentPid: 30, processName: 'svchost', creationIdentity: '200', depth: 1 }]);
+  assert.deepEqual(_private.descendantsByCreationOrder(31, [
+    { pid: 31, parentPid: 1, processName: 'services', creationIdentity: '200' },
+    { pid: 32, parentPid: 31, processName: 'sppsvc', creationIdentity: '300' },
+  ], { onProtectedFn() {} }), []);
+});
+
+test('descendantsByCreationOrder keeps its depth and process caps', () => {
+  const chain = [{ pid: 40, parentPid: 1, processName: 'a', creationIdentity: '1' }];
+  for (let pid = 41; pid <= 44; pid += 1) chain.push({ pid, parentPid: pid - 1, processName: 'a', creationIdentity: '1' });
+  assert.throws(() => _private.descendantsByCreationOrder(40, chain, { maxDepth: 3 }), /maximum depth 3 at PID 43/);
+  assert.throws(() => _private.descendantsByCreationOrder(40, chain, { maxProcesses: 3 }), /exceeds 3 processes/);
+  assert.equal(_private.descendantsByCreationOrder(40, chain, { maxDepth: 4, maxProcesses: 5 }).length, 5);
+});
+
+test('parseProcessListRecords keeps an unreadable start time as null', () => {
+  assert.deepEqual(_private.parseProcessListRecords(
+    '[{"pid":7,"parentPid":4,"processName":"x","creationIdentity":"9"},{"pid":8,"parentPid":4,"processName":"y","creationIdentity":null},{"pid":0,"parentPid":0}]',
+  ), [
+    { pid: 7, parentPid: 4, processName: 'x', creationIdentity: '9' },
+    { pid: 8, parentPid: 4, processName: 'y', creationIdentity: null },
+  ]);
+});
+
+function refusedKillScenario(survivorExits) {
+  const child = createFakeChildProcess(940);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  const logged = [];
+  const waited = [];
+  const options = {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 940, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+        { pid: 6988, parentPid: 940, depth: 1, creationIdentity: created, processName: 'ffmpeg' },
+      ];
+    },
+    stopProcessTreeFn() {
+      throw Object.assign(new Error('Failed to stop process tree 6988. Access is denied.'), { code: 'EPERM' });
+    },
+    async waitForReclaimedProcessesExitedFn(owners, waitOptions) {
+      waited.push({ pids: owners.map(({ pid }) => pid), timeoutMs: waitOptions.timeoutMs });
+      if (!survivorExits) throw new Error('Timed out waiting for reclaimed process owners to exit: pid=6988');
+    },
+    async waitForPortReleasedFn() { return true; },
+    timingWriteFn() {},
+    stopLogFn(line) { logged.push(line); },
+  };
+  return { child, options, logged, waited };
+}
+
+test('a survivor that refuses its kill and then exits within the bounded wait is a clean stop', async () => {
+  const { child, options, logged, waited } = refusedKillScenario(true);
+
+  assert.equal(await _private.stopManagedIsolatedApp(child, [4322, 4324], options), 'clean-with-survivors');
+  assert.deepEqual(waited, [{ pids: [6988], timeoutMs: 15000 }]);
+  assert.deepEqual(logged.map((line) => JSON.parse(line.replace('[managed-app-stop-refused] ', ''))), [
+    { pid: 6988, image: 'ffmpeg', parentPid: 940, parentImage: 'python' },
+  ]);
+});
+
+test('a survivor that refuses its kill and stays alive still fails the stop, naming its image and parent', async () => {
+  const { child, options, logged } = refusedKillScenario(false);
+
+  await assert.rejects(
+    _private.stopManagedIsolatedApp(child, [4322, 4324], options),
+    /refused its kill and was still running.*pid=6988 image=ffmpeg parentPid=940 parentImage=python/,
+  );
+  assert.equal(logged.length, 1);
+});
+
+test('a kill that fails for another reason than a refusal still fails at once', async () => {
+  const { child, options, waited } = refusedKillScenario(true);
+  options.stopProcessTreeFn = () => { throw new Error('taskkill timed out'); };
+
+  await assert.rejects(_private.stopManagedIsolatedApp(child, [4322, 4324], options), /taskkill timed out/);
+  assert.deepEqual(waited, []);
+});
+
+// Item 10 (run 50587190619): each PID a lane stopped is named, so a kill reaching the other lane can be proven or ruled out.
+test('every survivor stopped is logged once with its image and parent image, and never a command line or path', async () => {
+  const { child, options, logged } = refusedKillScenario(true);
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  options.readProcessTreeIdentitiesFn = () => [
+    { pid: 940, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+    { pid: 6988, parentPid: 940, depth: 1, creationIdentity: created, processName: 'ffmpeg',
+      commandLine: 'ffmpeg -i C:\\Music\\private.flac' },
+    { pid: 6990, parentPid: 940, depth: 1, creationIdentity: created, processName: 'C:\\Tools\\helper.exe' },
+    { pid: 6991, parentPid: 940, depth: 1, creationIdentity: created, processName: 'svchost' },
+  ];
+  const stopped = [];
+  options.stopProcessTreeFn = (pid) => {
+    if (pid === 6991) throw Object.assign(new Error('Access is denied.'), { code: 'EPERM' });
+    stopped.push(pid);
+    // 6990's PID was reused before the stop: stopProcessTree kills nothing and says so.
+    return pid === 6988 ? [6989, 6988] : [];
+  };
+
+  assert.equal(await _private.stopManagedIsolatedApp(child, [4322, 4324], options), 'clean-with-survivors');
+  assert.deepEqual(stopped, [6988, 6990]);
+  assert.deepEqual(logged, [
+    '[managed-app-stop-killed] {"pid":6988,"image":"ffmpeg","parentPid":940,"parentImage":"python","killedPids":[6989,6988]}\n',
+    '[managed-app-stop-killed] {"pid":6990,"image":"unknown","parentPid":940,"parentImage":"python","killedPids":[]}\n',
+    '[managed-app-stop-refused] {"pid":6991,"image":"svchost","parentPid":940,"parentImage":"python"}\n',
+  ]);
+  assert.doesNotMatch(logged.join(''), /Music|Tools|private|\\/);
+});
+
+test('the wrapper names its PID and wall-clock start before anything else it does', () => {
+  assert.equal(
+    _private.wrapperStartedLine(4242, new Date('2026-12-19T06:14:30.123Z')),
+    '[playwright-wrapper-started] {"pid":4242,"startedAt":"2026-12-19T06:14:30.123Z"}\n',
+  );
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-playwright.cjs'), 'utf8');
+  assert.match(source, /\nasync function main\(\) \{\r?\n  process\.stdout\.write\(wrapperStartedLine\(\)\);\r?\n/);
+});
+
+for (const [name, request] of [
+  ['refuses the shutdown', { answer: { ok: false, statusCode: 0, body: '' }, exits: false }],
+  ['accepts it but does not exit', { answer: { ok: true, statusCode: 200, body: '{}' }, exits: false }],
+]) {
+  test(`stopManagedIsolatedApp falls back to the identity-checked forced stop when the app ${name}`, async () => {
+    const child = createFakeChildProcess(5703);
+    child.exitCode = null;
+    child.albumHavenCreationIdentity = 'original-python';
+    const stopped = [];
+    const timings = [];
+    await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+      async fetchHttpResponseCompleteFn() { return request.answer; },
+      waitForDirectChildExitFn: async () => { throw new Error('Timed out'); },
+      readProcessCreationIdentityFn() { return 'original-python'; },
+      stopProcessTreeFn(pid, options) { stopped.push({ pid, options }); },
+      async waitForReclaimedProcessesExitedFn() {},
+      async waitForPortReleasedFn() { return true; },
+      timingWriteFn(line) { timings.push(line); },
+    });
+    assert.deepEqual(stopped, [{ pid: 5703, options: { expectedCreationIdentity: 'original-python' } }]);
+    assert.equal(JSON.parse(timings[0].replace('[managed-app-stop-timing] ', '')).stop, 'forced');
+  });
+}
 
 test('managed isolated stop request waits for shutdown without starting a replacement', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-stop-request-'));
@@ -3829,6 +4365,81 @@ test('managed isolated restart controller ignores only a missing request between
     await assert.rejects(controller.processPendingRequest(), { code: 'EACCES' });
   } finally {
     fs.readFileSync = originalReadFileSync;
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+function refuseControlFile(targetPath, { code = 'EPERM', times = Infinity, method = 'readFileSync' } = {}) {
+  const original = fs[method];
+  let refusals = 0;
+  fs[method] = (filename, ...args) => {
+    if (path.resolve(String(filename)) === path.resolve(targetPath) && refusals < times) {
+      refusals += 1;
+      const error = new Error(`${code}: operation not permitted, open`);
+      error.code = code;
+      error.syscall = method === 'readFileSync' ? 'open' : 'unlink';
+      throw error;
+    }
+    return original(filename, ...args);
+  };
+  return { refusals: () => refusals, restore: () => { fs[method] = original; } };
+}
+
+function createFakeControlClock() {
+  let now = 0;
+  return { nowFn: () => now, sleepSyncFn: (ms) => { now += ms; } };
+}
+
+test('managed isolated restart controller retries a control file Windows briefly refuses', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  let starts = 0;
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    stopManagedIsolatedAppFn: async () => {},
+    startManagedIsolatedAppFn: async () => { starts += 1; return createFakeChildProcess(5661); },
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  const ackPath = path.join(controller.controlDirectory, 'restart-ack.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-1' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM', times: 3 });
+  const clear = refuseControlFile(ackPath, { code: 'EBUSY', times: 2, method: 'rmSync' });
+  try {
+    assert.equal(await controller.processPendingRequest(), true);
+    assert.equal(read.refusals(), 3);
+    assert.equal(clear.refusals() >= 2, true);
+    assert.equal(controller.getFailure(), null);
+    assert.equal(starts, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ackPath, 'utf8')), { nonce: 'refused-1', status: 'ready' });
+  } finally {
+    clear.restore();
+    read.restore();
+    await controller.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('managed isolated restart controller fails a refusal that outlasts the retry window and names its step', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-refused-'));
+  const controller = _private.createManagedIsolatedAppRestartController({
+    childEnv: {}, ownedIsolatedTempRoot: ownedRoot,
+    initialChild: createFakeChildProcess(5660), ports: [4320, 4322],
+    autoStart: false, ...createFakeControlClock(),
+  });
+  const requestPath = path.join(controller.controlDirectory, 'restart-request.json');
+  fs.writeFileSync(requestPath, JSON.stringify({ nonce: 'refused-2' }));
+  const read = refuseControlFile(requestPath, { code: 'EPERM' });
+  try {
+    await assert.rejects(controller.processPendingRequest(), {
+      code: 'EPERM',
+      message: 'Managed app control step read-request failed: open EPERM',
+    });
+    assert.equal(controller.getFailure()?.code, 'EPERM');
+    assert.equal(read.refusals() > 1, true, 'the refusal was retried before failing');
+  } finally {
+    read.restore();
     await controller.close();
     fs.rmSync(ownedRoot, { recursive: true, force: true });
   }
@@ -4019,11 +4630,18 @@ test('managed watcher cleanup derives its only path from runner media ownership'
       await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
         return { status: 1, stderr: 'Traceback C:\\private\\path\n{"error": "ForeignKeyViolation", "sqlstate": "23503"}\n' };
       } }), /evidence retained/u);
+      await assert.rejects(_private.cleanupManagedWatcherFixture(environment, { runCommandFn() {
+        return { status: 1, stderr: `${JSON.stringify({
+          error: 'album_removal_mismatch', kind: 'WatcherCleanupRefused', sqlstate: null,
+          counts: { removed_album_count: 0, owned_albums: 2, 'C:\\private': 1, owned_files: 'C:\\private' },
+        })}\n` };
+      } }), /evidence retained/u);
     } finally { console.error = consoleError; }
     // Only the failure's kind is logged, never the module's messages.
     assert.deepEqual(logged, [
       '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":null,"sqlstate":null}',
       '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"ForeignKeyViolation","sqlstate":"23503"}',
+      '[watcher-inventory-cleanup] {"status":1,"signal":null,"spawnError":null,"error":"album_removal_mismatch","sqlstate":null,"counts":{"removed_album_count":0,"owned_albums":2}}',
     ]);
   } finally { fs.rmSync(ownedRoot, { recursive: true, force: true }); }
 });
@@ -4151,6 +4769,75 @@ test('a managed restart may start the app with its device copy switched off, and
 
     request({ nonce: 'copy-on', appCopy: 'on' });
     await assert.rejects(controller.processPendingRequest(), /only switch the device copy off/);
+    assert.equal(controller.getCurrentChild().pid, pid);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('a managed restart may pace the gallery catch-up so its progress can be watched, and only a restart may', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-catch-up-pacing-'));
+  const started = [];
+  let pid = 5800;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push([activeEnv.ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS, activeEnv.ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS]);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'observable', galleryCatchUpPacing: 'observable' });
+    await controller.processPendingRequest();
+    request({ nonce: 'production-pacing' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, [['1', '400'], [undefined, undefined]], 'the next plain restart paces it as in production');
+
+    request({ nonce: 'fast', galleryCatchUpPacing: 'fast' });
+    await assert.rejects(controller.processPendingRequest(), /only make the gallery catch-up observable/);
+  } finally {
+    await controller?.close();
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+});
+
+test('a managed restart may run the library change catch-up, only switched on and only on a restart', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-catch-up-'));
+  const started = [];
+  let pid = 5800;
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(pid), ports: [4330, 4332], autoStart: false,
+      async stopManagedIsolatedAppFn() {},
+      async startManagedIsolatedAppFn(activeEnv, options) {
+        started.push(activeEnv.ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP);
+        pid += 1;
+        const child = createFakeChildProcess(pid);
+        options.onSpawnFn(child);
+        return child;
+      },
+    });
+    const request = (body) => fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(body));
+    request({ nonce: 'catch-up-on', changeCatchUp: 'on' });
+    await controller.processPendingRequest();
+    request({ nonce: 'catch-up-back' });
+    await controller.processPendingRequest();
+    assert.deepEqual(started, ['on', undefined], 'the next plain restart starts the app as configured');
+
+    for (const body of [{ nonce: 'catch-up-off', changeCatchUp: 'off' }, { nonce: 'stop-on', action: 'stop', changeCatchUp: 'on' }]) {
+      request(body);
+      await assert.rejects(controller.processPendingRequest(), /only switch the change catch-up on/);
+    }
     assert.equal(controller.getCurrentChild().pid, pid);
   } finally {
     await controller?.close();
@@ -4561,6 +5248,78 @@ test('managed isolated attempt final cleanup follows the child replaced by the r
   assert.deepEqual(stopped, [replacementChild]);
 });
 
+async function runFunctionalAttemptWithDataDirFiles(fileNames) {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'run-playwright-data-dir-check-'));
+  const events = [];
+  try {
+    fs.mkdirSync(path.join(ownedRoot, 'app-data', 'nested'), { recursive: true });
+    for (const fileName of fileNames) fs.writeFileSync(path.join(ownedRoot, 'app-data', fileName), '');
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, servesRealApp: false,
+      supportAppPort: 4320, realAppPort: 5001,
+      isolatedAppPort: 4320, isolatedProviderPort: 4322,
+      managedPorts: [4320, 4322], ownedIsolatedTempRoot: ownedRoot,
+      checksDataDirStores: true,
+      isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return createFakeChildProcess(5668); },
+      createManagedIsolatedAppRestartControllerFn({ initialChild }) {
+        return {
+          getCurrentChild() { return initialChild; },
+          getFailure() { return null; },
+          async close() {},
+        };
+      },
+      async runPlaywrightProcessFn() {
+        return {
+          exitCode: 0,
+          lifecycle: {
+            authoritativeResult: {
+              phase: 'run-final', status: 'passed', total: 1, completed: 1,
+              failed: 0, skipped: 0, errors: 0,
+            },
+            exitReason: 'authoritative-pass',
+          },
+        };
+      },
+      async stopManagedIsolatedAppFn() { events.push('app-stopped'); },
+      cleanupIsolatedLibraryDatabaseFn() {},
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp-removed'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { result, events };
+  } finally {
+    fs.rmSync(ownedRoot, { recursive: true, force: true });
+  }
+}
+
+test('functional attempt fails and names the store files its app left in DATA_DIR', async (t) => {
+  const errors = [];
+  t.mock.method(console, 'error', (message) => { errors.push(String(message)); });
+
+  const { result, events } = await runFunctionalAttemptWithDataDirFiles([
+    'x.json',
+    path.join('nested', 'y.sqlite'),
+    'cover.jpg',
+  ]);
+
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.lifecycle.exitReason, 'data-dir-store-error');
+  assert.equal(_private.hasCompletedAuthoritativePassLifecycle(result), false);
+  assert.deepEqual(events, ['app-stopped', 'temp-removed']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /x\.json/);
+  assert.ok(errors[0].includes(path.join('nested', 'y.sqlite')));
+  assert.doesNotMatch(errors[0], /cover\.jpg/);
+});
+
+test('functional attempt passes when DATA_DIR holds only media', async () => {
+  const { result } = await runFunctionalAttemptWithDataDirFiles(['cover.jpg', 'loop.mp3']);
+
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.lifecycle.exitReason, 'authoritative-pass');
+});
+
 test('managed isolated attempt waits for run-final result before app stop and database cleanup', async () => {
   const events = [];
   const child = createFakeChildProcess(5757);
@@ -4834,6 +5593,56 @@ test('preloaded managed attempts release only database ownership after proven sh
     async stopManagedIsolatedAppFn() { throw new Error('shutdown unproven'); },
   }), /shutdown unproven/);
   assert.deepEqual(events, []);
+});
+
+test('a cleanup failure is logged with its message and frames, never a URL, path or credential', () => {
+  function stopManagedIsolatedApp() {
+    return new Error(
+      'Failed to stop process tree 1234. taskkill status=128; '
+      + 'stderr="spawn C:\\Windows\\System32\\taskkill.exe ETIMEDOUT"; '
+      + 'url=http://user:pw@127.0.0.1:5350/app-fixture/control token=abc123 at /tmp/album-haven-e2e-x/lease \u00e9',
+    );
+  }
+  const detail = _private.safeCleanupFailureDetail(stopManagedIsolatedApp());
+
+  assert.equal(detail.name, 'Error');
+  assert.equal(
+    detail.message,
+    'Failed to stop process tree 1234. taskkill status=128; stderr="spawn <path> ETIMEDOUT"; '
+    + 'url=<url> token=<redacted> at <path> ?',
+  );
+  assert.equal(detail.frames[0], 'stopManagedIsolatedApp');
+  assert.equal(_private.safeCleanupFailureDetail(new Error('x'.repeat(500))).message.length, 400);
+  assert.deepEqual(_private.safeCleanupFailureDetail(null), { message: '', frames: [] });
+});
+
+test('a preloaded attempt skips the lock-only cleanup only after a clean stop that exited 0', async () => {
+  const attemptWith = async (stop, exitCode) => {
+    const events = [];
+    const child = createFakeChildProcess(5960);
+    const result = await _private.runManagedPlaywrightAttempt({
+      passthroughArgv: ['test'], childEnv: {}, runTimeoutMs: 1000,
+      managesScanApp: false, managesIsolatedApp: true, preservesPreloadedDatabase: true,
+      servesRealApp: false, supportAppPort: 4325, realAppPort: 5001, managedPorts: [],
+      ownedIsolatedTempRoot: '', isHeadless: true, browserName: 'chromium',
+      async startManagedIsolatedAppFn() { return child; },
+      async runPlaywrightProcessFn() { return { exitCode: 0, lifecycle: {} }; },
+      async stopManagedIsolatedAppFn() { child.exitCode = exitCode; events.push('stopped'); return stop; },
+      cleanupIsolatedLibraryDatabaseFn(_env, options) { assert.equal(options.lockOnly, true); events.push('lock-only'); },
+      cleanupIsolatedE2ETempRootsFn() { events.push('temp'); return []; },
+      reportManagedPortOwnersFn() { return []; },
+    });
+    return { events, cleanup: result.lifecycle.fakeDatabaseCleanup };
+  };
+  assert.deepEqual(await attemptWith('clean', 0), {
+    events: ['stopped', 'temp'],
+    cleanup: { status: 'not-required', error: null, mode: 'lock-only' },
+  });
+  for (const [stop, exitCode] of [['clean', 1], ['clean-with-survivors', 0], ['forced', 0], ['forced', null]]) {
+    const { events, cleanup } = await attemptWith(stop, exitCode);
+    assert.deepEqual(events, ['stopped', 'lock-only', 'temp'], `${stop} exiting ${exitCode}`);
+    assert.equal(cleanup.status, 'completed');
+  }
 });
 
 test('lock-only cleanup command retains the validated scoped database environment', () => {

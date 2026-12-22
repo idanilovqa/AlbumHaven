@@ -7,7 +7,7 @@ import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_postgres_structural_tag_edit import (
-    _CommitSuppressingConnection, _entries, _isolated_runtime_database_url_or_skip,
+    _entries, _isolated_runtime_database_url_or_skip, _publish_full_relation_baseline,
 )
 
 
@@ -83,8 +83,7 @@ def multi_destination_library(monkeypatch):
                 values(%s,%s,%s,jsonb_build_object('scan_cache',jsonb_build_object(
                   'source','runtime_scan_cache','stale',false,'file_entry',%s::jsonb)))""",
                 (track_ids[path], root_id, path, json.dumps(entry)))
-        persistence._commit_structural_relation_projection(_CommitSuppressingConnection(connection), config, reason='test_fixture')
-        connection.commit()
+        _publish_full_relation_baseline(connection, config)
         gallery.initialize_gallery_membership(config)
         scheduler_calls = []
         monkeypatch.setattr(gallery, '_schedule_gallery_projection_refresh', lambda *_args, **kwargs: scheduler_calls.append(kwargs))
@@ -109,7 +108,6 @@ def _persist(fixture, **options):
 @pytest.mark.parametrize('field', ['artist', 'album'])
 def test_same_album_tag_edit_preserves_distinct_file_covers(multi_destination_library, field):
     from music_app.services import gallery_projection_postgres as gallery
-    from music_app.services import scan_cache_persistence as persistence
 
     fixture = multi_destination_library
     connection = fixture['connection']
@@ -119,9 +117,7 @@ def test_same_album_tag_edit_preserves_distinct_file_covers(multi_destination_li
     connection.execute("""update library.local_track_files set metadata=jsonb_set(metadata,
         '{scan_cache,file_entry,cover_path}',to_jsonb(%s::text)) where private_path=%s""",
         (disc_cover, second))
-    persistence._commit_structural_relation_projection(
-        _CommitSuppressingConnection(connection), fixture['config'], reason='test_fixture')
-    connection.commit()
+    _publish_full_relation_baseline(connection, fixture['config'])
     gallery.initialize_gallery_membership(fixture['config'])
     fixture['updated'] = {
         path: {**entry, field: 'Renamed album' if field == 'album' else 'New track artist'}

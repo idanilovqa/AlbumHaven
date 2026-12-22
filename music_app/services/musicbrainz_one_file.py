@@ -64,12 +64,13 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
     split. Each is one row waiting for approval (its Split): a file the app can cut is split, any other gets a CUE
     sheet, written over a sheet the app does not play already there (``cue_present``; written: ``replaced``). There is
     no CUE sheet row when the release's lengths do not fit the file (``fits`` false). A row the user removed from the
-    queue stays removed."""
-    found = album.get("written_cue") or album.get("one_file")
-    if not isinstance(found, Mapping) or int(found.get("track_count") or 0) < 2:
+    queue stays removed. A written sheet is always listed, so its Undo stays reachable."""
+    written = album.get("written_cue")
+    found = written or album.get("one_file")
+    if not isinstance(found, Mapping) or (not written and int(found.get("track_count") or 0) < 2):
         return []
     name, count = str(found["file_name"]), str(int(found["track_count"]))
-    if album.get("written_cue") or not splits(name):
+    if written or not splits(name):
         if found.get("fits") is False:
             return []
         field = CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD

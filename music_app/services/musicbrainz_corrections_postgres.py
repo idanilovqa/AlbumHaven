@@ -286,10 +286,14 @@ _ONE_FILE_INPUT_SQL = f"""(
       and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
       and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1
     order by file.id limit 1)"""
-# The CUE sheet the app wrote for the album (0459), by its key: its file's name and its track count.
+# The CUE sheet the app wrote for the album (0459), by its key: its file's name and its track count (the release's
+# when the sheet recorded no tracks, as its split reads them).
 _WRITTEN_CUE_INPUT_SQL = f"""(
     select json_build_object('file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
-                             'track_count', jsonb_array_length(written.tracks),
+                             'track_count', coalesce(nullif(jsonb_array_length(written.tracks), 0),
+                                                     (select count(*) from jsonb_array_elements(releases.media) media(medium)
+                                                      cross join lateral jsonb_array_elements(
+                                                        coalesce(media.medium -> 'tracks', '[]'::jsonb)))),
                              'replaced', written.previous_content is not null)
     from library.musicbrainz_written_cue_sheets written
     where written.library_id = albums.library_id and written.album_key = albums.album_key)"""

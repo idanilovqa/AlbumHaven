@@ -29,7 +29,10 @@ module.exports = defineConfig({
   snapshotPathTemplate: '{testDir}/{testFileDir}/{testFileName}-snapshots/{projectName}/{arg}-{platform}{ext}',
   timeout: 30000,
   ...FAILURE_ONLY_CAPTURE,
-  workers: 1,
+  // Each worker runs whole spec files in its own browser, and no spec shares state outside its page (P9-CI-025-03).
+  // Two, not more: the runner has four cores, some specs assert real timing, and the longest file
+  // (artistTreeFoldCardSharpness, 167 s) sets the floor of its shard, so a third worker saves it nothing.
+  workers: 2,
   fullyParallel: false,
   reporter: [['list']],
   use: {

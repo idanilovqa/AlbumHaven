@@ -440,7 +440,7 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
     const block = workflow.slice(start, start + 3 + nextJob.index);
     assert.match(block, /^      - review_prerequisites\r?$/m);
-    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' && !contains\(fromJSON\(needs\.review_scope\.outputs\.reused_jobs_json\), '(test_android|test_android_instrumentation)'\) \}\}/);
+    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' && !contains\(fromJSON\(needs\.review_scope\.outputs\.reused_jobs_json \|\| '\[\]'\), '(test_android|test_android_instrumentation)'\) \}\}/);
     assert.doesNotMatch(block, /secrets\./);
     // android-promote builds the head commit, so the Android jobs verify exactly it, not the merge.
     assert.match(block, /uses: actions\/checkout@v5\r?\n {8}with:\r?\n {10}ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\r?\n/);

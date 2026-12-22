@@ -161,7 +161,7 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   for (const job of [...Object.keys(REUSABLE_JOBS), 'e2e_functional', 'e2e_performance_ci']) {
     const block = workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith(`  ${job}:`));
     assert.ok(block, job);
-    assert.match(block.split(/\r?\n/).find((line) => line.startsWith('    if: ')), new RegExp(`!contains\\(fromJSON\\(needs\\.review_scope\\.outputs\\.reused_jobs_json\\), '${job}'\\) \\}\\}$`), job);
+    assert.match(block.split(/\r?\n/).find((line) => line.startsWith('    if: ')), new RegExp(`!contains\\(fromJSON\\(needs\\.review_scope\\.outputs\\.reused_jobs_json \\|\\| '\\[\\]'\\), '${job}'\\) \\}\\}$`), job);
   }
   // The image job keeps the main-scoped image cache current, so it is never reused.
   assert.doesNotMatch(workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith('  e2e_performance_library_image:')), /reused_jobs_json/);

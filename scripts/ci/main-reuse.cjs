@@ -68,7 +68,11 @@ function selectedKeys(job, selectedJobs) {
   return (SELECTION_KEYS[job] || [job]).filter((key) => selectedJobs.includes(key));
 }
 
-/** The newest completed merge-candidate run of this repository's own pull request for exactly this tree. */
+/**
+ * The newest completed merge-candidate run of this repository's own pull request for exactly this tree. A pull-request
+ * run tests its merge ref, not its head; but main only moves forward, so when main's merged tree equals the head's,
+ * every base that run could have merged with was already inside the head, and the merge ref's tree was the head's too.
+ */
 async function candidateRun(api, { repository, tree, now, digest }) {
   const runs = await api.listRuns();
   const fresh = runs.filter((run) => run.path === PIPELINE_WORKFLOW
@@ -87,7 +91,8 @@ async function candidateRun(api, { repository, tree, now, digest }) {
 
 /**
  * Each job's latest execution, or an error when the run's history is ambiguous: a job that had already succeeded and
- * ran again means a complete re-run, which our rules never allow, so nothing of that run is reused.
+ * ran again means a complete re-run, which our rules never allow, so nothing of that run is reused. (A re-run of failed
+ * jobs that also re-ran a succeeded dependent looks the same: that run is then not reused either, which is safe.)
  */
 function latestExecutions(executions) {
   const byName = new Map();
@@ -266,8 +271,9 @@ async function cli(argv = process.argv.slice(2), env = process.env) {
       reason: decision.reason,
       reuse_json: JSON.stringify(reuse),
       reused_jobs_json: JSON.stringify(reuse?.jobs || []),
-      functional_jobs_run_json: JSON.stringify(reuse ? functional.filter((job) => !reuse.functionalLegs.includes(job.name)) : functional),
-      performance_shards_run_json: JSON.stringify(reuse ? shards.filter((shard) => !reuse.performanceLegs.includes(shard)) : shards),
+      // A job reused whole is skipped; its matrix stays the full list, so that it never expands to nothing.
+      functional_jobs_run_json: JSON.stringify(reuse && !reuse.jobs.includes('e2e_functional') ? functional.filter((job) => !reuse.functionalLegs.includes(job.name)) : functional),
+      performance_shards_run_json: JSON.stringify(reuse && !reuse.jobs.includes('e2e_performance_ci') ? shards.filter((shard) => !reuse.performanceLegs.includes(shard)) : shards),
     });
     return 0;
   }

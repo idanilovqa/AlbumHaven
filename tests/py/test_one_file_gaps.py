@@ -368,6 +368,11 @@ def test_the_trial_tool_compares_found_cuts_with_a_sheets_starts_per_boundary(tm
         "boundaries": 4, "median_frames": 1.5, "p95_frames": 5, "worst_frames": 5,
         "median_seconds": 0.02, "p95_seconds": 0.07, "worst_seconds": 0.07}
     assert tool.summary([]) == {"boundaries": 0}
+    from music_app.services.one_file_gaps import Cut
+
+    cuts = [Cut(0, "start", False, 0, 0), Cut(100, "silence", False, -40, 140), Cut(400, "silence", False, 3, 397),
+            Cut(700, "expected", True, 0, 700)]
+    assert tool.far_silence_cuts(cuts, [151, 150, -400]) == [{"boundary": 2, "from_sheet": 151, "from_expected": -40}]
 
     # A real file and its sheet: the found cuts sit the lead before the sheet's starts at each song's first sound.
     ffmpeg = _ffmpeg()
@@ -389,7 +394,8 @@ def test_the_trial_tool_compares_found_cuts_with_a_sheets_starts_per_boundary(tm
     assert tool.main([str(albums)]) == 0
     out = capsys.readouterr().out
     assert f"album 1: methods silence,silence; differences [{-CUT_LEAD_FRAMES}, {-CUT_LEAD_FRAMES}];" in out
-    assert '"boundaries": 2' in out.splitlines()[-1]
+    assert '"boundaries": 2' in out.splitlines()[-2]
+    assert out.splitlines()[-1] == "silence cuts over 2 s from the sheet: 0; from their expected place (frames): []"
     assert audio.name not in out and "Hedgehog" not in out
 
 
@@ -408,3 +414,39 @@ def test_an_approval_keeps_the_files_identity_and_a_changed_or_missing_file_is_n
     assert not unchanged_since(path, approved)
     assert not unchanged_since(tmp_path / "gone.flac", approved)
     assert not unchanged_since(path, {})
+
+
+def test_levels_measured_while_the_file_changed_are_never_stored_as_the_changed_file(tmp_path):
+    import os
+
+    from music_app.services.one_file_gaps import Levels
+    from music_app.services.one_file_levels_postgres import PostgresOneFileLevels, file_identity
+
+    path = tmp_path / "Vanishing Lines.flac"
+    path.write_bytes(b"before")
+    measured = file_identity(path)
+    # The file is rewritten while it is decoded.
+    path.write_bytes(b"rewritten during the decode")
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, measured["modified_at_ns"] + 1_000_000_000))
+
+    def no_database(_url):
+        raise AssertionError("nothing is stored")
+
+    store = PostgresOneFileLevels({}, connect=no_database)
+
+    assert store.put(path, Levels(b"\x01\x02"), measured) is False
+
+
+def test_digital_silence_between_very_quiet_songs_is_still_a_gap():
+    # Songs near -68 dB: 35 dB under them is below -100 dB, yet a gap of pure zeros is silence.
+    quiet = 0.0006
+    pcm, firsts = _album([_song(30, level=quiet), _gap(2), _song(30, level=quiet, frequency=440), _gap(2)])
+    levels = _levels(pcm)
+    assert -74 < sorted(levels.db(frame) for frame in range(30 * 75))[15 * 75] < -64
+
+    plan = find_cuts(levels, _ms([32, 32]))
+
+    assert plan.fits, plan.reason
+    assert [(cut.start_frame, cut.method) for cut in plan.cuts] == [(0, "start"), (firsts[2] - CUT_LEAD_FRAMES,
+                                                                                  "silence")]

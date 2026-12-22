@@ -7,7 +7,9 @@ found cut is later than the sheet's.
 
 Input: a JSON Lines file, one album per line: {"audio": <path>, "cue": <path>, "lengths_ms": [<release lengths>]}.
 Output names no file: each album is its line number, with its plan's methods and its differences, then the summary
-over every boundary (median, 95th percentile and worst of the absolute differences).
+over every boundary (median, 95th percentile and worst of the absolute differences). A cut found in silence yet more
+than 2 s from the sheet (a pause inside a song taken for the gap, never marked a guess) is counted apart, with how
+far each was from the place its release length expected.
 
     python scripts/one_file_gaps_against_cue.py albums.jsonl
 """
@@ -46,6 +48,17 @@ def summary(differences: Sequence[int]) -> dict[str, object]:
             "worst_seconds": round(worst / 75, 2)}
 
 
+FAR_FRAMES = 2 * 75
+
+
+def far_silence_cuts(cuts: Sequence[object], differences: Sequence[int]) -> list[dict[str, int]]:
+    """The cuts found in silence more than 2 s from the sheet: each boundary's difference from the sheet and its
+    distance from its expected place, in frames."""
+    return [{"boundary": number, "from_sheet": difference, "from_expected": int(cut.offset_frames)}  # type: ignore[attr-defined]
+            for number, (cut, difference) in enumerate(zip(cuts[1:], differences), start=2)
+            if cut.method == "silence" and abs(difference) > FAR_FRAMES]  # type: ignore[attr-defined]
+
+
 def sheet_starts(cue_path: Path) -> list[int]:
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
@@ -65,6 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("FFmpeg is not available.", file=sys.stderr)
         return 2
     every: list[int] = []
+    far: list[dict[str, int]] = []
     lines = arguments.albums.read_text(encoding="utf-8").splitlines()
     for number, line in enumerate((line for line in lines if line.strip()), start=1):
         album = json.loads(line)
@@ -82,10 +96,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"album {number}: {len(reference)} sheet tracks, {len(plan.cuts)} release tracks", flush=True)
             continue
         every.extend(differences)
+        far.extend(far_cuts := far_silence_cuts(plan.cuts, differences))
         methods = ",".join(cut.method for cut in plan.cuts[1:])
-        print(f"album {number}: methods {methods}; differences {differences}; {json.dumps(summary(differences))}",
-              flush=True)
+        print(f"album {number}: methods {methods}; differences {differences}; {json.dumps(summary(differences))}"
+              + (f"; silence cuts over 2 s from the sheet: {json.dumps(far_cuts)}" if far_cuts else ""), flush=True)
     print(f"all: {json.dumps(summary(every))}")
+    print(f"silence cuts over 2 s from the sheet: {len(far)}; from their expected place (frames): "
+          f"{[cut['from_expected'] for cut in far]}")
     return 0
 
 

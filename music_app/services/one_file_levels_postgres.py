@@ -53,10 +53,18 @@ class PostgresOneFileLevels:
             return None
         return Levels(bytes(row["levels"] if isinstance(row, Mapping) else row[0]))
 
-    def put(self, path: Path, levels: Levels) -> None:
+    def put(self, path: Path, levels: Levels, measured: Mapping[str, object]) -> bool:
+        """Store ``levels`` as the file ``measured`` (``file_identity`` taken before the decode), only while the file
+        is still that one: a file changed during its decode stores nothing (False), and is measured again."""
+        if not unchanged_since(path, measured):
+            return False
         with self._connect(self._database_url) as connection:
-            connection.execute(_PUT_SQL, {**_identity(path), "frame_count": levels.frame_count,
-                                          "levels": levels.values})
+            connection.execute(_PUT_SQL, {"private_path": str(path.resolve()),
+                                          "file_size_bytes": int(measured["file_size_bytes"]),  # type: ignore[call-overload]
+                                          "modified_at_ns": int(measured["modified_at_ns"]),  # type: ignore[call-overload]
+                                          "analyzer_version": ANALYZER_VERSION,
+                                          "frame_count": levels.frame_count, "levels": levels.values})
+        return True
 
 
 def file_identity(path: Path) -> dict[str, int]:

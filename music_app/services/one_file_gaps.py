@@ -232,7 +232,8 @@ class _Shape:
         silent = bytearray()
         for index, block in enumerate(blocks):
             limit = min(self.floor[index] + _FLOOR_MARGIN_DB, self.music[index] - _SILENCE_BELOW_MUSIC_DB)
-            silent += block.translate(_silence_table(math.floor((limit - SILENT_DB) * 2)))
+            # Digital silence (0) is silent however quiet the music around it is.
+            silent += block.translate(_silence_table(max(0, math.floor((limit - SILENT_DB) * 2))))
         self.silent = bytes(silent)
         # Each silent run as (start, end): its end is the next sound's first frame.
         self.runs = [match.span() for match in re.finditer(rb"\x01{%d,}" % _MIN_SILENCE_FRAMES, self.silent)]

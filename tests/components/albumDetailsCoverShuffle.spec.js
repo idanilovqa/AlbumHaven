@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner 2026-12-05: "when the animation of moving covers in 3-cover artbox is done, the cover that moves behind does
 // not arrive at proper place, and then the image is replaced and it looks like all covers jump slightly".

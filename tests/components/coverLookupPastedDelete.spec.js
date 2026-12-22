@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (sandbox2): a staged pasted image is removed with the same delete control as a local art card: the
 // hollow red delete icon, shown only while the card is hovered or holds keyboard focus.

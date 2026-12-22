@@ -1,6 +1,6 @@
 // The Android app's Update row in the cogwheel menu: the shipped template row, menu, stylesheet,
 // shell detection and update state machine, driven by a fake shell bridge.
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');

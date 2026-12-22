@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { expandTemplate } = require('./templateSource.js');
 
 const repositoryRoot = path.join(__dirname, '..', '..');

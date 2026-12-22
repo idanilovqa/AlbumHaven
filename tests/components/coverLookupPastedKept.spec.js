@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-28): a user's PASTED IMAGES stay with the album between opens of Cover Look Up. The server keeps at
 // most 10 per album (pasting an 11th drops the oldest with a short note); deleting a card forgets the image.

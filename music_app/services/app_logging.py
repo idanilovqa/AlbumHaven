@@ -27,6 +27,16 @@ _SECRET_ASSIGNMENT_PATTERN = re.compile(
 )
 
 
+async def log_caught_off_event_loop(log, message: str, *args, error: BaseException) -> None:
+    """Log a caught exception with its traceback from a worker thread: `log` is the bound logger method the
+    caller would have used (`logger.warning`, `logger.exception`), with the same message and arguments.
+    Formatting a traceback reads each frame's source file, which on the event loop blocks every request
+    (run 51058187926: 256 ms on 16 ms of CPU). A cancelled caller stops waiting; the log line still lands."""
+    from starlette.concurrency import run_in_threadpool
+
+    await run_in_threadpool(log, message, *args, exc_info=error)
+
+
 def ensure_verbose_logging_level() -> None:
     if getattr(logging, "VERBOSE", None) == VERBOSE_LEVEL:
         return

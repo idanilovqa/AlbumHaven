@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.foreground_requests import mark_request_step
 from music_app.services.loop_request_scope import saved_loop_scope
 from music_app.services.log_history import history_scope_for_request, normalize_log_history_query, export_log_history, LogHistoryQueryError
@@ -683,8 +684,9 @@ async def status(request: Request) -> JSONResponse:
         payload["problematic_index_revision"] = (
             await run_in_threadpool(problematic_index.revision, repository) if repository else None
         )
-    except Exception:
-        logging.getLogger(__name__).warning("The Problematic Files index revision is unavailable", exc_info=True)
+    except Exception as error:
+        await log_caught_off_event_loop(
+            logging.getLogger(__name__).warning, "The Problematic Files index revision is unavailable", error=error)
         payload["problematic_index_revision"] = None
     # The gallery catch-up after a restore (0344) shows as the relations step, counted in albums, while no
     # scan's relations step runs: the gallery keeps refreshing to each batch as it lands.
@@ -700,8 +702,9 @@ async def status(request: Request) -> JSONResponse:
 
     try:
         payload["background"] = await run_in_threadpool(background_status, _app_config(request))
-    except Exception:
-        logging.getLogger(__name__).warning("Background work status is unavailable", exc_info=True)
+    except Exception as error:
+        await log_caught_off_event_loop(
+            logging.getLogger(__name__).warning, "Background work status is unavailable", error=error)
         payload["background"] = None
     # In process, this process counts the catch-up; in worker mode its job row does.
     catch_up = gallery_membership_catch_up.progress(_app_config(request)) or job_progress(

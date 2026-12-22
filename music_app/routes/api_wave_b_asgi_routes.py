@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.log_history import HistoryScope, history_scope_for_request
 
 from music_app.services.loop_request_scope import saved_loop_scope
@@ -758,10 +759,12 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
                 error_code=exc.code,
                 retryable=exc.retryable,
              history_scope=history_scope)
-        except Exception:
+        except Exception as error:
             try:
-                logger.exception(
+                await log_caught_off_event_loop(
+                    logger.exception,
                     "Failed to record the credential-safe Last.fm connection failure in log history.",
+                    error=error,
                 )
             except Exception:
                 pass
@@ -781,10 +784,12 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
                 error="Album Haven could not complete the Last.fm connection.",
                 error_kind=type(exc).__name__,
              history_scope=history_scope)
-        except Exception:
+        except Exception as error:
             try:
-                logger.exception(
+                await log_caught_off_event_loop(
+                    logger.exception,
                     "Failed to record the credential-safe Last.fm connection failure in log history.",
+                    error=error,
                 )
             except Exception:
                 pass

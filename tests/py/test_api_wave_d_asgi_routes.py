@@ -1149,6 +1149,25 @@ def test_asgi_cover_lookup_notification_routes_use_asgi_config_without_flask_bri
     )
 
 
+def test_a_cover_chosen_while_its_search_runs_is_answered_as_kept_and_an_unknown_search_as_not_found(app):
+    """FTC-COVERS-037: the page sends the choice while the search runs; a 404 for a kept choice reads as a failure."""
+    from music_app.services import cover_lookup_tasks
+
+    reset_cover_lookup_runtime_state()
+    task_id, _ = cover_lookup_tasks.create_cover_lookup_task({"album_artist": "Artist", "name": "Album"}, set())
+    cover_lookup_tasks.update_cover_lookup_task(task_id, status="running", progress=10)
+    asgi_app = _make_wave_d_app(app)
+    try:
+        kept, _headers, body = _run_asgi_request(
+            asgi_app, "POST", f"/utilities/cover-lookup/task/{task_id}/mark-action-taken", json_body={})
+        unknown, _headers, _body = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/task/no-such-search/mark-action-taken", json_body={})
+    finally:
+        reset_cover_lookup_runtime_state()
+    assert (kept, unknown) == (200, 404)
+    assert _decode_json(body)["task"]["status"] == "running"
+
+
 @pytest.mark.parametrize("stale_local", [False, True])
 def test_cover_lookup_start_returns_remote_execution_without_local_worker(app, monkeypatch, stale_local):
     from music_app.routes import api_wave_d_asgi_routes as asgi_routes

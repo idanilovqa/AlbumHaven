@@ -70,10 +70,12 @@ function selectedKeys(job, selectedJobs) {
 
 /**
  * The newest completed merge-candidate run of this repository's own pull request for exactly this tree. A pull-request
- * run tests its merge ref, not its head; but main only moves forward, so when main's merged tree equals the head's,
- * every base that run could have merged with was already inside the head, and the merge ref's tree was the head's too.
+ * run tests its merge ref, merge(base, head), not its head. An equal tree alone does not prove that ref was the head:
+ * main may have gained and then reverted a change after the run. So main's previous tip must also be inside the run's
+ * head. Every base that run could have merged with is then an ancestor of that tip, hence of the head, and
+ * merge(base, head) was the head itself.
  */
-async function candidateRun(api, { repository, tree, now, digest }) {
+async function candidateRun(api, { repository, tree, now, digest, base, contains }) {
   const runs = await api.listRuns();
   const fresh = runs.filter((run) => run.path === PIPELINE_WORKFLOW
     && run.event === 'pull_request'
@@ -84,6 +86,7 @@ async function candidateRun(api, { repository, tree, now, digest }) {
     && now - Date.parse(run.created_at) <= MAX_AGE_MS);
   fresh.sort((left, right) => right.id - left.id);
   for (const run of fresh) {
+    if (!(await contains(base, run.head_sha))) continue;
     if ((await api.listArtifactNames(run.id)).includes(`${SELECTION_ARTIFACT_PREFIX}${digest}`)) return run;
   }
   return null;
@@ -159,6 +162,7 @@ function provenSelection(run, executions, { selectedJobs, functionalLegs, perfor
 
 async function decideReuse(api, input) {
   if (input.forced) return { reuse: null, reason: `complete run forced: ${input.forced}` };
+  if (!knownTip(input.base)) return { reuse: null, reason: "main's previous tip is unknown: main runs everything" };
   const run = await candidateRun(api, { ...input, digest: selectionDigest(input.selection) });
   if (!run) return { reuse: null, reason: 'no merge-candidate run of this pull request tested this tree with this selection in the last 7 days' };
   const { reuse, error } = provenSelection(run, await api.listJobs(run.id), input);
@@ -179,6 +183,7 @@ async function safeDecide(api, input, prepare = async () => {}) {
 /** The gate's own check of scope's claim: the run must still prove every job and leg main reused from it. */
 async function verifyReuse(api, claim, input) {
   if (!claim) return [];
+  if (!knownTip(input.base)) return ["main's previous tip is unknown, so no run can be reused"];
   const errors = [];
   const run = await candidateRun(api, { ...input, digest: selectionDigest(input.selection) });
   if (!run || run.id !== claim.runId) return [`reused run ${claim.runId} is not the merge-candidate run for this tree and selection`];
@@ -194,6 +199,24 @@ async function verifyReuse(api, claim, input) {
     for (const leg of all) if (!proven(latest, [LEG_JOBS[job].legName(leg)])) errors.push(`${job} leg ${leg} did not succeed in run ${claim.runId}`);
   }
   return errors;
+}
+
+/** A 40-character commit, not the all-zero `before` of a new branch. */
+function knownTip(sha) {
+  return /^[0-9a-f]{40}$/.test(sha || '') && !/^0+$/.test(sha);
+}
+
+/** Whether `ancestor` is inside `descendant` in the checkout at `cwd`; anything git cannot answer is an error. */
+function gitContains(cwd) {
+  return async (ancestor, descendant) => {
+    try {
+      execFileSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd, stdio: 'ignore' });
+      return true;
+    } catch (error) {
+      if (error.status === 1) return false;
+      throw new Error(`git cannot tell whether ${ancestor} is inside ${descendant}`);
+    }
+  };
 }
 
 function githubApi({ token, repository, fetchFn = fetch }) {
@@ -236,6 +259,8 @@ function inputFromEnv(env) {
     forced,
     repository: env.GITHUB_REPOSITORY,
     tree: env.HEAD_TREE,
+    base: env.BASE_SHA,
+    contains: gitContains(process.cwd()),
     now: Date.now(),
     selection,
     selectedJobs: JSON.parse(selection.selected_jobs_json || '[]'),
@@ -292,5 +317,5 @@ if (require.main === module) cli().then((code) => { process.exitCode = code; }, 
 
 module.exports = {
   CACHE_OWNERS, FORCE_TRAILER, MAX_AGE_MS, REUSABLE_JOBS, SELECTION_FIELDS,
-  candidateRun, decideReuse, safeDecide, githubApi, inputFromEnv, latestExecutions, provenSelection, selectionArtifactName, selectionDigest, verifyReuse,
+  candidateRun, decideReuse, safeDecide, gitContains, githubApi, inputFromEnv, latestExecutions, provenSelection, selectionArtifactName, selectionDigest, verifyReuse,
 };

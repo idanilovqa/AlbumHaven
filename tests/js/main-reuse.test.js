@@ -23,7 +23,8 @@ function selection(overrides = {}) {
 function input(overrides = {}) {
   return {
     forced: '', repository: REPO, tree: TREE, now: NOW, selection: selection(), selectedJobs: SELECTED,
-    functionalLegs: FUNCTIONAL, performanceShards: SHARDS, changedPaths: ['music_app/app.py'], ...overrides,
+    functionalLegs: FUNCTIONAL, performanceShards: SHARDS, changedPaths: ['music_app/app.py'],
+    base: 'f'.repeat(40), contains: async () => true, ...overrides,
   };
 }
 
@@ -158,6 +159,13 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.classify\.outputs\.performance_shards_json \}\}/);
   assert.match(workflow, /- name: Decide main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
   assert.match(workflow, /- name: Verify main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && needs\.review_scope\.outputs\.reuse_json != 'null' \}\}/);
+  // Both decide and verify check main's previous tip against the run's head, in a checkout that holds main's history.
+  for (const step of ['Decide main-run reuse', 'Verify main-run reuse']) {
+    const block = workflow.slice(workflow.indexOf(`- name: ${step}`)).split(/\r?\n\s+- name: /)[0];
+    assert.match(block, /BASE_SHA: \$\{\{ github\.event\.before \}\}/, step);
+  }
+  assert.match(workflow, /- name: Checkout pull request history\r?\n[\s\S]*?fetch-depth: 0\r?\n/);
+  assert.match(workflow, /- name: Checkout trusted pull request\r?\n[\s\S]*?fetch-depth: \$\{\{ github\.event_name == 'push' && '0' \|\| '1' \}\}\r?\n/);
   for (const job of [...Object.keys(REUSABLE_JOBS), 'e2e_functional', 'e2e_performance_ci']) {
     const block = workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith(`  ${job}:`));
     assert.ok(block, job);
@@ -176,4 +184,71 @@ test('a draft labelled ci:merge-candidate runs the intermediate tier, so main ne
   const path = require('node:path');
   const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
   assert.match(workflow, /- name: Name the recorded pipeline selection\r?\n\s+if: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
+});
+
+/**
+ * A real repository for the revert case: the pull request's run tested merge(B1, H) while main held x; main then
+ * reverted x, so merge(B2, H) has exactly H's tree although that run tested another tree.
+ */
+function revertRepository() {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'main-reuse-revert-'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main',
+    '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  const write = (name, text) => fs.writeFileSync(path.join(dir, name), text);
+  git('init', '-q');
+  write('app.txt', 'app\n'); git('add', '-A'); git('commit', '-qm', 'B0');
+  git('switch', '-qc', 'pr'); write('y.txt', 'y\n'); git('add', '-A'); git('commit', '-qm', 'H');
+  const head = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main'); write('x.txt', 'x\n'); git('add', '-A'); git('commit', '-qm', 'B1');
+  const b1 = git('rev-parse', 'HEAD');
+  const testedTree = git('merge-tree', '--write-tree', b1, head);
+  git('revert', '--no-edit', 'HEAD'); const b2 = git('rev-parse', 'HEAD');
+  git('merge', '-q', '--no-ff', '-m', 'M', 'pr');
+  const mergedTree = git('rev-parse', 'HEAD^{tree}');
+  return { dir, git, head, b1, b2, testedTree, mergedTree, headTree: git('rev-parse', `${head}^{tree}`),
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('a reverted main gives the head tree to a merge its run never tested: main runs everything', async (t) => {
+  const repo = revertRepository();
+  t.after(repo.cleanup);
+  assert.equal(repo.mergedTree, repo.headTree);
+  assert.notEqual(repo.testedTree, repo.headTree, 'the run tested merge(B1, H), another tree');
+  const { gitContains } = require('../../scripts/ci/main-reuse.cjs');
+  const runs = [run({ head_sha: repo.head, head_commit: { tree_id: repo.headTree } })];
+  const contains = gitContains(repo.dir);
+  const decision = await decideReuse(api({ runs }), input({ tree: repo.mergedTree, base: repo.b2, contains }));
+  assert.equal(decision.reuse, null);
+  assert.match(decision.reason, /no merge-candidate run/);
+});
+
+test("main's previous tip must be inside the run's head, and a missing or zero before runs everything", async (t) => {
+  const repo = revertRepository();
+  t.after(repo.cleanup);
+  const { gitContains } = require('../../scripts/ci/main-reuse.cjs');
+  const contains = gitContains(repo.dir);
+  // A head that contains main's tip: merge(base, H) is H exactly, so its run tested this tree.
+  repo.git('switch', '-q', 'pr'); repo.git('merge', '-q', '--no-ff', '-m', 'catch up', repo.b2);
+  const head = repo.git('rev-parse', 'HEAD');
+  const tree = repo.git('rev-parse', 'HEAD^{tree}');
+  const runs = [run({ head_sha: head, head_commit: { tree_id: tree } })];
+  assert.equal((await decideReuse(api({ runs }), input({ tree, base: repo.b2, contains }))).reuse.runId, 100);
+  for (const base of [undefined, '', '0'.repeat(40)]) {
+    const decision = await decideReuse(api({ runs }), input({ tree, base, contains }));
+    assert.equal(decision.reuse, null, String(base));
+    assert.match(decision.reason, /main's previous tip is unknown/);
+  }
+  // The gate's own check refuses the same run once main's tip is outside its head, and an unknown tip.
+  const claim = { runId: 100, runAttempt: 1, url: 'u', jobs: ['test_js'], functionalLegs: [], performanceLegs: [] };
+  assert.deepEqual(await verifyReuse(api({ runs }), claim, input({ tree, base: repo.b2, contains })), []);
+  assert.match((await verifyReuse(api({ runs }), claim, input({ tree, base: repo.b1, contains: async () => false })))[0], /is not the merge-candidate run/);
+  assert.match((await verifyReuse(api({ runs }), claim, input({ tree, base: '0'.repeat(40), contains })))[0], /previous tip is unknown/);
+  // An object this checkout lacks is an error, which safeDecide turns into a complete run.
+  const unknown = await safeDecide(api({ runs }), input({ tree, base: '1'.repeat(40), contains }));
+  assert.equal(unknown.reuse, null);
+  assert.match(unknown.reason, /main runs everything/);
 });

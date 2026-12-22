@@ -3678,6 +3678,9 @@ jobs:
         with:
           ref: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           persist-credentials: false
+          # Verify main-run reuse checks that main's previous tip is inside the reused run's head. (A string: a bare 0
+          # is falsy in an expression.)
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Set up Node.js for Python contract evidence
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
@@ -3723,6 +3726,7 @@ jobs:
         if: ${{ github.event_name == 'push' && needs.review_scope.outputs.reuse_json != 'null' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.before }}
           REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
           SELECTION_PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
           SELECTION_SKIP_TESTS: ${{ needs.review_scope.outputs.skip_tests }}

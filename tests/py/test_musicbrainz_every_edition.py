@@ -312,3 +312,20 @@ def test_lengths_that_agree_only_at_another_speed_never_outrank_the_dated_editio
              "media": [{"position": 1, "tracks": _tracks(TITLES, [241, 202, 305, 226, 267, 189])}]}
     assert preferred_release(album, undated, [undated, dated], ("", "")) == dated
     assert preferred_release(album, dated, [undated, dated], ("", "")) is None
+
+
+def test_a_releases_video_disc_never_costs_it_the_exact_listing():
+    # The release first chosen comes from its tracklist, video media included; the group's editions
+    # come from the browse, audio media only. A one-item DVD beside the CD is no track the files miss:
+    # the original-year edition with the album's title keeps the album against an undated or
+    # other-titled edition listing the same songs.
+    from music_app.services.musicbrainz_release_identity import preferred_release
+
+    cd = {"position": 1, "format": "CD", "tracks": _tracks(TITLES)}
+    chosen = {"id": CLOSEST, "date": "1972-03-01", "title": "Vela",
+              "media": [cd, {"position": 2, "format": "DVD-Video", "tracks": [{"position": 1, "title": "Vela Land"}]}]}
+    browsed = {**chosen, "media": [cd]}
+    undated = {"id": FITTING, "title": "Velarama", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    retitled = {"id": BOX, "date": "1972-03-01", "title": "Wela", "media": [{"position": 1, "tracks": _tracks(TITLES)}]}
+    album = _local()
+    assert preferred_release(album, chosen, [browsed, undated, retitled], ("", ""), original_year=1972) is None

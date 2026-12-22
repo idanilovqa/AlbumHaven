@@ -273,11 +273,14 @@ _DATA_ARTIST_MBID = "33cf029c-63b0-41a0-9855-be2a3665fb3b"
 VIDEO_FORMATS = frozenset({"dvd", "dvd-video", "blu-ray", "hd-dvd", "vhs", "vcd", "svcd", "umd", "laserdisc"})
 
 
-def _is_audio_medium(medium: JsonDict) -> bool:
-    # The video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too.
+def is_video_medium(medium: JsonDict) -> bool:
+    """A video medium by its format; the video side of a hybrid disc ("DVDplus (DVD-Video side)") is video too."""
     media_format = _text(medium.get("format")).casefold()
-    return media_format not in VIDEO_FORMATS and "video side" not in media_format \
-        and _integer(medium.get("track-count")) > 0
+    return media_format in VIDEO_FORMATS or "video side" in media_format
+
+
+def _is_audio_medium(medium: JsonDict) -> bool:
+    return not is_video_medium(medium) and _integer(medium.get("track-count")) > 0
 
 
 def _audio_tracks(medium: JsonDict) -> list[JsonDict]:

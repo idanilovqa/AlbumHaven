@@ -31,6 +31,7 @@ from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
+from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
     GUEST,
     TITLE_RANK,
@@ -834,6 +835,9 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
     ``EARLIEST_EDITION_STEP``) and the release first chosen. A closer title or credit never
     outranks a better fit or the local order."""
     tracks = [track for disc in local_discs(album.get("tracks") or []) for track in disc]
+    # The release first chosen comes from its tracklist, video media included; the browsed editions list
+    # audio media only, as the files do. A DVD beside the CD is no track the files miss.
+    release = {**release, "media": [medium for medium in release.get("media") or [] if not is_video_medium(medium)]}
     tag_name, own_name = (fold(name) for name in (*names, "", "")[:2])
     tag_year = year_of(album.get("year"))
     dates = {edition["id"]: edition.get("date") for edition in editions}

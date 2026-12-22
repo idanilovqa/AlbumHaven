@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from threading import Condition
 from time import monotonic, perf_counter, sleep
 
+from starlette.routing import Match
+
 _LOGGER = logging.getLogger(__name__)
 _changed = Condition()
 _in_flight = 0
@@ -34,10 +36,19 @@ def mark_request_step(step: str) -> None:
         steps[step] = perf_counter()
 
 
-def current_request() -> str:
-    """The method and path of the request this code runs for, never its query; empty outside one."""
+def current_request():
+    """The ASGI scope of the request this code runs for, for `request_route`; None outside one."""
     steps = _request_steps.get()
-    return str(steps.get("request", "")) if steps is not None else ""
+    return steps["scope"] if steps is not None else None
+
+
+def request_route(scope) -> str:
+    """A request's method and route template for a log line. Its path is not for one: it can carry an album's
+    key, which names the album or its folder, or a download token."""
+    for route in getattr(scope.get("app"), "routes", ()):
+        if route.matches(scope)[0] is Match.FULL:
+            return f"{scope.get('method')} {route.path}"
+    return f"{scope.get('method')} (no route)"
 
 
 def _log_slow_request(scope, steps: dict, status: int) -> None:
@@ -157,7 +168,7 @@ class ForegroundRequestMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        steps = {"arrived": perf_counter(), "request": f"{scope.get('method')} {scope.get('path')}"}
+        steps = {"arrived": perf_counter(), "scope": scope}
         _started()
         counted = True
         handling = _handling_request.set(True)

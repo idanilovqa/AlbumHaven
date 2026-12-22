@@ -122,8 +122,13 @@ _held: dict[int, int] = {}
 # Who holds a connection of which pool since when. A lease that waited longer than this names them: two requests waited
 # 2.2 s and ended together, and nothing said whether they had waited here (run 51022548035).
 _SLOW_LEASE_SECONDS = 0.5
+# One line per workload in this time, with how many it stands for: an exhausted pool delays every request.
+_SLOW_LEASE_LOG_SECONDS = 10.0
+_slow_lease_log_lock = Lock()
+_slow_leases: dict[str, tuple[float, int]] = {}  # workload: when it last logged, the slow leases not logged since
 _lease_ids = count()
-_lease_holders: dict[int, tuple[object, str, float]] = {}
+# (pool, the borrowing request's scope or thread's name, since when)
+_lease_holders: dict[int, tuple[object, object, float]] = {}
 # Set while a warm-up opens the pools: connecting is its work, not a wait anyone met.
 _warming = contextvars.ContextVar("album_haven_pool_warming", default=False)
 # The default workload carries every request-path repository; the others keep their small pools.
@@ -330,21 +335,32 @@ def tcp_keepalives(database_url: str) -> dict:
     return {name: value for name, value in _TCP_KEEPALIVES.items() if name not in named}
 
 
-def _holders_of(pool) -> list[tuple[str, float]]:
+def _borrower_name(borrower) -> str:
+    return borrower if isinstance(borrower, str) else foreground_requests.request_route(borrower)
+
+
+def _holders_of(pool) -> list[tuple[object, float]]:
     return [(holder, since) for held, holder, since in list(_lease_holders.values()) if held is pool]
 
 
-def _log_slow_lease(pool, workload: str, borrower: str, wait_started: float, holders: list[tuple[str, float]]) -> None:
-    """Names a slow lease's pool and who held its connections when the wait began. No statement, no value."""
+def _log_slow_lease(pool, workload: str, borrower, wait_started: float, holders: list[tuple[object, float]]) -> None:
+    """Names a slow lease's pool and who held its connections when the wait began. No path, statement or value."""
     now = perf_counter()
     if now - wait_started < _SLOW_LEASE_SECONDS or _warming.get():
         return
+    with _slow_lease_log_lock:
+        logged_at, unlogged = _slow_leases.get(workload, (None, 0))
+        if logged_at is not None and now - logged_at < _SLOW_LEASE_LOG_SECONDS:
+            _slow_leases[workload] = (logged_at, unlogged + 1)
+            return
+        _slow_leases[workload] = (now, 0)
     stats = pool.get_stats()
     _LOGGER.warning(
-        "Slow Postgres lease workload=%s wait_ms=%.0f borrower=%s pool_size=%s pool_max=%s waiting=%s held_by=%s",
-        workload, (now - wait_started) * 1000, borrower, stats.get("pool_size"), pool.max_size,
-        stats.get("requests_waiting", 0),
-        [f"{holder} for {(wait_started - since) * 1000:.0f} ms" for holder, since in holders],
+        "Slow Postgres lease workload=%s wait_ms=%.0f borrower=%s pool_size=%s pool_max=%s waiting=%s "
+        "not_logged_since_last=%s held_by=%s",
+        workload, (now - wait_started) * 1000, _borrower_name(borrower), stats.get("pool_size"), pool.max_size,
+        stats.get("requests_waiting", 0), unlogged,
+        [f"{_borrower_name(holder)} for {(wait_started - since) * 1000:.0f} ms" for holder, since in holders],
     )
 
 

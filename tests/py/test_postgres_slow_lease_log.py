@@ -2,9 +2,11 @@
 import asyncio
 import logging
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Route
 
 from music_app.services import foreground_requests, postgres_connections
 
@@ -47,7 +49,12 @@ def clock(monkeypatch):
     monkeypatch.setattr(postgres_connections, "perf_counter", lambda: clock.now)
     monkeypatch.setattr(postgres_connections, "_pools", {})
     monkeypatch.setattr(postgres_connections, "_lease_holders", {})
+    monkeypatch.setattr(postgres_connections, "_slow_leases", {})
     return clock
+
+
+ROUTES = [Route(path, lambda _request: None) for path in (
+    "/album-details", "/utilities/integrations", "/utilities/problematic-files/{album_key:path}", "/downloads/{token}")]
 
 
 def in_request(path, work):
@@ -60,7 +67,8 @@ def in_request(path, work):
     async def nothing(*_args):
         return None
 
-    scope = {"type": "http", "method": "GET", "path": path, "query_string": b"artist=Private%20Name"}
+    scope = {"type": "http", "method": "GET", "path": path, "app": SimpleNamespace(routes=ROUTES),
+             "query_string": b"artist=Private%20Name"}
     asyncio.run(foreground_requests.ForegroundRequestMiddleware(app)(scope, nothing, nothing))
 
 
@@ -89,10 +97,43 @@ def test_a_lease_that_waited_names_its_pool_its_borrower_and_the_holders(clock, 
     [message] = slow_leases(caplog)
     assert message == (
         "Slow Postgres lease workload=default wait_ms=2200 borrower=GET /utilities/integrations pool_size=8 pool_max=8 "
-        "waiting=3 held_by=['GET /album-details for 1250 ms']"
+        "waiting=3 not_logged_since_last=0 held_by=['GET /album-details for 1250 ms']"
     )
     assert "secret" not in caplog.text and "Private" not in caplog.text
     assert postgres_connections._lease_holders == {}
+
+
+@pytest.mark.parametrize(("path", "shown"), [
+    ("/utilities/problematic-files/Private Artist/Private Album (1999)", "GET /utilities/problematic-files/{album_key:path}"),
+    ("/downloads/a-secret-token", "GET /downloads/{token}"),
+    ("/Private Name/no such page", "GET (no route)"),
+])
+def test_the_line_names_a_route_never_what_its_path_carries(clock, caplog, path, shown):
+    clock.checkout_seconds = 2.0
+
+    def borrow():
+        with postgres_connections.pooled_connection(URL):
+            pass
+
+    in_request(path, borrow)
+    [message] = slow_leases(caplog)
+    assert f" borrower={shown} pool_size" in message
+    assert "Private" not in caplog.text and "secret" not in caplog.text
+
+
+def test_an_exhausted_pool_logs_one_line_per_interval_and_says_how_many_it_stands_for(clock, caplog):
+    clock.checkout_seconds = 1.0
+
+    def borrow(times):
+        for _ in range(times):
+            with postgres_connections.pooled_connection(URL):
+                pass
+
+    borrow(10)
+    assert len(slow_leases(caplog)) == 1
+    borrow(1)
+    first, second = slow_leases(caplog)
+    assert "not_logged_since_last=0" in first and "not_logged_since_last=9" in second
 
 
 def test_a_wait_that_ends_without_a_connection_is_named_too(clock, caplog):

@@ -926,3 +926,16 @@ generation and never move it. `/status` reports it as
 "pending" asks again only when it moves (owner, 2026-12-16), instead of
 retrying on a timer. `patch_gallery_membership` is unchanged. The migration
 changes no rows. Rollback: drop the trigger, the function and the column.
+
+## 0460: Worker instances record an unclean stop
+
+Migration `0460_record_worker_instance_unclean_stops.sql` adds
+`process_started_at` and `unclean_stop_at` to `ops.worker_instances`, with a
+partial index on the heartbeat of rows not yet found stopped. A process records
+its OS start time when it registers; a graceful stop still deletes its own row.
+A process that died without stopping (a reboot, a kill) is marked by the next
+process on its host that finds its pid gone or reused, or by any process once
+its heartbeat is older than 90 s, and its running jobs are queued again at
+once. Rows are still pruned a day after their last heartbeat. Existing rows
+keep nulls. The migration changes no rows. Rollback: drop the index and the
+two columns.

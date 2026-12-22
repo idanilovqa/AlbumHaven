@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.204 - 2026-12-22
+
+- Tests and CI, plus log lines that only debug builds of the Android app write; the app itself does not change. No budget, ceiling or assertion was relaxed.
+  - Flaky browser tests fixed at their cause: the gallery's previous-page check keeps one wheel outstanding and follows the card the app anchors on (FTC-GALLERY-NAV-031; its 25.8125 px failure stays open), the album search after a scan goes toward the album (FTC-TAGS-013), the phone track-table pinch waits for the scroll to rest, Settings contrast is measured again when its panel redraws, and Album Details reads both cover states at one moment (FTC-COVERS-046). Watcher fixtures stop the app before deleting its media.
+  - New coverage: notifications on a cold load and a watcher album appearing in the open gallery (FTC-COVERS-035, FTC-COVERS-018), and the gallery's anchor rule. The 82 phone, admin and sign-in browser tests that had no case id now have one.
+  - The Node tests run once with a report per test, JavaScript coverage is reported without a threshold, and a focused heavy-gate case id runs every test that carries it. Python tests share costly datasets and no longer wait out long real timers; a guard names any test that replays every migration without need.
+  - Diagnostics: performance targets that passed only on a recovery run, how a test's Chrome exited, the slowest journal-replay batch, and lock waits over 200 ms on the CI database server, which also looks for deadlocks after 200 ms instead of 1 s.
+  - No uploaded Playwright report can carry the web server environment, and a test keeps repository secrets off workflow and job level and off steps that run tests.
+  - Cover lookup tests end their preview downloads with the test, and the bounded-interaction check reports the same path on every run.
+  - Android: debug builds log why a return was or was not covered by the saved picture; the return tests watch for black pixels, and one owner holds the test port.
+
 ## 0.12.203 - 2026-12-22
 
 - Covers: a library scan no longer erases a cover saved while it runs. The cover lookup runs during scans and saves its choice to Postgres only. A progressive scan batch, published while the scan was still walking, wrote back the album's cover as the walk had read it before that save, often none, and the album lost its new cover (seen as FTC-COVERS-027 failures when the fetch landed inside the scan). The batch now takes, under the inventory lock, every cover saved after the scan began, as the full scan save already did. A cover not changed during the scan is written as before. No case, budget, timeout or assertion changed.

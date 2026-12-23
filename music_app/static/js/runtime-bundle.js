@@ -2374,13 +2374,15 @@ async function probeServerReachability() {
   if (!serverReachability.unreachable || serverReachability.probing) return;
   serverReachability.probing = true;
   clearTimeout(serverReachability.timer);
-  let answered = false;
+  let outcome = 'down';
   try {
-    answered = await checkServerHealth(NO_ANSWER_MS) === 'reachable';
+    outcome = await checkServerHealth(NO_ANSWER_MS);
   } finally {
     serverReachability.probing = false;
   }
-  if (answered) noteServerReachable();
+  // The page's line takes its words from what a check found, never from the device's network alone.
+  if (outcome !== 'reachable' && typeof window !== 'undefined') window.AlbumHavenAppCopy?.serverCheckSinceOnline?.(outcome);
+  if (outcome === 'reachable') noteServerReachable();
   else if (serverReachability.unreachable) scheduleReachabilityProbe();
 }
 

@@ -59,6 +59,12 @@
     let lastCheckSilent = false;
     let answered = false;
     let retryTimer = 0;
+    // The device came back online while the line showed. Until a check made since then gets through
+    // or fails, the line keeps its words: coming online says nothing about the server (run
+    // 51309807004: the line said "Can't reach the server" for a moment while the server answered).
+    let reconnecting = false;
+    let onlineCount = 0;
+    let silentSinceOnline = 0;
     // A browser's last save; a page the worker loaded from the server is already kept.
     let lastSave = marker?.getAttribute('content') === 'network' && navigator.serviceWorker?.controller
       ? { url: location.href, at: now() } : null;
@@ -108,11 +114,13 @@
       const notice = document.getElementById('app-copy-offline-notice');
       if (!notice) return;
       if (on) wordNotice(notice);
+      else reconnecting = false;
       notice.hidden = !on;
     }
 
     function wordNotice(notice = document.getElementById('app-copy-offline-notice')) {
       if (!notice?.setAttribute) return;
+      if (navigator.onLine !== false && reconnecting && !notice.hidden) return;
       const reason = navigator.onLine === false ? 'offline' : 'server';
       notice.setAttribute('data-reason', reason);
       for (const length of ['full', 'short']) {
@@ -139,6 +147,17 @@
       } else if (!startedFromCopy || answered) showNotice(false);
     }
 
+    // What a check made since the device came back online found: no answer at all twice in a row, or a
+    // failure to connect, is the server unavailable; an answer takes the line away where it comes.
+    function serverCheckSinceOnline(outcome) {
+      if (!reconnecting) return;
+      silentSinceOnline = outcome === 'silent' ? silentSinceOnline + 1 : 0;
+      if (outcome === 'down' || silentSinceOnline >= 2) {
+        reconnecting = false;
+        wordNotice();
+      }
+    }
+
     function setReadOnly(on) {
       if (!on) showNotice(false);
       if (readOnly === on) return;
@@ -148,6 +167,7 @@
 
     async function confirmAccount() {
       clearTimeout(retryTimer);
+      const sinceOnline = navigator.onLine !== false ? onlineCount : -1;
       const controller = new AbortController();
       let timedOut = false;
       const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
@@ -167,6 +187,9 @@
         clearTimeout(giveUp);
       }
       lastCheckSilent = timedOut;
+      if (sinceOnline === onlineCount && (!response || isGatewayFailure(response))) {
+        serverCheckSinceOnline(timedOut ? 'silent' : 'down');
+      }
       if (!response || response.status >= 500) {
         // Unconfirmed, the copy stays read-only and asks again; only an unreachable server shows the line.
         setReadOnly(true);
@@ -236,10 +259,15 @@
     });
     if (inBrowser) window.addEventListener('pagehide', saveInBrowser);
     window.addEventListener('online', () => {
-      wordNotice();
+      onlineCount += 1;
+      silentSinceOnline = 0;
+      reconnecting = document.getElementById('app-copy-offline-notice')?.hidden === false;
       if (readOnly) void confirmAccount();
     });
-    window.addEventListener('offline', () => wordNotice());
+    window.addEventListener('offline', () => {
+      reconnecting = false;
+      wordNotice();
+    });
     // A browser shows its copy only when the server could not answer, so the copy starts read-only.
     // The notice waits for the account check unless the device itself is offline or the server
     // already gave no answer for the worker's whole wait.
@@ -250,7 +278,7 @@
     if (startedFromCopy) void confirmAccount();
 
     return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer,
-      setServerUnreachable };
+      setServerUnreachable, serverCheckSinceOnline };
   }
 
   if (typeof module === 'object' && module.exports) module.exports = { createAppCopyClient };

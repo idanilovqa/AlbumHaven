@@ -58,3 +58,94 @@ class RatingChoiceService:
         raise RatingChoiceRequired({
             "error": "rating_choice_required", "message": MESSAGE, "ratings_ref": ref,
             "copies": [{**copy, "rating": _rating(copy.get("rating"))} for copy in copies]})
+
+
+# The user's choice is kept as the account's own rating, apart from a rating seeded from tags.
+CHOSEN_PROVENANCE = "rating_choice"
+
+_HELD_RATINGS_SQL = """
+    select album_key, rating, provenance, created_at, updated_at, metadata from app.album_ratings
+    where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
+    order by album_key for update
+"""
+_ARTISTS_SQL = """
+    select albums.album_key, artists.name as artist from library.local_albums albums
+    left join library.local_artists artists on artists.id = albums.artist_id
+    where albums.library_id = %(library_id)s and albums.album_key = any(%(album_keys)s::text[])
+"""
+_WRITE_CHOSEN_SQL = """
+    insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+    select %(account_id)s, %(library_id)s, album_key, %(rating)s, %(provenance)s
+    from unnest(%(album_keys)s::text[]) as chosen(album_key)
+    on conflict (account_id, library_id, album_key)
+    do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()
+"""
+# Only rows that still hold the choice go back: a rating saved since then stays.
+_PUT_BACK_SQL = """
+    with previous as (
+      select * from jsonb_to_recordset(%(previous)s::jsonb) as row(album_key text, rating smallint, provenance text,
+        created_at timestamptz, updated_at timestamptz, metadata jsonb)),
+    restored as (
+      update app.album_ratings ratings set rating = previous.rating, provenance = previous.provenance,
+        created_at = previous.created_at, updated_at = previous.updated_at, metadata = previous.metadata
+      from previous
+      where ratings.account_id = %(account_id)s and ratings.library_id = %(library_id)s
+        and ratings.album_key = previous.album_key and ratings.provenance = %(provenance)s
+        and ratings.rating = %(rating)s)
+    delete from app.album_ratings ratings
+    where ratings.account_id = %(account_id)s and ratings.library_id = %(library_id)s
+      and ratings.album_key = any(%(added)s::text[]) and ratings.provenance = %(provenance)s
+      and ratings.rating = %(rating)s
+"""
+
+
+class AlbumRatingChoice:
+    """The choice applied to albums that become one (an edition's albums): their ratings by this account are read
+    and held in one transaction, the choice is checked against exactly those ratings, and the chosen rating is
+    written on every album, so the join that follows has one rating to carry. ``put_back`` undoes it when the
+    action then changes nothing."""
+
+    def __init__(self, config: Mapping[str, object], *, connect=None):
+        from music_app.services.postgres_connections import pooled_connection
+
+        self._rule = RatingChoiceService(config)
+        self._url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+        self._connect = connect or pooled_connection
+
+    def apply(self, *, library_id: int, account_id: int, album_key: str,
+              albums: Sequence[Mapping[str, object]], choice: object) -> dict[str, object] | None:
+        """``albums``: {album_key, album, folder, tracks} each; their artists are read by key. None when no choice was needed; otherwise
+        what ``put_back`` needs and the ratings it replaced. Raises RatingChoiceRequired before writing anything."""
+        keys = [str(album["album_key"]) for album in albums]
+        parameters = {"account_id": int(account_id), "library_id": int(library_id), "album_keys": keys}
+        with self._connect(self._url) as connection, connection.transaction():
+            held = {row["album_key"]: dict(row) for row in connection.execute(_HELD_RATINGS_SQL, parameters)}
+            artists = {row["album_key"]: row["artist"] for row in connection.execute(_ARTISTS_SQL, parameters)}
+            copies = [{"ref": key, "rating": (held.get(key) or {}).get("rating"), "album_key": key,
+                       "album": album.get("album"), "artist": artists.get(key) or "",
+                       "folder": album.get("folder"), "tracks": album.get("tracks")}
+                      for key, album in zip(keys, albums)]
+            rating = self._rule.decide(library_id=library_id, album_key=album_key, copies=copies, choice=choice)
+            if rating is None:
+                return None
+            connection.execute(_WRITE_CHOSEN_SQL, {**parameters, "rating": rating, "provenance": CHOSEN_PROVENANCE})
+        return {"rating": rating, "previous": list(held.values()), "added": [key for key in keys if key not in held],
+                "replaced": [{"album": copy["album"], "artist": copy["artist"], "rating": copy["rating"]}
+                             for copy in copies if copy["rating"] not in (None, rating)]}
+
+    def put_back(self, *, library_id: int, account_id: int, applied: Mapping[str, object]) -> None:
+        from psycopg.types.json import Jsonb
+
+        previous = [{**row, "created_at": row["created_at"].isoformat(), "updated_at": row["updated_at"].isoformat()}
+                    for row in applied["previous"]]
+        with self._connect(self._url) as connection, connection.transaction():
+            connection.execute(_PUT_BACK_SQL, {
+                "account_id": int(account_id), "library_id": int(library_id), "previous": Jsonb(previous),
+                "added": list(applied["added"]), "rating": applied["rating"], "provenance": CHOSEN_PROVENANCE})
+
+
+def ratings_replaced_history_entry(album: str, applied: Mapping[str, object]) -> dict[str, object]:
+    """One Log History entry naming the ratings the choice replaced, written once the action is done."""
+    replaced = "; ".join(f"{entry['album']}: {entry['rating']}" for entry in applied["replaced"])
+    return {"action": "Rating chosen", "event_type": "album_rating_chosen", "source": "combine", "level": "info",
+            "album": album, "message": f"Kept rating {applied['rating']}; replaced {replaced}."}

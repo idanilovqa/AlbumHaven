@@ -81,6 +81,7 @@ from music_app.services.stray_fold_decision import decide_committed_folds, decid
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
 from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
+from music_app.services.rating_choice import RatingChoiceRequired
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -2149,7 +2150,8 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
     if edition:
         return await _combine_edition_response(request, config, library_id, album_key, keep_ref,
                                                preview=payload.get("confirmed") is not True,
-                                               history_scope=history_scope)
+                                               history_scope=history_scope,
+                                               rating_choice=payload.get("rating_choice"))
     try:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
@@ -2170,7 +2172,8 @@ _TAGS_STILL_WRITING = "Another Combine is still writing its tags. Try again when
 
 
 async def _combine_edition_response(request: Request, config, library_id: int, album_key: str, keep_ref: str, *,
-                                    preview: bool, history_scope: HistoryScope | None) -> JSONResponse:
+                                    preview: bool, history_scope: HistoryScope | None,
+                                    rating_choice: object = None) -> JSONResponse:
     """The edition's Combine: the preview, or the moves, then the Edits Queue writer's task saving each album's
     tags with Edit Tags, one after another; the client follows that job. When a save fails the files stay moved,
     the edition's label stays on, and Combine again writes the tags that are left."""
@@ -2186,10 +2189,14 @@ async def _combine_edition_response(request: Request, config, library_id: int, a
     try:
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine_edition(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview,
+                account_id=request.state.current_actor.account_id, rating_choice=rating_choice),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The albums' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers=headers)
     if preview:
         return JSONResponse({"ok": True, "preview": result}, headers=headers)
     job = writer.start_tag_job(actor_account_id=request.state.current_actor.account_id, library_id=library_id,

@@ -1,0 +1,123 @@
+"""The rating choice on real Postgres: this account's ratings of the albums that become one are held and checked
+in one transaction, the chosen one is written on every album as the user's own, and putting it back restores
+only what still holds the choice."""
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.services.rating_choice import CHOSEN_PROVENANCE, AlbumRatingChoice, RatingChoiceRequired
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+
+SECRET = {"hmac": {"secret": "test-only-secret-for-rating-choice-refs", "key_version": 1}}
+
+
+@pytest.fixture
+def albums(watcher_repair_inventory):  # noqa: F811 - fixture
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Harbor Field/Tidal Atlas (CD 1)/01.flac", album="Tidal Atlas (CD 1)"),
+                 fixture.entry("Harbor Field/Tidal Atlas (CD 2)/01.flac", album="Tidal Atlas (CD 2)"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        rows = connection.execute("""select albums.album_key, albums.library_id, libraries.owner_account_id as account_id
+            from library.local_albums albums join library.libraries libraries on libraries.id = albums.library_id
+            order by albums.title""").fetchall()
+    return SimpleNamespace(fixture=fixture, keys=[row["album_key"] for row in rows], library_id=rows[0]["library_id"],
+                           account_id=rows[0]["account_id"], url=fixture.setup_url)
+
+
+def _rate(albums, ratings, provenance="file_tag_scan"):
+    with isolatedPostgres._connect(albums.url) as connection:
+        for key, rating in zip(albums.keys, ratings):
+            if rating is not None:
+                connection.execute("""insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+                    values (%s, %s, %s, %s, %s)""", (albums.account_id, albums.library_id, key, rating, provenance))
+
+
+def _ratings(albums):
+    with isolatedPostgres._connect(albums.url) as connection:
+        return {row["album_key"]: (row["rating"], row["provenance"]) for row in connection.execute(
+            "select album_key, rating, provenance from app.album_ratings where account_id = %s order by 1",
+            (albums.account_id,))}
+
+
+def _choice(albums):
+    return AlbumRatingChoice({**albums.fixture.config, **SECRET}, connect=isolatedPostgres._connect)
+
+
+def _apply(albums, choice=None):
+    listed = [{"album_key": key, "album": f"Tidal Atlas (CD {index})", "folder": "",
+               "tracks": 1} for index, key in enumerate(albums.keys, 1)]
+    return _choice(albums).apply(library_id=albums.library_id, account_id=albums.account_id,
+                                 album_key=albums.keys[0], albums=listed, choice=choice)
+
+
+def _ref(albums):
+    with pytest.raises(RatingChoiceRequired) as raised:
+        _apply(albums)
+    return raised.value.payload["ratings_ref"]
+
+
+def test_live_the_chosen_rating_is_written_on_every_album_as_the_users_own(albums):
+    _rate(albums, [8, 6])
+    applied = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": _ref(albums)})
+
+    assert applied["rating"] == 6 and applied["replaced"] == [
+        {"album": "Tidal Atlas (CD 1)", "artist": "Harbor Field", "rating": 8}]
+    assert _ratings(albums) == {key: (6, CHOSEN_PROVENANCE) for key in albums.keys}
+
+
+@pytest.mark.parametrize("ratings", [[8, 8], [8, None], [None, None]], ids=["same", "one-unrated", "none-rated"])
+def test_live_one_rating_or_one_rated_album_writes_nothing(albums, ratings):
+    _rate(albums, ratings)
+    before = _ratings(albums)
+    assert _apply(albums) is None
+    assert _ratings(albums) == before
+
+
+def test_live_a_rating_saved_after_the_dialog_asks_again(albums):
+    _rate(albums, [8, 6])
+    ref = _ref(albums)
+    with isolatedPostgres._connect(albums.url) as connection:
+        connection.execute("update app.album_ratings set rating = 5 where album_key = %s", (albums.keys[1],))
+    with pytest.raises(RatingChoiceRequired) as raised:
+        _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": ref})
+    assert [copy["rating"] for copy in raised.value.payload["copies"]] == [8, 5]
+    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (5, "file_tag_scan")}
+
+
+def test_live_a_rating_written_while_the_choice_holds_the_rows_waits_and_is_checked_after_it(albums):
+    _rate(albums, [8, 6])
+    ref = _ref(albums)
+    with isolatedPostgres._connect(albums.url) as writer:
+        writer.execute("update app.album_ratings set rating = 5 where album_key = %s", (albums.keys[1],))
+        outcome = {}
+
+        def choose():
+            try:
+                outcome["applied"] = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": ref})
+            except RatingChoiceRequired as refusal:
+                outcome["refused"] = refusal.payload
+
+        thread = threading.Thread(target=choose)
+        thread.start()
+        thread.join(timeout=2)
+        assert thread.is_alive(), "the choice did not wait for the writer holding a rating"
+        writer.commit()
+    thread.join(timeout=60)
+    assert [copy["rating"] for copy in outcome["refused"]["copies"]] == [8, 5], "a rating saved meanwhile was lost"
+
+
+def test_live_putting_the_choice_back_restores_the_ratings_and_keeps_one_saved_since(albums):
+    _rate(albums, [8, 6])
+    applied = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": _ref(albums)})
+    _choice(albums).put_back(library_id=albums.library_id, account_id=albums.account_id, applied=applied)
+    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (6, "file_tag_scan")}
+
+    applied = _apply(albums, {"copy_ref": albums.keys[0], "ratings_ref": _ref(albums)})
+    with isolatedPostgres._connect(albums.url) as connection:
+        connection.execute("update app.album_ratings set rating = 3, provenance = 'explicit_import' where album_key = %s",
+                           (albums.keys[1],))
+    _choice(albums).put_back(library_id=albums.library_id, account_id=albums.account_id, applied=applied)
+    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (3, "explicit_import")}
+

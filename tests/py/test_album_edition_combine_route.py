@@ -20,9 +20,16 @@ _UPDATES = [{"album_key": "a1", "title": "Tidal Atlas (CD 1)", "paths": ["K/01.f
 class _Service:
     def __init__(self, calls):
         self.calls = calls
+        self.rating_choices = getattr(calls, "rating_choices", [])
 
-    def combine_edition(self, *, library_id, album_key, keep_ref, preview=False):
+    refusal = None
+
+    def combine_edition(self, *, library_id, album_key, keep_ref, preview=False, account_id=None,
+                        rating_choice=None):
         self.calls.append(("combine_edition", album_key, keep_ref, preview))
+        self.rating_choices.append((account_id, rating_choice))
+        if _Service.refusal is not None and rating_choice is None:
+            raise _Service.refusal
         if preview:
             return {"title": "Tidal Atlas", "total_discs": 2, "moved": 2, "kept_folder": "K",
                     "discs": [{"disc_number": 1, "track_numbers": [1, 2]}]}
@@ -47,13 +54,18 @@ class _Writer:
 
 @pytest.fixture
 def combine(library_app, monkeypatch):  # noqa: F811 - fixture
-    calls: list[tuple] = []
+    class Calls(list):
+        rating_choices: list[tuple] = []
+
+    calls = Calls()
+    calls.rating_choices = []
     scopes: list[object] = []
     monkeypatch.setattr(routes, "album_combine_service",
                         lambda _config, _policy, history_scope: scopes.append(history_scope) or _Service(calls))
     writer = _Writer()
     library_app.state.musicbrainz_corrections_writer = writer
-    return SimpleNamespace(app=library_app, calls=calls, writer=writer, scopes=scopes)
+    return SimpleNamespace(app=library_app, calls=calls, writer=writer, scopes=scopes,
+                           rating_choices=calls.rating_choices)
 
 
 def test_the_preview_answers_the_plan_and_starts_no_job(combine):
@@ -61,6 +73,28 @@ def test_the_preview_answers_the_plan_and_starts_no_job(combine):
     assert status == 200
     assert decode_json(body)["preview"]["discs"] == [{"disc_number": 1, "track_numbers": [1, 2]}]
     assert combine.calls == [("combine_edition", _BODY["album_key"], "ref", True)] and combine.writer.jobs == []
+
+
+def test_differently_rated_albums_answer_the_choice_and_the_choice_reaches_the_combine(combine, monkeypatch):
+    from music_app.services.rating_choice import RatingChoiceRequired
+
+    copies = [{"ref": "a1", "rating": 8}, {"ref": "a2", "rating": 6}]
+    monkeypatch.setattr(_Service, "refusal", RatingChoiceRequired({
+        "error": "rating_choice_required", "message": "These copies have different ratings. Choose the rating to keep.",
+        "ratings_ref": "rc1.1.x", "copies": copies}))
+    status, _headers, body = run_asgi_request(combine.app, "POST", _PATH, json_body={**_BODY, "confirmed": True})
+    assert status == 409
+    assert decode_json(body) == {"ok": False, "error": "rating_choice_required", "ratings_ref": "rc1.1.x",
+                                 "message": "These copies have different ratings. Choose the rating to keep.",
+                                 "copies": copies}
+    assert combine.writer.jobs == [], "a tag job started without a rating"
+
+    choice = {"copy_ref": "a2", "ratings_ref": "rc1.1.x"}
+    status, _headers, _body = run_asgi_request(combine.app, "POST", _PATH,
+                                               json_body={**_BODY, "confirmed": True, "rating_choice": choice})
+    assert status == 200
+    account, sent = combine.rating_choices[-1]
+    assert sent == choice and account == combine.writer.jobs[0]["actor"]
 
 
 def test_confirming_moves_then_hands_every_albums_tags_to_one_job(combine):

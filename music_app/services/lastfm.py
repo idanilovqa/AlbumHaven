@@ -532,6 +532,8 @@ class LastfmScrobble:
     timestamp: int
     artist: str
     track: str
+    album: str = ""
+    mbid: str = ""
 
 
 LASTFM_RECENT_TRACKS_PAGE_LIMIT = 200
@@ -570,8 +572,39 @@ def get_lastfm_scrobbles_between(
                 timestamp=int(uts),
                 artist=(track.findtext("artist") or "").strip(),
                 track=(track.findtext("name") or "").strip(),
+                album=(track.findtext("album") or "").strip(),
+                mbid=(track.findtext("mbid") or "").strip(),
             ))
     return scrobbles, int(pages)
+
+
+def get_lastfm_loved_tracks(
+    config: dict[str, Any], *, username: str, page: int = 1,
+) -> tuple[list[LastfmScrobble], int]:
+    """One page, newest first, of the account's loved tracks, timed when each was loved, and how many pages
+    there are. Last.fm gives no album for a love."""
+    root = _post_lastfm(config, "user.getLovedTracks", {
+        "user": username, "limit": LASTFM_RECENT_TRACKS_PAGE_LIMIT, "page": int(page),
+    })
+    loved = root.find("lovedtracks")
+    pages = str(loved.get("totalPages") or "").strip() if loved is not None else ""
+    if not pages.isdigit():
+        raise LastfmError(
+            "Last.fm loved tracks response did not include its page count.",
+            retryable=True,
+            error_kind="malformed_response",
+        )
+    tracks = []
+    for track in loved.findall("track"):
+        date = track.find("date")
+        uts = str(date.get("uts") or "").strip() if date is not None else ""
+        tracks.append(LastfmScrobble(
+            timestamp=int(uts) if uts.isdigit() else 0,
+            artist=(track.findtext("artist/name") or "").strip(),
+            track=(track.findtext("name") or "").strip(),
+            mbid=(track.findtext("mbid") or "").strip(),
+        ))
+    return tracks, int(pages)
 
 
 def get_lastfm_total_scrobbles(

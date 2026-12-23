@@ -1,0 +1,230 @@
+"""Which local song an imported Last.fm play or love belongs to.
+
+One play belongs to exactly one local song or to none: a title several songs share is never credited to all of
+them. A play nothing decides still counts for its artist, and for its album when that is known. Pure: the caller
+reads the songs and the plays, and stores the answers.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+
+from music_app.services.cover_provider_matching import transliterate_cyrillic
+
+# Plays further apart than this belong to different sittings and say nothing about each other.
+SESSION_GAP_SECONDS = 30 * 60
+# Last.fm times a play's start, so the time to the next play is about the song's length.
+LENGTH_TOLERANCE_SECONDS = 15
+LENGTH_CLEAR_DIFFERENCE_SECONDS = 45
+
+_FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
+# The same recording under another label. Live, demo, acoustic and remix are other recordings and stay in the key.
+_SAME_RECORDING = (r"(?:\d{4}\s+)?(?:digital(?:ly)?\s+)?re-?master(?:ed)?(?:\s+(?:version|edition))?(?:\s+\d{4})?"
+                   r"|explicit|clean|album version|single|ep|bonus track")
+_TITLE_LABEL = re.compile(rf"\s*[\(\[]\s*(?:{_SAME_RECORDING})\s*[\)\]]|\s+-\s+(?:{_SAME_RECORDING})\s*$", re.I)
+_EDITION = (r"[^)\]]*\b(?:edition|deluxe|expanded|re-?master(?:ed)?|re-?issue|bonus|explicit|anniversary|digipak"
+            r"|limited|version)\b[^)\]]*")
+_ALBUM_LABEL = re.compile(
+    rf"\s*[\(\[]{_EDITION}[\)\]]|\s*[\(\[,]?\s*\b(?:cd|dis[ck])\s*\.?\s*\d+\s*[\)\]]?\s*$"
+    r"|\s+-\s+(?:single|ep|(?:\d{4}\s+)?re-?master(?:ed)?)\s*$", re.I)
+
+
+@dataclass(frozen=True)
+class LocalSong:
+    id: int
+    album_id: int | None
+    artists: tuple[str, ...]
+    title: str
+    album: str = ""
+    disc: int | None = None
+    number: int | None = None
+    duration: float | None = None
+    mbid: str = ""
+
+
+@dataclass(frozen=True)
+class Play:
+    timestamp: int
+    artist: str
+    title: str
+    album: str = ""
+    mbid: str = ""
+
+
+@dataclass(frozen=True)
+class Match:
+    """`evidence` says what decided: mbid, album, only_song, neighbours, length or love_time. A match without a
+    song says why: other_album, ambiguous or not_in_library."""
+    evidence: str
+    song_id: int | None = None
+    album_id: int | None = None
+    candidates: tuple[int, ...] = ()
+
+
+def name_key(value: object) -> str:
+    """One spelling for a name: case, accents, punctuation, "&" and Cyrillic aside; other scripts stay."""
+    text = unicodedata.normalize("NFKC", str(value or "")).replace("&", " and ").replace("'", "").replace("’", "")
+    folded = unicodedata.normalize("NFKD", transliterate_cyrillic(text)).casefold()
+    words = "".join(
+        " " if not (char.isalnum() or unicodedata.combining(char)) else char
+        for char in folded if not "\u0300" <= char <= "\u036f"
+    ).split()
+    # A name made only of symbols ("?") is still a name.
+    return " ".join(words) or "".join(str(value or "").split())
+
+
+def artist_key(value: object) -> str:
+    key = name_key(value)
+    return key.removeprefix("the ") or key
+
+
+def title_key(value: object) -> str:
+    text = str(value or "")
+    return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
+
+
+def album_key(value: object) -> str:
+    text = str(value or "")
+    previous = None
+    stripped = text
+    while stripped != previous:
+        previous, stripped = stripped, _ALBUM_LABEL.sub("", stripped)
+    return name_key(stripped.strip() or text)
+
+
+class PlayMatcher:
+    def __init__(self, songs: Iterable[LocalSong]):
+        self._songs = {song.id: song for song in songs}
+        self._by_name: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
+        self._by_mbid: dict[str, list[LocalSong]] = defaultdict(list)
+        for song in sorted(self._songs.values(), key=lambda item: item.id):
+            title = title_key(song.title)
+            for artist in dict.fromkeys(artist_key(name) for name in song.artists if name):
+                self._by_name[artist, title].append(song)
+            if song.mbid:
+                self._by_mbid[song.mbid.casefold()].append(song)
+
+    def candidates(self, artist: str, title: str) -> list[LocalSong]:
+        return self._by_name.get((artist_key(artist), title_key(title)), [])
+
+    def match_plays(self, plays: Sequence[Play]) -> list[Match]:
+        """One match per play, in the order given. `plays` must be ordered by time."""
+        matches: list[Match] = []
+        open_songs: dict[int, list[LocalSong]] = {}
+        for index, play in enumerate(plays):
+            match, left = self._match_by_name(play)
+            matches.append(match)
+            if left:
+                open_songs[index] = left
+        # A play placed by its neighbours can place the one beside it: forwards, then backwards.
+        for order in (sorted(open_songs), sorted(open_songs, reverse=True)):
+            for index in order:
+                if index in open_songs:
+                    song = self._by_neighbours(plays, matches, index, open_songs[index])
+                    if song is not None:
+                        matches[index] = self._placed(song, "neighbours", open_songs.pop(index))
+        for index, left in open_songs.items():
+            song = self._by_length(plays, index, left)
+            if song is not None:
+                matches[index] = self._placed(song, "length", left)
+        return matches
+
+    def match_love(self, artist: str, title: str, loved_at: int, plays: Sequence[Play],
+                   matches: Sequence[Match]) -> Match:
+        """A love names no album: the song playing when it was given, when several songs share the title."""
+        songs = _one_per_position(self.candidates(artist, title))
+        if not songs:
+            return Match("not_in_library")
+        if len(songs) == 1:
+            return self._placed(songs[0], "only_song", songs)
+        ids = {song.id for song in self.candidates(artist, title)}
+        index = bisect_right(plays, loved_at, key=lambda play: play.timestamp) - 1
+        # People love what is playing or what just ended.
+        while index >= 0 and loved_at - plays[index].timestamp <= SESSION_GAP_SECONDS:
+            if matches[index].song_id in ids:
+                return replace(matches[index], evidence="love_time")
+            index -= 1
+        return self._unplaced("ambiguous", songs)
+
+    def _match_by_name(self, play: Play) -> tuple[Match, list[LocalSong]]:
+        """The match by name, and the songs still to choose from when the names leave several."""
+        named = self.candidates(play.artist, play.title)
+        if play.mbid:
+            exact = _one_per_position(self._by_mbid.get(play.mbid.casefold(), []))
+            if len(exact) == 1:
+                return self._placed(exact[0], "mbid", exact), []
+        if not named:
+            return Match("not_in_library"), []
+        if play.album:
+            wanted = album_key(play.album)
+            on_album = _one_per_position([song for song in named if album_key(song.album) == wanted])
+            if not on_album:
+                # Another album's song of the same name may be another recording: never credit it here.
+                return self._unplaced("other_album", _one_per_position(named), album_known=False), []
+            if len(on_album) == 1:
+                return self._placed(on_album[0], "album", on_album), []
+            return self._unplaced("ambiguous", on_album), on_album
+        songs = _one_per_position(named)
+        if len(songs) == 1:
+            return self._placed(songs[0], "only_song", songs), []
+        return self._unplaced("ambiguous", songs), songs
+
+    def _by_neighbours(self, plays: Sequence[Play], matches: Sequence[Match], index: int,
+                       songs: list[LocalSong]) -> LocalSong | None:
+        scores = dict.fromkeys((song.id for song in songs), 0)
+        for step in (-1, 1):
+            other = index + step
+            if not 0 <= other < len(plays):
+                continue
+            if abs(plays[other].timestamp - plays[index].timestamp) > SESSION_GAP_SECONDS:
+                continue
+            beside = self._songs.get(matches[other].song_id or 0)
+            if beside is None or beside.number is None:
+                continue
+            for song in songs:
+                if song.album_id == beside.album_id and (song.disc or 1) == (beside.disc or 1) \
+                        and song.number is not None and song.number - beside.number == -step:
+                    scores[song.id] += 1
+        return _clear_best(songs, scores)
+
+    @staticmethod
+    def _by_length(plays: Sequence[Play], index: int, songs: list[LocalSong]) -> LocalSong | None:
+        if index + 1 >= len(plays) or any(not song.duration for song in songs):
+            return None
+        played = plays[index + 1].timestamp - plays[index].timestamp
+        if not 0 < played <= SESSION_GAP_SECONDS:
+            return None
+        ranked = sorted(songs, key=lambda song: abs(song.duration - played))
+        best, second = (abs(song.duration - played) for song in ranked[:2])
+        if best <= LENGTH_TOLERANCE_SECONDS and second - best >= LENGTH_CLEAR_DIFFERENCE_SECONDS:
+            return ranked[0]
+        return None
+
+    @staticmethod
+    def _placed(song: LocalSong, evidence: str, songs: Sequence[LocalSong]) -> Match:
+        return Match(evidence, song.id, song.album_id, tuple(item.id for item in songs))
+
+    @staticmethod
+    def _unplaced(evidence: str, songs: Sequence[LocalSong], *, album_known: bool = True) -> Match:
+        albums = {song.album_id for song in songs}
+        return Match(evidence, None, albums.pop() if album_known and len(albums) == 1 else None,
+                     tuple(song.id for song in songs))
+
+
+def _one_per_position(songs: Sequence[LocalSong]) -> list[LocalSong]:
+    """A second copy of an album is the same song: the first copy stands for it."""
+    first: dict[object, LocalSong] = {}
+    for song in songs:
+        position = (album_key(song.album), song.disc or 1, song.number) if song.album and song.number else song.id
+        first.setdefault(position, song)
+    return list(first.values())
+
+
+def _clear_best(songs: Sequence[LocalSong], scores: dict[int, int]) -> LocalSong | None:
+    top = max(scores.values(), default=0)
+    best = [song for song in songs if scores[song.id] == top]
+    return best[0] if top and len(best) == 1 else None

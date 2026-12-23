@@ -1,0 +1,125 @@
+"""One Last.fm play or love belongs to one local song, or to none."""
+from __future__ import annotations
+
+import pytest
+
+from music_app.services.lastfm_play_matching import LocalSong, Play, PlayMatcher, album_key, artist_key, title_key
+
+T = 1_700_000_000
+
+
+def _album(first_id, album_id, album, titles, *, artist="Artist", durations=None):
+    return [LocalSong(first_id + index, album_id, (artist,), title, album, 1, index + 1,
+                      (durations or {}).get(index + 1, 240.0)) for index, title in enumerate(titles)]
+
+
+FIRST = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"])
+OTHER = _album(11, 20, "Other", ["Overture", "Road", "River"])
+# One title opens and closes this album as two songs of different length.
+FRAMED = _album(21, 30, "Framed", ["Frame", "Middle", "Late", "Frame"], durations={1: 180.0, 4: 540.0})
+
+
+def _match(songs, *plays):
+    return PlayMatcher(songs).match_plays([Play(*play) for play in plays])
+
+
+def test_the_album_name_places_a_title_several_albums_share():
+    first, other = _match(FIRST + OTHER, (T, "Artist", "Overture", "First"), (T + 9000, "Artist", "Overture", "Other"))
+    assert (first.song_id, first.evidence) == (1, "album")
+    assert (other.song_id, other.evidence) == (11, "album")
+
+
+def test_a_shared_title_without_any_evidence_is_credited_to_no_song():
+    [match] = _match(FIRST + OTHER, (T, "Artist", "Overture"))
+    assert (match.song_id, match.album_id, match.evidence) == (None, None, "ambiguous")
+    assert match.candidates == (1, 11)
+
+
+def test_a_play_from_an_album_not_in_the_library_is_not_given_to_another_albums_song():
+    [match] = _match(FIRST, (T, "Artist", "Overture", "A Third Album"))
+    assert (match.song_id, match.album_id, match.evidence) == (None, None, "other_album")
+
+
+def test_the_songs_beside_a_play_place_a_title_used_twice_on_one_album():
+    opening, _middle, _late, closing = _match(
+        FRAMED, (T, "Artist", "Frame", "Framed"), (T + 180, "Artist", "Middle", "Framed"),
+        (T + 420, "Artist", "Late", "Framed"), (T + 660, "Artist", "Frame", "Framed"))
+    assert (opening.song_id, opening.evidence) == (21, "neighbours")
+    assert (closing.song_id, closing.evidence) == (24, "neighbours")
+
+
+def test_neighbours_place_a_shared_title_sent_without_an_album():
+    first, _second = _match(FIRST + OTHER, (T, "Artist", "Overture"), (T + 240, "Artist", "Second Song"))
+    assert (first.song_id, first.evidence) == (1, "neighbours")
+
+
+def test_a_neighbour_from_another_sitting_says_nothing():
+    first, _second = _match(FIRST + OTHER, (T, "Artist", "Overture"), (T + 7200, "Artist", "Second Song"))
+    assert first.song_id is None
+
+
+@pytest.mark.parametrize("played, song_id", [(182, 21), (538, 24), (360, None)])
+def test_the_played_length_places_a_repeated_title_only_when_it_is_clear(played, song_id):
+    match, _next = _match(FRAMED, (T, "Artist", "Frame", "Framed"), (T + played, "Someone", "Else"))
+    assert match.song_id == song_id
+    assert match.evidence == ("length" if song_id else "ambiguous")
+    assert match.album_id == 30, "the play still counts for its album"
+
+
+def test_a_second_copy_of_an_album_is_the_same_song():
+    copy = _album(101, 11, "First (Deluxe Edition)", ["Overture", "Second Song", "Third Song"])
+    [match] = _match(FIRST + copy, (T, "Artist", "Overture", "First"))
+    assert (match.song_id, match.evidence) == (1, "album")
+
+
+def test_an_exact_recording_id_wins_over_the_names():
+    songs = [LocalSong(1, 10, ("Artist",), "Overture", "First", 1, 1, 200.0, "AB-1"), *OTHER]
+    [match] = PlayMatcher(songs).match_plays([Play(T, "Artist", "Overture", "", "ab-1")])
+    assert (match.song_id, match.evidence) == (1, "mbid")
+
+
+def test_music_not_in_the_library_is_kept_apart():
+    [match] = _match(FIRST, (T, "Artist", "Unknown Song", "First"))
+    assert (match.song_id, match.evidence) == (None, "not_in_library")
+
+
+def test_a_love_goes_to_the_song_that_was_playing():
+    plays = [Play(T, "Artist", "Overture", "Other"), Play(T + 240, "Artist", "Road", "Other")]
+    matcher = PlayMatcher(FIRST + OTHER)
+    matches = matcher.match_plays(plays)
+    assert matcher.match_love("Artist", "Overture", T + 100, plays, matches).song_id == 11
+    assert matcher.match_love("Artist", "Overture", T + 260, plays, matches).evidence == "love_time"
+    later = matcher.match_love("Artist", "Overture", T + 90_000, plays, matches)
+    assert (later.song_id, later.candidates) == (None, (1, 11))
+    assert matcher.match_love("Artist", "River", T + 90_000, plays, matches).song_id == 13
+
+
+@pytest.mark.parametrize("left, right", [
+    ("Song - 2011 Remaster", "Song"), ("Song (Remastered 2009)", "Song"), ("Song [Explicit]", "Song"),
+    ("Song (feat. Guest)", "Song"), ("Rock & Roll", "Rock and Roll"), ("Don’t Stop", "Don't Stop"),
+    ("Осень", "Osen"), ("Été", "Ete"),
+])
+def test_spellings_of_one_recording_share_a_title(left, right):
+    assert title_key(left) == title_key(right)
+
+
+@pytest.mark.parametrize("left, right", [
+    ("Song (Live)", "Song"), ("Song (Demo)", "Song"), ("Song - Acoustic", "Song"), ("Part 1", "Part 2"),
+    ("春", "夏"), ("?", "!"), ("Remastered", "Explicit"),
+])
+def test_other_recordings_and_titles_stay_apart(left, right):
+    assert title_key(left) != title_key(right)
+
+
+@pytest.mark.parametrize("left, right, same", [
+    ("Album (Deluxe Edition)", "Album", True), ("Album [Disc 2]", "Album", True), ("Album CD1", "Album", True),
+    ("Album (Remastered) [Bonus Tracks Version]", "Album", True), ("Album Vol. 1", "Album Vol. 2", False),
+    ("Album (Live)", "Album", False), ("?", "??", False),
+])
+def test_editions_of_one_album_share_a_key(left, right, same):
+    assert (album_key(left) == album_key(right)) is same
+
+
+def test_a_leading_article_does_not_make_another_artist():
+    assert artist_key("The Band") == artist_key("band")
+    assert artist_key("The The") == "the"

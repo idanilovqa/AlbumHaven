@@ -1029,7 +1029,7 @@ def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks:
         works = [track.get("title") for track in local_tracks if names_a_work(track.get("title"))]
         listed_titles = [track.get("title") for track in remote_tracks if names_a_work(track.get("title"))]
         return bool(listed_titles) and sum(
-            not any(same_work(title, listed) for listed in listed_titles) for title in works) * 4 > len(works)
+            all(works_differ(title, listed) for listed in listed_titles) for title in works) * 4 > len(works)
     ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
                                                        int(track.get("track_number") or 0)))
     pairs = [(local, remote) for local, remote in zip(ordered, remote_tracks)

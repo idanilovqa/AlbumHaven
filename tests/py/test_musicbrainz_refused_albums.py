@@ -149,6 +149,12 @@ def test_files_sharing_a_place_without_a_disc_number_are_not_compared_by_place()
     assert "tracks_differ" in other and "track_list" not in other
 
 
+def test_a_song_named_symphony_without_a_number_or_key_is_no_other_work():
+    songs = [("Symphony of Lanterns (Live)", 259), ("Copper Tide", 180), ("Willow Stair", 201), ("Salt Meadow", 222)]
+    files = [{**file, "track_number": number} for file, number in zip(_files(songs), (1, 1, 2, 2))]
+    assert not _another_work_in_place(files, _listed(songs))
+
+
 def test_files_without_any_track_number_do_not_share_a_place():
     # A song only named like a work ("One Note Symphony") refuses nothing by itself.
     songs = [("Copper Tide", 200), ("One Note Symphony", 283), ("Willow Stair", 240)]

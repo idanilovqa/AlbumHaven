@@ -94,6 +94,7 @@ def test_live_a_rating_saved_after_the_dialog_asks_again(albums):
     with pytest.raises(RatingChoiceRequired) as raised:
         _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": ref})
     assert [copy["rating"] for copy in raised.value.payload["copies"]] == [8, 5]
+    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (5, "file_tag_scan")}
 
 
 def test_live_each_album_of_the_choice_carries_its_own_cover_and_one_without_a_cover_none(albums):
@@ -107,7 +108,8 @@ def test_live_each_album_of_the_choice_carries_its_own_cover_and_one_without_a_c
         _apply(albums)
     # The response boundary names each cover by its reference (cover_ref); a missing one stays null.
     assert [copy["cover_path"] for copy in raised.value.payload["copies"]] == ["cover-of-the-first.jpg", None]
-    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (5, "file_tag_scan")}
+    assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (6, "file_tag_scan")}, (
+        "asking wrote a rating")
 
 
 def test_live_a_rating_written_while_the_choice_holds_the_rows_waits_and_is_checked_after_it(albums):

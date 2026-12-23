@@ -58,6 +58,7 @@ _WRITE_DISC_SQL = """
     do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()
 """
 
+
 class EditTagsRatingChoice:
     def __init__(self, config: Mapping[str, object], *, connect=None, roots: Sequence[Mapping[str, object]] = ()):
         from music_app.services.postgres_connections import pooled_connection
@@ -111,7 +112,6 @@ class EditTagsRatingChoice:
                 "folder": folder, "tracks": int(album.get("tracks") or 0)}
 
 
-
 def _held(rows) -> dict[int, tuple]:
     return {int(row["id"]): (row["album_key"], row.get("disc_key"), _rating(row["rating"]), row["provenance"])
             for row in rows}
@@ -157,7 +157,7 @@ def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[dict[str
         base = {"account_id": plan["account_id"], "library_id": plan["library_id"], "album_keys": join["album_keys"]}
         discs = _held(connection.execute(_DISCS_SQL, base))
         if _held(connection.execute(_LOCKED_SQL, base)) != join["held"] or discs != join["held_discs"]:
-            written.append(False)
+            written.append(None)
             continue
         winners = _disc_winners(join, discs)
         replaced = [*join["replaced"], *(entry for _disc, _kept, entries in winners for entry in entries)]

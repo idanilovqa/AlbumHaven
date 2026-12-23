@@ -290,6 +290,28 @@ def test_live_a_join_one_of_whose_moved_files_is_not_saved_keeps_both_ratings_an
     assert _chosen_entries(joined) == []
 
 
+def test_live_a_rating_changed_after_the_check_of_a_join_not_made_stays_as_it_is(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    kept, joining = _joining_two_tracks(fixture)
+    fixture.seed(*kept, *joining)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
+                             account_id=owner["account_id"], library_id=owner["id"],
+                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _payload, plan = _choose(joined, joined.joining)
+    _rate(joined, {joined.kept: 3}, provenance="user")
+
+    _save(joined, plan, unsaved={joining[1]["path"]})
+
+    assert _keys_by_path(fixture)[joining[0]["path"]] == joined.kept, "the save did not complete"
+    assert _ratings(joined) == {joined.kept: (3, "user"), joined.joining: (8, "file_tag_scan")}
+    assert _chosen_entries(joined) == []
+
+
 def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(watcher_repair_inventory):
     from music_app.services.edit_tags_rating_choice import confirm_in_transaction, hold_in_transaction
     from music_app.services.scan_cache_persistence import SaveTransactionHook

@@ -30,3 +30,13 @@ def test_a_save_without_a_choice_writes_no_rating():
     finalizer = routes._TagEditIntentFinalizer.from_save_options({}, {"tag_edit_intent_id": ""})
     assert not isinstance(finalizer.before_commit, SaveTransactionHook)
     assert finalizer.before_commit(object()) is None
+
+
+def test_a_join_whose_ratings_changed_is_left_alone_at_commit_even_when_it_was_not_made():
+    from music_app.services.edit_tags_rating_choice import confirm_in_transaction
+
+    class Untouched:
+        def execute(self, *_args, **_kwargs):
+            raise AssertionError("a join with no choice written was read or put back")
+
+    confirm_in_transaction(Untouched(), {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}, [None])

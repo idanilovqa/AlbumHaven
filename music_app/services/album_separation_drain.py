@@ -159,6 +159,21 @@ _WAIT_OWN_SQL = """
 """
 
 
+# The albums this transaction queued and then deleted (album_separation_due has no foreign key: a statement's
+# triggers queue an album that a later statement of the same write retires).
+_DROP_GONE_OWN_SQL = """
+    delete from library.album_separation_due due
+    where due.marked_xid = pg_current_xact_id()
+      and not exists (select 1 from library.local_albums albums where albums.id = due.album_id)
+"""
+
+
+def drop_own_marks_of_gone_albums(connection: Any) -> None:
+    """A write that removes albums leaves nothing of them in the separation queue: one statement, by the
+    queue's own-marks index."""
+    connection.execute(_DROP_GONE_OWN_SQL)
+
+
 def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tuple[str, ...]:
     """Decide, inside the caller's transaction, the albums its own writes queued, so the first state anyone
     reads is the decided one; returns the album keys whose rows changed. Their rows are cleared; a family still

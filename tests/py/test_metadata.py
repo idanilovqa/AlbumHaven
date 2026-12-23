@@ -1166,6 +1166,13 @@ def test_the_reader_10_step_splits_several_stored_values_only_when_one_carries_a
     assert upgraded == metadata.derive_readable_artist_credits(marked)["artists"] == ["Owner", "Guest"]
 
 
+@pytest.mark.parametrize("version", range(1, metadata.FILE_METADATA_SCHEMA_VERSION + 2))
+def test_the_oldest_read_free_version_is_where_a_stored_entry_stops_needing_a_read(version):
+    entry = {"metadata_schema_version": version, "release_date": None, "compilation_tag": None}
+    needs_read = version < metadata.OLDEST_READ_FREE_SCHEMA_VERSION or version > metadata.FILE_METADATA_SCHEMA_VERSION
+    assert metadata.schema_upgrade_requires_file_read(entry) is needs_read
+
+
 def test_the_reader_10_step_keeps_the_tag_text_and_corrections_of_an_entry_read_after_the_rule():
     corrections = {"album_artist": {"original": "Owner", "corrected": "Owner", "kind": "decoded"}}
     whole = {**_stored_whole("Owner feat. Guest", "Owner"), "text_corrections": corrections}

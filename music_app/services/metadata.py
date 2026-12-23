@@ -95,9 +95,10 @@ FIELDS_FILLED_ON_READ = tuple(
     for field in change["fields"]
 )
 _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
-# The oldest reader version whose unchanged entries become current without a read: every later step derives
-# from stored values or fills on read. Older entries, and any newer than this reader, need their file read.
-OLDEST_READ_FREE_SCHEMA_VERSION = 1 + max(
+# The oldest reader version whose unchanged entries become current without a read: an entry at version v takes
+# the steps after v, and every step after this one derives from stored values or fills on read. Older entries,
+# and any newer than this reader, need their file read.
+OLDEST_READ_FREE_SCHEMA_VERSION = max(
     version for version, change in FILE_METADATA_SCHEMA_CHANGES.items()
     if change["fields"] is None or change["requires_file_read"]
 )

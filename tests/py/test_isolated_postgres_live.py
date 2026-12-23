@@ -3127,7 +3127,7 @@ def test_live_outdated_file_metadata_is_detected_for_a_startup_repair_scan(watch
     from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 
     fixture = watcher_repair_inventory
-    current = {"metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None}
+    current = {"metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}
     tracks = [
         {**fixture.entry(f"Art Zoyd/Génération sans futur/0{index}.flac", artist="Art Zoyd", album="Génération sans futur"), **current}
         for index in (1, 2)
@@ -3136,7 +3136,7 @@ def test_live_outdated_file_metadata_is_detected_for_a_startup_repair_scan(watch
     assert fixture.adapter.has_outdated_file_metadata() is False
 
     # An entry read before the subtitle/edition fix still carries a per-track edition.
-    stale_reader = {**tracks[1], "metadata_schema_version": 6, "edition": "Speedy Gonzalez"}
+    stale_reader = {**tracks[1], "metadata_schema_version": 5, "edition": "Speedy Gonzalez"}
     fixture.seed(tracks[0], stale_reader)
     assert fixture.adapter.has_outdated_file_metadata() is True
 
@@ -3145,7 +3145,8 @@ def test_live_outdated_file_metadata_is_detected_for_a_startup_repair_scan(watch
 @pytest.mark.parametrize("has_release_date", [True, False])
 def test_live_outdated_file_metadata_means_a_file_needs_a_read(watcher_repair_inventory, version, has_release_date):
     """Startup asks for the repair scan only for entries a scan would read: one a stored-value step brings to the
-    current version (7 and later) is no repair, so a library at an older but read-free version starts no scan."""
+    current version is no repair, so a library at an older but read-free version starts no scan. The answer is
+    compared with the entry as stored, which is what the scan reads."""
     from music_app.services.metadata import schema_upgrade_requires_file_read
 
     fixture = watcher_repair_inventory
@@ -3157,8 +3158,13 @@ def test_live_outdated_file_metadata_means_a_file_needs_a_read(watcher_repair_in
     if has_release_date:
         entry["release_date"] = None
     fixture.seed(entry)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        stored = connection.execute(
+            "select metadata #> '{scan_cache,file_entry}' as entry from library.local_track_files where private_path=%s",
+            (entry["path"],),
+        ).fetchone()["entry"]
 
-    assert fixture.adapter.has_outdated_file_metadata() is schema_upgrade_requires_file_read(entry)
+    assert fixture.adapter.has_outdated_file_metadata() is schema_upgrade_requires_file_read(stored)
 
 
 @pytest.mark.parametrize("stale_track_editions", [False, True])

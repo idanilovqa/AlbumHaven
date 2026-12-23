@@ -1137,6 +1137,7 @@ def test_hydrate_library_state_uses_selected_postgres_scan_cache_adapter(tmp_pat
         (1, True),
         (5, True),
         # A version a stored-value step brings to current needs no read, so it starts no repair scan.
+        (6, False),
         (7, False),
         (FILE_METADATA_SCHEMA_VERSION - 1, False),
         (FILE_METADATA_SCHEMA_VERSION, False),
@@ -1166,7 +1167,7 @@ def test_postgres_hydration_marks_incomplete_file_metadata_for_automatic_repair_
     }
     if metadata_schema_version is not None:
         file_entry["metadata_schema_version"] = metadata_schema_version
-    if metadata_schema_version is not None and metadata_schema_version >= 7:
+    if metadata_schema_version is not None and metadata_schema_version >= 6:
         # A current reader writes both keys (compilation_tag since 7a7dd593).
         file_entry["release_date"] = None
         file_entry["compilation_tag"] = None

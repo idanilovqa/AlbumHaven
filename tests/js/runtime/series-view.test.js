@@ -85,7 +85,7 @@ test('2: the desktop Series header is the name and its i; "Album series • N al
 });
 
 // The series header's edit icon chooses its type, Series or Featured In, for whoever may
-// change it; nobody else sees it, and All series has none.
+// change it; nobody else sees it, and a series with no albums here has none.
 test('U3: one series header carries an edit icon that opens its type menu, only where the type may be changed', () => {
   const context = components();
   for (const mobile of [false, true]) {
@@ -97,7 +97,7 @@ test('U3: one series header carries an edit icon that opens its type menu, only 
     assert.match(editable.kindEditHtml, /ui-icon--edit/);
   }
   assert.equal(context.resolveSeriesGalleryBarContent({ series: SERIES, albumCount: 3 }).kindEditHtml, '');
-  assert.equal(context.resolveSeriesGalleryBarContent({ seriesCount: 2, albumCount: 3, canEditKind: true }).kindEditHtml, '');
+  assert.equal(context.resolveSeriesGalleryBarContent({ canEditKind: true }).kindEditHtml, '');
 });
 
 test('the phone Series header reads like the artist header: the name, with its album count as the sub-line', () => {
@@ -105,9 +105,9 @@ test('the phone Series header reads like the artist header: the name, with its a
   assert.deepEqual({ ...content }, { name: 'Cendrel Projects', inlineTotal: '', metadataHtml: '', summary: '1 album', kindEditHtml: '' });
 });
 
-test('All series reads like the artist gallery: "Series" with its series and album totals', () => {
-  const content = components().resolveSeriesGalleryBarContent({ series: null, seriesCount: 2, albumCount: 5, mobile: false });
-  assert.deepEqual({ ...content }, { name: 'Series', inlineTotal: '', metadataHtml: '', summary: '2 series · 5 albums', kindEditHtml: '' });
+test('a series with no albums here reads "Series" with its totals', () => {
+  const content = components().resolveSeriesGalleryBarContent({ series: null, seriesCount: 0, albumCount: 0, mobile: false });
+  assert.deepEqual({ ...content }, { name: 'Series', inlineTotal: '', metadataHtml: '', summary: '0 series · 0 albums', kindEditHtml: '' });
 });
 
 const FEATURED = 'd5471f85-4b54-45da-9de7-c9ad9843c4bd';
@@ -135,7 +135,7 @@ test('2 and 4B: the Series tree uses the artist tree items, each with its count,
 });
 
 test('one heading: the series sit under the panel\'s own "Series", then Featured In under its heading; no "All" rows', () => {
-  const html = treeHtml(TREE, { selected_series: 'all' }, {});
+  const html = treeHtml(TREE, {}, {});
   assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects', 'Featured In',
     'Example Press: The 100 Greatest Albums of All Time']);
   assert.doesNotMatch(html, /All series|All Featured In|data-sidebar-all-series/);
@@ -143,7 +143,7 @@ test('one heading: the series sit under the panel\'s own "Series", then Featured
 });
 
 test('4B: the Featured In heading is a collapsible button, never a link, a selection or a count', () => {
-  const html = treeHtml(TREE, { selected_series: 'all' }, {});
+  const html = treeHtml(TREE, {}, {});
   const headings = treeTags(html).filter((tag) => tag.includes('data-series-tree-group'));
   assert.equal(headings.length, 1);
   assert.match(headings[0], /data-series-tree-group="featured_in"/);
@@ -193,7 +193,7 @@ test('the Featured In heading carries the fold arrow of the artist tree', () => 
   const getElementById = helpers.document.getElementById;
   helpers.document.getElementById = (id) => (id === 'artist-tree-fold-button'
     ? { querySelector: (selector) => (selector === 'svg' ? { outerHTML: arrow } : null) } : getElementById(id));
-  const html = treeHtml(TREE, { selected_series: 'all' }, {}, helpers);
+  const html = treeHtml(TREE, {}, {}, helpers);
   const chevrons = [...html.matchAll(/<span class="navigation-tree-group-heading__chevron">([^]*?)<\/span>/g)];
   assert.deepEqual(chevrons.map((match) => match[1]), [arrow]);
   assert.match(html, /aria-expanded="true"[^>]*>[^]*?navigation-tree-group-heading__chevron/);
@@ -202,7 +202,7 @@ test('the Featured In heading carries the fold arrow of the artist tree', () => 
 });
 
 test('4B: the separator comes before Featured In only where NavigationTree draws one', () => {
-  const view = { selected_series: 'all' };
+  const view = {};
   // NavigationTree now draws separators itself; remove it to check the fallback.
   const without = viewHelpers();
   delete without.window.NavigationTree.renderSeparator;
@@ -221,9 +221,9 @@ test('4B: the separator comes before Featured In only where NavigationTree draws
 });
 
 test('4B: a group with no series is left out, heading and all', () => {
-  const html = treeHtml(TREE.filter((item) => item.kind === 'series'), { selected_series: 'all' });
+  const html = treeHtml(TREE.filter((item) => item.kind === 'series'), {});
   assert.deepEqual(treeLabels(html), ['CORVA! TWIN', 'Cendrel Projects']);
-  assert.equal(treeHtml([], { selected_series: 'all' }, {}), '');
+  assert.equal(treeHtml([], {}, {}), '');
 });
 
 test('3A: a Featured In series is a selectable tree item that opens its gallery', () => {

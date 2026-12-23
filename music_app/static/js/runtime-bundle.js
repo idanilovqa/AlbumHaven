@@ -5220,9 +5220,12 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
 
 // Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
-let romanizedArtistNames = new Map();
-let romanizedArtistLanguages = new Map();
-// Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
+const romanizedArtistNames = new Map();
+const romanizedArtistLanguages = new Map();
+// Same-name artists MusicBrainz splits per album: the server names each group "Twin Name (Poland)" and its
+// qualifier here, dimmed like a romanized name.
+const splitArtistQualifiers = new Map();
+// Bumped whenever a label changes, so a drawn tree knows to redraw.
 let artistDisplayLabelsVersion = 0;
 
 // Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
@@ -5236,10 +5239,24 @@ function latinFormShown(language) {
   return !code || !excludedLatinLanguages().split(' ').includes(code);
 }
 
-function setRomanizedArtistNames(names = {}, languages = {}) {
-  romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
-  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
-  artistDisplayLabelsVersion += 1;
+// Every response that names artists carries the labels of those artists (artist_labels), so each one adds to
+// the labels known here; an empty label drops the one an artist had.
+function applyArtistLabels(labels) {
+  let changed = false;
+  for (const [known, received] of [
+    [romanizedArtistNames, labels?.names],
+    [romanizedArtistLanguages, labels?.languages],
+    [splitArtistQualifiers, labels?.split_artists],
+  ]) {
+    for (const [name, value] of Object.entries(received || {})) {
+      const text = String(value || '').trim();
+      if ((known.get(name) || '') === text) continue;
+      if (text) known.set(name, text);
+      else known.delete(name);
+      changed = true;
+    }
+  }
+  if (changed) artistDisplayLabelsVersion += 1;
 }
 
 // "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
@@ -5253,15 +5270,6 @@ function romanizedArtistName(name) {
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
-}
-
-// Same-name artists MusicBrainz splits per album: the server names
-// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
-let splitArtistQualifiers = new Map();
-
-function setSplitArtistQualifiers(qualifiers = {}) {
-  splitArtistQualifiers = new Map(Object.entries(qualifiers || {}).map(([label, qualifier]) => [String(label).trim(), String(qualifier || '').trim()]));
-  artistDisplayLabelsVersion += 1;
 }
 
 // The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
@@ -6861,10 +6869,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
           JSON.stringify(previous.get(key) || null) !== JSON.stringify(next.get(key) || null)
         )))
         : new Set();
-      // A match that changed after the first read can bring a romanized name or split label.
-      if (galleryArtistMusicBrainzStatus.loadedAt > 0 && typeof refreshRomanizedArtistNames === 'function') {
-        void refreshRomanizedArtistNames();
-      }
       galleryArtistMusicBrainzStatus.signature = signature;
       galleryArtistMusicBrainzStatus.byArtist = next;
       galleryArtistMusicBrainzStatus.pending = [...next.values()].some((value) => value.state === 'pending');
@@ -6904,41 +6908,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       galleryArtistMusicBrainzStatus.promise = null;
     });
   return galleryArtistMusicBrainzStatus.promise;
-}
-
-// Romanized artist names change only when MusicBrainz matches an artist: the gallery loads
-// them at start, and a changed artist status asks again, at most every ten minutes. A
-// change redraws the tree and the gallery.
-const ROMANIZED_ARTIST_NAMES_REFRESH_MS = 600000;
-const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}{}', promise: null };
-
-function refreshRomanizedArtistNames() {
-  if (romanizedArtistNamesLoad.promise) return romanizedArtistNamesLoad.promise;
-  if (romanizedArtistNamesLoad.loadedAt && Date.now() - romanizedArtistNamesLoad.loadedAt < ROMANIZED_ARTIST_NAMES_REFRESH_MS) {
-    return Promise.resolve(false);
-  }
-  romanizedArtistNamesLoad.promise = fetch('/api/musicbrainz/artists/romanized-names', { headers: { Accept: 'application/json' } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((payload) => {
-      const names = payload?.names && typeof payload.names === 'object' ? payload.names : null;
-      // Split same-name groups' qualifiers ride along (D2 S2); absent when nothing is split.
-      const splitArtists = payload?.split_artists && typeof payload.split_artists === 'object' ? payload.split_artists : {};
-      const signature = JSON.stringify(names) + JSON.stringify(payload?.languages || {}) + JSON.stringify(splitArtists);
-      if (!names || signature === romanizedArtistNamesLoad.signature) return false;
-      romanizedArtistNamesLoad.signature = signature;
-      setRomanizedArtistNames(names, payload?.languages);
-      if (typeof setSplitArtistQualifiers === 'function') setSplitArtistQualifiers(splitArtists);
-      if (typeof renderSidebar === 'function') renderSidebar();
-      if (typeof virtualGrid !== 'undefined') virtualGrid?.render?.(true);
-      if (typeof updateGalleryMainChrome === 'function') updateGalleryMainChrome();
-      return true;
-    })
-    .catch(() => false)
-    .finally(() => {
-      romanizedArtistNamesLoad.loadedAt = Date.now();
-      romanizedArtistNamesLoad.promise = null;
-    });
-  return romanizedArtistNamesLoad.promise;
 }
 
 function buildGalleryArtistStatusHtml(config = {}) {
@@ -7099,8 +7068,8 @@ function buildGalleryBarHtml(config = {}) {
 
 // The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
 // "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
-// subheader. All series: "Series" with its totals, like the artist gallery.
-// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// subheader. A series with no albums here is "Series" with its totals.
+// The series' edit icon, on the name line after its i, opens the Series or Featured In
 // menu, for whoever may change a series' type.
 function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
   if (!series) {
@@ -11498,7 +11467,7 @@ function renderGalleryMainContext(bar, context) {
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
   const series = state.view.series || null;
-  // One series owns its header while scrolling; All series follows the artist gallery.
+  // The series owns its header while scrolling.
   const seriesHeader = !mobileHome && Boolean(String(state.view.selected_series || '').trim())
     && Boolean(series || context.kind === 'gallery');
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);
@@ -12179,8 +12148,6 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
-  // Romanized names and split qualifiers load once here; a changed artist status reloads them.
-  if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
   openSeriesViewFromLocation();
 }
 
@@ -27094,6 +27061,7 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     }
   }
   if (options.etag && response.status === 304) return { notModified: true };
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(payload?.artist_labels);
   if (response.ok && payload?.ok && payload?.album && isDeviceCopyAnswer(response)) {
     return { ...payload.album, fromDeviceCopy: true };
   }
@@ -31349,6 +31317,7 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   });
   if (!response) return;
   const data = await response.json();
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   const rows = windowed ? data?.artists : data?.artists_sidebar;
   if (!response.ok || !Array.isArray(rows)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -31400,6 +31369,7 @@ async function loadDeferredRootArtistTree() {
       return;
     }
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -31497,6 +31467,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
     }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -31568,6 +31539,7 @@ async function readGalleryResponse(response, ownsResponse) {
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || `View request failed: ${response.status}`);
   }
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   // The tree in a response doesn't hold the saves this page is still writing.
   if (Array.isArray(data?.artists_sidebar)) withPendingArtistTreeEditsInView(data);
   return data;
@@ -36700,6 +36672,7 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
     if (response.ok && payload?.ok && payload.album) {
       // A track that changed meanwhile opens nothing rather than the previous album.
       if (String(state.player.current?.path || '') !== path) return false;
+      if (typeof applyArtistLabels === 'function') applyArtistLabels(payload.artist_labels);
       openTrackModal(payload.album, modalOptions);
       return true;
     }
@@ -72269,10 +72242,9 @@ function renderArtistGroups(options = {}) {
   if (virtualGrid) virtualGrid.emptyStateHtml = emptyStateHtml;
   const renderOptions = {
     ...options,
-    // A series shows its albums alone; All series heads each series like an artist.
-    showArtistSectionHeaders: String(state.view.selected_series || '').trim()
-      ? state.view.selected_series === 'all'
-      : !String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily(),
+    // A series shows its albums alone.
+    showArtistSectionHeaders: !String(state.view.selected_series || '').trim()
+      && (!String(state.view.selected_artist || '').trim() || hasGalleryArtistFamily()),
   };
   modeConfig.renderer(
     { primaryGroups: model.primaryGroups, familyGroups: model.familyGroups },
@@ -81802,6 +81774,7 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
   bootstrapState.view,
   galleryDisplayPreferenceResolutionOptions,
 );
+if (typeof applyArtistLabels === 'function') applyArtistLabels(resolvedBootstrapView.artist_labels);
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
 // The server was unreachable and this address was never kept: the kept page standing in for it
 // shows this address's view, named and saying why it cannot load, until the server answers.

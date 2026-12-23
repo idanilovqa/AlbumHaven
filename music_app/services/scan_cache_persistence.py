@@ -931,6 +931,7 @@ class PostgresScanCacheAdapter:
             return CueReconciliationResult((), (), (), str(previous.get("revision_sha256") or "") or None)
 
         media_ids: dict[str, int] = {}
+        media_discs: dict[str, int | None] = {}
         for private_path in dict.fromkeys(str(path) for path in media_paths):
             # A segment reference converts CUE frames (1/75 s) to the media's samples, so the source keeps
             # the sample rate the scan read from its indexed file; a pass that cannot read one keeps the last.
@@ -949,9 +950,17 @@ class PostgresScanCacheAdapter:
                 do update set library_root_id = excluded.library_root_id,
                               sample_rate = coalesce(excluded.sample_rate, library.cue_media_sources.sample_rate),
                               last_seen_at = now()
-                returning id, private_path;
+                -- The image's own disc: every track of the sheet that plays it is on that disc.
+                returning id, private_path, (
+                  select track.disc_number
+                  from library.local_track_files file
+                  join library.local_tracks track on track.id = file.track_id
+                  where track.library_id = %(library_id)s and file.private_path = %(private_path)s
+                  order by file.id limit 1
+                ) as disc_number;
             """, {**context, "private_path": private_path})))
             media_ids[str(media["private_path"])] = int(media["id"])
+            media_discs[str(media["private_path"])] = media.get("disc_number")
 
         # Each CUE track is credited to its own PERFORMER (compilations name one per track).
         performer_ids: dict[str, int] = {}
@@ -971,23 +980,24 @@ class PostgresScanCacheAdapter:
         for row in track_rows:
             persisted = _row_mapping(_first_row(connection.execute("""
                 insert into library.local_tracks (
-                  library_id, album_id, artist_id, track_key, title, track_number,
+                  library_id, album_id, artist_id, track_key, title, disc_number, track_number,
                   duration_seconds, evidence_source, first_seen_at, last_seen_at, metadata
                 ) values (
                   %(library_id)s, %(album_id)s, %(artist_id)s, %(track_key)s, %(title)s,
-                  %(track_number)s, %(duration_seconds)s, 'cue_program', now(), now(),
+                  %(disc_number)s, %(track_number)s, %(duration_seconds)s, 'cue_program', now(), now(),
                   jsonb_build_object('cue_source_kind', %(source_kind)s::text)
                 )
                 on conflict (library_id, track_key)
                 do update set album_id = excluded.album_id, artist_id = excluded.artist_id,
-                              title = excluded.title, track_number = excluded.track_number,
+                              title = excluded.title, disc_number = excluded.disc_number,
+                              track_number = excluded.track_number,
                               duration_seconds = excluded.duration_seconds,
                               evidence_source = excluded.evidence_source,
                               last_seen_at = now(), metadata = library.local_tracks.metadata || excluded.metadata
                 returning id, track_key;
             """, {
                 **context, **row, "duration_seconds": row["duration_frames"] / 75,
-                "source_kind": source_kind,
+                "source_kind": source_kind, "disc_number": media_discs[str(row["media_path"])],
                 "artist_id": performer_ids.get(str(row.get("performer") or ""), context.get("artist_id")),
             })))
             track_id = int(persisted["id"])
@@ -7775,7 +7785,7 @@ def _reconcile_semantic_local_albums_sql(
         if scoped_target_ids
         else ""
     )
-    # The album a save merges into is the oldest that holds tracks or a user decision. An older row kept only
+    # The album a save merges into is the oldest that holds tracks. An older row kept only
     # for its separate-release key or a cover task would otherwise take the tracks of the album the save
     # wrote, so that album's id changed on every save (owner, 2026-12-09: ДДТ "Ремиксы").
     holds_identity_join_sql = (
@@ -8790,8 +8800,9 @@ def _finalize_detached_album_restore_sql() -> str:
             and selection_scope.input_path_count =
                 selection_scope.resolved_track_file_count
             and (select count(*) from destination_album) = 1
-          returning library.local_tracks.id
+          returning library.local_tracks.id, library.local_tracks.library_id, library.local_tracks.disc_number
         ),
+        """ + _cue_tracks_follow_image_disc_cte("updated_tracks") + """,
         updated_track_files as (
           update library.local_track_files
           set metadata = jsonb_set(
@@ -8974,8 +8985,9 @@ def _persist_targeted_inventory_tag_edit_sql() -> str:
             and selection_scope.input_path_count = selection_scope.resolved_path_count
             and selection_scope.input_path_count =
                 selection_scope.resolved_track_file_count
-          returning library.local_tracks.id
+          returning library.local_tracks.id, library.local_tracks.library_id, library.local_tracks.disc_number
         ),
+        """ + _cue_tracks_follow_image_disc_cte("updated_tracks") + """,
         updated_track_files as (
           update library.local_track_files
           set metadata = jsonb_set(
@@ -9657,8 +9669,9 @@ def _persist_structural_album_tag_edit_sql(
           where library.local_tracks.id = selected_track_files.track_id
             and exists (select 1 from validated_source_album)
             and exists (select 1 from destination_album)
-          returning library.local_tracks.id
+          returning library.local_tracks.id, library.local_tracks.library_id, library.local_tracks.disc_number
         ),
+        """ + _cue_tracks_follow_image_disc_cte("updated_tracks") + """,
         updated_track_files as (
           update library.local_track_files
           set private_path = coalesce(
@@ -11567,6 +11580,25 @@ def _synchronize_local_album_featured_artists_sql() -> str:
     """
 
 
+def _cue_tracks_follow_image_disc_cte(source: str) -> str:
+    """The step of a track write that gives the tracks of a CUE sheet their image's disc when it changes: the
+    sheet itself did not change, so nothing else rewrites them. ``source`` returns the written tracks' id,
+    library_id and disc_number; each is followed by key (its files, their CUE media, that media's segments)."""
+    return f"""cue_tracks_follow_image_disc as (
+          update library.local_tracks cue_track
+          set disc_number = image.disc_number, last_seen_at = now()
+          from (
+            select segment.track_id, written.disc_number
+            from {source} written
+            join library.local_track_files file on file.track_id = written.id
+            join library.cue_media_sources media
+              on media.library_id = written.library_id and media.private_path = file.private_path
+            join library.cue_track_segments segment on segment.media_source_id = media.id
+          ) image
+          where cue_track.id = image.track_id and cue_track.disc_number is distinct from image.disc_number
+        )"""
+
+
 def _upsert_local_track_sql() -> str:
     return """
         with bootstrap_context as (
@@ -11641,8 +11673,10 @@ def _upsert_local_track_sql() -> str:
             excluded.duration_seconds,
             library.local_tracks.metadata || excluded.metadata
           )
-        returning library.local_tracks.id, library.local_tracks.album_id
-        )
+        returning library.local_tracks.id, library.local_tracks.album_id,
+          library.local_tracks.library_id, library.local_tracks.disc_number
+        ),
+        """ + _cue_tracks_follow_image_disc_cte("upserted_tracks") + """
         -- The outer read shares the statement snapshot, so it sees each
         -- updated track's album before this upsert moved it.
         select distinct

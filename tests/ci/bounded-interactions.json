@@ -4307,28 +4307,6 @@
       }
     },
     {
-      "id": "js:runtime/gallery-main-components.js#refreshRomanizedArtistNames",
-      "action": "fetch requests installed by refreshRomanizedArtistNames",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-components.js#refreshRomanizedArtistNames:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/gallery-main-components.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/artists/romanized-names"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/gallery-main-interactions.js#closeGalleryMainSurface",
       "action": "transitionend listeners, setTimeout timers installed by closeGalleryMainSurface",
       "entrypoints": [
@@ -17418,22 +17396,6 @@
       "action": "Serve GET ",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_lookups:route:GET "
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static"
-    },
-    {
-      "id": "py:routes/musicbrainz_enrichment_asgi.py#list_romanized_artist_names",
-      "action": "Serve GET /romanized-names",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_romanized_artist_names:route:GET /romanized-names"
       ],
       "owners": [
         "music_app/routes/musicbrainz_enrichment_asgi.py"

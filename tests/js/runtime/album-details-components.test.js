@@ -858,42 +858,22 @@ test('gallery artist headers show the romanized name in parentheses beside the n
   assert.doesNotMatch(context.buildFamilyArtistHeaderHtml({ artist: 'Avlen', albumCount: 16 }), /romanized/);
 });
 
-test('romanized names load once per ten minutes and redraw the tree and gallery only on change (J3)', async () => {
-  const context = loadComponents();
-  const calls = [];
-  let names = { '星門': 'Seimon' };
-  context.fetch = async (url) => { calls.push(url); return { ok: true, json: async () => ({ names }) }; };
-  context.setRomanizedArtistNames = (value) => calls.push(['set', value]);
-  context.renderSidebar = () => calls.push('sidebar');
-  context.updateGalleryMainChrome = () => calls.push('chrome');
-  assert.equal(await context.refreshRomanizedArtistNames(), true);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), ['/api/musicbrainz/artists/romanized-names', ['set', { '星門': 'Seimon' }], 'sidebar', 'chrome']);
-  assert.equal(await context.refreshRomanizedArtistNames(), false, 'not asked again within ten minutes');
-  assert.equal(calls.length, 4);
-  context.Date = { now: () => Date.now() + 600001 };
-  names = { '星門': 'Seimon' };
-  assert.equal(await context.refreshRomanizedArtistNames(), false, 'unchanged names redraw nothing');
-  assert.equal(calls.length, 5);
-});
-
-// Main's status-poll budget: an unchanged poll fetches nothing more. Only an artist status that
-// changed after the first read (a new match) asks for romanized names again.
-test('a changed artist status after the first read refreshes romanized names; the first read does not', async () => {
+// Main's status-poll budget: neither an unchanged poll nor a changed one asks for artist names, which arrive
+// with the rows that show them.
+test('a changed artist status asks for no artist names', async () => {
   const context = loadComponents();
   const urls = [];
   let artists = [{ local_artist_name: 'Varnok', gallery_artist: 'Varnok', match_state: 'pending' }];
   context.state = { status: { allowed_actions: { 'catalogue.enrichment.request': true } } };
   context.fetch = async (url) => {
     urls.push(url);
-    return { ok: true, headers: { get: () => '' }, json: async () => (url.includes('romanized') ? { names: {} } : { artists }) };
+    return { ok: true, headers: { get: () => '' }, json: async () => ({ artists }) };
   };
   await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
-  assert.deepEqual(urls, ['/api/musicbrainz/artists/status']);
   artists = [];
   await context.refreshGalleryArtistMusicBrainzStatus({ force: true });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(urls, ['/api/musicbrainz/artists/status', '/api/musicbrainz/artists/status',
-    '/api/musicbrainz/artists/romanized-names']);
+  assert.deepEqual(urls, ['/api/musicbrainz/artists/status', '/api/musicbrainz/artists/status']);
 });
 
 test('album details carry the romanized artist name as hover text on desktop and a line on phones (J3)', () => {

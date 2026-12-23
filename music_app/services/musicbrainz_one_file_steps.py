@@ -23,8 +23,8 @@ from pathlib import Path, PurePath
 from uuid import uuid4
 
 from music_app.services.cue_external_writer import (
-    CueExternalWriteConflict, create_external_cue, inactive_copy, read_external_cue, reconcile_external_cue,
-    remove_external_cue, replace_external_cue)
+    CueExternalWriteConflict, create_external_cue, discover_external_cue, inactive_copy, publish_external_cue,
+    read_external_cue, remove_external_cue, replace_external_cue)
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
@@ -33,6 +33,7 @@ from music_app.services.musicbrainz_enrichment_postgres import _active_library_c
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
+from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
     file_name, part_format, part_names, render_release_cue, song_starts, split_format)
@@ -311,7 +312,8 @@ def decoded_length(path: str) -> float:
 class OneFileSteps:
     """The writer's CUE sheet and split steps for one album; run only by its own task (and Undo's route)."""
 
-    def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None,
+    def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None, publish_cue=None,
+                 publish_change=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
                  cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags, remove_original=None,
                  today=None, stored_levels: Callable[[Path], object | None] | None = None) -> None:
@@ -320,7 +322,12 @@ class OneFileSteps:
         self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or leased_connection
-        self._reconcile_cue = reconcile_cue or (lambda **kwargs: reconcile_external_cue(config, **kwargs))
+        # A sheet read from disk (reconcile_cue), then indexed (publish_cue) and its album published (publish_change)
+        # in the transaction that records the step: one commit, which reads no file.
+        self._reconcile_cue = reconcile_cue or (lambda **kwargs: discover_external_cue(config, **kwargs))
+        self._publish_cue = publish_cue or (lambda connection, found: publish_external_cue(config, connection, found))
+        self._publish_change = publish_change or (lambda connection, library_id, album_key, action: publish_album(
+            config, connection, library_id=library_id, album_key=album_key, action=action))
         self._queue_reconcile = queue_reconcile
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
@@ -392,28 +399,35 @@ class OneFileSteps:
                 if previous is not None and not _old_sheet_active(cue_path, inactive):
                     return reason  # The old sheet is still set aside: the step stays open, and recovery puts it back.
                 return self._failed(step, reason)
+            record = {"library_id": library_id, "album_key": album_key, "part": int(plan.get("part") or 0),
+                      "cue_path": cue_path, "audio_path": audio,
+                      "content": payload, "sha256": digest(payload), "previous": previous,
+                      "inactive_path": inactive if previous is not None else None,
+                      "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
+                                            for track, start, guess in zip(tracks, found.starts, found.best_guess)])}
             try:
-                self._reconcile_cue(root_path=Path(str(plan["root_path"])), root_id=str(plan["root_id"]),
-                                    source_path=Path(cue_path),
-                                    media_durations={audio: float(plan.get("duration_seconds") or 0)})
+                read = self._reconcile_cue(root_path=Path(str(plan["root_path"])), root_id=str(plan["root_id"]),
+                                           source_path=Path(cue_path),
+                                           media_durations={audio: float(plan.get("duration_seconds") or 0)})
+                # Indexed, recorded, the step done and the album published: one transaction, or none of it.
+                with self._connect(self._database_url) as connection:
+                    connection.execute(inventory_publication_advisory_lock_sql())
+                    if read is not None:
+                        self._publish_cue(connection, read)
+                    written = connection.execute(_RECORD_CUE_SQL, record).fetchone()
+                    finish_step(connection, step, "done")
+                    self._publish_change(connection, library_id, album_key,
+                                         "CUE sheet replaced" if previous is not None else "CUE sheet written")
             except Exception:
-                # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written.
+                # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written. A
+                # crash before this leaves the step open: recovery does the same.
                 with contextlib.suppress(CueExternalWriteConflict, OSError):
                     remove_external_cue(Path(cue_path), expected_source=payload)
                 if previous is not None and not _old_sheet_active(cue_path, inactive):
                     return CUE_FAILED  # As above: left open for recovery.
                 return self._failed(step, CUE_FAILED)
-        with self._connect(self._database_url) as connection:
-            found = connection.execute(_RECORD_CUE_SQL, {
-                "library_id": library_id, "album_key": album_key, "part": int(plan.get("part") or 0),
-                "cue_path": cue_path, "audio_path": audio,
-                "content": payload, "sha256": digest(payload), "previous": previous,
-                "inactive_path": inactive if previous is not None else None,
-                "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
-                                      for track, start, guess in zip(tracks, found.starts, found.best_guess)])}).fetchone()
-            finish_step(connection, step, "done")
-        if recorded is not None and found is not None:
-            recorded.append(int(_mapping(found)["id"]))
+        if recorded is not None and written is not None:
+            recorded.append(int(_mapping(written)["id"]))
         return None
 
     def undo_cue(self, *, album_key: str, actor_account_id: int | None, part: int = 0) -> str | None:
@@ -466,12 +480,18 @@ class OneFileSteps:
             except OSError:
                 return "The CUE sheet could not be removed." if previous is None else "The CUE sheet could not be put back."
             root = self._root_of(cue_path)
+            read = None
             if root is not None:
                 # Indexed as a scan finds it now: gone, or the old sheet back with whatever problems it has.
                 with contextlib.suppress(Exception):
-                    self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
-                                        media_durations={}, checked=False)
+                    read = self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
+                                               media_durations={}, checked=False)
+        # Indexed, forgotten, recorded undone and the album published: one transaction. A failure leaves the write
+        # recorded; Undo again finds the sheet already gone (or put back) and finishes it.
         with self._connect(self._database_url) as connection:
+            connection.execute(inventory_publication_advisory_lock_sql())
+            if read is not None:
+                self._publish_cue(connection, read)
             connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                  "cue_path": cue_path})
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
@@ -480,6 +500,7 @@ class OneFileSteps:
                                                  "current": file_name(audio),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id,
                                                  "undo_ref": undo_ref, **logged})
+            self._publish_change(connection, library_id, album_key, "CUE sheet undone")
         self._queue(audio)
         return None
 
@@ -504,8 +525,12 @@ class OneFileSteps:
                 root = self._root_of(cue_path)
                 if root is not None:
                     with contextlib.suppress(Exception):
-                        self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
-                                            media_durations={}, checked=False)
+                        read = self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
+                                                   media_durations={}, checked=False)
+                        if read is not None:
+                            with self._connect(self._database_url) as connection:
+                                connection.execute(inventory_publication_advisory_lock_sql())
+                                self._publish_cue(connection, read)
         return None
 
     # -- The split ----------------------------------------------------------------------------------------------
@@ -756,6 +781,19 @@ class OneFileSteps:
 
         if save_tasks._media_write_reconcile is not None:
             save_tasks._media_write_reconcile(path)
+
+
+def publish_album(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str) -> None:
+    """The album of a CUE sheet step published in the step's transaction (library_file_changes), by its key; the
+    caller holds the inventory publication lock and commits."""
+    from music_app.services.library_file_changes import FileChange, apply_file_change
+
+    row = connection.execute("select id from library.local_albums where library_id = %(library_id)s"
+                             " and album_key = %(album_key)s",
+                             {"library_id": int(library_id), "album_key": str(album_key)}).fetchone()
+    if row is not None:
+        apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(_mapping(row)["id"])),
+                          config=config)
 
 
 def _resolve_ffmpeg() -> str | None:

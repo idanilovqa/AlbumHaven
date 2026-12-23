@@ -412,9 +412,15 @@ class _Database:
         return self
 
     def __enter__(self):
+        import copy
+
+        self._before = copy.deepcopy((self.steps, self.written))
         return self
 
-    def __exit__(self, *_exc):
+    def __exit__(self, kind, *_exc):
+        # A transaction that raised keeps nothing it wrote, as Postgres rolls it back.
+        if kind is not None:
+            self.steps, self.written = self._before
         return False
 
     def execute(self, sql, params=None):
@@ -458,6 +464,9 @@ def _steps(database, **options):
     reconciled = []
     options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
+    # The album published in the step's transaction (library_file_changes), recorded with the statements so far.
+    options.setdefault("publish_change", lambda connection, library_id, album_key, action: reconciled.append(
+        {"published": album_key, "action": action, "after": len(connection.statements)}))
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
     return steps, reconciled
@@ -580,7 +589,8 @@ def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_i
     assert database.written is None
     assert [row["field"] for row in database.undone()] == [CUE_REPLACE_FIELD]
     # The old sheet is indexed again as it is, not as a removed one.
-    assert reconciled[-2]["source_path"] == sheet and reconciled[-2]["checked"] is False
+    [indexed] = [entry for entry in reconciled[-3:] if "source_path" in entry]
+    assert indexed["source_path"] == sheet and indexed["checked"] is False
 
 
 def test_a_copy_already_there_is_kept_and_the_old_sheet_is_set_aside_under_the_next_free_name(tmp_path):
@@ -657,6 +667,81 @@ def test_recovery_of_a_replacement_a_crash_interrupted_makes_the_old_sheet_activ
     steps.recover(step)
     assert sheet.read_bytes() == b"old" and not inactive.exists()
     assert database.steps[step_id]["state"] == "cancelled"
+
+
+def test_the_sheet_its_record_its_step_and_its_album_publication_commit_together(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    published = []
+    steps._publish_cue = lambda connection, found: published.append(("indexed", len(connection.statements)))
+    steps._reconcile_cue = lambda **kwargs: reconciled.append(kwargs) or {"read": kwargs["source_path"]}
+    assert steps.write_cue(_plan(tmp_path)) is None
+    statements = [sql for sql, _params in database.statements]
+    lock = next(index for index, sql in enumerate(statements) if "local-inventory-publication" in sql)
+    record = next(index for index, sql in enumerate(statements) if "insert into library.musicbrainz_written_cue_sheets" in sql)
+    # Under the inventory lock: the sheet indexed, then recorded, its step done, then the album published.
+    assert published == [("indexed", lock + 1)] and lock < record
+    assert reconciled[-1] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet written",
+                              "after": len(database.statements)}
+    assert "update library.musicbrainz_file_steps" in statements[-1]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_failure_after_the_sheet_is_on_disk_and_before_the_commit_leaves_the_old_state(tmp_path, replace):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    if replace:
+        sheet.write_bytes(b"old")
+    database = _Database()
+
+    def refuse(connection, library_id, album_key, action):
+        assert sheet.read_bytes() != b"old"  # The new sheet is on disk, recorded in the open transaction.
+        raise RuntimeError("the publication failed")
+
+    steps, _reconciled = _steps(database, publish_change=refuse)
+    assert steps.write_cue(_plan(tmp_path), replace=replace) == CUE_FAILED
+    # Nothing of the transaction is kept, and the files are as they were.
+    assert database.written is None
+    assert (sheet.read_bytes() == b"old" and not inactive.exists()) if replace else not sheet.exists()
+    assert [step["state"] for step in database.steps.values()] == ["failed"]
+
+
+def test_a_crash_after_the_sheet_is_on_disk_and_before_the_commit_is_settled_by_the_next_run(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    database = _Database()
+
+    def crash(connection, library_id, album_key, action):
+        raise SystemExit("crash")
+
+    steps, _reconciled = _steps(database, publish_change=crash)
+    with pytest.raises(SystemExit):
+        steps.write_cue(_plan(tmp_path))
+    # The old state: no record, the step still planned, the unrecorded sheet on disk.
+    [step_id] = database.steps
+    assert database.written is None and database.steps[step_id]["state"] == "planned" and sheet.exists()
+    steps.recover({"id": step_id, "kind": "cue", "library_id": 7, "album_key": "k",
+                   "moves": database.steps[step_id]["moves"]})
+    assert not sheet.exists() and database.steps[step_id]["state"] == "cancelled"
+
+
+def test_an_undo_whose_commit_failed_keeps_the_write_recorded_and_undo_again_finishes_it(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path)) is None
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    steps._publish_change = lambda *_args: (_ for _ in ()).throw(RuntimeError("the publication failed"))
+    with pytest.raises(RuntimeError):
+        steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
+    # Rolled back: the write is still recorded (the fake keeps its statements, not their rows).
+    assert not sheet.exists() and database.written is not None
+    database.statements.clear()
+    steps._publish_change = lambda *_args: None
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert database.written is None and [row["field"] for row in database.undone()] == ["cue"]
 
 
 @pytest.mark.parametrize("copy", ["holds the old sheet", "is gone"])
@@ -805,7 +890,7 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     if replaced:
         (tmp_path / "Tidewater Hours.cue").write_bytes(b"old sheet")
     database = _Database()
-    steps, _reconciled = _steps(database)
+    steps, reconciled = _steps(database)
     steps.write_cue(_plan(tmp_path), replace=replaced)
     database.written.update(album_title="Tidewater Hours", artist_name="Marlow Kite")
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
@@ -821,7 +906,11 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     assert params["log_library_id"] == 7 and params["log_event_id"] == entry["id"]
     # The write's undone mark goes with them: its Log History entry then reads Undone.
     assert "insert into library.musicbrainz_undone_writes" in sql and params["undo_ref"] == "cue_sheet:3"
-    assert len(database.statements) - before == 3, "the read, the forget and the undone row: no statement more"
+    assert len(database.statements) - before == 4, \
+        "the read, then in one transaction the lock, the forget and the undone row: no statement more"
+    # The album is published in that transaction, after its undone row.
+    assert reconciled[-2] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet undone",
+                              "after": len(database.statements)}
 
 
 def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):

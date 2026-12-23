@@ -156,6 +156,27 @@ export function failedStaticRequests(page) {
   return failed;
 }
 
+// Records the page's Offline line from now on: each change of whether it shows and of its reason,
+// and the browser's `online` event, in order, with the page's clock. read() returns the record.
+export async function recordOfflineLine(page) {
+  // parity-check: allow-read-only-measurement-evaluate -- observes the line and the online event, changes nothing
+  const recorder = await page.evaluateHandle(() => {
+    const notice = document.getElementById('app-copy-offline-notice');
+    const record = [];
+    const note = (what) => record.push({
+      at: performance.now(), what, shown: Boolean(notice && !notice.hidden), reason: notice?.getAttribute('data-reason') ?? null,
+    });
+    window.addEventListener('online', () => note('online'));
+    if (notice) new MutationObserver(() => note('line')).observe(notice, { attributes: true, attributeFilter: ['hidden', 'data-reason'] });
+    note('start');
+    return { read: () => record };
+  });
+  return {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the record
+    read: () => recorder.evaluate(handle => handle.read()),
+  };
+}
+
 // The album titles inside the window, as the gallery POM finds them.
 export async function visibleAlbumNames(galleryPage) {
   // parity-check: allow-read-only-measurement-evaluate: reads which album titles are inside the window.

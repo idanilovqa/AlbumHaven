@@ -72,7 +72,7 @@ def _evaluate_sql() -> str:
           where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
             and not (albums.metadata ? 'stray_duplicate_of')
         ),
-        {_eligible_album_tracks_cte_sql(candidate_albums_only=True, aggregate_tracks=False)},
+        {_eligible_album_tracks_cte_sql(candidate_albums_only=True)},
         memberships as (
           select albums.id as album_id, links.series_mbid
           from search_candidate_album_ids candidates

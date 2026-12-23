@@ -1,9 +1,10 @@
 """Albums held as one file whose CUE sheet may be written now, handed to the corrections writer's own task.
 
-Two background lanes learn it: the levels lane after it stores a file's levels (one_file_levels_jobs, its
-``on_measured``), and the matcher after it decides an album again (a rematch or a release the user picked: its levels
-are already there, so it is not measured again). Both only hand the album's key over; the writer writes one album at
-a time, as Write to files does, and its catch-up at start finds any album handed over while it was not listening.
+Two places learn it: the levels lane after it stores a file's levels (one_file_levels_jobs, its ``on_measured``),
+and every refresh of the albums' corrections (musicbrainz_corrections_postgres), which a new decision reaches (a
+rematch or a release the user picked: its levels are already there, so it is not measured again). Both only hand the
+album's key over; the writer writes one album at a time, as Write to files does, and its catch-up at start finds any
+album handed over while it was not listening.
 """
 from __future__ import annotations
 

@@ -184,3 +184,18 @@ def test_live_copies_with_a_seeded_or_no_rating_take_the_chosen_one(albums, seed
     assert _ratings(albums) == ({albums.keys[0]: (8, "file_tag_scan")} if seeded else {}), (
         "putting the choice back did not restore the seeded rating or remove the added one")
     assert _chosen_entries(albums) == []
+
+
+def test_live_the_delete_reads_each_files_root_kind_with_its_row(albums):
+    """The delete names a copy's folder by its root (library_folder_line) from the rows it already reads."""
+    from music_app.services.duplicate_copy_preview import _COPY_FILES_SQL, _LISTED_COPY_FILES_SQL
+
+    with isolatedPostgres._connect(albums.url) as connection:
+        paths = [row["private_path"] for row in connection.execute(
+            "select private_path from library.local_track_files order by private_path")]
+        rows = connection.execute(_COPY_FILES_SQL, {"library_id": albums.library_id, "paths": paths}).fetchall()
+        listed = connection.execute(_LISTED_COPY_FILES_SQL, {"library_id": albums.library_id,
+                                                             "album_keys": albums.keys})
+        listed_columns = [column.name for column in listed.description]
+    assert len(rows) == 2 and all(isinstance(row["root_kind"], str) and row["root_kind"] for row in rows)
+    assert "root_kind" in listed_columns

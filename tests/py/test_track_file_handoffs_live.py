@@ -291,3 +291,69 @@ def test_live_a_proven_step_waits_while_its_original_is_playing(watcher_repair_i
     _scan(fixture, *flac, *opus)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+
+
+def _apply_step(fixture, flac, opus, ids, library_id, album_id):
+    from music_app.services import library_file_changes as changes
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        try:
+            result = changes.apply_file_change(connection, library_id, changes.FileChange(
+                action="Converted", album_id=album_id, step_id=STEP, files=tuple(opus),
+                tracks=tuple((track_id, entry["path"], 0.0) for track_id, entry in zip(ids, opus)),
+                gone=tuple(entry["path"] for entry in flac)), config=fixture.config)
+        except BaseException:
+            connection.rollback()
+            raise
+        connection.commit()
+    return result
+
+
+def test_live_a_crash_inside_the_apply_leaves_the_handoff_as_it_was(watcher_repair_inventory, monkeypatch):
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        before = _tracks(connection)
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=True)
+
+    def crash(*_args, **_options):
+        raise RuntimeError("the process stopped")
+
+    monkeypatch.setattr("music_app.services.musicbrainz_file_steps.record_moved_paths", crash)
+    try:
+        _apply_step(fixture, flac, opus, [track_id for track_id, _name in before], library_id, album_id)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the crash reaches the step")
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == before, "nothing of the apply committed"
+        assert _handoffs(connection) == [("new", "opus"), ("new", "opus")], "its recovery or a scan applies it"
+        assert connection.execute("select bool_and(proven) as proven from library.track_file_handoffs"
+                                  ).fetchone()["proven"] is True
+
+
+def test_live_an_apply_whose_relation_publication_is_deferred_still_takes_its_handoff_over(
+        watcher_repair_inventory, monkeypatch):
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=True)
+
+    def unready(*_args, **_options):
+        raise RuntimeError("the relation baseline is not ready")
+
+    drains = []
+    monkeypatch.setattr("music_app.services.scoped_relation_projection.publish_affected_relation_projection", unready)
+    monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain", drains.append)
+    result = _apply_step(fixture, flac, opus, ids, library_id, album_id)
+    assert result["publication"] == {"relation_publication_deferred": True} and len(drains) == 1
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+        assert _handoffs(connection) == [("original", "flac"), ("original", "flac")]
+        assert connection.execute("select count(*) as count from library.local_relation_dirty_albums"
+                                  " where album_id = %s", (album_id,)).fetchone()["count"] >= 1, (
+            "its album waits in the journal for the drain")

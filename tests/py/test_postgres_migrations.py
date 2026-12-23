@@ -771,7 +771,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0472_keep_series_marks_and_skip_repeated_relation_marks.sql",
         "0473_add_musicbrainz_one_file_sheet_catch_up.sql",
         "0474_keep_musicbrainz_corrected_cue_sheet_copy_path.sql",
-        "0475_key_musicbrainz_written_cue_sheets_by_file.sql",
+        "0478_key_musicbrainz_written_cue_sheets_by_file.sql",
     ]
 
 

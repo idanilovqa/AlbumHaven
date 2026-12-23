@@ -244,6 +244,9 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
     tracks = {album.get("id"): album.get("tracks") or [] for album in albums}
     for result in outcome.get("albums") or []:
         tag_places(tracks.get(result.get("local_album_id")) or [], result)
+    from music_app.services.album_bonus_joins import add_bonus_joins
+
+    add_bonus_joins(albums, outcome)
     outcome["albums"] = [*(outcome.get("albums") or []), *copies]
     return outcome
 

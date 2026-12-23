@@ -195,3 +195,10 @@ begin
   end if;
 end
 $privileges$;
+
+-- A file row a step replaced (converted or split): a playback reference or resume token names the row by id,
+-- so its id names the track that took its songs while the old path does, and a song playing, paused, queued or
+-- preloaded from it plays on from the track's new file.
+alter table library.local_track_file_moves add column if not exists old_file_id bigint;
+create index if not exists local_track_file_moves_old_file_idx
+  on library.local_track_file_moves (library_id, old_file_id) where old_file_id is not null;

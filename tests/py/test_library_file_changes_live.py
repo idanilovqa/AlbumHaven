@@ -136,6 +136,43 @@ def test_live_a_converted_file_s_old_path_names_its_track(watcher_repair_invento
             (files[1]["path"],)).fetchone()["track_id"] == before["id"]
 
 
+def test_live_a_reference_to_a_replaced_file_row_plays_on_from_its_track_s_new_file(watcher_repair_inventory):
+    """A song paused past its claim, queued or preloaded keeps a reference to the file row the step replaced."""
+    from music_app.services.library_file_changes import FileChange
+    from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
+
+    fixture = watcher_repair_inventory
+    files = _album(fixture, "Halcyon Wire", 2)
+    fixture.seed(*files)
+    converted = {**files[1], "path": files[1]["path"].replace(".flac", ".opus")}
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        before = _track(connection, files[1]["path"])
+        old_file = connection.execute("select id from library.local_track_files where private_path = %s",
+                                      (files[1]["path"],)).fetchone()["id"]
+    library_id, _result = _apply(fixture, FileChange(
+        action="Converted", album_id=before["album_id"], files=(converted,),
+        tracks=((before["id"], converted["path"], 0.0),), gone=(files[1]["path"],)))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        followed = PlaybackReferenceService._file_row(connection, library_id, file_id=old_file)
+        assert followed["private_path"] == converted["path"], "the replaced row's id names its track"
+        assert PlaybackReferenceService._file_row(connection, library_id, track_id=before["id"])[
+            "private_path"] == converted["path"], "a split segment's track plays from its own file"
+        try:
+            PlaybackReferenceService._file_row(connection, library_id, file_id=old_file + 100000)
+        except PlaybackContractError as error:
+            assert error.status_code == 404
+        else:
+            raise AssertionError("a row nothing replaced is still not found")
+        connection.execute("update library.local_track_file_moves set expires_at = now() - interval '1 second'")
+        try:
+            PlaybackReferenceService._file_row(connection, library_id, file_id=old_file)
+        except PlaybackContractError:
+            pass
+        else:
+            raise AssertionError("an expired move names nothing")
+        connection.rollback()
+
+
 _READS = """select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint as read
             from pg_stat_xact_user_tables"""
 _SEED_1000_ALBUMS = r"""

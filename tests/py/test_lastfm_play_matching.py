@@ -247,6 +247,58 @@ def test_a_song_credited_to_the_bands_full_name_is_found_and_own_songs_stay_firs
     assert [match.song_id for match in matcher.match_plays(plays)] == [51, 52, 53, 1, 1]
 
 
+def _learned(songs, plays):
+    matcher = PlayMatcher(songs)
+    matcher.learn_names(plays)
+    return [(match.evidence, match.song_id) for match in matcher.match_plays(plays)]
+
+
+@pytest.mark.parametrize("held, sent", [("Winter Mon Amur", "Winter Mon Amour"),
+                                        ("The Return: Joseph Part II", "The Return - Joseph, Pt. Two")])
+def test_an_album_spelled_differently_is_the_same_album(held, sent):
+    songs = _album(1, 10, held, ["Overture", "Second Song"]) + OTHER
+    assert _learned(songs, _sent_as("Artist", ["Overture", "Second Song"], sent)) == [("album", 1), ("album", 2)]
+
+
+def test_another_part_is_another_album():
+    songs = _album(1, 10, "The Return Part 1", ["Overture", "Second Song"])
+    assert _learned(songs, _sent_as("Artist", ["Overture", "New", "Newer"], "The Return Part 2"))[0] == (
+        "other_album", None)
+
+
+@pytest.mark.parametrize("sent, held, song_id", [
+    ("Secnd Song", "Second Song", 2), ("Road Part 2", "Road Part 1", None), ("Something Else", "Second Song", None)])
+def test_a_title_with_a_typo_is_found_among_the_artists_songs(sent, held, song_id):
+    songs = _album(1, 10, "First", ["Overture", held])
+    [(_evidence, found)] = _learned(songs, _sent_as("Artist", [sent]))
+    assert found == song_id
+
+
+def test_a_typo_that_fits_two_titles_fits_none():
+    songs = _album(1, 10, "First", ["National Anthem Iran", "National Anthem Iraq"])
+    assert _learned(songs, _sent_as("Artist", ["National Anthem Irat"])) == [("not_in_library", None)]
+
+
+def test_library_songs_played_from_a_compilation_or_single_the_library_lacks_are_matched():
+    assert _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "The Best Of")) == [
+        ("repeated_song", 2), ("repeated_song", 3)]
+    assert _learned(FIRST, _sent_as("Artist", ["Second Song"], "Second Song - Single")) == [("repeated_song", 2)]
+
+
+@pytest.mark.parametrize("heard, song_id", [(200, 2), (205, 2), (260, None)])
+def test_the_heard_length_tells_a_repeat_from_another_recording(heard, song_id):
+    songs = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"], durations={1: 200.0, 2: 200.0, 3: 200.0})
+    plays = [Play(T, "Artist", "Second Song", "Untold"), Play(T + heard, "Artist", "Third Song", "Untold")]
+    assert _learned(songs, plays)[0][1] == song_id
+
+
+def test_a_live_album_or_an_album_with_one_shared_title_is_not_a_repeat():
+    assert {song for _why, song in _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "Live in Town"))
+            } == {None}
+    assert _learned(FIRST, _sent_as("Artist", ["Overture", "Unknown", "Unheard"], "Missing Album"))[0] == (
+        "other_album", None)
+
+
 def test_a_love_goes_to_the_song_that_was_playing():
     plays = [Play(T, "Artist", "Overture", "Other"), Play(T + 240, "Artist", "Road", "Other")]
     matcher = PlayMatcher(FIRST + OTHER)

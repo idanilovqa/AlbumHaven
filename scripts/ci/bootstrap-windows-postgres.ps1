@@ -383,7 +383,19 @@ function Enable-LockWaitLog([string]$Psql) {
     Invoke-PsqlText $Psql $AdminRole 'postgres' 'select pg_reload_conf();'
 }
 
+# The provision's own steps, timed (P9-CI: the 55-60 s a functional lane spends here): one line a phase, and the
+# slowest migrations, for the job log. Printing changes nothing the provision does.
+$script:provisionPhaseStarted = $null
+function Write-ProvisionTiming([string]$Phase, [hashtable]$Extra = @{}) {
+    $now = [DateTime]::UtcNow
+    $line = [ordered]@{ phase = $Phase; ms = [int][math]::Round(($now - $script:provisionPhaseStarted).TotalMilliseconds) }
+    foreach ($key in $Extra.Keys) { $line[$key] = $Extra[$key] }
+    Write-Host "[postgres-provision-timing] $(ConvertTo-Json -InputObject $line -Compress -Depth 4)"
+    $script:provisionPhaseStarted = $now
+}
+
 function Invoke-Provision([object]$Contract) {
+    $script:provisionPhaseStarted = [DateTime]::UtcNow
     $previousAdminAuthentication = Set-AdminAuthentication
     try {
         $psql = Assert-ProvisionPreflight $Contract
@@ -391,6 +403,7 @@ function Invoke-Provision([object]$Contract) {
         Restore-AdminAuthentication $previousAdminAuthentication
         throw
     }
+    Write-ProvisionTiming 'preflight'
     [IO.Directory]::CreateDirectory($RunnerTemp) | Out-Null
     $secrets = [ordered]@{ migrator = New-Secret; app = New-Secret; readonly = New-Secret; cloner = New-Secret }
     foreach ($secret in $secrets.Values) { Write-SecretMask $secret }
@@ -498,6 +511,8 @@ end `$move_default_privileges`$;
     [IO.File]::WriteAllLines($Contract.pgpass.path, $pgpassLines, (New-Object Text.UTF8Encoding($false)))
     $env:PGPASSFILE = $Contract.pgpass.path
 
+    Write-ProvisionTiming $(if ($TemplateDatabaseSuffix) { 'roles-and-database-copy' } else { 'roles-and-database' })
+    $migrationSeconds = [ordered]@{}
     $migrationRoot = Join-Path $RepositoryRoot 'migrations\postgres'
     # A copy carries the template's ledger, which must be this checkout's migration set exactly.
     if ($TemplateDatabaseSuffix) {
@@ -510,6 +525,7 @@ end `$move_default_privileges`$;
     }
     foreach ($migration in $Contract.migrations) {
         if ($TemplateDatabaseSuffix) { break }
+        $migrationStarted = [DateTime]::UtcNow
         $path = Join-Path $migrationRoot $migration.name
         if ($migration.prerequisite) {
             $prerequisitePath = Join-Path $RepositoryRoot $migration.prerequisite
@@ -550,7 +566,11 @@ end `$move_default_privileges`$;
         }
         $ledgerSql = "insert into ops.schema_migrations (migration_name, checksum) values ('$($migration.name)', '$($migration.sha256)') on conflict (migration_name) do update set checksum=excluded.checksum, applied_at=now();"
         Invoke-PsqlText $psql $names.Roles.migrator $names.Database $ledgerSql
+        $migrationSeconds[$migration.name] = [math]::Round(([DateTime]::UtcNow - $migrationStarted).TotalSeconds, 2)
     }
+    $slowest = [ordered]@{}
+    foreach ($entry in @($migrationSeconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5)) { $slowest[$entry.Key] = $entry.Value }
+    Write-ProvisionTiming 'migrations' @{ count = $migrationSeconds.Count; slowestSeconds = $slowest }
 
     # Functional jobs use direct privileges because their mutation cases revoke
     # grants from only their own login. The Python migration suite explicitly
@@ -631,6 +651,7 @@ end
     if ($AppPrivilegeMode -ceq 'Direct') {
         Invoke-PsqlText $psql $names.Roles.migrator $names.Database $copyAppPrivilegesSql
     }
+    Write-ProvisionTiming 'app-privileges'
 
     $migratorProbeSql = @'
 begin;
@@ -763,6 +784,7 @@ begin
 end `$probe`$;
 "@
     Invoke-PsqlText $psql $names.Roles.cloner 'postgres' $clonerProbeSql
+    Write-ProvisionTiming 'privilege-probes'
 
     foreach ($entry in $Contract.githubEnvExports.GetEnumerator()) {
         [Environment]::SetEnvironmentVariable($entry.Key, [string]$entry.Value, 'Process')
@@ -770,6 +792,7 @@ end `$probe`$;
     if (-not $SkipFixtureLoad) {
         $loader = Join-Path $RepositoryRoot $Contract.fixtureLoad.script
         Invoke-Checked $PythonPath @($loader, '--fixture-root', $env:ALBUM_HAVEN_FIXTURE_ROOT, '--profile', $env:ALBUM_HAVEN_FIXTURE_PROFILE, '--database-url', $Contract.githubEnvExports.DATABASE_MIGRATOR_URL)
+        Write-ProvisionTiming 'fixture-load'
     }
 
     $lines = @($Contract.githubEnvExports.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })

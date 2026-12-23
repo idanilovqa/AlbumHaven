@@ -7,11 +7,19 @@
 // The ci_times job merges a run's job reports into the store it restored and saves the result:
 //   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
 //     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>] [--run-plan <file> --summary <file>]
+//     [--run-jobs <file>]
 // On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
 // it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
 //
 // Each unit keeps its last SAMPLES_KEPT passing samples. The planner uses their median, leaving out a
 // sample above OUTLIER_FACTOR times the median of all samples, so one slow runner does not move a plan.
+//
+// One hosted job runs on several CPU models of different speed. Each report names its machine's model, and the
+// store keeps every sample as measured with that model (raw) and as seconds on the reference machine (units and
+// setups), divided by the model's factor in tests/ci/ci-cpu-factors.json. The reference seconds are derived again
+// from raw on every read, so a corrected factor applies to every stored sample. A sample without a model (a report
+// from before reports named one, or the fallback) is never mixed with converted ones: a key keeps it only while it
+// has no converted sample.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -26,6 +34,33 @@ const OUTLIER_FACTOR = 3;
 // Reports already merged, by run, job and attempt: a rerun of failed jobs restores this run's own save.
 const MERGED_KEPT = 400;
 const FALLBACK_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-times-fallback.json');
+const CPU_FACTORS_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-cpu-factors.json');
+const CPU_FACTORS = JSON.parse(fs.readFileSync(CPU_FACTORS_PATH, 'utf8'));
+const FACTOR_BY_MODEL = new Map(CPU_FACTORS.models.map(({ model, factor }) => [model, factor]));
+
+// A model's factor, and whether the table knows it: an unknown model counts as 1.
+function cpuFactor(model) {
+  return FACTOR_BY_MODEL.has(model) ? FACTOR_BY_MODEL.get(model) : 1;
+}
+
+// The stored samples of one field as [seconds as measured, model or null] pairs: raw when the store has it, else
+// its plain samples (a store written before raw existed), which have no model.
+function rawSamples(store, field) {
+  const raw = store.raw?.[field];
+  if (raw) return raw;
+  return Object.fromEntries(Object.entries(store[field] || {}).map(([key, samples]) => [key, samples.map((value) => [value, null])]));
+}
+
+// One key's samples kept and converted: the last SAMPLES_KEPT, and only the converted ones once it has any.
+function keptSamples(pairs) {
+  const modelled = pairs.filter(([, model]) => typeof model === 'string');
+  return (modelled.length ? modelled : pairs).slice(-SAMPLES_KEPT);
+}
+
+function convert(rawField) {
+  return Object.fromEntries(Object.entries(rawField).map(([key, pairs]) => [key,
+    pairs.map(([seconds, model]) => Math.round((model ? seconds / cpuFactor(model) : seconds) * 10) / 10)]));
+}
 
 function median(values) {
   const sorted = [...values].sort((left, right) => left - right);
@@ -47,6 +82,14 @@ function emptyStore() {
 
 function validateStore(store) {
   if (!store || store.schemaVersion !== SCHEMA_VERSION) throw new Error('ci times store has another schema version');
+  for (const field of ['units', 'setups']) {
+    for (const [key, pairs] of Object.entries(store.raw?.[field] || {})) {
+      if (!Array.isArray(pairs) || !pairs.length || pairs.some((pair) => !Array.isArray(pair) || !Number.isFinite(pair[0])
+        || pair[0] < 0 || (pair[1] !== null && typeof pair[1] !== 'string'))) {
+        throw new Error(`ci times store raw ${field} ${key} needs [seconds, model or null] samples`);
+      }
+    }
+  }
   if (store.merged !== undefined && (!Array.isArray(store.merged) || store.merged.some((id) => typeof id !== 'string'))) {
     throw new Error('ci times store needs a list of merged report ids');
   }
@@ -66,44 +109,66 @@ function validateStore(store) {
 // Reads the restored store, or the checked-in fallback when none was restored. Never throws for a
 // missing store: a run without one plans from the fallback and says so.
 function readStore(storePath, fallbackPath = FALLBACK_PATH) {
+  const read = (file) => withReferenceSeconds(validateStore(JSON.parse(fs.readFileSync(file, 'utf8'))));
   if (storePath && fs.existsSync(storePath)) {
     try {
-      return { store: validateStore(JSON.parse(fs.readFileSync(storePath, 'utf8'))), source: 'store' };
+      return { store: read(storePath), source: 'store' };
     } catch (error) {
-      return { store: validateStore(JSON.parse(fs.readFileSync(fallbackPath, 'utf8'))), source: 'fallback', reason: `unreadable store: ${error.message}` };
+      return { store: read(fallbackPath), source: 'fallback', reason: `unreadable store: ${error.message}` };
     }
   }
-  return { store: validateStore(JSON.parse(fs.readFileSync(fallbackPath, 'utf8'))), source: 'fallback', reason: 'no store restored' };
+  return { store: read(fallbackPath), source: 'fallback', reason: 'no store restored' };
 }
 
-function appendSamples(existing, seconds) {
-  return [...(existing || []), ...seconds].slice(-SAMPLES_KEPT);
+// The store with units and setups derived from raw by the current factors.
+function withReferenceSeconds(store) {
+  const raw = {};
+  for (const field of ['units', 'setups']) {
+    raw[field] = Object.fromEntries(Object.entries(rawSamples(store, field)).map(([key, pairs]) => [key, keptSamples(pairs)]));
+  }
+  return { ...store, units: convert(raw.units), setups: convert(raw.setups), raw };
 }
+
+// How many planned keys have only samples without a model: the plan names them until a run converts them.
+function unmodelledCount(store, prefix = '') {
+  return Object.entries(rawSamples(store, 'units'))
+    .filter(([key, pairs]) => key.startsWith(prefix) && pairs.every(([, model]) => model === null)).length;
+}
+
 
 // Merges one run's measurements into the store. Only passed units give samples; a unit the run did not
 // run (an intermediate or focused selection) keeps its samples untouched. The plan field is replaced only
 // when the run brings one (main's plan, planned or inherited).
+// A unit or setup entry may name its machine's CPU model (cpu); without one its samples have no model.
 function mergeMeasurements(store, measurements, { savedBy = null, plan } = {}) {
   validateStore(store);
-  const merged = {
-    schemaVersion: SCHEMA_VERSION,
-    savedBy,
-    units: { ...store.units },
-    setups: { ...store.setups },
-    plan: plan === undefined ? store.plan : plan,
-    merged: [...(store.merged || [])],
+  const raw = { units: { ...rawSamples(store, 'units') }, setups: { ...rawSamples(store, 'setups') } };
+  const add = (field, key, seconds, cpu) => {
+    raw[field][key] = [...(raw[field][key] || []), [seconds, typeof cpu === 'string' ? cpu : null]];
   };
   // Units as { key: entry }, or as [key, entry] pairs when one key has several samples.
   const units = Array.isArray(measurements.units) ? measurements.units : Object.entries(measurements.units || {});
   for (const [key, entry] of units) {
     if (entry.passed !== true || !Number.isFinite(entry.seconds) || entry.seconds < 0) continue;
-    merged.units[key] = appendSamples(merged.units[key], [entry.seconds]);
+    add('units', key, entry.seconds, entry.cpu);
   }
-  for (const [key, seconds] of Object.entries(measurements.setups || {})) {
-    const values = (Array.isArray(seconds) ? seconds : [seconds]).filter((value) => Number.isFinite(value) && value >= 0);
-    if (values.length) merged.setups[key] = appendSamples(merged.setups[key], values);
+  // Setups as { key: seconds or list }, or as [key, seconds or list, cpu] triples from reports of several machines.
+  const setups = Array.isArray(measurements.setups) ? measurements.setups
+    : Object.entries(measurements.setups || {}).map(([key, seconds]) => [key, seconds, measurements.cpu]);
+  for (const [key, seconds, cpu] of setups) {
+    for (const value of (Array.isArray(seconds) ? seconds : [seconds])) {
+      if (Number.isFinite(value) && value >= 0) add('setups', key, value, cpu);
+    }
   }
-  return merged;
+  return withReferenceSeconds({
+    schemaVersion: SCHEMA_VERSION,
+    savedBy,
+    units: {},
+    setups: {},
+    raw,
+    plan: plan === undefined ? store.plan : plan,
+    merged: [...(store.merged || [])],
+  });
 }
 
 // A report's identity in the store's merged list: one per run, job and attempt.
@@ -119,12 +184,10 @@ function mergeReports(store, reports, { savedBy = null, plan } = {}) {
   const fresh = reports.filter((report) => !done.has(reportId(report)));
   // A unit two reports ran (a failed job's earlier attempt) gives one sample from each. A focused (partial) report
   // ran only some tests of its files and gives no samples.
-  const measurements = { units: [], setups: {} };
+  const measurements = { units: [], setups: [] };
   for (const report of fresh.filter((entry) => entry.partial !== true)) {
-    for (const { unit, seconds, passed } of report.units || []) measurements.units.push([unit, { seconds, passed }]);
-    for (const [key, seconds] of Object.entries(report.setups || {})) {
-      measurements.setups[key] = [...(measurements.setups[key] || []), ...(Array.isArray(seconds) ? seconds : [seconds])];
-    }
+    for (const { unit, seconds, passed } of report.units || []) measurements.units.push([unit, { seconds, passed, cpu: report.cpu }]);
+    for (const [key, seconds] of Object.entries(report.setups || {})) measurements.setups.push([key, seconds, report.cpu]);
   }
   const merged = mergeMeasurements(store, measurements, { savedBy, plan });
   merged.merged = [...merged.merged, ...fresh.map(reportId)].slice(-MERGED_KEPT);
@@ -144,18 +207,21 @@ function unitSeconds(store, key, { siblings = [], suite = [] } = {}) {
   return { seconds: 0, source: 'no estimate' };
 }
 
-// What the plan predicted for each job that reported, in the image case it met, against what the job took. Each job is
+// What the plan predicted for each job that reported, in the image case it met, against what the job took. The plan
+// predicts seconds on the reference machine; the job is set against them times its own machine's factor. Each job is
 // read from its latest attempt alone: a rerun of a failed job is never added to its first attempt.
 const DRIFT_SHARE = 0.2;
 
 function formatDrift(plan, reports) {
   const lines = ['## CI plan against the run', '',
-    '| job | case | predicted s | took s | difference | mark |', '|---|---|---|---|---|---|'];
+    `Predicted seconds are on the reference machine (${CPU_FACTORS.reference}); each job is set against them times its machine's factor.`, '',
+    '| job | case | machine | predicted s | on its machine s | took s | difference | mark |', '|---|---|---|---|---|---|---|---|'];
   for (const job of plan.jobs) {
     const report = reports.filter((entry) => entry.job === job.id && Number.isFinite(entry.seconds))
       .sort((left, right) => Number(right.attempt) - Number(left.attempt))[0];
-    const predicted = report && job.predicted?.[report.imageCase];
-    if (!Number.isFinite(predicted)) continue;
+    const reference = report && job.predicted?.[report.imageCase];
+    if (!Number.isFinite(reference)) continue;
+    const predicted = reference * cpuFactor(report.cpu);
     const difference = Math.round(report.seconds - predicted);
     const share = predicted > 0 ? difference / predicted : 0;
     const marks = [
@@ -164,9 +230,44 @@ function formatDrift(plan, reports) {
     ];
     const sign = difference >= 0 ? '+' : '';
     lines.push(`| ${job.id}${Number(report.attempt) > 1 ? ` (attempt ${report.attempt})` : ''} | ${report.imageCase} | `
-      + `${Math.round(predicted)} | ${Math.round(report.seconds)} | ${sign}${difference} (${sign}${Math.round(share * 100)}%) | `
+      + `${report.cpu || 'not named'} | ${Math.round(reference)} | ${Math.round(predicted)} | ${Math.round(report.seconds)} | ${sign}${difference} (${sign}${Math.round(share * 100)}%) | `
       + `${marks.join(', ')} |`);
   }
+  return `${lines.join('\n')}\n`;
+}
+
+// Each CPU model's factor as this run measured it, beside the table's: every passed unit's seconds against the stored
+// reference seconds it was planned from, the median per model, divided by the reference model's median in the same run
+// (which takes out how fast the whole run was). A model the table does not know counts as 1 and is named.
+const MIN_UNITS_FOR_A_FACTOR = 20;
+
+function formatCpuFactors(store, reports) {
+  const ratios = new Map();
+  for (const report of reports.filter((entry) => entry.partial !== true && typeof entry.cpu === 'string')) {
+    for (const { unit, seconds, passed } of report.units || []) {
+      const planned = plannedSeconds(store.units[unit]);
+      if (passed !== true || !(planned >= 1) || !(seconds >= 1)) continue;
+      ratios.set(report.cpu, [...(ratios.get(report.cpu) || []), seconds / planned]);
+    }
+  }
+  const lines = ['## CPU factors', '',
+    `Seconds against the reference machine (${CPU_FACTORS.reference}): the table in tests/ci/ci-cpu-factors.json `
+      + `(${CPU_FACTORS.measured}) and this run's own measurement, each model's units against the stored times, `
+      + `relative to the reference machine's units in this run.`, '',
+    '| CPU model | table factor | table observations | this run: units | this run: factor |', '|---|---|---|---|---|'];
+  const level = median(ratios.get(CPU_FACTORS.reference) || []);
+  const models = [...new Set([...CPU_FACTORS.models.map(({ model }) => model), ...ratios.keys()])];
+  for (const model of models) {
+    const known = CPU_FACTORS.models.find((entry) => entry.model === model);
+    const own = ratios.get(model) || [];
+    const measured = own.length >= MIN_UNITS_FOR_A_FACTOR && level
+      ? (median(own) / level).toFixed(3)
+      : own.length ? `too few units or no reference machine (median ${median(own).toFixed(3)} against the store)` : '';
+    lines.push(`| ${model} | ${known ? known.factor : 'not in the table: counts as 1'} | ${known ? known.observations : ''} | `
+      + `${own.length} | ${measured} |`);
+  }
+  const unnamed = reports.filter((entry) => entry.partial !== true && typeof entry.cpu !== 'string').map((entry) => entry.job);
+  if (unnamed.length) lines.push('', `Reports without a CPU model (their samples are kept apart, unconverted): ${unnamed.join(', ')}.`);
   return `${lines.join('\n')}\n`;
 }
 
@@ -192,7 +293,8 @@ function main(args = process.argv.slice(2)) {
   const reusedJobs = JSON.parse(argument(rest, '--reused-jobs') || '[]');
   const reused = readReports(argument(rest, '--reused-reports')).filter((report) => reusedJobs.includes(report.job));
   const planFile = argument(rest, '--plan');
-  const merged = mergeReports(readStore(argument(rest, '--store')).store, [...readReports(argument(rest, '--reports')), ...reused], {
+  const restored = readStore(argument(rest, '--store')).store;
+  const merged = mergeReports(restored, [...readReports(argument(rest, '--reports')), ...reused], {
     savedBy: { run: String(argument(rest, '--run') || ''), ...(reusedJobs.length ? { reusedJobs } : {}) },
     plan: planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : undefined,
   });
@@ -206,7 +308,16 @@ function main(args = process.argv.slice(2)) {
   const runPlan = argument(rest, '--run-plan');
   const summary = argument(rest, '--summary');
   if (summary && runPlan && fs.existsSync(runPlan)) {
-    fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), readReports(argument(rest, '--reports'))), 'utf8');
+    const reports = readReports(argument(rest, '--reports'));
+    fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), reports), 'utf8');
+    fs.appendFileSync(summary, `\n${formatCpuFactors(restored, reports)}`, 'utf8');
+    // --run-jobs: the run's jobs from the Actions API, one JSON object a line, for the run against the model.
+    const runJobs = argument(rest, '--run-jobs');
+    if (runJobs && fs.existsSync(runJobs)) {
+      const jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
+      const { formatRunAgainstModel } = require('./plan-run-model.cjs');
+      fs.appendFileSync(summary, `\n${formatRunAgainstModel(JSON.parse(fs.readFileSync(runPlan, 'utf8')), jobs, reports)}`, 'utf8');
+    }
   }
   return 0;
 }
@@ -220,13 +331,17 @@ function sampleCount(store, key) {
 }
 
 module.exports = {
+  CPU_FACTORS,
+  CPU_FACTORS_PATH,
   FALLBACK_PATH,
   JOB_LIMITS,
   MERGED_KEPT,
   OUTLIER_FACTOR,
   SAMPLES_KEPT,
   SCHEMA_VERSION,
+  cpuFactor,
   emptyStore,
+  formatCpuFactors,
   formatDrift,
   median,
   mergeMeasurements,
@@ -238,7 +353,9 @@ module.exports = {
   sampleCount,
   setupSeconds,
   unitSeconds,
+  unmodelledCount,
   validateStore,
+  withReferenceSeconds,
 };
 
 if (require.main === module) process.exitCode = main();

@@ -187,8 +187,8 @@ test('the merge summary sets each job\'s predicted seconds against what it took'
     { run: '9', attempt: '1', job: 'performance:synthetic-production-library-1', imageCase: 'raw', seconds: 630, units: [] },
   ];
   const summary = times.formatDrift(plan, reports);
-  assert.match(summary, /\| performance:scan-library \| built \| 600 \| 660 \| \+60 \(\+10%\) \|  \|/);
-  assert.match(summary, /\| performance:synthetic-production-library-1 \| raw \| 660 \| 630 \| -30 \(-5%\) \|  \|/);
+  assert.match(summary, /\| performance:scan-library \| built \| not named \| 600 \| 600 \| 660 \| \+60 \(\+10%\) \|  \|/);
+  assert.match(summary, /\| performance:synthetic-production-library-1 \| raw \| not named \| 660 \| 660 \| 630 \| -30 \(-5%\) \|  \|/);
 });
 
 test('the drift table marks a job over 18 min and one more than 20% off, each job from one attempt only', () => {
@@ -202,8 +202,8 @@ test('the drift table marks a job over 18 min and one more than 20% off, each jo
     { job: 'performance:a', attempt: '2', imageCase: 'prepared', seconds: 780 },
     { job: 'performance:b', attempt: '1', imageCase: 'built', seconds: 1100 },
   ]);
-  assert.match(summary, /\| performance:a \(attempt 2\) \| prepared \| 600 \| 780 \| \+180 \(\+30%\) \| more than 20% off \|/);
-  assert.match(summary, /\| performance:b \| built \| 1000 \| 1100 \| \+100 \(\+10%\) \| over 18 min \|/);
+  assert.match(summary, /\| performance:a \(attempt 2\) \| prepared \| not named \| 600 \| 600 \| 780 \| \+180 \(\+30%\) \| more than 20% off \|/);
+  assert.match(summary, /\| performance:b \| built \| not named \| 1000 \| 1000 \| 1100 \| \+100 \(\+10%\) \| over 18 min \|/);
 });
 
 test('a partial (focused) report gives no samples but is recorded as merged', () => {
@@ -212,4 +212,68 @@ test('a partial (focused) report gives no samples but is recorded as merged', ()
   assert.equal(merged.units['components:a'], undefined);
   assert.equal(merged.setups['components:job'], undefined);
   assert.deepEqual(merged.merged, ['3:components:1:1']);
+});
+
+const EPYC_7763 = 'AMD EPYC 7763 64-Core Processor';
+const EPYC_9V45 = 'AMD EPYC 9V45 96-Core Processor';
+
+test('the store keeps each sample as measured with its CPU model, and plans from it on the reference machine', () => {
+  assert.equal(times.cpuFactor(EPYC_9V45), 0.748);
+  assert.equal(times.cpuFactor('Some Future CPU'), 1);
+  const merged = times.mergeReports(times.emptyStore(), [
+    { run: '1', attempt: '1', job: 'functional:functional-job-1', cpu: EPYC_9V45,
+      units: [{ unit: 'functional:a', seconds: 74.8, passed: true }], setups: { 'functional:job': 187 } },
+    { run: '1', attempt: '1', job: 'functional:functional-job-2', cpu: EPYC_7763,
+      units: [{ unit: 'functional:a', seconds: 101, passed: true }], setups: { 'functional:job': 240 } },
+  ]);
+  assert.deepEqual(merged.raw.units['functional:a'], [[74.8, EPYC_9V45], [101, EPYC_7763]]);
+  assert.deepEqual(merged.units['functional:a'], [100, 101]);
+  assert.deepEqual(merged.raw.setups['functional:job'], [[187, EPYC_9V45], [240, EPYC_7763]]);
+  assert.deepEqual(merged.setups['functional:job'], [250, 240]);
+});
+
+test('a corrected factor applies to every stored sample on the next read', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-factor-'));
+  try {
+    const file = path.join(directory, 'store.json');
+    // Written with an older factor for the 9V45: units holds 98, but raw keeps what was measured.
+    fs.writeFileSync(file, JSON.stringify({ ...times.emptyStore(), units: { 'functional:a': [98] },
+      raw: { units: { 'functional:a': [[74.8, EPYC_9V45]] }, setups: {} } }));
+    assert.deepEqual(times.readStore(file).store.units['functional:a'], [100]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('samples without a model are never mixed with converted ones, and a key drops them once it has one', () => {
+  // A store from before reports named their machine: its samples have no model.
+  const before = store({ 'functional:a': [90, 95], 'functional:b': [40] });
+  assert.equal(times.unmodelledCount(before, 'functional:'), 2);
+  const after = times.mergeReports(before, [{ run: '2', attempt: '1', job: 'functional:functional-job-1', cpu: EPYC_9V45,
+    units: [{ unit: 'functional:a', seconds: 74.8, passed: true }] }]);
+  assert.deepEqual(after.units['functional:a'], [100]);
+  assert.deepEqual(after.units['functional:b'], [40]);
+  assert.equal(times.unmodelledCount(after, 'functional:'), 1);
+});
+
+test('the summary shows each model\'s factor measured in the run beside the table, and names an unknown model', () => {
+  const units = (count, scale) => Array.from({ length: count }, (_, index) => ({ unit: `functional:u${index}`, seconds: 100 * scale, passed: true }));
+  const stored = store(Object.fromEntries(Array.from({ length: 25 }, (_, index) => [`functional:u${index}`, [100]])));
+  const summary = times.formatCpuFactors(stored, [
+    // A whole run 10% slower than the store: the reference's own level takes that out.
+    { job: 'functional:functional-job-1', cpu: EPYC_7763, units: units(25, 1.1) },
+    { job: 'functional:functional-job-2', cpu: EPYC_9V45, units: units(25, 1.1 * 0.8) },
+    { job: 'functional:functional-job-3', cpu: 'Some Future CPU', units: units(3, 1) },
+    { job: 'components:1', units: units(1, 1) },
+  ]);
+  assert.match(summary, /\| AMD EPYC 7763 64-Core Processor \| 1 \| 411 \| 25 \| 1\.000 \|/);
+  assert.match(summary, /\| AMD EPYC 9V45 96-Core Processor \| 0\.748 \| 155 \| 25 \| 0\.800 \|/);
+  assert.match(summary, /\| Some Future CPU \| not in the table: counts as 1 \|  \| 3 \| too few units/);
+  assert.match(summary, /Reports without a CPU model \(their samples are kept apart, unconverted\): components:1\./);
+});
+
+test('the drift table sets a job against its prediction on its own machine', () => {
+  const plan = { schemaVersion: 1, jobs: [{ id: 'functional:functional-job-1', predicted: { usual: 800 } }] };
+  const summary = times.formatDrift(plan, [{ job: 'functional:functional-job-1', attempt: '1', imageCase: 'usual', seconds: 640, cpu: EPYC_9V45 }]);
+  assert.match(summary, /\| functional:functional-job-1 \| usual \| AMD EPYC 9V45 96-Core Processor \| 800 \| 598 \| 640 \| \+42 \(\+7%\) \|  \|/);
 });

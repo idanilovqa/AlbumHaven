@@ -1,0 +1,210 @@
+{
+ "purpose": "The whole-run model the CI planner (scripts/ci/plan-run-model.cjs) uses to choose the functional target and the waves: jobs on the account's slots, each functional and planned job its predicted seconds on the reference machine times a drawn machine's factor (tests/ci/ci-cpu-factors.json) and a drawn residual, each job outside the plan drawn from its measured minutes.",
+ "measuredFrom": "pr-gates runs 51232546184, 51240326961, 51250441294 (#518; jobs' started to completed minutes), with the prelude and tail of 51163929914 and 51154232605; residuals are the 52 functional jobs of 51232546184 and 51240326961 with their machine and the run's level taken out (in-sample)",
+ "slots": 38,
+ "reservedSlots": 2,
+ "waveStartMinutes": 0.8,
+ "preludeMinutes": [
+  1.28,
+  1.08,
+  1.02,
+  1.05,
+  2.35
+ ],
+ "tailMinutes": [
+  0.98,
+  0.78,
+  0.9,
+  0.83,
+  1.08
+ ],
+ "fallbackLevel": 1.128,
+ "fallbackLevelReason": "The fallback's seconds were measured on a mix of machines: the functional jobs of 51232546184 took the fallback's prediction times 1.128 on the reference machine.",
+ "machines": [
+  {
+   "model": "AMD EPYC 7763 64-Core Processor",
+   "jobs": 40
+  },
+  {
+   "model": "AMD EPYC 9V74 80-Core Processor",
+   "jobs": 36
+  },
+  {
+   "model": "AMD EPYC 9V45 96-Core Processor",
+   "jobs": 22
+  },
+  {
+   "model": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "jobs": 16
+  },
+  {
+   "model": "Intel(R) Xeon(R) 6973P-C",
+   "jobs": 6
+  }
+ ],
+ "residuals": [
+  0.881,
+  0.889,
+  0.891,
+  0.902,
+  0.919,
+  0.924,
+  0.924,
+  0.943,
+  0.95,
+  0.955,
+  0.956,
+  0.956,
+  0.962,
+  0.964,
+  0.965,
+  0.975,
+  0.978,
+  0.982,
+  0.985,
+  0.988,
+  0.992,
+  0.992,
+  0.994,
+  0.994,
+  0.997,
+  1.0,
+  1.0,
+  1.003,
+  1.006,
+  1.007,
+  1.009,
+  1.009,
+  1.012,
+  1.013,
+  1.013,
+  1.016,
+  1.021,
+  1.025,
+  1.026,
+  1.037,
+  1.04,
+  1.041,
+  1.041,
+  1.044,
+  1.045,
+  1.048,
+  1.05,
+  1.051,
+  1.052,
+  1.052,
+  1.083,
+  1.111
+ ],
+ "unplannedJobs": {
+  "Android Build, Lint and Stable Unit Tests": [
+   9.22,
+   8.4,
+   10.55
+  ],
+  "Android Instrumentation (API 29 network and downloads)": [
+   10.45,
+   10.47,
+   10.47
+  ],
+  "Android Instrumentation (API 29 playback)": [
+   8.28,
+   8.92,
+   7.88
+  ],
+  "Android Instrumentation (API 36 battery)": [
+   6.83,
+   6.65,
+   5.87
+  ],
+  "Android Instrumentation (API 36 real server)": [
+   13.58,
+   11.82,
+   11.8
+  ],
+  "Android Instrumentation (API 36 shell and update)": [
+   10.1,
+   8.95,
+   9.83
+  ],
+  "Android Sandbox Unit Tests": [
+   0.6,
+   0.77,
+   0.82
+  ],
+  "CI Ownership Check": [
+   1.15,
+   0.78,
+   1.17
+  ],
+  "E2E Performance: library image": [
+   7.2,
+   0.38,
+   0.47
+  ],
+  "E2E: Production Parity": [
+   0.22,
+   0.42,
+   0.25
+  ],
+  "JavaScript Tests (Portable)": [
+   3.87,
+   4.63,
+   5.28
+  ],
+  "JavaScript Tests (Windows Contract)": [
+   3.17,
+   4.52,
+   4.37
+  ],
+  "Python Tests: 1/8": [
+   6.47,
+   6.28,
+   10.07
+  ],
+  "Python Tests: 2/8": [
+   11.25,
+   7.7,
+   7.6
+  ],
+  "Python Tests: 3/8": [
+   8.12,
+   5.35,
+   8.67
+  ],
+  "Python Tests: 4/8": [
+   8.17,
+   8.4,
+   10.38
+  ],
+  "Python Tests: 5/8": [
+   6.0,
+   6.77,
+   6.42
+  ],
+  "Python Tests: 6/8": [
+   9.73,
+   7.77,
+   9.88
+  ],
+  "Python Tests: 7/8": [
+   7.8,
+   7.05,
+   7.1
+  ],
+  "Python Tests: 8/8": [
+   8.9,
+   7.45,
+   7.95
+  ]
+ },
+ "draws": 1000,
+ "seed": 518,
+ "functionalTargets": {
+  "fromSeconds": 600,
+  "toSeconds": 1080,
+  "stepSeconds": 60
+ },
+ "slowestFunctionalP90Seconds": 1050,
+ "ruleReason": "Orchestrator, 2026-12-22: of the functional targets whose slowest functional job stays within 17.5 min at p90 (half a minute for the model's own error under the 18-min limit), the plan takes the one with the shortest whole-run p90."
+}

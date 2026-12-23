@@ -189,10 +189,10 @@ test('when B and D of jobs (A,B) and (C,D) lose all their cases, A and C are pai
   for (const [name, lanes] of fullPairs(full.jobs)) assert.deepEqual(planned.get(name), lanes, `${name} keeps its lanes and name`);
 });
 
-test('the functional target is the 13 minutes ci-plan-constraints.json names, with its reason', () => {
+test('a functional plan made on its own takes the 13 minutes ci-plan-constraints.json names; a run\'s plan takes the model\'s', () => {
   const constraints = require('../ci/ci-plan-constraints.json').functional;
   assert.equal(constraints.targetSeconds, 780);
-  assert.match(constraints.targetReason, /slowest job/);
+  assert.match(constraints.targetReason, /A run's plan does not use it: plan-ci\.cjs takes the functional target from the whole-run model/);
   assert.equal(FUNCTIONAL_LIMITS.targetSeconds, 780);
   assert.equal(FUNCTIONAL_LIMITS.warnSeconds, ciTimes.JOB_LIMITS.warnSeconds);
 });

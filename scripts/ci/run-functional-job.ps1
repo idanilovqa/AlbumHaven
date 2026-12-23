@@ -11,7 +11,10 @@ param(
     [string]$Pgbin = $env:PGBIN,
     [string]$RunnerTemp = $env:RUNNER_TEMP,
     [string]$SourceFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT,
-    [ValidateRange(1, 85)][int]$DeadlineMinutes = 75
+    [ValidateRange(1, 85)][int]$DeadlineMinutes = 75,
+    # One job of a run (the plan's shortest functional job) measures, after its lanes, what restoring a migrated
+    # cluster instead of migrating would cost (Measure-MigratedClusterRestore). It changes no lane and no result.
+    [switch]$MeasureRestore
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -38,6 +41,66 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
             if (Test-Path -LiteralPath $stream) { Get-Content -LiteralPath $stream }
         }
         throw $(if ($finished) { "$Step failed with exit code $($process.ExitCode)." } else { "$Step did not finish within $TimeoutSeconds s." })
+    }
+}
+
+# The measurement for restoring a migrated cluster from a cache instead of migrating, on this job's own machine,
+# after its lanes: a base backup of the service (its lanes' databases are torn down by then) on its own port, one
+# provision there without the fixture load (its sub-timings print as [postgres-provision-timing]), the stopped
+# cluster archived with tar, then extracted, started and its migration ledger read. Each step is bounded; a failed
+# measurement is a warning and never fails the job. Every line is [restore-measure] JSON.
+function Measure-MigratedClusterRestore {
+    $root = Join-Path $RunnerTemp 'album-haven-restore-measure'
+    $source = Join-Path $root 'source'
+    $restored = Join-Path $root 'restored'
+    $archive = Join-Path $root 'cluster.tar'
+    $port = 9439
+    $suffix = "$($DatabaseSuffix)_m"
+    $result = [ordered]@{ machine = (node -e "process.stdout.write(require('os').cpus()[0].model.trim())") }
+    $timed = {
+        param([string]$Name, [scriptblock]$Work)
+        $started = Get-Date
+        & $Work
+        $result["${Name}Seconds"] = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+    }
+    try {
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        & $timed 'basebackup' { Invoke-BoundedStep 'measure-basebackup' (Join-Path $Pgbin 'pg_basebackup.exe') `
+            @('-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-w', '-D', "`"$source`"", '-X', 'stream', '-c', 'fast') 600 }
+        Invoke-BoundedStep 'measure-grant' 'icacls.exe' @("`"$root`"", '/grant', "${env:USERNAME}:(OI)(CI)F", '/T', '/Q') 300
+        & $timed 'start' { Invoke-BoundedStep 'measure-start' (Join-Path $Pgbin 'pg_ctl.exe') `
+            @('-D', "`"$source`"", '-l', "`"$root\source.log`"", '-o', "`"-p $port -c listen_addresses=localhost`"", '-w', '-t', '120', 'start') 180 }
+        & $timed 'provision' { Invoke-BoundedStep 'measure-provision' 'pwsh' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            "`"$(Join-Path $PSScriptRoot 'bootstrap-windows-postgres.ps1')`"", '-Mode', 'Provision', '-ExpectedMajorVersion', '17',
+            '-Pgbin', "`"$Pgbin`"", '-HostName', '127.0.0.1', '-Port', $port, '-DatabaseSuffix', $suffix, '-SkipFixtureLoad',
+            '-RunnerTemp', "`"$root`"", '-GithubEnv', "`"$root\github-env`"", '-StatePath', "`"$root\state.json`"",
+            '-ExpectedDataDirectory', "`"$source`"") 600 }
+        Get-Content -LiteralPath (Join-Path $logRoot 'setup-measure-provision.out') |
+            Where-Object { $_ -like '`[postgres-provision-timing`]*' } | ForEach-Object { Write-Host "[restore-measure] provision $_" }
+        Invoke-BoundedStep 'measure-stop' (Join-Path $Pgbin 'pg_ctl.exe') @('-D', "`"$source`"", '-m', 'fast', '-w', 'stop') 120
+        & $timed 'archive' { Invoke-BoundedStep 'measure-archive' 'tar.exe' @('-cf', "`"$archive`"", '-C', "`"$source`"", '.') 600 }
+        $result.archiveMb = [math]::Round((Get-Item -LiteralPath $archive).Length / 1MB, 1)
+        New-Item -ItemType Directory -Force -Path $restored | Out-Null
+        & $timed 'extract' { Invoke-BoundedStep 'measure-extract' 'tar.exe' @('-xf', "`"$archive`"", '-C', "`"$restored`"") 600 }
+        Invoke-BoundedStep 'measure-restored-grant' 'icacls.exe' @("`"$restored`"", '/grant', "${env:USERNAME}:(OI)(CI)F", '/T', '/Q') 300
+        & $timed 'restoredStart' { Invoke-BoundedStep 'measure-restored-start' (Join-Path $Pgbin 'pg_ctl.exe') `
+            @('-D', "`"$restored`"", '-l', "`"$root\restored.log`"", '-o', "`"-p $port -c listen_addresses=localhost`"", '-w', '-t', '120', 'start') 180 }
+        & $timed 'ledger' {
+            $count = & (Join-Path $Pgbin 'psql.exe') -X -w -h 127.0.0.1 -p $port -U postgres -d "album_haven_ci_$suffix" -tAc 'select count(*) from ops.schema_migrations;'
+            if ($LASTEXITCODE -ne 0) { throw 'the restored cluster has no readable migration ledger' }
+            $result.restoredMigrations = [int]"$count".Trim()
+        }
+        $result.restoreSeconds = $result.extractSeconds + $result.restoredStartSeconds
+    } catch {
+        $result.error = $_.Exception.GetType().Name
+        Write-Host "::warning::The migrated-cluster restore measurement did not finish: $($_.Exception.Message)"
+    } finally {
+        foreach ($data in @($restored, $source)) {
+            if (Test-Path -LiteralPath (Join-Path $data 'postmaster.pid')) {
+                try { Invoke-BoundedStep 'measure-cleanup-stop' (Join-Path $Pgbin 'pg_ctl.exe') @('-D', "`"$data`"", '-m', 'immediate', '-w', 'stop') 120 } catch { }
+            }
+        }
+        Write-Host "[restore-measure] $(ConvertTo-Json -InputObject $result -Compress)"
     }
 }
 
@@ -113,6 +176,7 @@ try {
         $ended = if ($entry.Process.HasExited) { $entry.Process.ExitTime } else { Get-Date }
         Write-Host "[functional-job] lane $($entry.Lane) ($($entry.Shard)): $($entry.Result) after $([math]::Round(($ended - $entry.Started).TotalSeconds)) s ($($entry.Started.ToUniversalTime().ToString('o')) to $($ended.ToUniversalTime().ToString('o')))"
     }
+    if ($MeasureRestore) { Measure-MigratedClusterRestore }
 } finally {
     # Printed in order, so each lane's masking commands reach the runner before anything they mask.
     foreach ($entry in $processes) {

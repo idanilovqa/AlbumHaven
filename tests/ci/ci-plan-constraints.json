@@ -35,6 +35,6 @@
     "reason": "Functional cases run as the shard runner forms them: each mutator or isolated invocation group whole and in its order, shared read-only cases in one invocation per lane, no lane with a second global mutation or a second owner of a database or media copy in one wave (test-data-matrix.json, functional-first-start-cases.json, the known-polluter list). A job runs two lanes side by side; a lane of runner-exclusive cases runs alone in its job (P9-CI-041, question 27).",
     "lanesPerJob": 2,
     "targetSeconds": 780,
-    "targetReason": "A run is as slow as its slowest job. Predicting run 51163929914 from run 51154232605 alone, functional jobs ran actual/predicted median 1.04, p90 1.21, maximum 1.32; with about 20 jobs, at least one lands beyond p90 in about 88% of runs (1 - 0.9^20). A 13-minute plan keeps that job near 15.7 min (p90) and at most about 17.2, so the whole run stays within the owner's 20 minutes (orchestrator, 2026-12-22). Raise it again only when the same check on the measured store, with 5 samples per case, shows a smaller spread."
+    "targetReason": "The default for a functional plan made on its own (a test or a tool). A run's plan does not use it: plan-ci.cjs takes the functional target from the whole-run model (scripts/ci/plan-run-model.cjs, tests/ci/ci-run-model.json), the shortest whole-run p90 among the targets whose slowest functional job stays within 17.5 min at p90 (orchestrator, 2026-12-22)."
   }
 }

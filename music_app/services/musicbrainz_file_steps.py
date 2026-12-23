@@ -335,7 +335,7 @@ def planned_steps(connection, limit: int = 50) -> list[Mapping[str, object]]:
     return [dict(_mapping(row)) for row in connection.execute(_PLANNED_SQL, {"limit": int(limit)}).fetchall()]
 
 
-def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id: int,
+def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id: int | None = None,
                     config: Mapping[str, object] | None = None) -> int:
     """Give each renamed file's track and file rows its new path and relative path, through its temporary name
     so files that swapped names both move, and publish them in this transaction (library_file_changes);
@@ -355,6 +355,10 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id
         root = source[:len(source) - len(old)]
         return target[len(root):] if target.startswith(root) else None
 
+    if library_id is None:
+        from music_app.services.scoped_relation_projection import _CONTEXT, _first_row
+
+        library_id = int(_first_row(connection.execute(_CONTEXT))["library_id"])
     repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["temp"]} for move in moves])
     return int(apply_file_change(connection, library_id, FileChange(action="Renamed", moves=tuple(
         {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves

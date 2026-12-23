@@ -26,6 +26,10 @@ def _track(connection, path):
            where files.private_path = %s""", (path,)).fetchone()
 
 
+_FILE_ROW_SQL = """select track_id, library_root_id, relative_path, file_size_bytes, modified_at, metadata
+                   from library.local_track_files where private_path = %s"""
+
+
 def _apply(fixture, change):
     from music_app.services.library_file_changes import apply_file_change
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
@@ -91,8 +95,7 @@ def test_live_a_song_given_its_own_file_keeps_its_track_rating_and_loop_and_is_p
         named = connection.execute(
             "select track_id from library.local_track_file_moves where old_path_key = library.local_path_key(%s)",
             (image[0]["path"],)).fetchone()
-        file_version = connection.execute("select xmin::text as version from library.local_track_files"
-                                          " where private_path = %s", (song["path"],)).fetchone()["version"]
+        written = connection.execute(_FILE_ROW_SQL, (song["path"],)).fetchone()
         logged = [row["payload"]["event_type"] for row in connection.execute(
             "select payload from ops.log_history_events where library_id = %s order by revision",
             (library_id,)).fetchall()]
@@ -110,8 +113,7 @@ def test_live_a_song_given_its_own_file_keeps_its_track_rating_and_loop_and_is_p
     fixture.adapter.save_snapshot({entry["path"]: entry for entry in (song, *image[1:])}, "watcher-repair", 2.0,
                                   observed_library_root_ids={root["id"] for root in fixture.roots})
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert connection.execute("select xmin::text as version from library.local_track_files"
-                                  " where private_path = %s", (song["path"],)).fetchone()["version"] == file_version
+        assert connection.execute(_FILE_ROW_SQL, (song["path"],)).fetchone() == written
 
 
 def test_live_a_converted_file_s_old_path_names_its_track(watcher_repair_inventory):

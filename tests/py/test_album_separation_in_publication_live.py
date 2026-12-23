@@ -123,9 +123,10 @@ def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_
         album_ids = [row["id"] for row in connection.execute(
             "select id from library.local_albums where lower(title) = 'marrowind' order by id").fetchall()]
         assert len(album_ids) == 2
-        # A write that marks both albums: more than the limit, so it decides none of them itself.
-        connection.execute("update library.local_tracks set title = rtrim(title) where album_id = any(%s)",
-                           (album_ids,))
+        # A write that marks both albums (their songs' lengths by a millisecond, which decides nothing): more
+        # than the limit, so it decides none of them itself.
+        connection.execute("update library.local_tracks set duration_seconds = duration_seconds + 0.001"
+                           " where album_id = any(%s)", (album_ids,))
         assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
         connection.commit()
         assert [row["album_id"] for row in _due(connection)] == album_ids, "left queued for the pass"

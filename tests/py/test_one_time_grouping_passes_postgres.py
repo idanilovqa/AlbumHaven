@@ -26,19 +26,27 @@ def test_live_the_passes_run_in_order_resume_inside_each_and_then_stay_done(watc
         entries.append(entry)
     fixture.seed(*entries)
     lines: list[str] = []
+    started_at = [0]
+
+    def batches():
+        return sum(line.startswith(_BATCH_LINES) for line in lines)
 
     def one_batch():
-        # Stops right after a batch has committed: the next run starts inside the same pass.
-        return bool(lines) and lines[-1].startswith(_BATCH_LINES)
+        # Stops right after this run's first committed batch: the next run starts inside the same pass.
+        return batches() > started_at[0]
+
+    def run(**options):
+        started_at[0] = batches()
+        return passes.run_passes(fixture.config, connection, report=lines.append, **options)
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = connection.execute("select count(*) as n from library.local_albums").fetchone()["n"]
         assert passes.pending_passes(connection) == ["regroup", "carry", "copy_labels"]
-        assert passes.run_passes(fixture.config, connection, report=lines.append, stopped=one_batch) is False
+        assert run(stopped=one_batch) is False
         assert _rows(connection) == {"regroup": ("building", albums)}, "stopped inside regroup, its batch committed"
-        assert passes.run_passes(fixture.config, connection, report=lines.append, stopped=one_batch) is False
+        assert run(stopped=one_batch) is False
         assert _rows(connection) == {"regroup": ("ready", albums), "carry": ("building", albums)}
-        assert passes.run_passes(fixture.config, connection, report=lines.append, stopped=one_batch) is True
+        assert run(stopped=one_batch) is True
         assert _rows(connection) == {"regroup": ("ready", albums), "carry": ("ready", albums), "copy_labels": ("ready", 0)}
         assert passes.pending_passes(connection) == [], "all ready: the next start queues nothing"
 
@@ -46,7 +54,7 @@ def test_live_the_passes_run_in_order_resume_inside_each_and_then_stay_done(watc
                            (album_regroup_backfill.VERSION - 1,))
         connection.commit()
         assert passes.pending_passes(connection) == ["regroup"], "an older version runs once more"
-        assert passes.run_passes(fixture.config, connection, report=lines.append) is True
+        assert run() is True
         assert _rows(connection)["regroup"] == ("ready", albums)
     assert [line for line in lines if line.startswith(_BATCH_LINES)] == [
         f"Regrouped {albums} of {albums} albums (0 changed in this batch)",

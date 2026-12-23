@@ -60,7 +60,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
             batches.append(ids)
             if len(batches) == 3:
                 raise KeyboardInterrupt  # The run is stopped: the third batch rolls back.
-            return refresh_album_separation_parts(_connection, library_id, ids)
+            return refresh_album_separation_parts(_connection, library_id, ids, _config)
 
         try:
             backfill.apply(connection, {}, report=lambda _line: None, batch_albums=50, refresh=stop_after_two,

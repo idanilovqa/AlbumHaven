@@ -145,12 +145,17 @@ OWN_MARKS_LIMIT = 1000
 _CLEAR_OWN_SQL = """
     delete from library.album_separation_due
     where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
-      and not (album_id = any(%(waiting_ids)s::bigint[]))
 """
+
+
+class _LeftForThePass(Exception):
+    """More marks than OWN_MARKS_LIMIT: the savepoint puts back the ones the read took."""
+
+
 _WAIT_OWN_SQL = """
-    update library.album_separation_due set waiting = true
-    where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
-      and album_id = any(%(waiting_ids)s::bigint[])
+    insert into library.album_separation_due (library_id, album_id, waiting)
+    select %(library_id)s, waiting_id, true from unnest(%(waiting_ids)s::bigint[]) waiting_id
+    on conflict (library_id, album_id) do update set waiting = true
 """
 
 
@@ -187,23 +192,30 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
     outcome: dict[str, object] = {}
     try:
         # A savepoint: separation is derived work, and a failed read or decision never fails the write; its
-        # albums stay queued for the background pass.
+        # albums stay queued for the background pass, as do more than OWN_MARKS_LIMIT.
         with connection.transaction():
             read = rows(_own_families_sql(), {"limit": OWN_MARKS_LIMIT + 1, **matching_parameters(config)})
             marks = int(read[0]["own_marks"] or 0) if read else 0
-            if not marks or marks > OWN_MARKS_LIMIT:
+            if not marks:
                 return ()
+            if marks > OWN_MARKS_LIMIT:
+                raise _LeftForThePass
             library_id = int(read[0]["own_library_id"])
             keys = store_album_separation_parts(
                 connection, library_id, [row for row in read if row.get("album_key") is not None], outcome)
+            parameters = {"library_id": library_id, "waiting_ids": []}
+            if keys:
+                # The decision moved tracks, which queued their albums again: decided here, so cleared.
+                connection.execute(_CLEAR_OWN_SQL, parameters)
             waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items()
                                   if reason == "waiting")
-            waiting_ids = [int(row["id"]) for row in rows(
-                _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys})] if waiting_keys else []
-            parameters = {"library_id": library_id, "waiting_ids": waiting_ids}
-            connection.execute(_CLEAR_OWN_SQL, parameters)
-            if waiting_ids:
+            if waiting_keys:
+                marked = {int(album_id) for album_id in read[0]["own_ids"]}
+                parameters["waiting_ids"] = sorted(marked & {int(row["id"]) for row in rows(
+                    _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys})})
                 connection.execute(_WAIT_OWN_SQL, parameters)
+    except _LeftForThePass:
+        return ()
     except Exception:
         _LOGGER.warning("Album separation is left to the background pass for this write's albums.", exc_info=True)
         return ()
@@ -213,22 +225,28 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
 @functools.cache
 def _own_families_sql() -> str:
     """separation_tracks_sql for the albums this transaction queued in its first library (at most
-    OWN_MARKS_LIMIT + 1 marks read), every row carrying the library and the number of marks. One row with no
-    album when the marks name no album, none of the families' rows past OWN_MARKS_LIMIT marks."""
+    OWN_MARKS_LIMIT + 1 marks taken off the queue), every row carrying the library, the number of marks and
+    their albums. One row with no album when the marks name no album, and none of the families' rows past
+    OWN_MARKS_LIMIT marks."""
     from music_app.services.album_separation_postgres import separation_tracks_sql
 
     families = separation_tracks_sql("(select own.ids from own where own.marks < %(limit)s)::bigint[]").replace(
         "%(library_id)s", "(select own.library_id from own)")
     return f"""
-with own as materialized (
-  select min(marks.library_id) as library_id, count(*) as marks, array_agg(marks.album_id) as ids
-  from (select due.library_id, due.album_id from library.album_separation_due due
-        where due.marked_xid = pg_current_xact_id() and not due.waiting
-          and due.library_id = (select min(first.library_id) from library.album_separation_due first
-                                where first.marked_xid = pg_current_xact_id() and not first.waiting)
-        order by due.album_id limit %(limit)s) marks
+with taken as (
+  -- This transaction's marks, taken by the read: a decision that moves no track leaves nothing to clear.
+  delete from library.album_separation_due due
+  where (due.library_id, due.album_id) in (
+    select queued.library_id, queued.album_id from library.album_separation_due queued
+    where queued.marked_xid = pg_current_xact_id() and not queued.waiting
+      and queued.library_id = (select min(lowest.library_id) from library.album_separation_due lowest
+                              where lowest.marked_xid = pg_current_xact_id() and not lowest.waiting)
+    order by queued.album_id limit %(limit)s)
+  returning due.library_id, due.album_id
+), own as materialized (
+  select min(taken.library_id) as library_id, count(*) as marks, array_agg(taken.album_id) as ids from taken
 )
-select own.library_id as own_library_id, own.marks as own_marks, families.*
+select own.library_id as own_library_id, own.marks as own_marks, own.ids as own_ids, families.*
 from own left join ({families}) families on true
 """
 

@@ -327,3 +327,48 @@ def test_a_rename_that_fails_after_its_files_moved_keeps_its_step_and_recovery_r
         assert connection.execute("select state from library.musicbrainz_file_steps where id = %s",
                                   (step_id,)).fetchone()["state"] == "done"
     assert [path.read_bytes() for path in targets] == [b"audio 1", b"audio 2"]
+
+
+def test_the_apps_own_sheet_is_read_by_its_files_path_and_its_record_follows_the_carried_sheet(monkeypatch, tmp_path):
+    """The sheet the app wrote for a renamed file is read as its own by the file's path, carried with it, and its
+    record repointed to the sheet's new place, with its new bytes, in the step's transaction."""
+    import hashlib
+    import json
+
+    from music_app.services.moved_cue_sheets import carry_sheets, plan_moved_sheets, record_moved_sheets
+
+    setup_url, *_rest = _seed(monkeypatch)
+    folder = tmp_path / "Swap"
+    folder.mkdir()
+    content = b'FILE "01.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n'
+    (folder / "01.cue").write_bytes(content)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.library_id from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number"
+        ).fetchall()
+        library_id = int(tracks[0]["library_id"])
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, %s, 'main_library', true) returning id", (library_id, str(tmp_path))).fetchone()["id"]
+        connection.execute("insert into library.local_track_files (track_id, library_root_id, private_path)"
+                           " values (%s, %s, %s)", (tracks[0]["id"], root_id, str(folder / "01.flac")))
+        connection.execute(
+            "insert into library.musicbrainz_written_cue_sheets (library_id, album_key, part, cue_path, audio_path,"
+            " content, content_sha256, tracks, written_at) values (%s, 'rel-cedar', 0, %s, %s, %s, %s, '[]'::jsonb, now())",
+            (library_id, str(folder / "01.cue"), str(folder / "01.flac"), content,
+             hashlib.sha256(content).hexdigest()))
+        moves = [{"source": str(folder / "01.flac"), "target": str(folder / "Opening.flac")}]
+        plan_moved_sheets(connection, library_id, moves)
+        assert json.loads(json.dumps(moves))[0]["sheets"][0]["own"] is True
+        (folder / "01.flac").write_bytes(b"audio")
+        (folder / "01.flac").rename(folder / "Opening.flac")
+        carried = carry_sheets(moves[0]["sheets"])
+        for entry in carried:
+            entry["album_key"] = "rel-cedar"
+        record_moved_sheets({}, connection, library_id, (carried, [], []))
+        row = connection.execute("select cue_path, audio_path, content from library.musicbrainz_written_cue_sheets"
+                                 " where album_key = 'rel-cedar'").fetchone()
+    assert (row["cue_path"], row["audio_path"], bytes(row["content"])) == (
+        str(folder / "Opening.cue"), str(folder / "Opening.flac"), content.replace(b"01.flac", b"Opening.flac"))
+    assert not (folder / "01.cue").exists() and not (folder / "Opening.cue.inactive").exists()

@@ -2374,16 +2374,28 @@ async function probeServerReachability() {
   if (!serverReachability.unreachable || serverReachability.probing) return;
   serverReachability.probing = true;
   clearTimeout(serverReachability.timer);
+  // The page's line takes its words from what a check found, never from the device's network alone,
+  // and only from a check sent since the device last came back online (app-copy.js counts those).
+  const appCopy = typeof window !== 'undefined' ? window.AlbumHavenAppCopy : null;
+  const sentAt = appCopy?.reconnects?.();
   let outcome = 'down';
   try {
     outcome = await checkServerHealth(NO_ANSWER_MS);
   } finally {
     serverReachability.probing = false;
   }
-  // The page's line takes its words from what a check found, never from the device's network alone.
-  if (outcome !== 'reachable' && typeof window !== 'undefined') window.AlbumHavenAppCopy?.serverCheckSinceOnline?.(outcome);
-  if (outcome === 'reachable') noteServerReachable();
-  else if (serverReachability.unreachable) scheduleReachabilityProbe();
+  if (outcome === 'reachable') {
+    noteServerReachable();
+    return;
+  }
+  // The device came back online while this check was out: its failure says nothing of the server
+  // since then, and the check that does goes out now, not after the interval.
+  if (sentAt !== appCopy?.reconnects?.()) {
+    void probeServerReachability();
+    return;
+  }
+  appCopy?.serverCheckSinceOnline?.(outcome, sentAt);
+  if (serverReachability.unreachable) scheduleReachabilityProbe();
 }
 
 // A dead network often fails no request at all (a laptop whose VPN or virtual adapter stays up never

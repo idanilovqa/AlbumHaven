@@ -601,15 +601,15 @@ test('back online, the runtime\'s health checks word the line: a failure to conn
   page.navigator.onLine = true;
   page.listeners.get('window:online')();
 
-  page.client.serverCheckSinceOnline('silent');
+  page.client.serverCheckSinceOnline('silent', page.client.reconnects());
   assert.equal(page.notice.texts.short.textContent, 'Offline', 'one check without an answer is not yet unavailable');
-  page.client.serverCheckSinceOnline('silent');
+  page.client.serverCheckSinceOnline('silent', page.client.reconnects());
   assert.equal(page.notice.texts.short.textContent, 'Server unavailable');
 
   const other = setup({ androidShell: false, marker: 'cache', onLine: false, answer: () => new Promise(() => {}) });
   other.navigator.onLine = true;
   other.listeners.get('window:online')();
-  other.client.serverCheckSinceOnline('down');
+  other.client.serverCheckSinceOnline('down', other.client.reconnects());
   assert.equal(other.notice.texts.short.textContent, 'Server unavailable');
 });
 

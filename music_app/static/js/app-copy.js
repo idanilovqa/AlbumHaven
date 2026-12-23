@@ -147,10 +147,12 @@
       } else if (!startedFromCopy || answered) showNotice(false);
     }
 
-    // What a check made since the device came back online found: no answer at all twice in a row, or a
-    // failure to connect, is the server unavailable; an answer takes the line away where it comes.
-    function serverCheckSinceOnline(outcome) {
-      if (!reconnecting) return;
+    // What a check found that went out at reconnect number [sentAt] (reconnects() when it was sent):
+    // since the device last came back online, no answer at all twice in a row, or a failure to
+    // connect, is the server unavailable. A check from before then says nothing. An answer takes the
+    // line away where it comes.
+    function serverCheckSinceOnline(outcome, sentAt) {
+      if (!reconnecting || sentAt !== onlineCount) return;
       silentSinceOnline = outcome === 'silent' ? silentSinceOnline + 1 : 0;
       if (outcome === 'down' || silentSinceOnline >= 2) {
         reconnecting = false;
@@ -167,7 +169,7 @@
 
     async function confirmAccount() {
       clearTimeout(retryTimer);
-      const sinceOnline = navigator.onLine !== false ? onlineCount : -1;
+      const sentAt = navigator.onLine !== false ? onlineCount : -1;
       const controller = new AbortController();
       let timedOut = false;
       const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
@@ -187,9 +189,7 @@
         clearTimeout(giveUp);
       }
       lastCheckSilent = timedOut;
-      if (sinceOnline === onlineCount && (!response || isGatewayFailure(response))) {
-        serverCheckSinceOnline(timedOut ? 'silent' : 'down');
-      }
+      if (!response || isGatewayFailure(response)) serverCheckSinceOnline(timedOut ? 'silent' : 'down', sentAt);
       if (!response || response.status >= 500) {
         // Unconfirmed, the copy stays read-only and asks again; only an unreachable server shows the line.
         setReadOnly(true);
@@ -278,7 +278,7 @@
     if (startedFromCopy) void confirmAccount();
 
     return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer,
-      setServerUnreachable, serverCheckSinceOnline };
+      setServerUnreachable, serverCheckSinceOnline, reconnects: () => onlineCount };
   }
 
   if (typeof module === 'object' && module.exports) module.exports = { createAppCopyClient };

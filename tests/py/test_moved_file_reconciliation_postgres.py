@@ -123,7 +123,9 @@ def test_live_a_single_file_the_watcher_sees_moved_keeps_its_track(library, dele
 
     fixture = library
     first = _read(_entry(fixture, "Two Songs/01.flac", album="Two Songs"))
-    second = _read(_entry(fixture, "Two Songs/02.flac", album="Two Songs"))
+    # Its own track number, as the file's tags give it: two folders holding different songs at one position are
+    # two albums (the folder rule, album_separation), so with both at 1 the move would rightly split the album.
+    second = _read({**_entry(fixture, "Two Songs/02.flac", album="Two Songs"), "track_number": 2})
     fixture.seed(first, second)
     fixture.ready_index()
     stored = _files(fixture)

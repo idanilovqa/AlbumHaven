@@ -10799,3 +10799,89 @@ def test_live_decoded_lengths_are_stored_per_track_file_and_dropped_when_the_fil
     finally:
         if not cleanup_complete:
             isolatedPostgres.reset_application_tables(setup_url)
+
+
+def test_live_a_one_file_albums_levels_are_stored_per_track_file_and_measured_again_when_the_file_changes(
+        monkeypatch, tmp_path):
+    """A one-file album is decoded once into its loudness, kept per file while its size and time are unchanged."""
+    import os as _os
+
+    from music_app.services.one_file_gaps import ANALYZER_VERSION, Levels
+    from music_app.services.one_file_levels_postgres import PostgresOneFileLevels, file_identity
+
+    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    media = tmp_path / "private" / "Mara Dune - Saltwind.flac"
+    media.parent.mkdir(parents=True)
+    media.write_bytes(b"one-file-levels-fixture")
+    outside = tmp_path / "private" / "outside-the-library.flac"
+    outside.write_bytes(b"outside")
+    cleanup_complete = False
+    try:
+        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
+        with isolatedPostgres._connect(setup_url) as connection:
+            library_id = int(connection.execute(
+                "select id from library.libraries where name = 'Local Library'"
+            ).fetchone()["id"])
+            track_id = int(connection.execute(
+                "insert into library.local_tracks (library_id, track_key, title)"
+                " values (%s, 'one-file-levels-live', 'Saltwind') returning id",
+                (library_id,),
+            ).fetchone()["id"])
+            track_file_id = int(connection.execute(
+                "insert into library.local_track_files (track_id, private_path, file_size_bytes, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb) returning id",
+                (track_id, str(media.resolve()), media.stat().st_size),
+            ).fetchone()["id"])
+            grants = connection.execute(
+                """
+                select has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'SELECT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'INSERT')
+                         and has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'UPDATE')
+                         as app_writes,
+                       has_table_privilege('album_haven_app', 'library.local_track_file_levels', 'DELETE')
+                         as app_deletes
+                """
+            ).fetchone()
+            assert grants == {"app_writes": True, "app_deletes": False}
+
+        store = PostgresOneFileLevels({"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=isolatedPostgres._connect)
+        levels = Levels(bytes([0, 120, 200, 7] * 50))
+        assert store.get(media) is None
+        assert store.put(media, levels, file_identity(media)) is True
+        assert store.get(media) == levels
+
+        store.put(outside, levels, file_identity(outside))
+        assert store.get(outside) is None, "a file outside the library stores nothing"
+
+        stat = media.stat()
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        assert store.get(media) is None, "a changed file is measured again"
+        changed = Levels(bytes([9, 10]))
+        measured = file_identity(media)
+        _os.utime(media, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+        assert store.put(media, changed, measured) is False, "a file changed during its decode stores nothing"
+        assert store.get(media) is None
+        assert store.put(media, changed, file_identity(media)) is True
+        assert store.get(media) == changed
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_track_file_levels set analyzer_version = 'older'")
+        assert store.get(media) is None, "levels measured another way are measured again"
+        store.put(media, changed, file_identity(media))
+
+        with isolatedPostgres._connect(setup_url) as connection:
+            assert connection.execute(
+                "select count(*) as rows, min(analyzer_version) as version, min(frame_count) as frames"
+                " from library.local_track_file_levels where track_file_id = %s",
+                (track_file_id,),
+            ).fetchone() == {"rows": 1, "version": ANALYZER_VERSION, "frames": 2}
+            connection.execute("delete from library.local_track_files where id = %s", (track_file_id,))
+            assert connection.execute(
+                "select count(*) as rows from library.local_track_file_levels"
+            ).fetchone() == {"rows": 0}
+
+        isolatedPostgres.reset_application_tables(setup_url)
+        cleanup_complete = True
+    finally:
+        if not cleanup_complete:
+            isolatedPostgres.reset_application_tables(setup_url)

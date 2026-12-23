@@ -203,7 +203,8 @@ function queueContext(extra = {}, { allowed = [] } = {}) {
   const one = (body, pages = body.pages) => ({ kinds: body.kinds || [], pages });
   const all = { section: 'all', sections: { review: one(review), applied: one(applied) }, write_count: applied.write_count,
     settings: applied.settings, writes_enabled: Boolean(review.writes_enabled || applied.writes_enabled),
-    write_run: applied.write_run ?? review.write_run ?? null, refreshing: applied.refreshing ?? review.refreshing ?? null };
+    write_run: applied.write_run ?? review.write_run ?? null, refreshing: applied.refreshing ?? review.refreshing ?? null,
+    measuring: applied.measuring ?? review.measuring ?? null };
   responses[`GET ${QUEUE_URL}`] ||= failed || { status: 200, body: all };
   const kinds = [...new Set([review, applied].flatMap((body) => (body.kinds || []).map((group) => group.kind)))].sort();
   responses[`GET ${countsOnlyUrl('all', kinds)}`] ||= failed || { status: 200, body: { ...all,
@@ -1535,6 +1536,30 @@ test('while suggestions are being updated the queue says how many albums of how 
   const done = queue(null);
   await done.context.loadUtilityEditsQueue(true);
   assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-refreshing|Updating suggestions/);
+});
+
+test('while one-file albums are measured the queue says how many files of how many are done, in the same alert place', async () => {
+  const queue = (measuring, refreshing = null) => queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': {
+    status: 200, body: { ...REVIEW, refreshing, measuring, pages: FIRST_PAGES.review } } });
+  const { context, detail } = queue({ checked: 3, total: 12 });
+  await context.loadUtilityEditsQueue(true);
+  const html = detail.innerHTML;
+
+  const alert = html.match(/<div data-edits-queue-measuring><section class="on-page-alert on-page-alert--info[^"]*" role="status"[\s\S]*?<\/section><\/div>/);
+  assert.ok(alert, 'one info status alert');
+  assert.match(alert[0], /^<div data-edits-queue-measuring><section class="[^"]*\bon-page-alert--compact\b/, 'the compact alert');
+  assert.equal(text(alert[0]), 'Finding the gaps between songs\u2026 3 of 12 files');
+  assert.match(alert[0], /<progress max="100" value="25" aria-label="3 of 12 files">/);
+  assert.ok(html.indexOf('edits-queue-controls') < html.indexOf('data-edits-queue-measuring'), 'under the controls');
+
+  // Beside a refresh, each says its own progress, the refresh first.
+  const both = queue({ checked: 3, total: 12 }, { checked: 1, total: 4 });
+  await both.context.loadUtilityEditsQueue(true);
+  assert.ok(both.detail.innerHTML.indexOf('data-edits-queue-refreshing') < both.detail.innerHTML.indexOf('data-edits-queue-measuring'));
+
+  const done = queue(null);
+  await done.context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(done.detail.innerHTML, /data-edits-queue-measuring|Finding the gaps/);
 });
 
 // An album held as one file of its whole release: its CUE sheet (applied, written) and its split (waiting).

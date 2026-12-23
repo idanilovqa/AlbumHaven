@@ -28,6 +28,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 
 from music_app.services.musicbrainz_evidence import (
     joined_suites,
@@ -103,12 +104,18 @@ def _titles_contradict(local: object, remote: object, works: frozenset[str] = fr
 def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
     """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation, a work
     title several tracks share (``works``) and a medley's slashes aside."""
-    def forms(title: object) -> set[str]:
+    return _same_track_title(str(local or ""), str(remote or ""), works)
+
+
+# The same pairs come back for every edition that lists a song under the same title.
+@lru_cache(maxsize=32768)
+def _same_track_title(local: str, remote: str, works: frozenset[str]) -> bool:
+    def forms(title: str) -> frozenset[str]:
         return _track_title_forms(title) | _track_title_forms(without_work(title, works))
 
     numbers, remote_numbers = part_numbers(local), part_numbers(remote)
     if numbers and remote_numbers and numbers != remote_numbers \
-            and not (_CUT_IN_BRACKETS.search(str(local or ""))
+            and not (_CUT_IN_BRACKETS.search(local)
                      and _starts_remote_title(local, {_compact(fold(remote))} - {""})):
         # A cut-off or bracketed title never pairs another part ("Part I" is not "Part III"); a tag
         # cut off inside the number the release title goes on with ("(2" of "(2004 version)") is it.

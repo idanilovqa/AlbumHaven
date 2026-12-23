@@ -551,6 +551,7 @@ def create_asgi_app():
         start_musicbrainz_enrichment_worker,
         stop_musicbrainz_enrichment_worker,
     )
+    from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -845,6 +846,7 @@ def create_asgi_app():
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
+                ("one-file levels worker", lambda: stop_one_file_levels_worker(_app)),
                 (
                     "live library change broker",
                     lambda: getattr(_app.state, "library_change_broker", None)
@@ -905,6 +907,7 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            start_one_file_levels_worker(_app)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None

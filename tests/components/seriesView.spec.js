@@ -183,7 +183,9 @@ async function loadSeriesTree(page) {
     'render-markup-helpers.js', 'modal-and-overlay-helpers.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
   }
-  for (const css of ['css/runtime/base-layout.css', 'css/navigation-tree.css', 'css/app-chrome.css']) {
+  // The tree's right-click menu is the app's context menu, styled by its owner.
+  for (const css of ['css/runtime/base-layout.css', 'css/navigation-tree.css', 'css/app-chrome.css',
+    'css/runtime/album-artbox-and-gallery-card.css']) {
     await page.addStyleTag({ path: path.join(staticRoot, css) });
   }
   const render = (collapsed) => page.evaluate(({ tree, groups }) => {

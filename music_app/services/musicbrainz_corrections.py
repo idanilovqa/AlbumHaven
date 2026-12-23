@@ -90,6 +90,7 @@ class MusicBrainzCorrectionService:
         settings = self._repository.settings()
         return {"section": section, "kinds": kinds, "write_count": write_count,
                 "settings": self._settings_payload(settings), "refreshing": _queue_progress(settings),
+                "measuring": _measuring_progress(settings),
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
@@ -104,7 +105,7 @@ class MusicBrainzCorrectionService:
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
         settings = self._repository.settings()
         return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
-                "refreshing": _queue_progress(settings)}
+                "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings)}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
@@ -197,6 +198,17 @@ def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
     """How far an open refresh of every compared album is (0456's run row, read with the settings), or None."""
     total = int(settings.get("refresh_total") or 0)
     return {"checked": min(total, int(settings.get("refresh_checked") or 0)), "total": total} if total else None
+
+
+def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
+    """How far the measuring of one-file albums' files is (0466, read with the settings), or None: also while no lane
+    in this process can measure (no FFmpeg, or the worker off), so nothing shows a count that never moves."""
+    from music_app.services.one_file_levels_jobs import measuring_available
+
+    if not measuring_available():
+        return None
+    total = int(settings.get("measuring_total") or 0)
+    return {"checked": min(total, int(settings.get("measuring_checked") or 0)), "total": total} if total else None
 
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:

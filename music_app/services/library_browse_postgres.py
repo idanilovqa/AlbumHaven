@@ -7426,7 +7426,7 @@ def _duplicate_sources_from_rows(
 
     album_artist_identities: dict[int, set[str]] = {}
     albums = {}
-    incomplete_copy_keys: set[str] = set()
+    linked_copy_keys: set[str] = set()
     seen_paths = set()
     rows_by_path = {}
     entries_by_path = {}
@@ -7485,11 +7485,12 @@ def _duplicate_sources_from_rows(
             else file_entry.get("local_album_membership_problem")
         )
         membership_problem = current_membership_label(membership_problem)
-        # An incomplete copy of another album (copy_folder_links) is its owner's duplicate whatever label its file
-        # carries: a loose track among unrelated files is still the copy of its album's song.
-        incomplete_copy = _is_incomplete_copy(payload)
+        # A copy linked to another album (its stray copy, or an incomplete copy: copy_folder_links) is its owner's
+        # duplicate whatever label its file carries: a loose track among unrelated files is still the copy of its
+        # album's song.
+        linked_copy = bool(_stray_duplicate_owner_id(payload))
         if normalize_exception_value(entry.get("exception_type")) or (
-                not incomplete_copy and (path in rejected_paths or str(membership_problem or "").strip())):
+                not linked_copy and (path in rejected_paths or str(membership_problem or "").strip())):
             continue
         if not key or not path or (key, path) in seen_paths:
             continue
@@ -7499,8 +7500,8 @@ def _duplicate_sources_from_rows(
         ):
             continue
         seen_paths.add((key, path))
-        if incomplete_copy:
-            incomplete_copy_keys.add(key)
+        if linked_copy:
+            linked_copy_keys.add(key)
         rows_by_path[path] = payload
         entries_by_path[path] = entry
         album = albums.get(key)
@@ -7538,7 +7539,7 @@ def _duplicate_sources_from_rows(
         album_values,
         defer_source_payloads=True,
         related_artists=artist_family.related_identity_pairs(album_artist_identities) if artist_family else frozenset(),
-        separate_copy_keys=incomplete_copy_keys,
+        separate_copy_keys=linked_copy_keys,
     )
 
     def attach_track_references(sources: list[dict[str, object]]) -> list[dict[str, object]]:

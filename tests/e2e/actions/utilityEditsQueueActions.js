@@ -281,7 +281,9 @@ export class UtilityEditsQueueActions {
     // must be reachable, so the kind just above it is not the long one, whose end keeps moving away as it reads on.
     // parity-check: allow-read-only-measurement-evaluate -- the kinds in their order
     const names = await kindGroups.evaluateAll((groups) => groups.map((group) => group.getAttribute('data-edits-queue-kind-group')));
-    const below = names.find((name, index) => index > 0 && names[index - 1] !== kind);
+    const own = names.indexOf(kind);
+    expect(own, 'the long kind is listed').toBeGreaterThanOrEqual(0);
+    const below = names[own + 2];
     expect(below, 'a kind below the row').toBeTruthy();
     const summary = this.utilityEditsQueueTab.kindSummary(below);
     await this.wheelUntilOnScreen(summary);

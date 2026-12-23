@@ -32,7 +32,7 @@ export class MusicBrainzInfoActions {
   async readLines() {
     const lines = [];
     for (const line of await this.dialog.lines.all()) {
-      lines.push(text((await line.locator(':scope > *').allInnerTexts()).join(' ')));
+      lines.push(text((await this.dialog.lineParts(line).allInnerTexts()).join(' ')));
     }
     return lines;
   }

@@ -17,4 +17,9 @@ export class MusicBrainzInfoDialog extends BasePage {
     this.candidateRows = this.dialog.locator('#musicbrainz-info-candidates .compact-data-table-row');
     this.savedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MusicBrainz Info saved.' });
   }
+
+  // A line's words and links, each its own element.
+  lineParts(line) {
+    return line.locator(':scope > *');
+  }
 }

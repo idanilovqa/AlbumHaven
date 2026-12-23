@@ -26,10 +26,10 @@ for (const palette of ['black', 'paper', 'parchment-pine']) {
     await expect(phone.zoomButton).not.toBeVisible();
     // D2 row 37: a phone's album menu holds only "Go to artist"; the desktop file and tag actions never appear.
     await phone.longPressAlbum();
-    await expect(phone.albumContextMenu.locator('.album-card-context-menu-item')).toHaveText(['Go to artist: Northlight']);
+    await expect(phone.albumContextMenuItems).toHaveText(['Go to artist: Northlight']);
     await phone.dismissAlbumContextMenu();
     await phone.galleryCards.first().click({ button: 'right' });
-    await expect(phone.albumContextMenu.locator('.album-card-context-menu-item')).toHaveText(['Go to artist: Northlight']);
+    await expect(phone.albumContextMenuItems).toHaveText(['Go to artist: Northlight']);
     await phone.dismissAlbumContextMenu();
     await snapshot(`91-three-columns-${palette}`);
     await phone.openSettings();

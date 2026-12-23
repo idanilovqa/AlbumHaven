@@ -143,6 +143,56 @@ def test_a_song_numbered_differently_in_a_second_edition_is_the_same_song():
     assert (match.song_id, match.evidence) == (2, "album")
 
 
+def test_every_copy_of_a_recording_shows_the_same_plays():
+    matcher = PlayMatcher(_two_editions(366.0))
+    counts = matcher.count_plays(_placed(2, 3) + _placed(5, 1))
+    assert counts[2] == counts[5] == SongPlays(4, 0)
+    other_recording = PlayMatcher(_two_editions(300.0)).count_plays(_placed(2, 3) + _placed(5, 1))
+    assert (other_recording[2], other_recording[5]) == (SongPlays(3, 0), SongPlays(1, 0))
+
+
+def test_neighbours_place_a_play_by_any_editions_order():
+    # Album's second edition alone has Song right after Extra; the play before it was matched to the first edition.
+    songs = _two_editions(366.0) + [LocalSong(6, 10, ("Artist",), "Song", "Album", 1, 9, 100.0)]
+    matches = _match(songs, (T, "Artist", "Extra", "Album"), (T + 10, "Artist", "Song", "Album"))
+    assert (matches[1].song_id, matches[1].evidence) == (2, "neighbours")
+
+
+def test_totals_by_recording_count_every_play_once():
+    songs = _two_editions(366.0)
+    matcher = PlayMatcher(songs)
+    plays = [Play(T + 9000 * n, "Artist", title, "Album") for n, title in enumerate(["Intro", "Song", "Song", "Extra"])]
+    counts = matcher.count_plays(matcher.match_plays(plays))
+    assert {song_id: count.total for song_id, count in counts.items()} == {1: 1, 2: 2, 3: 1, 4: 1, 5: 2}
+    assert sum({matcher.recording(song_id): count.total for song_id, count in counts.items()}.values()) == len(plays)
+
+
+def _deluxe(length):
+    """The deluxe edition of First as an album of its own, with a new opening track."""
+    return [LocalSong(101, 11, ("Artist",), "Prelude", "First (Deluxe Edition)", 1, 1, 90.0),
+            LocalSong(102, 11, ("Artist",), "Overture", "First (Deluxe Edition)", 1, 2, length)]
+
+
+def test_an_edition_that_is_its_own_album_shares_the_plays_of_the_same_recording():
+    length = FIRST[0].duration
+    counts = PlayMatcher(FIRST + _deluxe(length + 1)).count_plays(_placed(1, 2) + _placed(102, 5))
+    assert counts[1] == counts[102] == SongPlays(7, 0)
+    counts = PlayMatcher(FIRST + _deluxe(length + 60)).count_plays(_placed(1, 2) + _placed(102, 5))
+    assert (counts[1].total, counts[102].total) == (2, 5)
+
+
+def test_copies_share_an_estimate_and_do_not_weaken_their_albums_part():
+    # "Song" is stored twice on Album. Both of its copies are played as often as Road, so the albums halve the title.
+    album = _two_editions(366.0) + [LocalSong(6, 10, ("Artist",), "Overture", "Album", 1, 4, 100.0),
+                                    LocalSong(7, 10, ("Artist",), "Overture", "Album", 1, 5, 100.0)]
+    other = [LocalSong(11, 20, ("Artist",), "Overture", "Other", 1, 1, 200.0),
+             *[LocalSong(12 + n, 20, ("Artist",), f"Road {n}", "Other", 1, 2 + n, 200.0) for n in range(3)]]
+    placed = [match for song_id in (1, 2, 4, 12, 13, 14) for match in _placed(song_id, 6)]
+    counts = PlayMatcher(album + other).count_plays(placed + [Match("ambiguous", None, None, (6, 11))] * 10)
+    assert counts[6] == counts[7] == SongPlays(0, 5)
+    assert counts[11] == SongPlays(0, 5)
+
+
 def test_another_recording_in_a_second_edition_stays_another_song():
     [match] = _match(_two_editions(300.0), (T, "Artist", "Song", "Album"))
     assert (match.song_id, match.candidates) == (None, (2, 5))

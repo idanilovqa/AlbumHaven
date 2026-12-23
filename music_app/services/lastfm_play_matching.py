@@ -1,8 +1,8 @@
 """Which local song an imported Last.fm play or love belongs to.
 
 A play goes to the one song its evidence names. Plays of a title several songs share, where nothing names one,
-are divided between those songs by estimate (`count_plays`): never copied to each, so the counts add up to the
-real total. Pure: the caller reads the songs and the plays, and stores the answers.
+are divided between those songs by estimate (`count_plays`), so the counts of different recordings add up to the
+real total. Copies of one recording, on any edition of the album, all show that recording's count. Pure: the caller reads the songs and the plays, and stores the answers.
 """
 from __future__ import annotations
 
@@ -114,8 +114,10 @@ class PlayMatcher:
         self._songs = {song.id: song for song in songs}
         self._by_name: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
         self._by_mbid: dict[str, list[LocalSong]] = defaultdict(list)
+        self._title_uses: Counter[tuple[int | None, str]] = Counter()
         for song in sorted(self._songs.values(), key=lambda item: item.id):
             title = title_key(song.title)
+            self._title_uses[song.album_id, title] += 1
             for artist in dict.fromkeys(artist_key(name) for name in song.artists if name):
                 self._by_name[artist, title].append(song)
             if song.mbid:
@@ -124,9 +126,17 @@ class PlayMatcher:
         places = Counter((song.album_id, song.disc or 1, song.number) for song in self._songs.values()
                          if song.album_id is not None and song.number)
         self._doubled_albums = {album_id for (album_id, _disc, _number), count in places.items() if count > 1}
+        self._recordings = self._group_copies()
+        self._copies: dict[int, list[LocalSong]] = defaultdict(list)
+        for song_id, recording in self._recordings.items():
+            self._copies[recording].append(self._songs[song_id])
 
     def candidates(self, artist: str, title: str) -> list[LocalSong]:
         return self._by_name.get((artist_key(artist), title_key(title)), [])
+
+    def recording(self, song_id: int) -> int:
+        """The recording a song is a copy of. Artist and album totals add up recordings, not songs."""
+        return self._recordings[song_id]
 
     def _distinct(self, songs: Sequence[LocalSong]) -> list[LocalSong]:
         """The songs that are really different: the first of several copies stands for them."""
@@ -136,15 +146,38 @@ class PlayMatcher:
                 kept.append(song)
         return kept
 
+    def _group_copies(self) -> dict[int, int]:
+        """Each song's recording, named by its earliest copy."""
+        earliest: dict[int, int] = {}
+        for songs in self._by_name.values():
+            kept: list[LocalSong] = []
+            for song in songs:
+                copy = next((other for other in kept if self._same_song(song, other)), None)
+                if copy is None:
+                    kept.append(song)
+                else:
+                    earliest[song.id] = copy.id
+        recordings: dict[int, int] = {}
+        # Copies point at lower ids only, so each one's target is already resolved.
+        for song_id in sorted(self._songs):
+            first = earliest.get(song_id, song_id)
+            recordings[song_id] = recordings.get(first, first)
+        return recordings
+
     def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
         if not song.album or album_key(song.album) != album_key(other.album):
             return False
         alike = not (song.duration and other.duration) or abs(song.duration - other.duration) < SAME_RECORDING_SECONDS
         if (song.disc or 1, song.number) == (other.disc or 1, other.number) and song.number:
             return alike
-        # Numbered apart, they are copies only on an album stored twice: another edition numbers its songs anew.
-        return (alike and bool(song.duration and other.duration) and song.album_id == other.album_id
-                and song.album_id in self._doubled_albums)
+        if not (alike and song.duration and other.duration):
+            return False
+        # Another edition numbers its songs anew. Within one album that needs the album stored twice; between two,
+        # a title either of them uses twice cannot be paired.
+        if song.album_id == other.album_id:
+            return song.album_id in self._doubled_albums
+        title = title_key(song.title)
+        return self._title_uses[song.album_id, title] == self._title_uses[other.album_id, title] == 1
 
     def match_plays(self, plays: Sequence[Play]) -> list[Match]:
         """One match per play, in the order given. `plays` must be ordered by time."""
@@ -170,23 +203,27 @@ class PlayMatcher:
 
     def count_plays(self, matches: Iterable[Match],
                     album_listens: Mapping[int, float] | None = None) -> dict[int, SongPlays]:
-        """Every song's plays, with undecided plays divided between the songs they could be. `album_listens` is
-        each album's popularity on Last.fm, for albums whose other songs the listener never played."""
-        exact: Counter[int] = Counter()
+        """Every song's plays, with undecided plays divided between the songs they could be. Copies of one
+        recording carry the same plays, so totals must count each `recording` once. `album_listens` is each
+        album's popularity on Last.fm, for albums whose other songs the listener never played."""
+        placed: Counter[int] = Counter()
         undecided: Counter[tuple[int, ...]] = Counter()
         for match in matches:
             if match.song_id is not None:
-                exact[match.song_id] += 1
+                placed[self._recordings[match.song_id]] += 1
             elif match.evidence == "ambiguous":
                 undecided[match.candidates] += 1
         album_songs: dict[int | None, list[int]] = defaultdict(list)
         for song in self._songs.values():
             album_songs[song.album_id].append(song.id)
+        exact = Counter({song_id: placed[recording] for song_id, recording in self._recordings.items()
+                         if recording in placed})
         estimated: Counter[int] = Counter()
         for song_ids, plays in undecided.items():
-            estimated.update(self._divide(plays, song_ids, exact, album_songs, album_listens or {}))
-        return {song_id: SongPlays(exact[song_id], estimated[song_id])
-                for song_id in sorted(exact.keys() | estimated.keys())}
+            for song_id, share in self._divide(plays, song_ids, exact, album_songs, album_listens or {}).items():
+                estimated[self._recordings[song_id]] += share
+        return {song_id: SongPlays(placed[recording], estimated[recording])
+                for song_id, recording in self._recordings.items() if recording in placed or recording in estimated}
 
     def _divide(self, plays: int, song_ids: Sequence[int], exact: Counter[int],
                 album_songs: dict[int | None, list[int]], album_listens: Mapping[int, float]) -> dict[int, int]:
@@ -259,11 +296,14 @@ class PlayMatcher:
             if abs(plays[other].timestamp - plays[index].timestamp) > SESSION_GAP_SECONDS:
                 continue
             beside = self._songs.get(matches[other].song_id or 0)
-            if beside is None or beside.number is None:
+            if beside is None:
                 continue
+            # Any edition's order will do: a copy may be numbered differently.
+            next_to = {(copy.album_id, copy.disc or 1, copy.number - step)
+                       for copy in self._copies[self._recordings[beside.id]] if copy.number is not None}
             for song in songs:
-                if song.album_id == beside.album_id and (song.disc or 1) == (beside.disc or 1) \
-                        and song.number is not None and song.number - beside.number == -step:
+                if any((copy.album_id, copy.disc or 1, copy.number) in next_to
+                       for copy in self._copies[self._recordings[song.id]]):
                     scores[song.id] += 1
         return _clear_best(songs, scores)
 

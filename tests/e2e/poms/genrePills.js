@@ -6,6 +6,8 @@ export class GenrePills {
     this.albumDetailsHeaderGenres = page.locator('#track-modal .album-details-header__genres');
     this.albumDetailsCoverGenres = page.locator('#track-modal [data-album-details-genres]');
     this.mobilePageSummary = page.locator('#mobile-page-summary');
+    this.cardsWithoutGenres = this.cards.filter({ hasNot: page.locator('[data-metadata-pill-list]') });
+    this.mobilePageSummaryGenres = this.mobilePageSummary.locator('[data-metadata-pill-list]');
   }
 
   card(title) {

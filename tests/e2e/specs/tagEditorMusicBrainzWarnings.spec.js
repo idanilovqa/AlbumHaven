@@ -62,7 +62,7 @@ test('FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big 
     await expect(editor.albumNameInput).toHaveClass(/ui-field-warning-glow/u);
     const hint = editor.musicbrainzHintFor('album');
     await expect(hint).toHaveText(`MusicBrainz: ${ALBUM} (Use this)`);
-    await expect(hint.locator('.ui-external-link--musicbrainz')).toBeVisible();
+    await expect(editor.musicbrainzHintIconFor('album')).toBeVisible();
     await expect(editor.musicbrainzPanel).toHaveCount(0);
     await editor.musicbrainzUseThis('album').click();
     await expect(editor.albumNameInput).toHaveValue(ALBUM);
@@ -150,7 +150,7 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
     await editor.applyButton.click();
     await expect(editor.musicbrainzConfirmDialog).toBeVisible();
     await expect(editor.musicbrainzConfirmDiffers).toContainText(`MusicBrainz: ${RELEASE}`);
-    await expect(editor.musicbrainzConfirmDiffers.locator('li')).toHaveText([
+    await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([
       `Album artist: MusicBrainz: ${ARTIST} → ${changed}`]);
     await expect(editor.musicbrainzConfirmDialog).toContainText('Are you sure to apply these tag edits?');
     await expect(editor.musicbrainzConfirmNo).toBeVisible();
@@ -211,7 +211,7 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.expectLoaded();
-    await expect(page.locator('[data-edits-queue-lookup]').filter({ hasText: ALBUM }).first()).toBeVisible();
+    await expect(utilityEditsQueueActions.utilityEditsQueueTab.lookups.filter({ hasText: ALBUM }).first()).toBeVisible();
   });
 
   await stepLogger.step('Row 7.3: the album stays under "Data Correction Needed" in Problematic Files until a match is picked', async () => {
@@ -219,7 +219,7 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await utilityProblematicFilesActions.waitForReady();
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
     await utilityProblematicFilesActions.selectAlbumByTitle(ALBUM);
-    const detail = page.locator('#utility-problematic-detail');
+    const detail = utilityProblematicFilesActions.utilityProblematicFilesTab.mainBody.detail;
     await expect(detail).toContainText(
       'You unlinked this album from MusicBrainz, so no match is picked for it automatically. No match is suggested yet.');
     await detail.getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true }).click();

@@ -22,8 +22,9 @@ def _album(fixture, extension):
 
 
 def _scan(fixture, *entries):
-    fixture.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
-                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+    # A full scan, then the reconcile that follows it, as at startup: a scan that changed the inventory leaves
+    # its relations pending until then, and the next scan waits for that.
+    fixture.seed(*entries)
 
 
 def _tracks(connection):
@@ -121,10 +122,42 @@ def test_live_the_step_s_own_apply_takes_its_handoff_over(watcher_repair_invento
         assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
 
 
-def test_live_a_scan_whose_step_applied_itself_between_its_reads_builds_from_the_handoff_under_the_lock(
+def test_live_a_scan_whose_step_was_proven_between_its_reads_builds_from_the_handoff_under_the_lock(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services import library_file_changes as changes
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    library_id, _album_id = _hand_off(fixture, flac, opus, proven=False)
+    first_read = changes.handed_off
+    reads = []
+
+    def step_proven_after_the_first_read(connection, entries, **options):
+        handed = first_read(connection, entries, **options)
+        reads.append(handed)
+        if len(reads) == 1:
+            # The step finishes writing while the scan builds its rows, before the scan takes the lock.
+            with isolatedPostgres._connect(fixture.runtime_url) as step:
+                changes.prove_handoff(step, library_id, STEP)
+                step.commit()
+        return handed
+
+    monkeypatch.setattr(changes, "handed_off", step_proven_after_the_first_read)
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert len(reads) >= 2 and not reads[1].same(reads[0])
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")], (
+            "applied under the lock from the second read, the originals not written back")
+
+
+def test_live_a_scan_whose_step_applied_itself_between_its_reads_is_superseded(
         watcher_repair_inventory, monkeypatch):
     from music_app.services import library_file_changes as changes
     from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+    from music_app.services.scan_cache_persistence import ScanCacheInventorySuperseded
 
     fixture = watcher_repair_inventory
     flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
@@ -139,7 +172,6 @@ def test_live_a_scan_whose_step_applied_itself_between_its_reads_builds_from_the
         handed = first_read(connection, entries, **options)
         reads.append(handed)
         if len(reads) == 1:
-            # The step's own apply commits while the scan builds its rows, before the scan takes the lock.
             with isolatedPostgres._connect(fixture.runtime_url) as step:
                 step.execute(inventory_publication_advisory_lock_sql())
                 changes.apply_file_change(step, library_id, changes.FileChange(
@@ -150,11 +182,16 @@ def test_live_a_scan_whose_step_applied_itself_between_its_reads_builds_from_the
         return handed
 
     monkeypatch.setattr(changes, "handed_off", step_applies_after_the_first_read)
-    _scan(fixture, *flac, *opus)
+    # The step's apply moved the inventory revision: the scan writes nothing and its caller merges (scan_state).
+    try:
+        fixture.adapter.save_snapshot({entry["path"]: entry for entry in (*flac, *opus)}, "watcher-repair", 2.0,
+                                      observed_library_root_ids={root["id"] for root in fixture.roots})
+    except ScanCacheInventorySuperseded:
+        pass
+    else:
+        raise AssertionError("a scan prepared before the step applied is superseded")
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert len(reads) == 2 and not reads[1].same(reads[0])
-        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")], (
-            "the applied files kept, the originals not written back")
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")], "the step's files kept"
         assert connection.execute("select count(*) as count from library.local_track_files"
                                   " where private_path = any(%s)",
                                   ([entry["path"] for entry in opus],)).fetchone()["count"] == 2

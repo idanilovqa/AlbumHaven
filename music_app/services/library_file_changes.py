@@ -79,6 +79,13 @@ _GONE_TRACKS_SQL = """
     select files.private_path, files.track_id, files.id from library.local_track_files files
     where files.private_path = any(%(gone)s::text[])
 """
+# The album's other files as scans stored them: the label a scan gives a file depends on its album's files.
+_ALBUM_ENTRIES_SQL = """
+    select files.private_path, files.metadata #> '{scan_cache,file_entry}' as entry
+    from library.local_tracks tracks
+    join library.local_track_files files on files.track_id = tracks.id
+    where tracks.album_id = %(album_id)s and not (files.private_path = any(%(gone)s::text[]))
+"""
 _DROP_SEGMENTS_SQL = "delete from library.cue_track_segments where track_id = any(%(track_ids)s::bigint[])"
 # Loops of these tracks on a gone file: rebased by the song's start there, clipped at its end, on the new file.
 # A loop wholly outside its song (it ends before the song starts, or starts after it ends) is kept with its
@@ -232,7 +239,7 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
     track_ids = [int(track_id) for track_id, _path, _offset in change.tracks]
     paths = [str(path) for _track_id, path, _offset in change.tracks]
     keyed = {"library_id": library_id, "track_ids": track_ids, "paths": paths}
-    rows = [file_row_for_entry(str(entry["path"]), entry) for entry in change.files]
+    rows = [file_row_for_entry(str(entry["path"]), entry) for entry in _labelled(connection, change)]
     if track_ids:
         conflicts = connection.execute(_CONFLICTS_SQL, keyed).fetchall()
         if conflicts:
@@ -418,6 +425,24 @@ def apply_ready(connection: Any, handed: HandedOff, expected_revision: int | Non
                             config=config, checked=True) is None:
             raise FileChangeConflict(f"File step {step_id} changed while a scan applied it.")
     return _load_inventory_mutation_revision(connection) if current == expected_revision else expected_revision
+
+
+def _labelled(connection: Any, change: FileChange) -> list[Mapping[str, object]]:
+    """The change's file entries with the membership label a scan gives them (rejected_local_album_paths over
+    the album's files), so the next scan of the same files finds nothing to change. One keyed read."""
+    if not change.files:
+        return []
+    from music_app.services.album_local_membership import rejected_local_album_paths
+    from music_app.services.cache import deserialize_file_entry
+
+    new = {str(entry["path"]): dict(entry) for entry in change.files}
+    album = {} if change.album_id is None else {
+        str(_value(row, "private_path", 0)): {**deserialize_file_entry(entry), "path": str(_value(row, "private_path", 0))}
+        for row in connection.execute(_ALBUM_ENTRIES_SQL, {"album_id": int(change.album_id),
+                                                            "gone": list(change.gone)}).fetchall()
+        if isinstance(entry := _value(row, "entry", 1), Mapping)}
+    rejected = rejected_local_album_paths({**album, **new}.values())
+    return [{**entry, "local_album_membership_problem": rejected.get(path)} for path, entry in new.items()]
 
 
 def _old_paths_named(connection: Any, gone: list[str], tracks) -> tuple[dict[str, int], dict[str, int]]:

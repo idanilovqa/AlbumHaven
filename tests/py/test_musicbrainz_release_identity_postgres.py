@@ -1902,3 +1902,48 @@ def test_the_songs_of_each_disc_image_are_read_with_the_images_disc(monkeypatch)
     [context] = repository.load_context(job_id=job["id"], worker_id="w")
     [cedar] = [album for album in context["albums"] if album["title"] == "Amber Cedar"]
     assert sorted(((track["disc_number"], track["cue_disc"], track["track_number"]) for track in cedar["tracks"]), key=str) == [(None, disc, number) for disc in (1, 2, 3) for number in (1, 2)]
+
+
+def test_a_bonus_only_join_decision_is_stored_by_album_key_and_outlives_the_bonus_album(monkeypatch):
+    """0476: the matcher's decision names both albums by key; an album it no longer decides loses its row."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    joins = [{"bonus_album_id": albums["harbor"], "main_album_id": albums["cedar"], "state": "joined", "reason": None,
+              "release_mbid": RELEASE, "bonus_track_ids": [1, 2], "bonus_signature": "bonus", "main_signature": "main"}]
+
+    def outcome(context):
+        found = _outcome(context)
+        found["bonus_joins"] = joins
+        return found
+
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    processor.queue_artist(ids["amber"])
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    read = ("select bonus_album_key, state, reason, source, main_album_key, release_mbid::text, bonus_track_ids,"
+            " bonus_signature, main_signature from library.album_bonus_joins")
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [dict(row) for row in connection.execute(read)] == [{
+            "bonus_album_key": "rel-harbor", "state": "joined", "reason": None, "source": "musicbrainz",
+            "main_album_key": "rel-cedar", "release_mbid": RELEASE, "bonus_track_ids": [1, 2],
+            "bonus_signature": "bonus", "main_signature": "main"}]
+        # The bonus album's row retired: the decision stays (no foreign key on the albums).
+        connection.execute("delete from library.local_tracks where album_id = %s", (albums["harbor"],))
+        connection.execute("delete from library.local_albums where id = %s", (albums["harbor"],))
+        assert connection.execute("select count(*) as n from library.album_bonus_joins").fetchone()["n"] == 1
+
+    # A later job that decides no join for its albums removes theirs; the retired album's decision is not its own.
+    joins[:] = []
+    processor.queue_artist(ids["amber"])
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [row["bonus_album_key"] for row in connection.execute(read)] == ["rel-harbor"]
+        connection.execute(
+            "insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, bonus_track_ids,"
+            " bonus_signature) select library_id, album_key, 'apart', 'songs_overlap', '{}', 'x'"
+            " from library.local_albums where id = %s", (albums["cedar"],))
+    processor.queue_artist(ids["amber"])
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert [row["bonus_album_key"] for row in connection.execute(read)] == ["rel-harbor"]

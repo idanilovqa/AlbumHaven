@@ -389,6 +389,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
                     queue_one_file_levels(connection, album_ids=album_ids, now=observed)
                 _store_leftovers(connection, albums, observed)
+                _store_bonus_joins(connection, outcomes, album_ids, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
@@ -1346,6 +1347,55 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     remote = [row.get("release_title"), *(track.get("title") for medium in row.get("release_media") or []
                                           for track in medium.get("tracks") or [])]
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
+
+
+# Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
+# album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the
+# job, so its decision stays.
+_STORE_BONUS_JOINS = """
+    with incoming as (
+      select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*
+      from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+        bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
+        bonus_track_ids bigint[], bonus_signature text, main_signature text)
+      join library.local_albums bonus on bonus.id = rows.bonus_album_id
+      left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
+    ), stored as (
+      insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
+                                             release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at)
+      select library_id, bonus_album_key, state, reason, 'musicbrainz', main_album_key, release_mbid,
+             bonus_track_ids, bonus_signature, main_signature, %(observed_at)s
+      from incoming
+      on conflict (library_id, bonus_album_key) do update
+      set state = excluded.state, reason = excluded.reason, source = excluded.source,
+          main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
+          bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
+          main_signature = excluded.main_signature, decided_at = excluded.decided_at
+      returning bonus_album_key
+    )
+    delete from library.album_bonus_joins joins
+    using library.local_albums albums
+    where albums.id = any(%(album_ids)s::bigint[]) and joins.library_id = albums.library_id
+      and joins.bonus_album_key = albums.album_key and joins.source = 'musicbrainz'
+      and not exists (select 1 from incoming where incoming.bonus_album_key = albums.album_key)
+"""
+
+
+def _store_bonus_joins(connection, outcomes, album_ids: list[int], observed: datetime) -> None:
+    """The job's bonus-only join decisions (album_bonus_joins). An album stored without its decision (an album the
+    user unlinked) joins nothing: its decision, or one naming it as the main album, is stored apart."""
+    stored = set(album_ids)
+    rows = []
+    for outcome in outcomes:
+        for row in outcome.get("bonus_joins") or []:
+            if row["state"] == "joined" and not {row["bonus_album_id"], row["main_album_id"]} <= stored:
+                row = {**row, "state": "apart", "reason": "uncertain_match", "main_album_id": None,
+                       "release_mbid": None, "main_signature": None}
+            if row["bonus_album_id"] in stored:
+                rows.append(row)
+    if album_ids:
+        connection.execute(_STORE_BONUS_JOINS, {"rows": json.dumps(rows), "album_ids": album_ids,
+                                                "observed_at": observed})
 
 
 def _store_suggestions(connection, albums: list[dict[str, object]], observed: datetime) -> list[dict[str, object]]:

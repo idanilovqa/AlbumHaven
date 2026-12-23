@@ -232,7 +232,7 @@ test('MusicBrainz owner-registry contracts are mapped to the existing three comp
   assert.ok(byId.get('FTC-MBID-001').expectedContracts.includes('mbd1-40-credited-duo-renamed-main'));
   assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-14-provider-outage-retry-timing'));
   assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-39-resolved-row-disappears'));
-  assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-43-file-rating-mismatch-no-mutation'));
+  assert.ok(byId.get('FTC-MBID-003').expectedContracts.includes('mbd1-43-app-rating-wins-over-file-tag'));
 });
 
 test('the header race holds provider hydration, opens info first, then releases and verifies the populated panel', () => {

@@ -260,6 +260,8 @@ def test_album_combine_route_contract_moves_only_the_albums_other_folder_at_prod
                                for index, path in enumerate(params["paths"])])
             if "returning id" in query.casefold():
                 return Result([{"id": 9}])
+            if "select revision from moved" in query:
+                return Result([{"revision": 1}])  # begin_file_change: its locks and the inventory revision
             return Result([])
 
     @contextlib.contextmanager

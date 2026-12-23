@@ -534,6 +534,75 @@ def test_an_mp3_cut_into_its_tracks_carries_its_album_tags_with_every_value(one_
         assert ID3(part).getall("TXXX:discogs_release_id")[0].text == ["4471"]
 
 
+def test_an_mp3_that_changes_while_it_is_cut_writes_nothing_and_its_approval_is_outdated(one_file_album):
+    from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated, cut_mp3
+
+    source = one_file_album / "Tidewater Hours.mp3"
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    cuts = []
+
+    def cut_then_changed(ffmpeg, original, target, start, end):
+        cut_mp3(ffmpeg, original, target, start, end)
+        cuts.append(target)
+        if len(cuts) == 3:  # Another program writes the MP3 once its last part is cut.
+            with source.open("ab") as written:
+                written.write(b"changed")
+
+    steps._cut = cut_then_changed
+    reason = steps.split(_plan(one_file_album))
+    assert reason == "Tidewater Hours.mp3 changed after it was approved, so nothing was written. Approve it again."
+    assert isinstance(reason, ApprovalOutdated) and removed == []
+    assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"]
+    assert source.read_bytes().endswith(b"changed")
+
+
+def test_an_mp3s_own_comment_goes_to_its_parts_but_no_itunes_player_data(one_file_album):
+    from mutagen.id3 import COMM, ID3
+
+    source = one_file_album / "Tidewater Hours.mp3"
+    frames = ID3(source)
+    frames.add(COMM(encoding=3, lang="eng", desc="", text=["Recorded at the harbor"]))
+    frames.add(COMM(encoding=3, lang="eng", desc="iTunNORM", text=[" 00000301 000002E0"]))
+    frames.add(COMM(encoding=3, lang="eng", desc="iTunSMPB", text=[" 00000000 00000210 0000075C"]))
+    frames.add(COMM(encoding=3, lang="eng", desc="Liner Notes", text=["Pressed on blue vinyl"]))
+    frames.save(source)
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    assert steps.split(_plan(one_file_album)) is None
+    for part in sorted(one_file_album.glob("*.mp3")):
+        tags = ID3(part)
+        texts = [str(text) for frame in tags.getall("COMM") for text in frame.text]
+        assert "Recorded at the harbor" in texts and not any(text.startswith(" 0000") for text in texts)
+        assert not any("itun" in str(key).casefold() for key in tags.keys())
+        described = tags.getall("TXXX:liner notes") or [frame for frame in tags.getall("COMM") if frame.desc == "liner notes"]
+        assert [str(text) for frame in described for text in frame.text] == ["Pressed on blue vinyl"]
+
+
+def test_a_converted_split_records_its_temporary_cover_and_recovery_removes_it(disc_image_album):
+    from music_app.services.audio_conversion import ConversionResult
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    steps._convert = lambda _plan, **_kwargs: ConversionResult(False, "x", code="not_proven")
+    steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac"))
+    [move] = database.steps[max(database.steps)]["moves"]
+    covers = [Path(path) for path in move["covers"]]
+    assert {path.suffix for path in covers} == {".jpg", ".png"}
+    assert all(path.parent == disc_image_album and path.name.startswith(".album-haven-convert-") for path in covers)
+    # A crash left the converter's cover behind: recovery removes it with the parts.
+    for state in ("source kept", "source gone"):
+        covers[0].write_bytes(b"cover")
+        if state == "source gone":
+            (disc_image_album / "Tidewater Hours.iso.wv").rename(disc_image_album / "elsewhere.bin")
+        database.steps[1] = {"state": "planned"}
+        steps.recover({"id": 1, "kind": "split", "library_id": 7, "album_key": "k", "moves": [move]})
+        assert not covers[0].exists(), state
+
+
 def test_a_part_of_the_wrong_length_stops_the_split_and_keeps_the_original(one_file_album):
     database, removed = _Database(), []
     steps = _split_steps(database, removed)

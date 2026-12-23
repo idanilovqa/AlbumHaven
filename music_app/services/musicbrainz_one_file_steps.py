@@ -152,7 +152,8 @@ _NOT_CARRIED = frozenset({
     "isrc", "lyrics", "unsyncedlyrics", "cuesheet", "encoder", "encodedby", "encoded by", "encodersettings",
     "length", "titlesort", "artistsort", "album", "artist", "albumartist", "album artist", "date", "year",
     "originaldate", "originalyear", "cover art (front)", "cover art (back)"})
-_NOT_CARRIED_PREFIXES = ("replaygain_", "musicbrainz_", "musicbrainz ", "itunes")
+# iTunes keeps player data (iTunNORM, iTunSMPB, ...) under such names; it is wrong for a part.
+_NOT_CARRIED_PREFIXES = ("replaygain_", "musicbrainz_", "musicbrainz ", "itun")
 
 
 def album_tags(source: str) -> dict[str, list[str]]:
@@ -186,7 +187,8 @@ def album_tags(source: str) -> dict[str, list[str]]:
 
 
 def _id3_extra_tags(source: str) -> dict[str, list[str]]:
-    """An MP3's comments and custom TXXX tags, which mutagen's easy names leave out."""
+    """An MP3's comments and custom TXXX tags, which mutagen's easy names leave out. A comment with a description goes
+    under its description (iTunes' player data, iTunNORM and the like, not at all)."""
     from mutagen.id3 import ID3, ID3NoHeaderError
 
     try:
@@ -194,10 +196,8 @@ def _id3_extra_tags(source: str) -> dict[str, list[str]]:
     except (ID3NoHeaderError, OSError):
         return {}
     found: dict[str, list[str]] = {}
-    for frame in frames.getall("COMM"):
-        found.setdefault("comment", []).extend(str(text) for text in frame.text if str(text).strip())
-    for frame in frames.getall("TXXX"):
-        key = str(frame.desc).casefold()
+    for frame in (*frames.getall("COMM"), *frames.getall("TXXX")):
+        key = str(frame.desc).casefold() or ("comment" if frame.FrameID == "COMM" else "")
         if key and key not in _NOT_CARRIED and not key.startswith(_NOT_CARRIED_PREFIXES):
             found.setdefault(key, []).extend(str(text) for text in frame.text if str(text).strip())
     return {key: values for key, values in found.items() if values}
@@ -480,6 +480,9 @@ class OneFileSteps:
         removal = plan_removal(source, root[1], today=self._today())
         step = self._record(library_id, album_key, SPLIT_STEP, [{
             "source": source, "format": made, "parts": parts, "removal": removal,
+            # The converter's temporary cover file, by either picture type (``audio_conversion._cover_file``).
+            "covers": [str(temp_path(conversion, 0, Path(targets[0]).with_suffix(extension)))
+                       for extension in (".jpg", ".png")] if how != "copy" else [],
             "cue": {"path": str(written["cue_path"]), "sha256": digest(bytes(written["content"]))} if written else None}])
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
@@ -521,6 +524,8 @@ class OneFileSteps:
         discs = {int(track["disc_number"]) for track in tracks}
         carried = album_tags(source)
         if how == "copy":
+            # The file as approved, or as this step found it: cut parts of any other file are not its parts.
+            identity = approved_identity(plan) or file_identity(Path(source))
             for part, track in zip(parts, tracks):
                 try:
                     self._cut(ffmpeg, source, str(part["temp"]), float(part["start"]), part["end"])
@@ -541,6 +546,8 @@ class OneFileSteps:
                     raise FileStepFailed(str(refusal)) from refusal
                 except OSError as error:
                     raise FileStepFailed(f"A part of {name} could not be tagged: {error}.") from error
+            if not unchanged_since(Path(source), identity):
+                raise _OutdatedDuringStep(changed_since_approval(source))
         else:
             # The converter writes the tags and the cover, reads them back and flushes the parts: nothing writes to
             # a part after it.
@@ -590,6 +597,9 @@ class OneFileSteps:
                         os.remove(str(move["target"]))  # Written, never recorded: as if never written.
             self._finish(int(step["id"]), "done" if recorded is not None else "cancelled")
             return None
+        for cover in move.get("covers") or ():
+            with contextlib.suppress(OSError):
+                os.remove(str(cover))
         if os.path.lexists(str(move["source"])):
             # A part already named is removed only when it is evidently this split's: as long as its slot.
             for part in move["parts"]:

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-08): the navigation-tree header stays visible when the user scrolls down the tree. The #159 merge kept
 // the follow-on's side panel (owner 2026-12-06, 43c09cd6c): the header sits above the view rail and the tree list,

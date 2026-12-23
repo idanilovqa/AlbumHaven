@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // ARTIST-HEADER-LABELS: on every width the artist header's labels (country and genre pills, and the album count)
 // end before the header's action buttons; none runs underneath or past them and none is cut. One GalleryBar

@@ -525,3 +525,80 @@ def test_only_the_proactor_selects_own_wait_counts_as_idle(stack):
     from tests.py.asgi_testing import _idle_in_proactor_poll
 
     assert not _idle_in_proactor_poll(_synthetic_frame(*stack))
+
+
+def test_a_block_that_waits_without_cpu_still_fails_and_reports_an_on_time_sampler():
+    """Run 51058187926's shape: the loop thread waits in a call that releases the GIL and uses no CPU. The
+    sampler, free to run, keeps sampling it, so the stall is request work and fails; the report says how late
+    the sampler woke and where every sample was."""
+    async def waiting_app(_scope, _receive, send):
+        time.sleep(0.4)
+        await _respond(send)
+
+    with pytest.raises(EventLoopStall) as stall:
+        run_asgi_request(waiting_app, "GET", "/waiting")
+
+    message = str(stall.value)
+    samples = re.search(r"samples: (\d+) request work;", message)
+    assert samples and int(samples.group(1)) >= 1, message
+    assert re.search(r"sampler: \d+ passes, woke at most \d+ ms late", message), message
+    assert re.search(r"innermost frames: waiting_app \(test_asgi_event_loop_watchdog\.py:\d+\) x\d+;", message), message
+
+
+def _slow_first_reads(monkeypatch, seconds: float) -> None:
+    """Every source file `linecache` reads takes `seconds` to open, as on a cold runner; nothing is cached yet."""
+    import linecache
+    import tokenize
+
+    real_open = tokenize.open
+
+    def slow_open(filename):
+        time.sleep(seconds)
+        return real_open(filename)
+
+    linecache.clearcache()
+    monkeypatch.setattr(tokenize, "open", slow_open)
+
+
+def test_a_traceback_formatted_on_the_event_loop_fails_on_a_slow_first_read(monkeypatch):
+    import logging
+
+    _slow_first_reads(monkeypatch, 0.35)
+    logger = logging.getLogger("tests.watchdog.loop_traceback")
+
+    async def logging_app(_scope, _receive, send):
+        try:
+            raise RuntimeError("the read failed")
+        except RuntimeError:
+            logger.warning("The read could not be done.", exc_info=True)
+        await _respond(send)
+
+    with pytest.raises(EventLoopStall) as stall:
+        run_asgi_request(logging_app, "GET", "/logging")
+
+    assert "in updatecache" in str(stall.value)
+
+
+def test_a_traceback_logged_off_the_event_loop_keeps_it_free_and_logs_the_same_record(monkeypatch, caplog):
+    import logging
+
+    from music_app.services.app_logging import log_caught_off_event_loop
+
+    _slow_first_reads(monkeypatch, 0.35)
+    logger = logging.getLogger("tests.watchdog.loop_traceback")
+
+    async def logging_app(_scope, _receive, send):
+        try:
+            raise RuntimeError("the read failed")
+        except RuntimeError as error:
+            await log_caught_off_event_loop(logger.warning, "The read could not be done: %s.", "folds", error=error)
+        await _respond(send)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        status, _headers, _body = run_asgi_request(logging_app, "GET", "/logging")
+
+    assert status == 204
+    (record,) = [record for record in caplog.records if record.name == logger.name]
+    assert (record.levelname, record.getMessage()) == ("WARNING", "The read could not be done: folds.")
+    assert record.exc_info[0] is RuntimeError
+    assert "the read failed" in caplog.text and "Traceback" in caplog.text

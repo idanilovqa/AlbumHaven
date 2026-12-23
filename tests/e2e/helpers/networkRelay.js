@@ -38,6 +38,15 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
   // Connections left dead by a network that returned as another one: nothing reaches the page on
   // them again, a close or reset from the app included.
   const orphaned = new WeakSet();
+  // Diagnostics only (FTC-PLAYBACK-OFFLINE-003): what each playback connection delivered to the page and when.
+  // The page plays every song over one WebSocket, so a song's stream opens by a message on it, not a request:
+  // `playbackSnapshot` reads what the relay holds at a moment the case names, and samples it from then on.
+  const connectionRecords = [];
+  const snapshots = [];
+  const timeline = [];
+  const TIMELINE_STEP_MS = 250;
+  const TIMELINE_LIMIT = 60;
+  let timelineTimer = null;
 
   const reset = (socket) => (socket.resetAndDestroy ? socket.resetAndDestroy() : socket.destroy());
   // As on a real network, a side that errors or closes without ending resets the other one: a
@@ -61,7 +70,7 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
   const throttle = (limit) => {
     let allowance = playbackBytesPerSecond;
     let last = Date.now();
-    return new Transform({
+    const limiter = new Transform({
       transform(chunk, _encoding, done) {
         if (!limit.on || !playbackBytesPerSecond) {
           last = Date.now();
@@ -69,7 +78,10 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
           return;
         }
         const forward = (offset) => {
+          // The chunk counts in writableLength until done: what of it already went out is not queued.
+          limiter.sentOfChunk = offset;
           if (!playbackBytesPerSecond) {
+            limiter.sentOfChunk = 0;
             done(null, chunk.subarray(offset));
             return;
           }
@@ -81,13 +93,22 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
             this.push(chunk.subarray(offset, offset + size));
             allowance -= size;
           }
-          if (offset + size >= chunk.length) done();
-          else setTimeout(() => forward(offset + size), 50);
+          if (offset + size >= chunk.length) {
+            limiter.sentOfChunk = 0;
+            done();
+          } else setTimeout(() => forward(offset + size), 50);
         };
         forward(0);
       },
     });
+    limiter.sentOfChunk = 0;
+    return limiter;
   };
+  // What the relay holds for one playback connection: in its limiter, and written to the page's socket but not flushed.
+  const queuedBytes = ({ limiter, client }) => (
+    (limiter.destroyed ? 0 : limiter.writableLength - limiter.sentOfChunk + limiter.readableLength)
+    + (client.destroyed ? 0 : client.writableLength)
+  );
 
   // Cloudflare's answers while its tunnel has no server: an HTML error page with status 530 when no
   // connector is there, 502 when the connector cannot reach the server behind it.
@@ -136,10 +157,23 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
     // A request line says when this connection becomes the playback socket: the browser may open it
     // on a keep-alive connection that served other requests first.
     const limit = { on: false };
-    client.on('data', (chunk) => {
-      if (/^GET \S*\/playback\/pcm/u.test(chunk.toString('latin1', 0, 64))) limit.on = true;
-    });
     const limiter = throttle(limit);
+    const record = {
+      id: connectionRecords.length + 1, openedAt: Date.now(), playbackAt: [], bytes: 0, firstByteAt: 0, lastByteAt: 0,
+    };
+    connectionRecords.push(record);
+    Object.defineProperties(record, { limiter: { value: limiter }, client: { value: client } });
+    client.on('data', (chunk) => {
+      if (!/^GET \S*\/playback\/pcm/u.test(chunk.toString('latin1', 0, 64))) return;
+      limit.on = true;
+      record.playbackAt.push(Date.now());
+    });
+    limiter.on('data', (chunk) => {
+      const at = Date.now();
+      record.bytes += chunk.length;
+      record.firstByteAt ||= at;
+      record.lastByteAt = at;
+    });
     limiter.on('error', () => {});
     sockets.add(limiter);
     link(link(upstream, limiter), client);
@@ -157,6 +191,40 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
 
   const relay = {
     get origin() { return `http://127.0.0.1:${port}`; },
+    /**
+     * Diagnostics for a missed budget: each playback connection's delivered and queued bytes and first and
+     * last byte times, the `playbackSnapshot` readings, and the 250 ms timeline since the last one. Ends the sampling.
+     */
+    playbackDiagnostics() {
+      clearInterval(timelineTimer);
+      timelineTimer = null;
+      return {
+        connections: connectionRecords.filter((record) => record.playbackAt.length).map((record) => ({
+          ...record, playbackAt: [...record.playbackAt], queuedBytes: queuedBytes(record),
+        })),
+        snapshots: snapshots.map((snapshot) => ({ ...snapshot })),
+        timeline: timeline.map((sample) => ({ ...sample })),
+      };
+    },
+    /**
+     * Diagnostics: records, under [label], the delivered and queued bytes of every open playback connection,
+     * then samples them every 250 ms (at most 60 times) until `playbackDiagnostics()` is read.
+     */
+    playbackSnapshot(label) {
+      const read = () => connectionRecords
+        .filter((record) => record.playbackAt.length && !record.client.destroyed)
+        .map((record) => ({ connection: record.id, bytes: record.bytes, queuedBytes: queuedBytes(record) }));
+      snapshots.push({ label, at: Date.now(), connections: read() });
+      clearInterval(timelineTimer);
+      timeline.length = 0;
+      timelineTimer = setInterval(() => {
+        timeline.push({ at: Date.now(), connections: read() });
+        if (timeline.length >= TIMELINE_LIMIT) {
+          clearInterval(timelineTimer);
+          timelineTimer = null;
+        }
+      }, TIMELINE_STEP_MS);
+    },
     /** The slow network gives way to a good one: the playback socket is no longer throttled. */
     fullSpeed() {
       playbackBytesPerSecond = 0;
@@ -245,6 +313,8 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       if (!server) await listen();
     },
     close() {
+      clearInterval(timelineTimer);
+      timelineTimer = null;
       server?.close();
       server = null;
       for (const socket of [...sockets, ...held]) socket.destroy();

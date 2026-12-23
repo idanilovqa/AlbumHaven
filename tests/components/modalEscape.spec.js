@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const root = path.resolve(__dirname, '../..');
 const primary = fs.readFileSync(path.join(root, 'music_app/templates/partials/primary-modals.html'), 'utf8');
 const tagMarkup = primary.slice(primary.indexOf('  <div class="tag-editor-modal"'), primary.indexOf('  <div class="track-modal"'));

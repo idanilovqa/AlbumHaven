@@ -501,21 +501,67 @@ def test_flac_parts_keep_the_full_set_of_tags_the_split_step_passes(tmp_path):
 
 
 def test_a_tag_a_part_cannot_keep_refuses_with_its_code(tmp_path):
-    # A Vorbis comment's name holds no "=".
-    result = convert_album(_one_song(tmp_path, FLAC, {"title": "Song 1", "a=b": "x"}), ffmpeg_executable=FFMPEG)
+    # A track's total has nowhere to go in ID3 without its number.
+    result = convert_album(_one_song(tmp_path, MP3, {"title": "Song 1", "tracktotal": "12"}), ffmpeg_executable=FFMPEG)
 
     assert (result.ok, result.code) == (False, "tags_not_kept")
     _assert_nothing_written(tmp_path)
 
 
 def test_the_tag_writer_and_flush_are_shared_with_the_split_steps_mp3_cut(tmp_path):
+    from mutagen.id3 import APIC, ID3
+
     part = _encode(tmp_path / "cut.mp3", seconds=0.2, codec="libmp3lame", sample_format="s16p", tones=(330,))
+    # The cut copies the original's frames, its cover among them: the writer leaves them alone.
+    copied = ID3()
+    copied.add(APIC(encoding=3, mime="image/png", type=3, desc="", data=COVER))
+    copied.save(part)
 
     audio_conversion.write_tags(part, {"artist": ["Mara Dune", "Fen Ash"], "comment": "Recorded at Hollow Pines."})
     audio_conversion.flush(part)
 
     tags = _tags(part).tags
     assert tags["TPE1"].text == ["Mara Dune", "Fen Ash"]
+    assert [frame.data for frame in tags.getall("APIC")] == [COVER]
     with pytest.raises(ConversionRefused) as refused:
         audio_conversion.write_tags(part, {"tracktotal": "12"})
     assert refused.value.code == "tags_not_kept", "a total without its number"
+
+
+@pytest.mark.parametrize("target", [MP3, FLAC])
+def test_a_custom_tag_is_kept_under_its_own_name_with_every_value(tmp_path, target):
+    tags = {"title": "Song 1", "discogs_release_id": "4242", "occasion": ["Calm", "Bright"]}
+
+    result = convert_album(_one_song(tmp_path, target, tags), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    kept = _tags(result.parts[0].temp_path)
+    if target == MP3:
+        assert (kept.tags["TXXX:discogs_release_id"].text, kept.tags["TXXX:occasion"].text) == (
+            ["4242"], ["Calm", "Bright"])
+    else:
+        assert (kept["discogs_release_id"], kept["occasion"]) == (["4242"], ["Calm", "Bright"])
+
+
+def test_a_flac_tag_name_vorbis_cannot_hold_is_kept_under_the_nearest_name_it_can(tmp_path):
+    # A Vorbis comment's name is ASCII from space to "}" without "=": "=" and "~" become "_", accents fall away.
+    tags = {"title": "Song 1", "catalog=no": "AMB-007", "release~date": "1998", "café": "Saltwind"}
+
+    result = convert_album(_one_song(tmp_path, FLAC, tags), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    kept = _tags(result.parts[0].temp_path)
+    assert (kept["catalog_no"], kept["release_date"], kept["cafe"]) == (["AMB-007"], ["1998"], ["Saltwind"])
+
+
+def test_a_flac_tag_name_in_another_script_keeps_one_mark_per_letter_and_names_that_meet_keep_every_value(tmp_path):
+    # Only combining marks fall away: each other letter Vorbis cannot hold stays a "_", so no name ends up empty.
+    tags = {"title": "Song 1", "Лейбл": "Amberline", "レーベル": "Saltwind", "a=b": "first", "a_b": "second",
+            "Жанр": ["Folk"], "Цвет": ["Amber"]}
+
+    result = convert_album(_one_song(tmp_path, FLAC, tags), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    kept = _tags(result.parts[0].temp_path)
+    assert kept["_____"] == ["Amberline"] and kept["____"] == ["Saltwind", "Folk", "Amber"]
+    assert kept["a_b"] == ["first", "second"], "two names that meet keep both values"

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const cssRoot = path.join(__dirname, '..', '..', 'music_app', 'static', 'css');
 const STYLES = ['appearance-backgrounds.css', 'button-component.css', 'runtime/base-layout.css', 'runtime/utilities.css',

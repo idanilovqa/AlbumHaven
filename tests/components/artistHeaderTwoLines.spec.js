@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (ARTIST-HEADER-LABELS, BUGFIX-17, 2026-11-24): the phone artist header is exactly two lines. Line one: the
 // name, the "i" and the country, centred on one line, the country never cut. Line two: the album count directly

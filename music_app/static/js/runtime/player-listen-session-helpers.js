@@ -372,6 +372,7 @@ async function postPlaybackSession(url, payload) {
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
       if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (completion && typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
       if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
       return data;
     } finally {

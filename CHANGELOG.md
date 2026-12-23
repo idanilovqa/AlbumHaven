@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.208 - 2026-12-22
+
+- Gallery: it no longer waits forever when a page request was overtaken by a view the page had already applied itself, for example right after a tag save.
+- Gallery: scrolling up fast no longer moves the card you are looking at by about 26 px when the previous page arrives (FTC-GALLERY-NAV-031).
+- Search: a search that found nothing, or only a loose track, keeps its answer. It no longer goes back to "Searching" after a status update, and it never reopens a Loose Tracks page you closed.
+- Cover Look Up: a cover chosen while its search is still running ends as "Art chosen", not "No covers found".
+- Playback statistics: an open page shows a listen as soon as it is saved, also one sent after an outage.
+- Android: when the phone cannot reach the server, or needs to be online to make its update key, the Update row says "Can't connect to the server. Try again later." instead of "Update failed. Try again". A temporary key failure is no longer reported as an unsupported device.
+- Server: the traceback of a caught error is written outside the event loop, so it no longer holds up other requests. The page templates share one environment, with no visible change.
+- CI: a push to main reuses the jobs its own pull request already proved for exactly the same files, and runs every other job; any doubt runs everything. A restored library image moves its database server past the image's transaction ids, and the trusted scripts come from the checkout instead of an anonymous download.
+- Tests: a listen kept offline and sent by the open page (FTC-PLAYBACK-OFFLINE-011), streamed answers in the path check (FTC-PATH-VIS-002), and three component specs for the fixes above. Fixed pauses became waits for a state, component shards run on two workers and close their browser safely, and the Android update test starts once the emulator is online. No budget, ceiling or assertion was relaxed.
+
 ## 0.12.207 - 2026-12-22
 
 - Cover Look Up: reopening it while a downloaded cover is still being saved shows the new cover as selected, not the earlier one. The card stays while the save runs, goes away if the save matched another file in the folder, and an open lookup reads the folder once when the save completes.

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner 2026-12-08: one picture, judged by eye, is never in both artboxes, whatever file, name, size or format holds
 // it; a genuinely different picture (a back cover) is never dimmed. Exception: an album whose picture was saved in

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
 // On a phone the tapped row kept its hover tint and play circle after playback moved on:

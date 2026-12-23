@@ -77,54 +77,95 @@ def _counted_store(fixture, monkeypatch):
     return repository, counted
 
 
-def _measure_store(fixture, monkeypatch, interaction_id, prepare_once, *, builds=True):
-    """Runs the entrypoint twice per library size: the start-up build, then a drain of a mark on every track.
-    An entrypoint that never ``builds`` finds no store first: it must leave it unbuilt (the start-up owner
-    builds it here, uncounted), then drains."""
+def _count_pass(fixture, counted, measured, run_once, *, builds=False, loose=0):
+    """Counts one entrypoint pass that leaves the store ready with every mark drained; ``builds`` when it builds
+    the store first, from ``loose`` tracks."""
+    _start_counting(counted)
+    run_once()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        state = connection.execute("select status from library.non_album_track_store_state").fetchone()
+        marks = connection.execute("select count(*) as marks from library.non_album_track_marks").fetchone()
+    assert state["status"] == "ready" and marks["marks"] == 0, "the pass left a ready store and drained every mark"
+    drain_batches = len(counted.drains)
+    # The state read, then (a build only) its owner session, its state write and its batch connection, then one
+    # connection per drain batch, the last finding nothing.
+    expected = 1 + (3 if builds else 0) + drain_batches
+    assert counted.opened == expected, f"opened {counted.opened} connections, expected {expected}"
+    build_loads = counted.loads[: len(counted.loads) - (drain_batches - 1)]
+    build_batches = [after - before for before, after in zip(build_loads, build_loads[1:])]
+    if builds:
+        # Only the loose half is read (owner, 2026-11-29): the album tracks are never candidates.
+        assert len(build_loads) >= loose // BATCH, build_loads
+    measured.pool_leases += counted.counts.pool_leases
+    # Per batch, not per pass: the most statements any one build or drain batch ran.
+    measured.sql_statements = max(measured.sql_statements, *build_batches, *counted.drains)
+
+
+def _start_counting(counted):
+    counted.opened, counted.loads, counted.drains = 0, [], []
+    counted.counts.sql_statements = counted.counts.pool_leases = 0
+
+
+# Library size -> what each entrypoint costs there. Both run on one library a size, seeded by the first test that
+# needs it: only the counts outlive that test, never its database.
+_MEASURED: dict[int, dict[str, OperationCounts]] = {}
+
+
+def _measure_entrypoints(fixture, monkeypatch, tracks) -> dict[str, OperationCounts]:
+    """The prewarm on a library with no store, the owner's start-up build, then each entrypoint's drain of a mark
+    on every track."""
+    from music_app.services import library_browse_postgres as browse
     from music_app.services import loose_track_store
 
+    loose = tracks // 2
+    _loose_library(fixture, tracks - loose, loose=loose)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:  # each size starts with no store
+        connection.execute("delete from library.non_album_track_store_state")
+    repository, counted = _counted_store(fixture, monkeypatch)
+    requeued = []
+    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "queue_utility_projection_prewarm",
+                        lambda self, kind: requeued.append(kind))
+
+    def prewarm():
+        cache_key = repository._utility_projection_cache_key("loose-tracks")
+        repository._run_utility_projection_prewarm(
+            "loose-tracks", cache_key, browse._UTILITY_PROJECTION_GENERATIONS.get(cache_key, 0),
+        )
+        assert requeued == [], "the prewarm ran once, with no replay"
+
+    def own():
+        owner = loose_track_store.LooseTrackStoreOwner(fixture.config, repository_factory=lambda: repository)
+        assert owner.run_once() is None, "the pass failed"
+
+    def mark_every_track():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("select library.mark_loose_track(library_id, id) from library.local_tracks")
+
+    measured = {OWNER: OperationCounts(), PREWARM: OperationCounts()}
+    # A read or a write queues the prewarm's drain: it never builds the store (no request starts a whole-library
+    # build), so with none it reads the state and stops.
+    _start_counting(counted)
+    prewarm()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select 1 from library.non_album_track_store_state").fetchone() is None, (
+            "a queued drain built the store")
+    assert counted.opened == 1 and counted.loads == [], "it read the state and loaded nothing"
+    _count_pass(fixture, counted, measured[OWNER], own, builds=True, loose=loose)
+    for interaction_id, run_once in ((OWNER, own), (PREWARM, prewarm)):
+        mark_every_track()
+        _count_pass(fixture, counted, measured[interaction_id], run_once)
+    for interaction_id, counts in measured.items():
+        print(f"{interaction_id.rsplit('#')[-1]}, {tracks} tracks: largest batch {counts.sql_statements} statements,"
+              f" {counts.pool_leases} pool leases")
+    assert loose_track_store.BUILD_BATCH == BATCH
+    return measured
+
+
+def _measure_store(fixture, monkeypatch, interaction_id):
     def run(tracks):
-        loose = tracks // 2
-        _loose_library(fixture, tracks - loose, loose=loose)
-        with isolatedPostgres._connect(fixture.setup_url) as connection:  # each size starts with no store
-            connection.execute("delete from library.non_album_track_store_state")
-        repository, counted = _counted_store(fixture, monkeypatch)
-        measured = OperationCounts()
-        for setup in (None, "select library.mark_loose_track(library_id, id) from library.local_tracks"):
-            if setup:
-                with isolatedPostgres._connect(fixture.setup_url) as connection:
-                    connection.execute(setup)
-            counted.opened, counted.loads, counted.drains = 0, [], []
-            counted.counts.sql_statements = counted.counts.pool_leases = 0
-            prepare_once(repository)
-            if setup is None and not builds:
-                with isolatedPostgres._connect(fixture.setup_url) as connection:
-                    assert connection.execute(
-                        "select 1 from library.non_album_track_store_state").fetchone() is None, (
-                        "a queued drain built the store")
-                assert counted.opened == 1 and counted.loads == [], "it read the state and loaded nothing"
-                loose_track_store.prepare(repository._inventory_repository, repository._owned_connection_context)
-                continue
-            with isolatedPostgres._connect(fixture.setup_url) as connection:
-                state = connection.execute("select status from library.non_album_track_store_state").fetchone()
-                marks = connection.execute("select count(*) as marks from library.non_album_track_marks").fetchone()
-            assert state["status"] == "ready" and marks["marks"] == 0, "the pass built the store and drained every mark"
-            drain_batches = len(counted.drains)
-            # The state read, then (start-up only) the build's owner session, its state write and its batch
-            # connection, then one connection per drain batch, the last finding nothing.
-            expected = 1 + (3 if setup is None else 0) + drain_batches
-            assert counted.opened == expected, f"opened {counted.opened} connections, expected {expected}"
-            build_loads = counted.loads[: len(counted.loads) - (drain_batches - 1)]
-            build_batches = [after - before for before, after in zip(build_loads, build_loads[1:])]
-            if setup is None:
-                # Only the loose half is read (owner, 2026-11-29): the album tracks are never candidates.
-                assert len(build_loads) >= loose // BATCH, build_loads
-            measured.pool_leases += counted.counts.pool_leases
-            # Per batch, not per pass: the most statements any one build or drain batch ran.
-            measured.sql_statements = max(measured.sql_statements, *build_batches, *counted.drains)
-        print(f"{tracks} tracks: largest batch {measured.sql_statements} statements, {measured.pool_leases} pool leases")
-        assert loose_track_store.BUILD_BATCH == BATCH
-        return measured
+        if tracks not in _MEASURED:
+            _MEASURED[tracks] = _measure_entrypoints(fixture, monkeypatch, tracks)
+        return _MEASURED[tracks][interaction_id]
 
     entry = _checked_in_entries()[interaction_id]
     measure_scale_pair(
@@ -140,30 +181,10 @@ def _measure_store(fixture, monkeypatch, interaction_id, prepare_once, *, builds
 def test_the_store_owner_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat(
     watcher_repair_inventory, monkeypatch,
 ):
-    from music_app.services.loose_track_store import LooseTrackStoreOwner
-
-    def prepare_once(repository):
-        owner = LooseTrackStoreOwner(watcher_repair_inventory.config, repository_factory=lambda: repository)
-        assert owner.run_once() is None, "the pass failed"
-
-    _measure_store(watcher_repair_inventory, monkeypatch, OWNER, prepare_once)
+    _measure_store(watcher_repair_inventory, monkeypatch, OWNER)
 
 
 def test_the_loose_tracks_prewarm_never_builds_and_drains_on_connections_of_its_own_and_its_batches_stay_flat(
     watcher_repair_inventory, monkeypatch,
 ):
-    """A read or a write queues this drain: it never builds the store (no request starts a whole-library build)."""
-    from music_app.services import library_browse_postgres as browse
-
-    requeued = []
-    monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "queue_utility_projection_prewarm",
-                        lambda self, kind: requeued.append(kind))
-
-    def prepare_once(repository):
-        cache_key = repository._utility_projection_cache_key("loose-tracks")
-        repository._run_utility_projection_prewarm(
-            "loose-tracks", cache_key, browse._UTILITY_PROJECTION_GENERATIONS.get(cache_key, 0),
-        )
-        assert requeued == [], "the prewarm ran once, with no replay"
-
-    _measure_store(watcher_repair_inventory, monkeypatch, PREWARM, prepare_once, builds=False)
+    _measure_store(watcher_repair_inventory, monkeypatch, PREWARM)

@@ -1324,7 +1324,9 @@ def mark_cover_lookup_tasks_notification_action_taken(
     config: Mapping[str, object] | None = None,
     selected_candidate_id: str = "",
 ) -> list[dict[str, object]]:
-    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate."""
+    """Mark terminal tasks as acted on, reading and writing the store once, optionally naming the chosen candidate.
+
+    A task still searching in this process keeps the mark for its own end, and is returned as it was when it did."""
     chosen = {"selected_candidate_id": selected_candidate_id} if selected_candidate_id else {}
     normalized_task_ids = list(dict.fromkeys(
         task_id for value in task_ids if (task_id := str(value or "").strip())
@@ -1332,10 +1334,17 @@ def mark_cover_lookup_tasks_notification_action_taken(
     if not normalized_task_ids:
         return []
     updated_tasks: dict[str, tuple[dict[str, object], int]] = {}
+    kept_for_search_end: dict[str, dict[str, object]] = {}
     with _COVER_LOOKUP_TASKS_LOCK:
         for task_id in normalized_task_ids:
             task = _COVER_LOOKUP_TASKS.get(task_id)
-            if not (isinstance(task, dict) and is_terminal_cover_lookup_task(task)):
+            if not isinstance(task, dict):
+                continue
+            if not is_terminal_cover_lookup_task(task):
+                # A cover chosen while this search still runs (FTC-COVERS-037): the search's own end writes it.
+                task["notification_action_taken"] = True
+                task.update(chosen)
+                kept_for_search_end[task_id] = serialize_cover_lookup_task_payload(task)
                 continue
             task["notification_action_taken"] = True
             task.update(chosen)
@@ -1356,6 +1365,9 @@ def mark_cover_lookup_tasks_notification_action_taken(
     marked: list[dict[str, object]] = []
     snapshots: list[tuple[dict[str, object], int]] = []
     for task_id in normalized_task_ids:
+        if task_id in kept_for_search_end:
+            marked.append(kept_for_search_end[task_id])
+            continue
         updated_task, task_revision = updated_tasks.get(task_id, (None, 0))
         # A newer search's stored notification wins over this process's older task.
         source_task = _merge_cover_lookup_task_with_notification(updated_task, persisted_by_id.get(task_id))

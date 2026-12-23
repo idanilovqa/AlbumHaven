@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (2026-11-18, 2026-11-22 "labels cut off"): labels stop before the buttons and none is ever cut, also
 // when a button appears after the header was first measured. Owner (2026-12-01): "no fat dots between genre labels":

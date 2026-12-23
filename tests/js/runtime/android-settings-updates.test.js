@@ -153,6 +153,16 @@ const STATES = [
     update({ state: 'failed', reason: 'insufficient_storage', ...failure }),
     'Not enough storage', 'Free up space on this phone, then try again', action,
   ]),
+  // And a failed connection: the server unreachable, or Android needing the phone online for its key.
+  ...[
+    [{ error: 'check_failed', reason: 'server_unreachable' }, 'check'],
+    [{ error: 'download_failed', reason: 'server_unreachable', ...ready }, 'download'],
+    [{ error: 'check_failed', reason: 'device_key_offline' }, 'check'],
+  ].map(([failure, action]) => [
+    update({ state: 'failed', ...failure }), "Can't connect to the server. Try again later.", null, action,
+  ]),
+  // A key failure in the phone itself does not blame the server.
+  [update({ state: 'failed', error: 'check_failed', reason: 'device_key_pending' }), 'Update failed. Try again', null, 'check'],
 ];
 
 for (const [state, label, detail, action] of STATES) {
@@ -162,7 +172,7 @@ for (const [state, label, detail, action] of STATES) {
     // The Settings card keeps the version and leaves updates to the menu, in every state.
     const html = api.buildAndroidSettingsHtml(api.androidBridge.info);
     assert.equal(text(alertOf(html)[0]), 'Android app Sandbox · 0.9.50 (1)');
-    assert.doesNotMatch(html, /data-android-update|<progress|Check for update|Update failed|Not enough storage|Download update|Installing…/);
+    assert.doesNotMatch(html, /data-android-update|<progress|Check for update|Update failed|Not enough storage|connect to the server|Download update|Installing…/);
   });
 }
 

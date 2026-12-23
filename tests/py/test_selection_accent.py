@@ -247,13 +247,10 @@ def test_server_navigation_item_escapes_content_and_preserves_artist_selection_a
 
 
 def test_shared_admin_navigation_keeps_post_logout_and_settings_links():
-    from jinja2 import Environment, FileSystemLoader
-    from pathlib import Path
     from music_app.services.allowed_actions import AllowedActions
+    from music_app.template_environment import create_template_environment
 
-    templates = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    environment = Environment(loader=FileSystemLoader(str(templates)), autoescape=True)
-    html = environment.get_template("partials/admin-settings-nav.html").render(
+    html = create_template_environment().get_template("partials/admin-settings-nav.html").render(
         csrf_token="example-csrf", settings_section="account",
         account_allowed_actions=AllowedActions(keys=()),
     )

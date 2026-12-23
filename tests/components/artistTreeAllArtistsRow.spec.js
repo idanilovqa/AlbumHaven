@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // FTC-GALLERY-STARTUP-005Q: the Home click found All artists detached, because a newly arrived tree and each
 // window scroll replaced the whole list. The row and its separator stay mounted; only the rows under them change.

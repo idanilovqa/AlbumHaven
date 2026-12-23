@@ -91,6 +91,31 @@ def _loop_thread_sample(frame) -> tuple[traceback.StackSummary, str | None]:
     return _light_stack(frame), reason
 
 
+def _describe_sampler(lateness: list[float]) -> str:
+    """How the sampler kept time during a stall. Woken on time while the loop was late, the machine ran the
+    process and the loop thread itself waited (a blocking call, such as a file read); woken about as late as the
+    loop, the operating system scheduled neither. Reported only: the rules above decide what counts."""
+    if not lateness:
+        return "sampler: no pass while overdue"
+    return (f"sampler: {len(lateness)} passes, woke at most {max(lateness) * 1000:.0f} ms late "
+            f"(total {sum(lateness) * 1000:.0f} ms)")
+
+
+def _innermost(stack: traceback.StackSummary) -> str:
+    if not stack:
+        return "<empty>"
+    frame = stack[-1]
+    return f"{frame.name} ({os.path.basename(frame.filename)}:{frame.lineno})"
+
+
+def _describe_frames(frames: list[str]) -> str:
+    """Each distinct innermost frame of a stall's samples, in first-seen order, with how many samples had it."""
+    counts: dict[str, int] = {}
+    for frame in frames:
+        counts[frame] = counts.get(frame, 0) + 1
+    return ", ".join(f"{frame} x{count}" for frame, count in counts.items()) or "none"
+
+
 def _describe_reasons(reasons: list[str | None]) -> str:
     """How many samples of a stall were request work, importing or idle."""
     if not reasons:
@@ -132,11 +157,14 @@ class _StackSampler:
             with self._lock:
                 while not self._watchdogs:
                     self._active.wait()
+            asleep = time.monotonic()
             time.sleep(_SAMPLE_SECONDS)
+            # How late this thread woke: a starved machine delays it as much as the loop thread, a blocked loop not.
+            lateness = max(0.0, time.monotonic() - asleep - _SAMPLE_SECONDS)
             with self._lock:
                 stacks: dict[int, tuple[traceback.StackSummary, str | None] | None] = {}
                 for watchdog in self._watchdogs:
-                    watchdog._sample(stacks)
+                    watchdog._sample(stacks, lateness)
 
 
 class EventLoopWatchdog:
@@ -173,10 +201,14 @@ class EventLoopWatchdog:
         # The worst stall's loop-thread CPU (garbage collection taken out) and its samples' reasons.
         self._worst_stall_cpu = 0.0
         self._worst_stall_reasons: list[str | None] = []
+        # The worst stall's samples: the sampler's own wake lateness and each sample's innermost frame.
+        self._worst_stall_lateness: list[float] = []
+        self._worst_stall_frames: list[str] = []
         self._stack: traceback.StackSummary | None = None
         # The stacks sampled during each stall, keyed by the beat it started at,
         # each with why it is not request work (`_IMPORTING`, `_IDLE`) or None.
         self._samples: dict[float, list[tuple[traceback.StackSummary, str | None]]] = {}
+        self._lateness: dict[float, list[float]] = {}
         self._samples_lock = threading.Lock()
         self._heartbeat: asyncio.Task | None = None
 
@@ -201,7 +233,9 @@ class EventLoopWatchdog:
                 f"(limit {EVENT_LOOP_STALL_LIMIT_SECONDS * 1000:.0f} ms; "
                 f"{self._worst_stall_collection * 1000:.0f} ms of garbage collection on the loop thread "
                 f"not counted); loop thread CPU {self._worst_stall_cpu * 1000:.0f} ms; "
-                f"samples: {_describe_reasons(self._worst_stall_reasons)}; loop thread stack while blocked:\n"
+                f"samples: {_describe_reasons(self._worst_stall_reasons)}; "
+                f"{_describe_sampler(self._worst_stall_lateness)}; "
+                f"innermost frames: {_describe_frames(self._worst_stall_frames)}; loop thread stack while blocked:\n"
                 f"{''.join(self._stack.format()) if self._stack else '<not sampled>'}"
             )
         return False
@@ -215,6 +249,7 @@ class EventLoopWatchdog:
         stall = now - self._last_beat - _HEARTBEAT_SECONDS - collection_wall
         with self._samples_lock:
             samples = self._samples.pop(self._last_beat, [])
+            lateness = self._lateness.pop(self._last_beat, [])
         loop_cpu = now_cpu - self._last_beat_cpu - collection_cpu
         if stall > EVENT_LOOP_STALL_LIMIT_SECONDS:
             reasons = {reason for _stack, reason in samples}
@@ -228,6 +263,8 @@ class EventLoopWatchdog:
             self._worst_stall_collection = collection_wall
             self._worst_stall_cpu = loop_cpu
             self._worst_stall_reasons = [reason for _stack, reason in samples]
+            self._worst_stall_lateness = lateness
+            self._worst_stall_frames = [_innermost(stack) for stack, _reason in samples]
             reported = [stack for stack, reason in samples if reason is None] or [
                 stack for stack, reason in samples if reason == _IDLE
             ]
@@ -241,9 +278,11 @@ class EventLoopWatchdog:
             self._observe()
             await asyncio.sleep(_HEARTBEAT_SECONDS)
 
-    def _sample(self, stacks: dict[int, tuple[traceback.StackSummary, str | None] | None]) -> None:
-        """Records the loop thread's stack if the heartbeat is overdue; `stacks`
-        shares one stack per thread across a sampling pass."""
+    def _sample(
+        self, stacks: dict[int, tuple[traceback.StackSummary, str | None] | None], lateness: float = 0.0,
+    ) -> None:
+        """Records the loop thread's stack if the heartbeat is overdue, and how late the sampler woke for it;
+        `stacks` shares one stack per thread across a sampling pass."""
         beat = self._last_beat
         if time.monotonic() - beat < EVENT_LOOP_STALL_LIMIT_SECONDS / 2:
             return
@@ -251,8 +290,9 @@ class EventLoopWatchdog:
             frame = sys._current_frames().get(self._loop_thread)
             stacks[self._loop_thread] = None if frame is None else _loop_thread_sample(frame)
         sample = stacks[self._loop_thread]
-        if sample is not None:
-            with self._samples_lock:
+        with self._samples_lock:
+            self._lateness.setdefault(beat, []).append(lateness)
+            if sample is not None:
                 self._samples.setdefault(beat, []).append(sample)
 
 

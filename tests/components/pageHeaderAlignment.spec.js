@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-08): every page header places its title and subtitle like the Gallery header. Admin and settings
 // pages may add Back before the title, but the subtitle sits as close under the title, at the same sizes.

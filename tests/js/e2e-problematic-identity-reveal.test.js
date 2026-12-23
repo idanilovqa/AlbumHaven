@@ -152,7 +152,7 @@ test('navigation render oracle counts root replacements without treating nested 
   const { UtilityProblematicFilesActions } = await import(actionsUrl);
   const child = {};
   const detail = { textContent: 'Exact detail', querySelector: () => ({ textContent: 'Exact title' }), contains: target => target === child };
-  const list = { scrollTop: 0, querySelectorAll: () => mountedActive ? [mountedActive] : [] };
+  const list = { dataset: {}, scrollTop: 0, querySelectorAll: () => mountedActive ? [mountedActive] : [] };
   const active = { getAttribute: () => 'exact-key' };
   let mountedActive = active;
   let capture;

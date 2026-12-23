@@ -389,7 +389,7 @@ async function navigationObserverHarness() {
   const textNode = {};
   const detail = { textContent: 'Chosen album Track', contains: node => node === textNode,
     querySelector: () => ({ textContent: 'Chosen album' }) };
-  const list = { scrollTop: 321, querySelectorAll: () => [active] };
+  const list = { dataset: {}, scrollTop: 321, querySelectorAll: () => [active] };
   const active = { getAttribute: () => 'chosen' };
   let captured;
   const owner = { utilityProblematicFilesTab: {
@@ -467,7 +467,7 @@ test('navigation observer samples production selected and detail keys independen
   const model = { utility: { selectedProblematicKey: 'chosen' } };
   const selected = { key: 'chosen' };
   const detail = { contains: () => false, textContent: 'Chosen album Track', querySelector: () => ({ textContent: 'Chosen album' }) };
-  const sidebar = { scrollTop: 0, querySelectorAll: () => [] };
+  const sidebar = { dataset: {}, scrollTop: 0, querySelectorAll: () => [] };
   const tab = {
     detailScrollerSelector: 'detail', detailTitleSelector: 'title', activeListItemSelector: 'active', sidebarListSelector: 'list',
     page: { evaluateHandle: async (callback, selectors) => vm.runInNewContext(`(${callback.toString()})(selectors)`, {

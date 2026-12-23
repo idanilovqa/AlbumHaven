@@ -1,13 +1,11 @@
 """Render shared templates without an application/database shortcut."""
-from pathlib import Path
 from types import SimpleNamespace
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-ROOT = Path(__file__).resolve().parents[1]
+from music_app.template_environment import create_template_environment
 
 
 def templates():
-    return Environment(loader=FileSystemLoader(ROOT / 'music_app/templates'), autoescape=select_autoescape())
+    return create_template_environment()
 
 
 def test_non_admin_menu_exposes_password_account_without_admin_link():

@@ -132,7 +132,9 @@ function Get-PostgresAdminPassword([string]$PgpassPath) {
 }
 
 function Assert-OwnedTempRoot([string]$Candidate) {
-    $systemTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+    # The listing also runs on Linux (the portable JavaScript tests), where the separator is '/'.
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $systemTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd($separator) + $separator
     $resolved = [IO.Path]::GetFullPath($Candidate)
     $prefix = $systemTemp + 'album-haven-functional-local-'
     if (-not $resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -141,12 +143,12 @@ function Assert-OwnedTempRoot([string]$Candidate) {
     return $resolved
 }
 
-$node = Resolve-Executable '' @('node.exe', 'C:\Program Files\nodejs\node.exe') 'Node.js'
+$node = Resolve-Executable '' @('node.exe', 'node', 'C:\Program Files\nodejs\node.exe') 'Node.js'
 # The run's plan: planned from the fallback times, or the given one; the run's own copy stays in its root.
 $runRoot = Assert-OwnedTempRoot (Join-Path ([IO.Path]::GetTempPath()) "album-haven-functional-local-$([guid]::NewGuid().ToString('N').Substring(0, 12))-run")
 New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
 $planFile = Join-Path $runRoot 'ci-plan.json'
-$planArguments = @((Join-Path $repositoryRoot 'scripts\ci\plan-ci.cjs'), 'local', '--out', $planFile)
+$planArguments = @((Join-Path $repositoryRoot 'scripts/ci/plan-ci.cjs'), 'local', '--out', $planFile)
 if ($Plan) { $planArguments += @('--plan', [IO.Path]::GetFullPath($Plan)) }
 if ($Lane) { $planArguments += @('--lane', $Lane) }
 foreach ($selected in @($Suite)) { if ($selected) { $planArguments += @('--suite', $selected) } }

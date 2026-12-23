@@ -56,8 +56,8 @@ function caseKey(value) {
 
 function performanceJobSource(workflow) {
   const start = workflow.indexOf('  e2e_performance_ci:');
-  // The job ends where the next top-level job begins.
-  const next = start === -1 ? -1 : workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\n/);
+  // The job ends where the next top-level job begins; a Windows checkout ends its lines with CRLF.
+  const next = start === -1 ? -1 : workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\r?\n/);
   const end = next === -1 ? -1 : start + 1 + next;
   if (start === -1 || end === -1) throw new Error('pr-gates.yml must contain a bounded e2e_performance_ci job');
   return workflow.slice(start, end);

@@ -624,7 +624,8 @@ test('the time report measures the job\'s own setup from the job\'s runner proce
 });
 
 test('the time report names the image case the job really used, set where each preparation happens', () => {
-  const source = fs.readFileSync(runnerPath, 'utf8');
+  // A Windows checkout ends the runner's lines with CRLF; the function bodies below end at an LF '}' line.
+  const source = fs.readFileSync(runnerPath, 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /\$script:imageCase = 'built'/);
   const body = (name) => source.slice(source.indexOf(`function ${name} {`), source.indexOf('\n}\n', source.indexOf(`function ${name} {`)));
   // Set only after the restore and its verification succeeded; a failed restore throws instead.

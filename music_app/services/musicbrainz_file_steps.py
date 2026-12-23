@@ -335,9 +335,12 @@ def planned_steps(connection, limit: int = 50) -> list[Mapping[str, object]]:
     return [dict(_mapping(row)) for row in connection.execute(_PLANNED_SQL, {"limit": int(limit)}).fetchall()]
 
 
-def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
+def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id: int,
+                    config: Mapping[str, object] | None = None) -> int:
     """Give each renamed file's track and file rows its new path and relative path, through its temporary name
-    so files that swapped names both move; returns how many moved. The caller holds the publication lock."""
+    so files that swapped names both move, and publish them in this transaction (library_file_changes);
+    returns how many moved. The caller holds the publication lock."""
+    from music_app.services.library_file_changes import FileChange, apply_file_change
     from music_app.services.moved_track_files import repoint_track_files
 
     relative = {str(_mapping(row)["private_path"]): str(_mapping(row)["relative_path"] or "")
@@ -353,8 +356,9 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
         return target[len(root):] if target.startswith(root) else None
 
     repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["temp"]} for move in moves])
-    return repoint_track_files(connection, [
-        {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves])
+    return int(apply_file_change(connection, library_id, FileChange(action="Renamed", moves=tuple(
+        {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves
+    )), config=config)["moved"])
 
 
 # A moved file's old path names its track for this long: a page loaded before the move plays it from its new file.
@@ -372,20 +376,26 @@ _PRUNE_MOVED_PATHS_SQL = """
 """
 
 
-def finish_relocations(connection, step_id: int, moves: list[Mapping[str, object]], *, library_id: int) -> None:
-    """Relocated files' track and file rows take their new paths, roots and relative paths; a track's old path
-    keeps naming it for a while; the step is done. One transaction; the caller holds the publication lock. Rows
-    are matched by old path, so publishing the same moves again changes nothing."""
-    from music_app.services.moved_track_files import repoint_track_files
+def record_moved_paths(connection, library_id: int, tracks_by_old_path: Mapping[str, int]) -> None:
+    """Each moved file's old path names its track for MOVED_PATH_DAYS; a bounded batch of expired ones goes."""
+    for old_path, track_id in tracks_by_old_path.items():
+        connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(old_path),
+                                             "track_id": int(track_id), "days": MOVED_PATH_DAYS})
+    if tracks_by_old_path:
+        connection.execute(_PRUNE_MOVED_PATHS_SQL)
 
-    repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["target"],
-                                      "relative_path": move["relative_path"], "root_id": move["root_id"]}
-                                     for move in moves])
-    for move in moves:
-        if move.get("track_id") is not None:
-            connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(move["source"]),
-                                                 "track_id": int(move["track_id"]), "days": MOVED_PATH_DAYS})
-    connection.execute(_PRUNE_MOVED_PATHS_SQL)
+
+def finish_relocations(connection, step_id: int, moves: list[Mapping[str, object]], *, library_id: int,
+                       config: Mapping[str, object] | None = None) -> None:
+    """Relocated files' track and file rows take their new paths, roots and relative paths, published in this
+    transaction (library_file_changes); a track's old path keeps naming it for a while; the step is done. The
+    caller holds the publication lock. Rows are matched by old path, so publishing the same moves again changes
+    nothing."""
+    from music_app.services.library_file_changes import FileChange, apply_file_change
+
+    apply_file_change(connection, library_id, FileChange(action="Moved", moves=tuple(
+        {"old_path": move["source"], "new_path": move["target"], "relative_path": move["relative_path"],
+         "root_id": move["root_id"], "track_id": move.get("track_id")} for move in moves)), config=config)
     finish_step(connection, step_id, "done")
 
 
@@ -510,7 +520,7 @@ class FileStepsPostgres:
                     return str(error)
                 with self._connect(self._database_url) as connection:
                     connection.execute(inventory_publication_advisory_lock_sql())
-                    finish_relocations(connection, step, [planned], library_id=library_id)
+                    finish_relocations(connection, step, [planned], library_id=library_id, config=self._config)
         finally:
             reservation.release()
         self._count_moved([(source, target)])
@@ -571,7 +581,7 @@ class FileStepsPostgres:
                     raise
                 with self._connect(self._database_url) as connection:
                     connection.execute(inventory_publication_advisory_lock_sql())
-                    finish_relocations(connection, step, planned, library_id=library_id)
+                    finish_relocations(connection, step, planned, library_id=library_id, config=self._config)
         finally:
             if reservation is not None:
                 reservation.release()
@@ -598,7 +608,8 @@ class FileStepsPostgres:
             return None
         with self._connect(self._database_url) as connection:
             connection.execute(inventory_publication_advisory_lock_sql())
-            finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]))
+            finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]),
+                               config=self._config)
         self._count_moved([(str(move["source"]), str(move["target"])) for move in moved])
         return None
 
@@ -650,7 +661,10 @@ class FileStepsPostgres:
                     return str(error)
                 with self._connect(self._database_url) as connection:
                     connection.execute(inventory_publication_advisory_lock_sql())
-                    repoint_renamed(connection, moves)
+                    library_id = _mapping(connection.execute(
+                        "select library_id from library.musicbrainz_file_steps where id = %(id)s",
+                        {"id": int(step_id)}).fetchone())["library_id"]
+                    repoint_renamed(connection, moves, library_id=int(library_id), config=self._config)
                     finish_step(connection, step_id, "done")
         finally:
             if reservation is not None:

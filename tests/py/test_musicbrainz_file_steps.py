@@ -266,7 +266,7 @@ class _ManySteps(FileStepsPostgres):
 @pytest.fixture
 def many(tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "finish_relocations",
-                        lambda _connection, step_id, moves, *, library_id: store.published.append(
+                        lambda _connection, step_id, moves, *, library_id, config=None: store.published.append(
                             (step_id, [(move["source"], move["target"]) for move in moves])))
     monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain",
                         lambda _config: None)

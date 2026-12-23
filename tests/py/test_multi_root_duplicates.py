@@ -1055,6 +1055,20 @@ def test_a_folder_holding_only_part_of_one_albums_songs_is_its_duplicate_copy_no
     assert sorted(str(track.path) for track in album.tracks) == sorted(str(track.path) for track in (*main, *copy))
 
 
+def test_an_ep_folder_of_three_of_an_albums_songs_numbered_on_its_own_loses_the_loose_label():
+    """Three of the album's songs (its 1, 7 and 8) numbered 1 to 3 in a folder of their own: no loose track."""
+    file_cache, main, _copy = _copy_beside_a_two_disc_album("hoard/EPs/2014 - Lantern Coast [EP]", ())
+    ep = []
+    for number, song in enumerate((1, 7, 8), start=1):
+        track = _track("hoard/EPs/2014 - Lantern Coast [EP]", number, title=f"Coast song {song}",
+                       duration_seconds=200 + song, artist="Vesper Quay", album_artist="Vesper Quay",
+                       album="Lantern Coast", year=2014)
+        ep.append(track)
+        file_cache[str(track.path)] = {**asdict(track), "path": str(track.path), "library_root_id": "root-1"}
+
+    assert rejected_local_album_paths(file_cache.values()) == {}
+
+
 def test_part_of_an_albums_songs_in_a_folder_of_other_albums_songs_stays_a_duplicate_track_outside_its_folder():
     other = [_track("hoard/Mixtape", number, album=f"Other {number}", artist=f"Band {number}",
                     album_artist=f"Band {number}", title=f"Other song {number}", path=Path("hoard/Mixtape") /

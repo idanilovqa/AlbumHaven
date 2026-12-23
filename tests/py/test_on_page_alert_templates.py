@@ -1,16 +1,12 @@
 """Server alerts retain the shared component without requiring JavaScript."""
 
-from pathlib import Path
-
 import pytest
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-
-TEMPLATES = Path(__file__).resolve().parents[2] / "music_app" / "templates"
+from music_app.template_environment import create_template_environment
 
 
 def environment():
-    return Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape())
+    return create_template_environment()
 
 
 def test_shared_alert_escapes_content_and_limits_attributes():

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { expandTemplate } = require('./templateSource.js');
 
 // Owner (2026-12-09): "Why is there text shifted to the bottom? it does not look centered? check all the buttons".

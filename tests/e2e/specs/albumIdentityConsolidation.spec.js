@@ -421,6 +421,19 @@ test('FTC-UTIL-PROBLEMS-007 preserves the selected list during mutation and remo
     expect(overlayShownAt).toBeGreaterThanOrEqual(0);
     expect(overlayEndedAt).toBeGreaterThan(overlayShownAt);
     const listStates = renderRecords.slice(overlayEndedAt).map((record) => record.listKeys.join('\n'));
+    if (new Set(listStates).size !== 1) {
+      // Failure output only: what each render after the overlay showed, and where the list stood.
+      await test.info().attach('problems-007-renders-after-overlay.json', {
+        body: JSON.stringify(renderRecords.slice(overlayEndedAt).map((record) => ({
+          at: record.at,
+          listScrollTop: record.listScrollTop,
+          virtualStart: record.listVirtualStart,
+          virtualEnd: record.listVirtualEnd,
+          listKeys: record.listKeys,
+        })), null, 2),
+        contentType: 'application/json',
+      });
+    }
     expect(new Set(listStates)).toEqual(new Set([listStates.at(-1)]));
     expect(listStates.at(-1).split('\n')).toContain(mutationTarget.previousKey);
     expect(listStates.at(-1).split('\n')).not.toContain(mutationTarget.removedKey);

@@ -284,7 +284,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 446) errors.push(`functional contract owns ${owned.length} cases; expected 446`);
+  if (owned.length !== 447) errors.push(`functional contract owns ${owned.length} cases; expected 447`);
   if (repoRoot) {
     errors.push(...runnerExclusiveScanErrors(owned, { repoRoot }), ...helperInventoryErrors({ repoRoot }));
   }
@@ -396,7 +396,7 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 167, maximumWave: 4 },
-  'cover-providers': { cases: 73, maximumWave: 4 },
+  'cover-providers': { cases: 74, maximumWave: 4 },
   'metadata-mutations': { cases: 78, maximumWave: 3 },
   'playback-utilities': { cases: 128, maximumWave: 6 },
 });

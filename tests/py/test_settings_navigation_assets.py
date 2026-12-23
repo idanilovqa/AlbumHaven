@@ -5,13 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
+
+from music_app.template_environment import create_template_environment
 
 
 @pytest.mark.parametrize("direct_context", [True, False])
 def test_navigation_stylesheet_uses_current_runtime_revision_on_every_shell(direct_context):
-    templates = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    environment = Environment(loader=FileSystemLoader(templates))
+    environment = create_template_environment()
     context = {"request": SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(runtime_asset_version="revision-123")))}
     if direct_context:
         context["runtime_asset_version"] = "revision-123"

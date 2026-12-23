@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 800 });

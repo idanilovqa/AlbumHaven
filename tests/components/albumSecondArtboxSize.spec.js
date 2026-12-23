@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // UI-14 (owner, 11-08): adding the second artbox never resizes the first, not even by a pixel.
 const root = path.join(__dirname, '..', '..');

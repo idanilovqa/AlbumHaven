@@ -500,3 +500,27 @@ test('a permanent refusal is dated so it can expire', async () => {
   assert.equal(record.failed, true);
   assert.ok(record.failedAtMs >= before);
 });
+
+test('each listen the server confirms, sent live or resent after an outage, tells an open statistics page; a refused one does not', async () => {
+  let online = true;
+  let confirmed = 0;
+  const { context, drain } = loadPage({
+    canEmitPlaybackSessionSideEffects: () => true,
+    refreshListenStatisticsAfterSave: () => { confirmed += 1; },
+    respond: () => { if (!online) throw new TypeError('Failed to fetch'); return answer(200, { ok: true }); },
+  });
+  context.initListenOutbox();
+  await context.postPlaybackSession('/playback/session/now-playing', { title: 'Song' });
+  assert.equal(confirmed, 0, 'a now-playing write saves no listen');
+  await context.postPlaybackSession('/playback/session/complete', completion('live'));
+  assert.equal(confirmed, 1);
+
+  online = false;
+  await assert.rejects(context.postPlaybackSession('/playback/session/complete', completion('offline')));
+  await drain();
+  assert.equal(confirmed, 1);
+  online = true;
+  context.listeners.online();
+  await drain();
+  assert.equal(confirmed, 2);
+});

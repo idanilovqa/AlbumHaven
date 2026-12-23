@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (2026-11-22): Settings headers work as the Gallery's does. The bar is outside the scrolling body, so
 // nothing shows above, beside or behind it, and its title starts where the Gallery's does.

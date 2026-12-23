@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // The cover a lookup notification shows is the cover its Look Up gallery marks with the green suggestion
 // glow, also when a local cover is present and selected and the providers return the same art.

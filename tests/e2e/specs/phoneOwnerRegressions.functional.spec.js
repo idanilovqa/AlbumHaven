@@ -6,6 +6,7 @@ import { framesFrom, startFrameStateRecorder } from '../helpers/frameStateRecord
 import { observeNavigationWork } from '../helpers/navigationWorkTrace.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { expectSquareCorners, measureAnchorCorners } from '../helpers/anchorCornerMeasure.js';
+import { waitForSettledMotion } from '../helpers/settledMotion.js';
 import { RARITY_ALBUM } from '../helpers/looseTracksScenario.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
 
@@ -340,12 +341,22 @@ test.describe('phone owner regressions', () => {
     stepLogger,
   }) => {
     const mobileLayout = new MobileLayoutPage(page);
+    // Each surface at rest: its open state, then (the drawer) its resting place, then no motion left on it.
     const surfaces = [
       { name: 'Artists drawer', open: () => mobileLayout.libraryButton.tap(), surface: mobileLayout.artistRail,
-        isOpen: () => expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false'),
+        isOpen: async () => {
+          await expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'false');
+          // parity-check: allow-read-only-measurement-evaluate -- read the drawer's computed transform at rest
+          await expect.poll(() => mobileLayout.artistRail.evaluate((rail) => getComputedStyle(rail).transform))
+            .toBe('matrix(1, 0, 0, 1, 0, 0)');
+          await waitForSettledMotion(mobileLayout.artistRail);
+        },
         isClosed: () => expect(mobileLayout.artistRail).toHaveAttribute('aria-hidden', 'true') },
       { name: 'account dropdown', open: () => mobileLayout.settingsButton.tap(), surface: mobileLayout.accountMenu,
-        isOpen: () => expect(mobileLayout.accountMenu).toBeVisible(),
+        isOpen: async () => {
+          await expect(mobileLayout.accountMenu).toBeVisible();
+          await waitForSettledMotion(mobileLayout.accountMenu);
+        },
         isClosed: () => expect(mobileLayout.accountMenu).toBeHidden() },
     ];
 
@@ -363,7 +374,6 @@ test.describe('phone owner regressions', () => {
       await stepLogger.step(`SMALL-19: one tap over an album closes the ${name} and leaves the album untouched`, async () => {
         await open();
         await isOpen();
-        await page.waitForTimeout(400);
         const point = await mobileLayout.galleryCardPointBeside(surface);
         const recorder = await startFrameStateRecorder(page, mobileLayout.backdropTapProbes);
         await page.touchscreen.tap(point.x, point.y);
@@ -434,11 +444,14 @@ test.describe('phone Appearance section picker', () => {
     await stepLogger.step('Open the phone Appearance section picker in the running app', async () => {
       await galleryActions.goto('/');
       await expect(mobileLayout.home).toBeVisible();
+      // While it fades out, the start-up screen lets clicks through but still covers what a screenshot measures.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await mobileLayout.openSettings();
       await mobileLayout.subsectionButton.click();
       await expect(mobileLayout.subsectionMenu).toBeVisible();
       await expect(mobileLayout.settingsSectionControl).toHaveClass(/trigger-anchor-open/);
-      await page.waitForTimeout(400);
+      await waitForSettledMotion(mobileLayout.subsectionMenu);
+      await waitForSettledMotion(mobileLayout.settingsSectionControl);
     });
 
     await stepLogger.step('APPEARANCE-SECTION-DROPDOWN / DROPDOWN-CORNER-JOINS: every joined corner is square with one 2 px line', async () => {

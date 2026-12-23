@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-08): Mark As A Version lists albums with the same navigation-tree element as the split-release choice
 // (the wide item with the green accent on the left when selected).

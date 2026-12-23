@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Settings → Rules: every Revert rule button asks "Revert rule?" (No / Yes) in front of Settings.
 // The page runs every runtime module of the bundle, in bundle order, on the real modal templates.

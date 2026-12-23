@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (2026-12-09): Integrations > Library uses Appearance's footer, always on screen; buttons the two pages
 // share keep one label and place ("Save library settings" is "Save"), and a button a page lacks is not rendered.

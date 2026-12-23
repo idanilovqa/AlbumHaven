@@ -45,7 +45,7 @@ async def assign_album_artist(request: Request):
     # response path; the gallery is never rebuilt.
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
-    queue_journaled_relation_drain(request.app.state.config)
+    await run_in_threadpool(queue_journaled_relation_drain, request.app.state.config)
     return {"assigned": True}
 
 

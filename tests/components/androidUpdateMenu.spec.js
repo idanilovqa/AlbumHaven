@@ -1,6 +1,6 @@
 // The Android app's Update row in the cogwheel menu: the shipped template row, menu, stylesheet,
 // shell detection and update state machine, driven by a fake shell bridge.
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
@@ -144,6 +144,7 @@ for (const [state, name, command] of [
   [{ state: 'installing', ...ready }, 'Installing…', 'updates.install'],
   [{ state: 'failed', error: 'check_failed' }, 'Update failed. Try again', 'updates.check'],
   [{ state: 'failed', error: 'download_failed', ...ready }, 'Update failed. Try again', 'updates.download'],
+  [{ state: 'failed', error: 'check_failed', reason: 'server_unreachable' }, "Can't connect to the server. Try again later.", 'updates.check'],
   [{ state: 'failed', error: 'install_failed', reason: 'insufficient_storage', ...ready },
     'Not enough storage Free up space on this phone, then try again', 'updates.download'],
 ]) {

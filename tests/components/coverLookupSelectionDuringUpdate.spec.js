@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // While a search runs, candidate polls re-render the Cover Look Up gallery several times a second. A press on a
 // card must still select it at once: the blue frame shows in the frame after the click, and the re-render patches

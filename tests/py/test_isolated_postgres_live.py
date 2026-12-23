@@ -1085,6 +1085,11 @@ def test_live_loose_tracks_revision_moves_only_when_the_loose_list_changes(watch
     first = repository.loose_tracks_status()
     assert first["loose_tracks_preparation"] is None
     assert first["loose_tracks_revision"] and not first["loose_tracks_revision"].endswith(".w")
+    # A search answer names it too, matched or not: a search sent before the first status poll is keyed by it
+    # (FTC-TAGS-051).
+    for query in ("No Such Loose Track", loose_entries[0]["artist"]):
+        searched = repository.build_library_loose_tracks_payload(query_params={"q": query})
+        assert searched["loose_tracks_revision"] == first["loose_tracks_revision"]
 
     # An album's own change (its tracks are not loose) marks nothing and leaves the revision as it is.
     album = _entries[0]

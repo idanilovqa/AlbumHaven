@@ -5,7 +5,7 @@
 // replaces a copy of the build before); in an ordinary browser,
 // IAR-W01 (the server first), IAR-W11 (a slow server is waited for; a stale worker is replaced) and
 // IAR-W12 (the first visit is kept before the page has finished loading).
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');

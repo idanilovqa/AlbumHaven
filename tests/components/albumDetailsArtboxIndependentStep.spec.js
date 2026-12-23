@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner report 2026-12-11 (Dragonland - Holy War, main artbox with one cover, second artbox with three): stepping the
 // second artbox's stack swapped, blanked and reloaded the main artbox's picture. Each artbox owns its own stack and

@@ -17,20 +17,44 @@ import java.io.IOException
 import java.net.URI
 import java.util.Base64
 
-/** Why the signed-in origin would not hand this install its artifacts. Wire names are path-free. */
+/** Why this install could not get its artifacts from the signed-in origin. Wire names are path-free. */
 enum class AccessFailure(val wireName: String) {
     SIGNED_OUT("signed_out"),
     ATTESTATION_REFUSED("attestation_refused"),
     DEVICE_UNSUPPORTED("device_unsupported"),
+
+    /** Android could not make a key yet for a reason in the phone; a later check may. */
+    DEVICE_KEY_PENDING("device_key_pending"),
+
+    /** Android could not make a key until the phone is online (its attestation keys come over the network). */
+    DEVICE_KEY_OFFLINE("device_key_offline"),
+
+    /** The connection to the origin failed (no network, name lookup, refused, timeout, TLS) or broke off. */
+    SERVER_UNREACHABLE("server_unreachable"),
+}
+
+/** What [DeviceKeys.create] made: an attested key's chain, or why there is none. */
+sealed interface DeviceKey {
+    /** The certificate chain, leaf first. */
+    class Attested(val chain: List<ByteArray>) : DeviceKey
+
+    /** This device cannot attest a key. */
+    data object Unsupported : DeviceKey
+
+    /** Android could not make the key now; it may later. */
+    data object Pending : DeviceKey
+
+    /** Android can make the key only once the phone is online. */
+    data object Offline : DeviceKey
 }
 
 /** Android Keystore as the artifact client needs it. */
 interface DeviceKeys {
     /**
      * Replaces [alias] with a new hardware-backed P-256 signing key whose attestation carries
-     * [challenge], returning its certificate chain leaf first, or null when this device cannot attest.
+     * [challenge]: its certificate chain, or whether a device without one cannot attest or cannot yet.
      */
-    fun create(alias: String, challenge: ByteArray): List<ByteArray>?
+    fun create(alias: String, challenge: ByteArray): DeviceKey
 
     /** ECDSA-SHA256 by [alias]; null when the key is gone or permanently invalidated. */
     fun sign(alias: String, data: ByteArray): ByteArray?
@@ -60,7 +84,7 @@ class ArtifactHttp(
     private val client = ShellSession.client(client)
 
     /** The manifest, or the sandbox build index, is small and revalidated on every check. */
-    fun fetchManifest(url: String, maxBytes: Int = ManifestValidator.MAX_MANIFEST_BYTES): FetchResult =
+    fun fetchManifest(url: String, maxBytes: Int = ManifestValidator.MAX_MANIFEST_BYTES): FetchResult = try {
         when (val signed = signed("GET", url)) {
             is Signed.Ok -> signed.response.use { response ->
                 if (response.code != 200) return FetchResult.Failed
@@ -70,9 +94,12 @@ class ArtifactHttp(
             is Signed.Denied -> FetchResult.Denied(signed.reason)
             Signed.Failed -> FetchResult.Failed
         }
+    } catch (_: IOException) {
+        FetchResult.Denied(AccessFailure.SERVER_UNREACHABLE)
+    }
 
     /** Asks the signed-in sandbox to rebuild [sandbox]'s build under a newer version code (the owner only). */
-    fun requestRebuild(origin: String, sandbox: Int): RebuildResult =
+    fun requestRebuild(origin: String, sandbox: Int): RebuildResult = try {
         when (val signed = signed("POST", "$origin/artifacts/android/sandbox/rebuild/$sandbox")) {
             is Signed.Ok -> signed.response.use { response ->
                 when (response.code) {
@@ -85,12 +112,21 @@ class ArtifactHttp(
             }
             else -> RebuildResult.FAILED
         }
+    } catch (_: IOException) {
+        RebuildResult.FAILED
+    }
 
     /**
      * Exchanges [manifest]'s immutable APK URL for its download link and checks it with HEAD
      * before `DownloadManager`, which follows redirects itself, receives it.
      */
-    fun resolveApk(manifest: UpdateManifest, maxBytes: Long): Resolution {
+    fun resolveApk(manifest: UpdateManifest, maxBytes: Long): Resolution = try {
+        exchangeApk(manifest, maxBytes)
+    } catch (_: IOException) {
+        Resolution.Denied(AccessFailure.SERVER_UNREACHABLE)
+    }
+
+    private fun exchangeApk(manifest: UpdateManifest, maxBytes: Long): Resolution {
         val link = when (val signed = signed("POST", manifest.apkUrl)) {
             is Signed.Ok -> signed.response.use { response ->
                 val path = if (response.code == 200) json(response)?.optString("path") else null
@@ -190,7 +226,12 @@ class ArtifactHttp(
         } catch (_: IllegalArgumentException) {
             throw Stop(Signed.Failed)
         }
-        val chain = keys.create(alias(origin), raw) ?: throw Stop(Signed.Denied(AccessFailure.DEVICE_UNSUPPORTED))
+        val chain = when (val key = keys.create(alias(origin), raw)) {
+            is DeviceKey.Attested -> key.chain
+            DeviceKey.Unsupported -> throw Stop(Signed.Denied(AccessFailure.DEVICE_UNSUPPORTED))
+            DeviceKey.Pending -> throw Stop(Signed.Denied(AccessFailure.DEVICE_KEY_PENDING))
+            DeviceKey.Offline -> throw Stop(Signed.Denied(AccessFailure.DEVICE_KEY_OFFLINE))
+        }
         val body = JSONObject()
             .put("protocol", 1)
             .put("channel", channel.wireName)
@@ -230,10 +271,9 @@ class ArtifactHttp(
         }
     }
 
+    /** Every IOException here is the connection's; the public calls report it as [AccessFailure.SERVER_UNREACHABLE]. */
     private fun execute(request: Request): Response = try {
         client.newCall(request).execute()
-    } catch (_: IOException) {
-        throw Stop(Signed.Failed)
     } catch (_: IllegalArgumentException) {
         throw Stop(Signed.Refused(Rejection.HOST))
     }
@@ -272,8 +312,6 @@ class ArtifactHttp(
             val request = Request.Builder().url(url).header("Cache-Control", "no-cache").head().build()
             val response = try {
                 client.newCall(request).execute()
-            } catch (_: IOException) {
-                return Failed
             } catch (_: IllegalArgumentException) {
                 return Refused(Rejection.HOST)
             }

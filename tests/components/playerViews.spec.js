@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 const { renderPlaybackControlCluster } = require(path.join(repositoryRoot, 'music_app/static/js/runtime/playback-control-cluster.js'));

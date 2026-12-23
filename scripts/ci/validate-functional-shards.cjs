@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
 const { spawnSyncWithFileStdout } = require('./playwright-list.cjs');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('../playwright-exit-codes.cjs');
 const { readZipEntries } = require('./flake-report.cjs');
@@ -620,6 +621,17 @@ function describeInvocationExit({ status, statusHex, signal, errorCode }) {
   return status === null ? 'without a status' : `${status} (${statusHex})`;
 }
 
+// One `[functional-shard-timing]` line: a phase of a lane, with its wall-clock bounds so two lanes' phases line up
+// against each other and the app logs. startedAt is a performance.now() reading.
+function writeTiming(shardName, phase, startedAt, fields = {}, write = (text) => process.stdout.write(text)) {
+  const ms = performance.now() - startedAt;
+  const endedAt = new Date();
+  write(`[functional-shard-timing] ${JSON.stringify({
+    shard: shardName, phase, ms: Math.round(ms), ...fields,
+    startedAt: new Date(endedAt.getTime() - ms).toISOString(), endedAt: endedAt.toISOString(),
+  })}\n`);
+}
+
 function runFunctionalShard(contract, shardName, options = {}) {
   const sessionRoot = workerSessionRoot(options.env || process.env);
   try {
@@ -630,6 +642,8 @@ function runFunctionalShard(contract, shardName, options = {}) {
 }
 
 function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
+  // The lane-start window (P9-CI-034): everything before the first image build is the shard setup.
+  const setupStartedAt = performance.now();
   const repoRoot = path.resolve(options.repoRoot || path.join(__dirname, '..', '..'));
   const env = { ...(options.env || process.env) };
   const spawnSyncFn = options.spawnSyncFn || spawnSync;
@@ -723,15 +737,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   };
   // Only the image tool clones databases; no app, test or fixture child receives the cloner login.
   delete checkpointEnv.DATABASE_IMAGE_CLONER_URL;
-  const timing = (phase, startedAt, fields = {}) => {
-    const ms = performance.now() - startedAt;
-    const endedAt = new Date();
-    // Wall-clock bounds, so two lanes' phases can be lined up against each other and the app logs.
-    process.stdout.write(`[functional-shard-timing] ${JSON.stringify({
-      shard: shardName, phase, ms: Math.round(ms), ...fields,
-      startedAt: new Date(endedAt.getTime() - ms).toISOString(), endedAt: endedAt.toISOString(),
-    })}\n`);
-  };
+  const timing = (phase, startedAt, fields = {}) => writeTiming(shardName, phase, startedAt, fields);
   let imageKey = '';
   const runImage = (mode, variant = '', extraArgs = []) => {
     const startedAt = performance.now();
@@ -1007,6 +1013,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     if (knownPolluters.enforced && violations.some((violation) => !violation.known)) failed = true;
     return null;
   };
+  timing('shard-setup', setupStartedAt);
   const buildResult = runImage('build');
   if (buildResult.signal) return { exitCode: 1, signal: buildResult.signal };
   if (buildResult.error || buildResult.status !== 0) {
@@ -1380,8 +1387,15 @@ function main(argv = process.argv.slice(2)) {
   const repoRoot = path.resolve(path.join(__dirname, '..', '..'));
   const contractPath = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
   const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  // A lane's run times its own discovery and registry check (the lane-start window); a bare validation prints nothing.
+  const laneName = argv.find((argument) => String(argument).startsWith('--run-shard='))?.slice('--run-shard='.length);
+  const laneTiming = laneName ? (phase, startedAt, fields) => writeTiming(laneName, phase, startedAt, fields) : () => {};
+  const discoveryStartedAt = performance.now();
   const discovered = discoverFunctionalCases({ repoRoot });
+  laneTiming('discovery', discoveryStartedAt, { configs: EXPECTED_CONFIGS.length });
+  const checkStartedAt = performance.now();
   const errors = validateFunctionalShardContract(contract, discovered, loadFunctionalCaseMatrix(repoRoot), { repoRoot });
+  laneTiming('registry-check', checkStartedAt);
   if (errors.length > 0) {
     for (const error of errors) process.stderr.write(`functional-shards: ${error}\n`);
     return 1;
@@ -1451,6 +1465,7 @@ module.exports = {
   discoverFunctionalCases,
   executionWavesForShard,
   functionalCaseResults,
+  writeTiming,
   filterFunctionalShardCases,
   selectFunctionalCases,
   parseListOutput,

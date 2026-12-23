@@ -2569,6 +2569,27 @@ validatorTest('lane timing lines carry wall-clock start and end so two lanes lin
   }
 });
 
+validatorTest('the lane-start window is timed: the shard setup before the image build comes first, and discovery has a line', () => {
+  const validator = loadValidator();
+  const { output } = runImageVariantShard(validator);
+  const lines = reportLines(output, 'functional-shard-timing');
+  assert.equal(lines[0].phase, 'shard-setup', 'the setup before the first image build is its own phase');
+  assert.ok(lines.findIndex((line) => line.phase === 'image-build') > 0);
+  // The validator's own discovery and registry check, before it runs the lane, print the same line.
+  const written = [];
+  validator.writeTiming('functional-7', 'discovery', performance.now() - 1500, { configs: 5 }, (text) => written.push(text));
+  const [line] = reportLines(written.join(''), 'functional-shard-timing');
+  assert.equal(line.shard, 'functional-7');
+  assert.equal(line.phase, 'discovery');
+  assert.equal(line.configs, 5);
+  assert.ok(line.ms >= 1500 && Math.abs(Date.parse(line.endedAt) - Date.parse(line.startedAt) - line.ms) <= 1);
+  // The lane script times its own steps in that form (run-functional-lane.ps1 Write-LaneTiming).
+  const lane = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
+  for (const phase of ['lane-resolve', 'fixture-copy', 'postgres-provision', 'foundation-manifest']) {
+    assert.match(lane, new RegExp(`Write-LaneTiming '${phase}'`), `the lane script times ${phase}`);
+  }
+});
+
 // Fails each named case's first attempt (its blob names it failed) and passes its rerun; the media
 // restore right after a failed attempt finds `changed`.
 function failingFirstAttempts(titles, changed = []) {

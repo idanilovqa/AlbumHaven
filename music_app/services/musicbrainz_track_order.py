@@ -33,6 +33,8 @@ from functools import lru_cache
 from music_app.services.musicbrainz_evidence import (
     album_signals,
     joined_suites,
+    RELEASE_IN_SEVERAL_FILES,
+    release_runs,
     _compact,
     _contained_with_its_length,
     _scripts,
@@ -393,6 +395,27 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
 
 
+def pair_copies(album: dict[str, object], pairing: list[dict[str, object]] | None) -> None:
+    """Each folded copy takes its song's release track in the pairing, at the copy's own place (an untagged
+    copy beside a tagged disc is at disc 0), so the pairing names every copy's file: a place two files share
+    is never one file's move."""
+    if not pairing or not album.get("copies"):
+        return
+    # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
+    found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
+             for item in pairing}
+    untagged = untagged_disc(track.get("disc_number") for track in [*album["tracks"], *(copy for copy, _song in album["copies"])])
+    for copy, song in album["copies"]:
+        paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
+        if paired:
+            delta = paired.get("length_delta_s")
+            if delta is not None:
+                delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
+            pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
+                            "disc_number": local_disc_number(copy.get("disc_number"), untagged),
+                            **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
+
+
 # Known lengths refuse a release from this many songs; this share of the songs at one speed is
 # another transfer of it, each within this share of that speed.
 _REFUSING_SONGS = 3
@@ -400,7 +423,8 @@ _ONE_SPEED_SHARE = 0.8
 _ONE_SPEED_AGREEMENT = 0.015
 # One file of a whole release, or long works joining its tracks, are compared by their sums, never song by song.
 # A release whose tracks differ already is no match.
-_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", "long_works_in_place", "tracks_differ"})
+_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place",
+                                  "tracks_differ"})
 
 
 def release_signals(album: dict[str, object], remote: dict[str, object]) -> set[str]:
@@ -529,6 +553,77 @@ def _slots(order: list[int], pairs: dict[int, int], ends: dict[int, int], taken:
     return slots if close(remote_count) else None
 
 
+def file_runs(pairing: list[dict[str, object]], missing: list[object], unpaired: list[object],
+              media: Mapping[int, int]) -> list[dict[str, object]]:
+    """Which file holds which release tracks, where two or more files each hold two or more and together the whole
+    release (``media``: its track count per disc): ``{local_track_id, release_disc, release_position, count}`` in the
+    release's order. Empty for any other album, and where a file runs over from one disc to the next."""
+    entries = sorted(pairing, key=lambda entry: (entry["release_disc"], entry["release_position"]))
+    if len(entries) < 2 or missing or unpaired or any(
+            entry["joined"] != "split" or entry.get("local_track_id") is None for entry in entries):
+        return []
+    starts = {(entry["release_disc"], entry["release_position"]) for entry in entries}
+    if len(starts) < len(entries) or any(count and (disc, 1) not in starts for disc, count in media.items()):
+        return []
+    runs = []
+    for entry, after in zip(entries, [*entries[1:], None]):
+        disc, first = entry["release_disc"], entry["release_position"]
+        end = after["release_position"] if after and after["release_disc"] == disc else media[disc] + 1
+        runs.append({"local_track_id": entry["local_track_id"], "release_disc": disc, "release_position": first,
+                     "count": end - first})
+    return runs if all(run["count"] >= 2 for run in runs) else []
+
+
+# Two songs' audio exchanged: each file misses its own title's track by at least this many seconds.
+_EXCHANGED_SECONDS = 15
+
+
+def exchanged_songs(local_tracks: list[dict[str, object]], release: dict[str, object],
+                    editions: Iterable[dict[str, object]] = ()) -> dict[str, object] | None:
+    """The pairing (``pair_tracks``) of an album two of whose files hold each other's song: "Low Fern" is as long as
+    the release's "Paper Heron" and the other way round. None unless that is certain: as many files as tracks; every
+    other file agrees with the track at its place in title and length (3 s); each of the two is titled as its own
+    place, fits the other's track within 3 s and misses its own by ``_EXCHANGED_SECONDS`` or more; and every edition
+    of the group listing these songs with known lengths (``editions``) says the same. The pair crosses:
+    "reordered", for ``cause`` "songs_exchanged"."""
+    crossed = _crossed_places(local_tracks, _flat_remote(release))
+    if not crossed:
+        return None
+    for edition in editions:
+        listed = _flat_remote(edition)
+        if any(_fits(local_tracks[index], track) and fold(local_tracks[index].get("title")) == fold(track.get("title"))
+               for index in crossed for track in listed):
+            return None
+        if len(listed) == len(local_tracks) and all(track.get("length") for track in listed) \
+                and all(same_track_title(track.get("title"), other.get("title")) for track, other in zip(local_tracks, listed)) \
+                and _crossed_places(local_tracks, listed) != crossed:
+            return None
+    first, second = crossed
+    held = list(local_tracks)
+    held[first] = {**held[first], "title": local_tracks[second].get("title")}
+    held[second] = {**held[second], "title": local_tracks[first].get("title")}
+    paired = pair_tracks(held, release)
+    return {**paired, "cause": "songs_exchanged"} if paired["quality"] == "reordered" and not paired["unpaired"] else None
+
+
+def _crossed_places(local_tracks: list[dict[str, object]], remote: list[dict[str, object]]) -> tuple[int, int] | None:
+    if len(local_tracks) != len(remote) or len(remote) < 3:
+        return None
+    if not all(same_track_title(local.get("title"), track.get("title")) for local, track in zip(local_tracks, remote)):
+        return None
+    apart = [index for index in range(len(remote)) if not _fits(local_tracks[index], remote[index])]
+    if len(apart) != 2:
+        return None
+    first, second = apart
+    if fold(local_tracks[first].get("title")) == fold(local_tracks[second].get("title")) or any(
+            fold(local_tracks[index].get("title")) != fold(remote[index].get("title")) for index in apart):
+        return None
+    if not (_fits(local_tracks[first], remote[second]) and _fits(local_tracks[second], remote[first])):
+        return None
+    gaps = [_difference(local_tracks[index], remote[index]) for index in apart]
+    return (first, second) if all(gap is not None and abs(gap) >= _EXCHANGED_SECONDS for gap in gaps) else None
+
+
 def _order_cause(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
                  pairs: dict[int, int]) -> str | None:
     """Why a reordered album's files differ, where it is not simply another order:
@@ -561,6 +656,8 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
     splits: dict[int, list[int]] = {}
     # A suite's parts against the one track naming it, either way (matcher 12).
     merged, split = joined_suites(local_tracks, remote)
+    if not merged and not split:
+        split = list(enumerate(release_runs(local_tracks, remote)))
     for run, other in merged:
         if other not in taken and not any(index in pairs for index in run):
             pairs.update({index: other for index in run})

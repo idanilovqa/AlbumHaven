@@ -47,7 +47,7 @@ def _discogs(versions, *, found_order=range(4), fail_on=None):
 
 def test_master_versions_lists_each_version_with_its_format():
     found = _discogs({701: range(4)}).master_versions(501)
-    assert found == {"classification": "complete", "versions": [{"id": 701, "format": "CD, Album"}]}
+    assert found == {"classification": "complete", "versions": [{"id": 701, "format": "CD, Album", "year": None}]}
 
 
 def test_a_master_version_in_the_files_order_is_recorded_as_the_order_source():
@@ -87,8 +87,8 @@ def test_versions_are_read_within_a_bound():
     assert sum(path.startswith("/releases/7") for path in discogs.calls) == MAX_ORDER_VERSIONS
 
 
-def test_an_album_in_musicbrainz_order_never_reads_versions():
-    discogs = _discogs({702: LOCAL_ORDER})
+def test_an_album_that_is_the_found_release_track_for_track_never_reads_versions():
+    discogs = _discogs({702: LOCAL_ORDER}, found_order=LOCAL_ORDER)
     result = lookup_album(_album(order_differs=False), discogs=discogs)
     assert "/masters/501/versions" not in discogs.calls and "order_release_id" not in result["album"]
 

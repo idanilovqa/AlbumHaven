@@ -28,11 +28,15 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.album_bonus_discs import find_bonus_disc
 from music_app.services.artist_credit_parts import collapsed_credit
+from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
+from music_app.services.album_one_copy import COPY_SECONDS, fold_copies, is_whole_album, one_copy
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
 from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
+    NUMBERED_TRACKS,
+    RELEASE_IN_SEVERAL_FILES,
     another_version,
     edition_held,
     version_kinds,
@@ -72,7 +76,10 @@ from music_app.services.musicbrainz_enrichment import (
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
 from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers, on_discogs_release
 from music_app.services.musicbrainz_track_order import (
+    exchanged_songs,
+    file_runs,
     lengths_agree_in_place,
+    pair_copies,
     pair_tracks,
     release_signals,
     same_track_title,
@@ -142,11 +149,14 @@ from music_app.services.tracklist_sections import (
 # an album tagged Various Artists compares
 # every release titled like it, whoever is credited; and a certain release without agreeing lengths
 # gives way to the next whose lengths agree.
+# 13: a release most songs' lengths fit nowhere is refused; the one song of a release may be 15 s longer or
+# shorter, in any year.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
+                          13: "all"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -270,17 +280,17 @@ def _add_leftovers(context: dict[str, object], albums: list[dict[str, object]], 
         artists = [context.get("artist_mbid")] if context.get("artist_mbid") else [
             part.get("artist_mbid") for part in release.get("artist_credit") or []]
         result["leftovers"] = on_discogs_release(
-            album_leftovers(_without_aside(fold_copies(album), aside), release, artists, _LeftoverMirror(client),
+            album_leftovers(_without_aside(_one_list(album), aside), release, artists, _LeftoverMirror(client),
                             found_releases=releases),
             album, album.get("discogs_release"))
 
 
 def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:
     """Albums are matched by their songs, not their folders: each is compared with its
-    copies folded (``fold_copies``), and its pairing then names every copy's file again. An album no
+    copies folded (``_one_list``), and its pairing then names every copy's file again. An album no
     release holds whole, its folders two editions of it (``editions_by_folder``), is its larger edition; the
     other (``editions_aside``) is then matched as a set of its own."""
-    folded = [fold_copies(album) for album in albums]
+    folded = [_one_list(album) for album in albums]
     outcome = _resolve_folded(context, folded, mirror)
     split = {}
     for index, (album, result) in enumerate(zip(folded, outcome.get("albums") or [])):
@@ -297,60 +307,20 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
             if larger.get(kept):
                 outcome[kept] = {**(outcome.get(kept) or {}), **larger[kept]}
     for whole, album, result in zip(albums, folded, outcome.get("albums") or []):
-        _pair_copies(album, result)
+        pair_copies(album, (result.get("edition") or {}).get("track_pairing"))
         _pair_second_copy(whole, result)
     return outcome
 
 
-# A whole-album file: one track of 20 minutes or more, named like the album, beside the album's
-# songs and as long as they are together, within 5% (matcher 12: a long title track of its own is a song).
-_WHOLE_ALBUM_SECONDS = 20 * 60
-_WHOLE_ALBUM_AGREEMENT = 0.05
-# Copies of one song differ by a few seconds at most.
-_COPY_SECONDS = 5
-# From this share of an album's songs held twice being copies, the second set is a copy of the first.
-_COPIED_SHARE = 2 / 3
-
-
-def fold_copies(album: dict[str, object]) -> dict[str, object]:
-    """The album with each song once: files at one disc and track place with the same title and
-    lengths within a few seconds are copies of one song (``copies`` pairs each with the song kept),
-    and a whole-album file is set aside. A file with no disc tag is at disc 1's place, and a copy's
-    title may differ by a guest ("(feat. …)") or a spelling, never by its part number; two files
-    with no title (empty, a placeholder, "?") at one place are copies too. Files that disagree at a
-    place leave the album as it is."""
-    tracks = list(album.get("tracks") or [])
-
-    def seconds(track):
-        return float(track.get("duration_seconds") or 0)
-
-    def place(track):
-        return int(track.get("disc_number") or 1), int(track.get("track_number") or 0)
-
-    def same_song(track, song):
-        titles = [GUEST.sub("", str(item.get("title") or "")) for item in (track, song)]
-        if all(is_placeholder("title", title) for title in titles):
-            return True
-        return same_track_title(*titles) and part_numbers(titles[0]) == part_numbers(titles[1])
-
-    whole = [track for track in tracks if seconds(track) >= _WHOLE_ALBUM_SECONDS
-             and title_agreement(album.get("title"), track.get("title")) == "exact"]
-    others = [track for track in tracks if track is not whole[0]] if len(whole) == 1 else tracks
-    album_seconds = sum({place(track): seconds(track) for track in reversed(others)}.values())
-    # Beside one song alone, a file of its length is the other song (a long song and its instrumental).
-    set_aside = whole if len(whole) == 1 and len({place(track) for track in others}) > 1 and abs(
-        seconds(whole[0]) - album_seconds) <= _WHOLE_ALBUM_AGREEMENT * album_seconds else []
-    kept, copies = {}, []
-    for track in others if set_aside else tracks:
-        song = kept.setdefault(place(track), track)
-        if song is track:
-            continue
-        if not same_song(track, song) or abs(seconds(track) - seconds(song)) > _COPY_SECONDS:
-            return album
-        copies.append((track, song))
-    if not copies and not set_aside:
-        return album
-    return {**album, "tracks": list(kept.values()), "copies": copies}
+def _one_list(album: dict[str, object]) -> dict[str, object]:
+    """The album's songs from one copy of it: the copies the app has stored for it (each track's ``copy``), when every
+    song of the others is one of the kept copy's; otherwise its files are folded where they agree
+    (``fold_copies``), as another copy's own songs may make it another edition (``editions_by_folder``)."""
+    if any(track.get("copy") is not None for track in album.get("tracks") or []):
+        held = one_copy(album, stored=True)
+        if held["copies"] and all(is_whole_album(track, album) for track in held["unpaired"]):
+            return held
+    return fold_copies(album)
 
 
 def editions_by_folder(album: dict[str, object]) -> tuple[dict[str, object], list[list[dict[str, object]]]]:
@@ -383,26 +353,8 @@ def _without_aside(album: dict[str, object], aside: list[list[dict[str, object]]
             "editions_aside": aside} if aside else album
 
 
-def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
-    """Each folded copy takes its song's release track in the pairing, at the copy's own place (an untagged
-    copy beside a tagged disc is at disc 0), so the pairing names every copy's file: a place two files share
-    is never one file's move."""
-    pairing = (result.get("edition") or {}).get("track_pairing")
-    if not pairing or not album.get("copies"):
-        return
-    # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
-    found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
-             for item in pairing}
-    untagged = untagged_disc(track.get("disc_number") for track in [*album["tracks"], *(copy for copy, _song in album["copies"])])
-    for copy, song in album["copies"]:
-        paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
-        if paired:
-            delta = paired.get("length_delta_s")
-            if delta is not None:
-                delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
-            pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
-                            "disc_number": local_disc_number(copy.get("disc_number"), untagged),
-                            **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
+# From this share of an album's songs held twice being copies, the second set is a copy of the first.
+_COPIED_SHARE = 2 / 3
 
 
 def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> None:
@@ -427,13 +379,13 @@ def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> No
             continue
         titled = same_track_title(track.get("title"), song.get("title")) \
             and part_numbers(str(track.get("title") or "")) == part_numbers(str(song.get("title") or ""))
-        timed = abs(float(track.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0)) <= _COPY_SECONDS
+        timed = abs(float(track.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0)) <= COPY_SECONDS
         held_twice, both, as_long = held_twice + 1, both + (titled and timed), as_long + timed
         if titled or timed:
             pairs.append((track, song))
     if not pairs or both < _COPIED_SHARE * held_twice and not as_long == held_twice >= 3:
         return
-    _pair_copies({**album, "copies": pairs}, result)
+    pair_copies({**album, "copies": pairs}, pairing)
     copied = {track["id"] for track, _song in pairs}
     if result.get("editions_aside"):
         result["editions_aside"] = [left for left in (
@@ -1192,9 +1144,14 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
         found = _ask_once(asked, mirror, "lookup_release_tracklist", original["id"]) if original else None
         if found and found.get("release"):
             best_release = found["release"]
+    if not disc:
+        best = exchanged_songs(tracks, best_release, editions) or best
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
+    # Said of the edition chosen, whatever the first compared with was.
+    result["signals"] = sorted(set(result.get("signals") or ()) - {RELEASE_IN_SEVERAL_FILES}
+                               | ({RELEASE_IN_SEVERAL_FILES} if result["edition"]["file_runs"] else set()))
     if _every_song_fits(album, result):
         # The signals are the group's first release's; the edition chosen may fit where that one did not.
         result["signals"] = sorted(set(result.get("signals") or ()) - {"lengths_differ", "lengths_unknown"} | {"durations"})
@@ -1207,6 +1164,8 @@ def _edition_fields(best: dict[str, object], tracks: list[dict[str, object]],
     return {"match_quality": best["quality"], "track_pairing": best["pairing"],
             "track_order_differs": best["quality"] != "order_exact",
             "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
+            "file_runs": file_runs(best["pairing"], best["missing"], best["unpaired"], {
+                int(medium.get("position") or 1): len(medium.get("tracks") or []) for medium in compared.get("media") or []}),
             "no_matching_edition": no_matching_edition(best, tracks, compared),
             # Read by the closest-edition pass only; never stored.
             "holds_the_files": not best["unpaired"] or extras_trail(best, len(tracks), compared)}
@@ -1633,7 +1592,8 @@ def sampled_titles(album: dict[str, object], *, after: int = 0) -> list[str]:
     ``_SAMPLED_SONGS`` (the next ones ``after`` that many): brackets dropped, each once, none generic or shorter
     than six letters; without their performers where every track names one ("Fen Arbour - Copper Tide")."""
     seen, titles = set(), []
-    tracks = album.get("tracks") or []
+    # A file named by the track numbers it holds names no song.
+    tracks = [track for track in album.get("tracks") or [] if not NUMBERED_TRACKS.search(str(track.get("title") or ""))]
     performed = len(tracks) > 1 and all(_PERFORMER.match(str(track.get("title") or "")) for track in tracks)
     for track in tracks:
         title = " ".join((without_brackets(track.get("title")) or str(track.get("title") or "")).split())
@@ -2275,12 +2235,24 @@ def _opens_next_years_release(album: dict[str, object], evidence: dict[str, obje
         and released == int(album["year"]) + 1
 
 
-def _same_song_other_year(album: dict[str, object], evidence: dict[str, object]) -> bool:
-    """One song, the only one of a release titled as the album, its title the same and its length within 3 s."""
+# The one song of a release may differ this much from the album's one song: another rip or fade.
+_ONE_SONG_SECONDS = 15
+
+
+def _one_song_apart(album: dict[str, object], evidence: dict[str, object]) -> float | None:
+    """The seconds between the album's one song and a release's only one; None without both lengths."""
     [song], listed = album["tracks"], (evidence.get("remote") or {}).get("tracks") or []
-    return evidence.get("title") == "exact" and {"track_list", "track_count", "durations"} <= set(evidence["signals"]) \
-        and len(listed) == 1 and bool(listed[0].get("length")) \
-        and abs(float(song.get("duration_seconds") or 0) - float(listed[0]["length"]) / 1000) <= 3
+    if len(listed) != 1 or not listed[0].get("length") or not song.get("duration_seconds"):
+        return None
+    return abs(float(song["duration_seconds"]) - float(listed[0]["length"]) / 1000)
+
+
+def _same_one_song(album: dict[str, object], evidence: dict[str, object]) -> bool:
+    """One song, the only one of a release titled as the album, its title the same and its length within
+    ``_ONE_SONG_SECONDS`` (matcher 13), in whatever year."""
+    apart = _one_song_apart(album, evidence)
+    return evidence.get("title") == "exact" and {"track_list", "track_count"} <= set(evidence["signals"]) \
+        and apart is not None and apart <= _ONE_SONG_SECONDS
 
 
 def _one_song_credited_elsewhere(album: dict[str, object], result: dict[str, object]) -> bool:
@@ -2301,9 +2273,11 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # Refused by its songs' lengths alone: kept with the decision, with how many fit none of its tracks.
         return {**_unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ"),
                 "signals": sorted(signal for signal in signals if signal.startswith("lengths_refused"))}
-    whole = bool(signals & {"whole_release_in_one_file", "long_works_in_place"}) and evidence.get("title") == "exact"
+    whole = bool(signals & {"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place"}) and evidence.get("title") == "exact"
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
+        return _unresolved(album, "tracks_differ")
+    if len(album.get("tracks") or []) == 1 and not whole and (_one_song_apart(album, evidence) or 0) > _ONE_SONG_SECONDS:
         return _unresolved(album, "tracks_differ")
     if whole:
         # One file as long as the whole release, or long works of its lengths, under its title: that release
@@ -2317,7 +2291,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # never outweighs the song's title and length.
         if {"track_list", "track_count", "year", "lengths_unknown"} <= signals:
             signals = signals | {"one_song_length_unknown"}
-        elif not _same_song_other_year(album, evidence):
+        elif not _same_one_song(album, evidence):
             if ("album_version" not in signals or evidence.get("title") != "exact") \
                     and not _opens_next_years_release(album, evidence):
                 return _unresolved(album, "tracks_differ")
@@ -2533,7 +2507,11 @@ class MusicBrainzAlbumReleaseProcessor:
             return {"processed": True, "state": "succeeded"} if refreshed else stored
         job_id = int(job["id"])
         outcomes = []
-        for context in self._repository.load_context(job_id=job_id, worker_id=worker_id):
+        try:
+            contexts = self._repository.load_context(job_id=job_id, worker_id=worker_id)
+        except CopiesOutOfDate:
+            return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+        for context in contexts:
             outcome = resolve_album_releases(context, client=self._client)
             classification = str(outcome.get("classification") or "invalid_response")
             if classification != "complete":

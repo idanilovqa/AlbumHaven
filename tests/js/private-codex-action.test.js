@@ -31,6 +31,19 @@ function runBody(source) {
   return step.slice(step.indexOf('      run: |\n') + '      run: |\n'.length)
     .split('\n').map(line => line.startsWith('        ') ? line.slice(8) : line).join('\n');
 }
+const bash = process.platform === 'win32'
+  ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'bash.exe') : 'bash';
+const posixPath = value => value.replaceAll('\\', '/');
+// The guard only ends a script that hangs; it is no performance limit. A killed script has no exit
+// status, so it fails here by name instead of passing for a non-zero exit.
+function runScript(shellScript, { env = process.env, guardMs = 60000 } = {}) {
+  const result = cp.spawnSync(bash, [posixPath(shellScript)], { env, encoding: 'utf8', windowsHide: true, timeout: guardMs });
+  if (result.error) {
+    assert.fail(`${result.error.code === 'ETIMEDOUT' ? `killed by the time guard after ${guardMs / 1000} s`
+      : `the script did not run: ${result.error.message}`}\n${result.stderr || ''}`);
+  }
+  return result;
+}
 function fakeGit(directory, changes = {}) {
   return (args, options) => {
     assert.equal(path.resolve(options.cwd), path.resolve(directory));
@@ -92,6 +105,13 @@ test('private action rejects wrong pins dirty checkouts and repository-root mism
   }
 });
 
+test('a script that hangs fails as killed by the time guard, not as a missing exit status', t => {
+  const shellScript = path.join(temporary(t), 'hang.sh');
+  // Waits inside bash itself: a separate sleep program would outlive the killed bash.
+  fs.writeFileSync(shellScript, 'while (( SECONDS < 30 )); do :; done\n');
+  assert.throws(() => runScript(shellScript, { guardMs: 500 }), /killed by the time guard after 0\.5 s/);
+});
+
 for (const scenario of [{ exitCode: 0 }, { exitCode: 37 }, { exitCode: 0, captureUnavailable: true },
   { exitCode: 37, nativeError: 'unexpected status 401 Unauthorized' }, { exitCode: 37, removeClassifier: true },
   { exitCode: 0, emptyArgs: true }, { exitCode: 37, finishFailure: true }, { exitCode: 1, invalidArgs: true }]) {
@@ -130,9 +150,6 @@ process.exit(Number(process.env.FIXTURE_EXIT));
 `);
     const shellScript = path.join(directory, 'run.sh');
     fs.writeFileSync(shellScript, 'set -euo pipefail\numask 022\n' + runBody(prepareActionSource(original)));
-    const bash = process.platform === 'win32'
-      ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'usr', 'bin', 'bash.exe') : 'bash';
-    const posixPath = value => value.replaceAll('\\', '/');
     const commandPath = [path.dirname(process.execPath), process.platform === 'win32' ? path.dirname(bash) : null,
       process.env.PATH].filter(Boolean).join(path.delimiter);
     const env = { ...process.env, PATH: commandPath,
@@ -149,7 +166,7 @@ process.exit(Number(process.env.FIXTURE_EXIT));
       CODEX_ARGS: invalidArgs ? '{invalid' : emptyArgs ? '' : '["--image","image with spaces.png"]', CODEX_OUTPUT_SCHEMA: '', CODEX_OUTPUT_SCHEMA_FILE: 'schema.json',
       CODEX_SANDBOX: '', CODEX_PERMISSION_PROFILE: ':read-only', CODEX_MODEL: 'fixture-model',
       CODEX_EFFORT: 'high', CODEX_SAFETY_STRATEGY: 'drop-sudo', CODEX_USER: '' };
-    const result = cp.spawnSync(bash, [posixPath(shellScript)], { env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    const result = runScript(shellScript, { env });
     if (captureUnavailable) {
       assert.notEqual(result.status, 0);
       assert.ok(!fs.existsSync(observed), 'private capture failure must prevent the action child from starting');

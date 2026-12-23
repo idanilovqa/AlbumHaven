@@ -777,7 +777,8 @@ _LISTED_SQL = _active_library_cte() + f"""
     )
 """
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
-# written, so only a change adds to the totals.
+# written, so only a change adds to the totals; the groups a change touched are returned, for
+# _COMPACT_COUNTS_SQL.
 _STORE_GROUPS_SQL = _LISTED_SQL + f"""
     , desired as (
       -- A cleared row leaves the queue's sections; Write to files (below) still writes it while it is applied.
@@ -822,18 +823,32 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
         where not exists (select 1 from desired
                           where desired.album_key = held.album_key and desired.section = held.section
                             and desired.grouping = held.grouping)))
+      returning groups.library_id, groups.section, groups.grouping
+    ), stored as (
+      insert into library.local_album_musicbrainz_correction_groups as groups
+        (library_id, album_key, section, grouping, sort_title, row_count)
+      select library_id, album_key, section, grouping, sort_title, row_count from desired
+      on conflict (library_id, album_key, section, grouping) do update
+      set sort_title = excluded.sort_title, row_count = excluded.row_count
+      where (groups.sort_title, groups.row_count) is distinct from (excluded.sort_title, excluded.row_count)
+      returning groups.library_id, groups.section, groups.grouping
     )
-    insert into library.local_album_musicbrainz_correction_groups as groups
-      (library_id, album_key, section, grouping, sort_title, row_count)
-    select library_id, album_key, section, grouping, sort_title, row_count from desired
-    on conflict (library_id, album_key, section, grouping) do update
-    set sort_title = excluded.sort_title, row_count = excluded.row_count
-    where (groups.sort_title, groups.row_count) is distinct from (excluded.sort_title, excluded.row_count);
+    select library_id, section, grouping from stored
+    union
+    select library_id, section, grouping from removed;
 """
-# The totals' deltas fold into one row per section and group.
+# The totals' deltas of the groups a change touched fold into one row per section and group, read by
+# their key (0260's index): other groups' rows are left as they are.
 _COMPACT_COUNTS_SQL = """
-    with removed as (
-      delete from library.musicbrainz_correction_group_counts returning *
+    with touched as (
+      select * from unnest(%(libraries)s::bigint[], %(sections)s::text[], %(groupings)s::text[])
+        as touched(library_id, section, grouping)
+    ), removed as (
+      delete from library.musicbrainz_correction_group_counts counts
+      using touched
+      where counts.library_id = touched.library_id and counts.section = touched.section
+        and counts.grouping = touched.grouping
+      returning counts.*
     )
     insert into library.musicbrainz_correction_group_counts (library_id, section, grouping, album_count, row_count)
     select library_id, section, grouping, sum(album_count), sum(row_count)
@@ -1556,8 +1571,12 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed."""
         params = {"album_keys": album_keys}
-        connection.execute(_STORE_GROUPS_SQL, params)
-        connection.execute(_COMPACT_COUNTS_SQL)
+        touched = [_row_mapping(row) for row in connection.execute(_STORE_GROUPS_SQL, params).fetchall()]
+        if touched:
+            connection.execute(_COMPACT_COUNTS_SQL, {
+                "libraries": [int(row["library_id"]) for row in touched],
+                "sections": [str(row["section"]) for row in touched],
+                "groupings": [str(row["grouping"]) for row in touched]})
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
             _SYNC_SQL, params).fetchall()))
 

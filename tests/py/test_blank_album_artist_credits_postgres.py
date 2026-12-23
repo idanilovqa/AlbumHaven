@@ -128,6 +128,20 @@ def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_cred
     assert shared[0] == "Shared Light" and not any(name == "Wick Guest" for name, _kind in shared[3]), shared
 
 
+def test_live_complete_build_of_a_folder_with_two_album_artists_without_an_edit(watcher_repair_inventory):
+    """The two-album case's library as a scan finds it, no edit: "Shared Light"'s folder holds the blanked track
+    under its own album artist. What a complete build stores for it is the reference the edited case meets."""
+    fixture = watcher_repair_inventory
+    entries, selected, _album = _seeded(fixture, "blank_album_kept")
+    updated = {**selected, "album": "", "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
+    fixture.seed(*(updated if entry is selected else entry for entry in entries))
+    ready(fixture)
+    republish_loaded_snapshot(fixture)
+    built = _stored(fixture, selected["path"])
+    shared = _stored(fixture, entries[0]["path"])
+    assert built[1:3] == ("Ember Guest", "Ember Guest"), ("blanked track", built, "Shared Light", shared)
+
+
 def test_live_restore_that_changes_artist_and_album_artist_stores_the_complete_builds_owner_and_credits(
         watcher_repair_inventory):
     """A loose track restored to a named album under a new album artist: one built album, so its owner row and

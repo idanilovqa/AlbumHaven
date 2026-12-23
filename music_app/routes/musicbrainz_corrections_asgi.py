@@ -65,19 +65,23 @@ async def get_album_correction(album_key: str, request: Request):
 
 
 @router.get("/albums")
-async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100):
+async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = ""):
     """A page of Problematic Files rows for albums needing a correction, in title order,
-    for the "Data Correction Needed" filter."""
+    for the "Data Correction Needed" filter: read by key after the previous page's ``next_after``; ``offset``
+    counts the rows before it."""
     await _require_current_library_owner(request)
-    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT:
+    cursor = _page_cursor(after) if after else None
+    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
         raise HTTPException(400, "Invalid page.")
-    result = await _call(request, "list_correction_summaries", offset=offset, limit=limit)
+    result = await _call(request, "list_correction_summaries", offset=offset, limit=limit,
+                         **({"after": cursor} if cursor else {}))
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
     total = int(result.get("total") or 0)
-    return {"items": items, "total": total,
-            "next_offset": offset + len(items) if items and offset + len(items) < total else None}
+    more = bool(items) and offset + len(items) < total
+    return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
+            **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
 
 @router.get("/edits")
@@ -206,8 +210,12 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
                                                                   "discogs_release_id", "track_count",
                                                                   "folder_name")},
                         "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
-            "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
+            "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}
+
+
+def _cursor_text(place: tuple[object, object]) -> str:
+    return json.dumps(list(place), ensure_ascii=False)
 
 
 def _page_cursor(after: str) -> tuple[str, str] | None:

@@ -574,13 +574,14 @@ _SUMMARIES_SQL = _active_library_cte() + f"""
     where {_NEEDS_CORRECTION_SQL}
       and stored.album_key = any(%(album_keys)s::text[]);
 """
-# A page walks the page index to its offset: no summary read, no sort. (Offset, not a cursor: the
-# approved E2E asserts the request's offset.)
+# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
+# without that cursor names its place by the offset alone, which the index is walked to.
 _SUMMARY_PAGE_SQL = _active_library_cte() + f"""
-    select groups.album_key
+    select groups.album_key, groups.sort_title
     from library.local_album_musicbrainz_correction_groups groups
     where groups.library_id = (select library_id from active_library)
       and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
+      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
     order by groups.sort_title, groups.album_key
     offset %(offset)s limit %(limit)s;
 """
@@ -1423,19 +1424,25 @@ class MusicBrainzCorrectionsPostgresRepository:
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
 
     def list_summaries(self, *, album_keys: Iterable[str] | None = None, offset: int = 0,
-                       limit: int | None = None) -> dict[str, object]:
+                       limit: int | None = None, after: tuple[str, str] | None = None) -> dict[str, object]:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
-        order), with their counts, and how many albums need one in all."""
+        order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
+        albums need one in all."""
+        last = {}
         with self._connect(self._database_url) as connection:
             if album_keys is None:
-                keys = [str(_row_mapping(row)["album_key"]) for row in connection.execute(_SUMMARY_PAGE_SQL, {
-                    "offset": max(0, int(offset)), "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                after_title, after_key = after or ("", "")
+                page = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                    "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
+                    "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                keys = [str(row["album_key"]) for row in page]
+                last = {"last": (str(page[-1]["sort_title"]), keys[-1])} if page else {}
             else:
                 keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(
                 _SUMMARIES_SQL, {"album_keys": keys}).fetchall())} if keys else {}
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
-        return {"items": [found[key] for key in keys if key in found], "total": total}
+        return {"items": [found[key] for key in keys if key in found], "total": total, **last}
 
     def matcher_notice(self) -> dict[str, object] | None:
         """The notification for changes waiting for approval: when it was raised and how many albums need a

@@ -7032,6 +7032,28 @@
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueLookups",
+      "action": "Read the waiting look ups of the Edits Queue, one page of at most 100 per request, each after the last one read",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueLookups:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/lookups"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#removeEditsQueueLookup",
       "action": "sendEditsQueueChange requests installed by removeEditsQueueLookup",
       "entrypoints": [

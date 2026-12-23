@@ -2994,18 +2994,16 @@ class PostgresLibraryBrowseRepository:
 
     def build_series_payload(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
         """The Series view (Delivery 2, S6): one MusicBrainz series' local albums, whatever
-        their album artist, read by that series' key, or with ``series=all`` every series as its
-        own group. Real series and lists or awards ("Featured In") share the view. The tree is
+        their album artist, read by that series' key. Real series and lists or awards ("Featured In") share the view. The tree is
         the client's Series mode's own read (``build_series_tree``)."""
         params = query_params or {}
-        requested = str(params.get("series") or "").strip().casefold()
         try:
-            series_mbid = None if requested == "all" else str(uuid.UUID(requested))
+            series_mbid = str(uuid.UUID(str(params.get("series") or "").strip()))
         except ValueError:
             series_mbid = ""
         with self._connect_to_database() as connection:
-            rows = [] if series_mbid == "" else [_row_mapping(row) for row in connection.execute(
-                _series_album_rows_sql(keyed=series_mbid is not None),
+            rows = [] if not series_mbid else [_row_mapping(row) for row in connection.execute(
+                _series_album_rows_sql(),
                 {**_root_sidebar_params(_root_sidebar_view_state(params)), "series_mbid": series_mbid}).fetchall()]
             shown = sorted({str(row["series_mbid"]) for row in rows})
             # The shown series' stored MusicBrainz facts and Wikipedia introduction, per key; a page
@@ -3034,8 +3032,8 @@ class PostgresLibraryBrowseRepository:
             "query": "",
             "selected_artist": "",
             "all_artists_active": False,
-            "selected_series": "all" if series_mbid is None else series_mbid,
-            "series": artist_groups[0]["series"] if series_mbid and artist_groups else None,
+            "selected_series": series_mbid,
+            "series": artist_groups[0]["series"] if artist_groups else None,
             "artist_groups": artist_groups,
             "primary_artist_groups": [],
             "family_artist_groups": [],
@@ -11978,13 +11976,12 @@ def _series_album_memberships_sql(series_mbid_sql: str) -> str:
     """
 
 
-def _series_album_rows_sql(*, keyed: bool = False) -> str:
-    """Each visible local album of every series not hidden (``keyed``: of the one series
-    ``%(series_mbid)s`` names, through the series indexes), whatever its album artist, in the
+def _series_album_rows_sql() -> str:
+    """Each visible local album of the series ``%(series_mbid)s`` names, unless it is hidden,
+    read through the series indexes, whatever its album artist, in the
     series' chronological order: the year of the release group's first release (else the
     matched release's, else the local year), then the series number, then the full date.
     MusicBrainz often gives only a year, so within a year the series number decides."""
-    series_key = "and integration.musicbrainz_series.mbid = %(series_mbid)s::uuid" if keyed else ""
     return f"""
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -12004,7 +12001,7 @@ def _series_album_rows_sql(*, keyed: bool = False) -> str:
           cross join lateral ({_series_album_memberships_sql("integration.musicbrainz_series.mbid")}) memberships
           join bootstrap_context on bootstrap_context.library_id = memberships.library_id
           where coalesce(integration.musicbrainz_series.owner_kind, integration.musicbrainz_series.computed_kind) <> 'hidden'
-            {series_key}
+            and integration.musicbrainz_series.mbid = %(series_mbid)s::uuid
           order by integration.musicbrainz_series.mbid, memberships.album_id, memberships.level
         ),
         search_candidate_album_ids as materialized (

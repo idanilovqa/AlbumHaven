@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
 
 from music_app.services.cover_provider_matching import transliterate_cyrillic
+from music_app.services.name_repair import kana_as_latin, repaired_names, script_parts, short_vowels
 
 # Plays further apart than this belong to different sittings and say nothing about each other.
 SESSION_GAP_SECONDS = 30 * 60
@@ -26,6 +26,17 @@ LENGTH_CLEAR_DIFFERENCE_SECONDS = 45
 HEARD_LENGTH_SECONDS = 8
 # Two copies of one recording differ by less than this.
 SAME_RECORDING_SECONDS = 3
+# Two copies of an album are editions of one recording when this part of their songs differs by at most this much.
+SAME_EDITION_SECONDS = 6
+SAME_EDITION_PART = 2 / 3
+# Songs played in a row are an album's when their lengths fit it: how many, how closely, and how unlike each other.
+IN_ORDER_SONGS = 4
+IN_ORDER_SECONDS = 4
+IN_ORDER_SPREAD_SECONDS = 20
+# Old tags cut titles at 30 characters, and Last.fm shortens long ones itself.
+CUT_TITLE_LENGTH = 28
+# How many plays on each side show whether a player stamped them when a song began or when it ended.
+STAMP_NEIGHBOURS = 100
 # An artist sent under another name is recognised by its songs: this many on the same albums, and this part of them.
 SAME_ARTIST_SONGS = 3
 SAME_ARTIST_PART = 1 / 3
@@ -48,6 +59,9 @@ _OTHER_RECORDING = re.compile(
 _NUMBERS = {word: str(number) for number, words in enumerate((
     "one i", "two ii", "three iii", "four iv", "five v", "six vi", "seven vii", "eight viii", "nine ix", "ten x"), 1)
     for word in words.split()}
+# What some players put before a title: "07. ", "VIII. ".
+_TITLE_NUMBER = re.compile(r"^\s*(?:\d{1,3}\s*[.\-)]|[IVXLC]+\.)\s*(?=\S)")
+_TITLE_NOTE = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
 _SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume"}
 
 
@@ -79,8 +93,9 @@ class Play:
 
 @dataclass(frozen=True)
 class Match:
-    """`evidence` says what decided: mbid, album, only_song, neighbours, length, love_time or repeated_song (a
-    library song played from a compilation, single or reissue the library lacks). A match without a song
+    """`evidence` says what decided: mbid, album, only_song, neighbours, length, full_title (the other
+    songs carry a label the play lacks), album_order (played in the album's order, each as long as its song) or
+    repeated_song (a library song played from a compilation, single or reissue the library lacks). A match without a song
     says why: other_album, ambiguous or not_in_library."""
     evidence: str
     song_id: int | None = None
@@ -102,7 +117,7 @@ class SongPlays:
 def name_key(value: object) -> str:
     """One spelling for a name: case, accents, punctuation, "&" and Cyrillic aside; other scripts stay."""
     text = unicodedata.normalize("NFKC", str(value or "")).replace("&", " and ").replace("'", "").replace("’", "")
-    folded = unicodedata.normalize("NFKD", transliterate_cyrillic(text)).casefold()
+    folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold()
     words = "".join(
         " " if not (char.isalnum() or unicodedata.combining(char)) else char
         for char in folded if not "\u0300" <= char <= "\u036f"
@@ -111,11 +126,13 @@ def name_key(value: object) -> str:
     return " ".join(words) or "".join(str(value or "").split())
 
 
+@lru_cache(maxsize=262144)
 def artist_key(value: object) -> str:
     key = name_key(value)
     return key.removeprefix("the ") or key
 
 
+@lru_cache(maxsize=262144)
 def title_key(value: object) -> str:
     text = str(value or "")
     return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
@@ -142,10 +159,69 @@ def _spelled_alike(left: str, right: str) -> bool:
         and matcher.ratio() >= SAME_SPELLING
 
 
+@lru_cache(maxsize=262144)
+def _other_title_keys(title: str) -> tuple[str, ...]:
+    """Keys of a title's parts in each script, and of its kana in Latin letters. Latin keys have short vowels."""
+    parts = script_parts(title)
+    whole = _TITLE_NOTE.sub("", title).strip()
+    named = [] if _OTHER_RECORDING.search(title) else [whole] if whole else []
+    # "Suite, Part 3: Song" is also "Song".
+    named += [name.rpartition(": ")[2] for name in (title, *named) if ": " in name]
+    keys = [title_key(name) for name in named if name != title]
+    keys += [title_key(part) for part in parts]
+    keys += [short_vowels(key) for key in (*keys, title_key(title)) if key.isascii()]
+    keys += [kana_as_latin(part) for part in (parts[1:] or (title,)) if not part.isascii()]
+    return tuple(dict.fromkeys(key for key in keys if key))
+
+
+def _reading(name: str, known: Callable[[str], bool]) -> str:
+    """A garbled name as something known, else its likeliest reading. A sound or known name stays as it is."""
+    readings = repaired_names(name)
+    if not readings or known(name):
+        return name
+    return next((reading for reading in readings if known(reading)), readings[0])
+
+
+def _fitting_streaks(lengths: Sequence[int], durations: Sequence[float | None]) -> Iterable[tuple[int, int, int]]:
+    """Where `IN_ORDER_SONGS` or more lengths in a row fit durations in a row: both places and how many. Lengths all
+    alike fit anything and do not count."""
+    def fits(at: int, place: int) -> bool:
+        duration = durations[place]
+        return duration is not None and abs(duration - lengths[at]) <= IN_ORDER_SECONDS
+
+    for at in range(len(lengths)):
+        for place in range(len(durations)):
+            if not fits(at, place) or (at and place and fits(at - 1, place - 1)):
+                continue
+            count = 1
+            while at + count < len(lengths) and place + count < len(durations) and fits(at + count, place + count):
+                count += 1
+            streak = lengths[at:at + count]
+            if count >= IN_ORDER_SONGS and max(streak) - min(streak) >= IN_ORDER_SPREAD_SECONDS:
+                yield at, place, count
+
+
+def _is_shortened(sent: str, held: str) -> bool:
+    """Whether an album was sent by the beginning of its name ("Passion", "Passion: Music for a Film"), and not of its
+    live album, remix or another volume. A longer name than the library's is another release ("at the BBC")."""
+    rest = held.removeprefix(sent + " ") if held.startswith(sent + " ") else ""
+    return bool(rest) and not _OTHER_RECORDING.search(rest) and not any(
+        word.isdigit() or word in _NUMBERS or word in ("part", "parts", "pt", "vol", "volume", "ii", "iii", "iv", "v")
+        for word in rest.split())
+
+
+def _share_a_word(left: str, right: str) -> bool:
+    """Whether two names share a long word, in any case form ("Nalich", "Nalicha")."""
+    return any(len(word) >= 5 and len(other) >= 5 and (word.startswith(other) or other.startswith(word))
+               for word in left.split() for other in right.split())
+
+
 class PlayMatcher:
     def __init__(self, songs: Iterable[LocalSong]):
         self._songs = {song.id: song for song in songs}
         self._by_name: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
+        self._by_part: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
+        self._artist_albums: dict[str, set[int]] = defaultdict(set)
         self._by_mbid: dict[str, list[LocalSong]] = defaultdict(list)
         self._title_uses: Counter[tuple[int | None, str]] = Counter()
         # Each song's album, corrected name first.
@@ -155,23 +231,40 @@ class PlayMatcher:
             title = title_key(song.title)
             self._title_uses[song.album_id, title] += 1
             for artist in dict.fromkeys(artist_key(name) for name in song.artists if name):
+                if song.album_id is not None:
+                    self._artist_albums[artist].add(song.album_id)
                 for name in dict.fromkeys((title, title_key(song.tag_title) if song.tag_title else title)):
                     self._by_name[artist, name].append(song)
+                for name in _other_title_keys(song.title):
+                    self._by_part[artist, name].append(song)
             if song.mbid:
                 self._by_mbid[song.mbid.casefold()].append(song)
         # Albums stored twice, as a second copy or another edition: some track number is taken twice.
         places = Counter((song.album_id, song.disc or 1, song.number) for song in self._songs.values()
                          if song.album_id is not None and song.number)
         self._doubled_albums = {album_id for (album_id, _disc, _number), count in places.items() if count > 1}
+        self._album_songs: dict[int, list[LocalSong]] = defaultdict(list)
+        for song in self._songs.values():
+            if song.album_id is not None:
+                self._album_songs[song.album_id].append(song)
+        self._editions: dict[tuple[int, int], bool] = {}
         self._recordings = self._group_copies()
+        self._known_albums = {name for names in self._album_keys.values() for name in names}
+        self._as_written: dict[tuple[str, str, str], tuple[str, str, str]] = {}
+        self._by_order: dict[tuple[str, str, str], LocalSong] = {}
+        # Answers per names sent, until more is learned: a history repeats its songs many times.
+        self._by_names: dict[tuple[str, str, str, str], tuple[Match, list[LocalSong]]] = {}
         self._other_names: dict[str, tuple[str, ...]] = {}
         self._album_names: dict[tuple[str, str], str] = {}
         self._repeating_albums: set[tuple[str, str]] = set()
         self._heard_lengths: dict[tuple[str, str, str], list[int]] = {}
         self._titles: dict[str, list[str]] = defaultdict(list)
+        self._title_artists: dict[str, list[str]] = defaultdict(list)
         for artist, title in self._by_name:
             self._titles[artist].append(title)
+            self._title_artists[title].append(artist)
         self._similar_titles: dict[tuple[str, str], list[LocalSong]] = {}
+        self._rewritten_titles: dict[tuple[str, str], list[LocalSong]] = {}
         self._copies: dict[int, list[LocalSong]] = defaultdict(list)
         for song_id, recording in self._recordings.items():
             self._copies[recording].append(self._songs[song_id])
@@ -179,10 +272,87 @@ class PlayMatcher:
     def candidates(self, artist: str, title: str) -> list[LocalSong]:
         return self._by_name.get((artist_key(artist), title_key(title)), [])
 
+    def as_written(self, play: Play) -> Play:
+        """The play with garbled names repaired: to what the library has, else to the likeliest reading."""
+        sent = play.artist, play.title, play.album
+        if all(name.isascii() for name in sent):
+            return play
+        if sent not in self._as_written:
+            artist = _reading(play.artist, lambda name: artist_key(name) in self._titles)
+            self._as_written[sent] = (
+                artist, _reading(play.title, lambda name: bool(self.candidates(artist, name))),
+                _reading(play.album, lambda name: album_key(name) in self._known_albums))
+        artist, title, album = self._as_written[sent]
+        return play if (artist, title, album) == sent else replace(play, artist=artist, title=title, album=album)
+
     def learn_names(self, plays: Sequence[Play]) -> None:
-        """Learn from the whole history how it names the library's artists and albums, before matching it."""
+        """Learn from the whole history how it names the library's artists, albums and songs, before matching it."""
+        plays = [self.as_written(play) for play in plays]
         self.learn_artist_names(plays)
         self._learn_album_names(plays)
+        self._by_names = {}
+        self._learn_album_orders(plays)
+        self._by_names = {}
+
+    def _learn_album_orders(self, plays: Sequence[Play]) -> None:
+        """Songs sent under names nothing else explains, such as translated titles: played in an album's order,
+        each as long as the song in its place."""
+        self._by_order = {}
+        votes: dict[tuple[str, str, str], Counter[int]] = defaultdict(Counter)
+        run: list[Play] = []
+        for index, play in enumerate(plays):
+            run.append(play)
+            following = plays[index + 1] if index + 1 < len(plays) else None
+            if following is None or following.artist != play.artist or following.album != play.album \
+                    or not 0 < following.timestamp - play.timestamp <= SESSION_GAP_SECONDS:
+                if len(run) > IN_ORDER_SONGS:
+                    self._vote_by_order(plays, index + 1 - len(run), run, votes)
+                run = []
+        for sent, songs in votes.items():
+            (song_id, count), *others = songs.most_common(2)
+            if not others or others[0][1] < count:
+                self._by_order[sent] = self._songs[song_id]
+
+    def _known_length(self, play: Play) -> float | None:
+        """How long the played song is, when its names place it."""
+        song_id = self._match_by_name(play)[0].song_id
+        return self._songs[song_id].duration if song_id is not None else None
+
+    def _stamped_at_end(self, plays: Sequence[Play], first: int, last: int) -> bool | None:
+        """Whether plays around here are stamped when their song ended: the wait before a play, not after it, is as
+        long as its song. None when nothing around tells."""
+        begun = ended = 0
+        for index in range(max(0, first - STAMP_NEIGHBOURS), min(len(plays) - 1, last + STAMP_NEIGHBOURS)):
+            wait = plays[index + 1].timestamp - plays[index].timestamp
+            if not 0 < wait <= SESSION_GAP_SECONDS:
+                continue
+            fits = [length is not None and abs(length - wait) <= IN_ORDER_SECONDS
+                    for length in map(self._known_length, plays[index:index + 2])]
+            begun += fits == [True, False]
+            ended += fits == [False, True]
+        return None if begun == ended else ended > begun
+
+    def _vote_by_order(self, plays: Sequence[Play], first: int, run: Sequence[Play],
+                       votes: dict[tuple[str, str, str], Counter[int]]) -> None:
+        if sum(self._match_by_name(play)[0].evidence in ("not_in_library", "other_album") for play in run) < IN_ORDER_SONGS:
+            return
+        at_end = self._stamped_at_end(plays, first, first + len(run))
+        if at_end is None:
+            return
+        # Each length belongs to the play of the same place here.
+        played = run[at_end:]
+        artist, album = artist_key(run[0].artist), album_key(run[0].album)
+        lengths = [following.timestamp - play.timestamp for play, following in zip(run, run[1:])]
+        names = artist, *self._other_names.get(artist, ())
+        for album_id in set().union(*(self._artist_albums.get(name, ()) for name in names)):
+            in_place = {(song.disc or 1, song.number): song for song in self._album_songs[album_id] if song.number}
+            songs = [in_place[place] for place in sorted(in_place)]
+            for start, place, count in _fitting_streaks(lengths, [song.duration for song in songs]):
+                # When the listening stopped after a streak, its last play has no length of its own but is the next song.
+                if start + count == len(lengths) < len(played) and place + count < len(songs):
+                    count += 1
+                for step in range(count):
+                    votes[artist, album, title_key(played[start + step].title)][songs[place + step].id] += 1
 
     def _learn_album_names(self, plays: Sequence[Play]) -> None:
         """Albums the history spells differently, and albums the library lacks that only repeat its songs."""
@@ -205,7 +375,8 @@ class PlayMatcher:
                         repeated.add(title)
             if album in held:
                 continue
-            alike = [name for name in held if _spelled_alike(album, name) and 2 * len(held[name]) >= len(titles)]
+            alike = [name for name in held if (_spelled_alike(album, name) or _is_shortened(album, name))
+                     and 2 * len(held[name]) >= len(titles)]
             if alike:
                 self._album_names[artist, album] = max(alike, key=lambda name: len(held[name]))
             # One shared title may be another song of that name ("Overture"), unless the album is that song's single.
@@ -242,9 +413,37 @@ class PlayMatcher:
             self._similar_titles[wanted] = self._songs_named(wanted[0], titles.pop()) if len(titles) == 1 else []
         return self._similar_titles[wanted]
 
+    def _with_rewritten_title(self, artist: str, title: str) -> list[LocalSong]:
+        """The artist's songs whose title this is with a number, the artist or another script beside it, or cut off."""
+        wanted = artist_key(artist), title_key(title)
+        if wanted not in self._rewritten_titles:
+            self._rewritten_titles[wanted] = self._find_rewritten_title(wanted[0], artist, title)
+        return self._rewritten_titles[wanted]
+
+    def _find_rewritten_title(self, key: str, artist: str, title: str) -> list[LocalSong]:
+        names = (key, *self._other_names.get(key, ()))
+        plain = _TITLE_NUMBER.sub("", title)
+        before, dash, after = plain.partition(" - ")
+        if dash and artist_key(before) in names:
+            plain = after
+        # A medley sent with all its parts: "Song: First Part/Second Part".
+        medley = [plain.partition(":")[0]] if "/" in plain.partition(":")[2] else []
+        for wanted in dict.fromkeys((title_key(plain), *_other_title_keys(plain), *map(title_key, medley))):
+            found = {song.id: song for name in names
+                     for song in (*self._by_name.get((name, wanted), ()), *self._by_part.get((name, wanted), ()))}
+            if found:
+                return [found[song_id] for song_id in sorted(found)]
+        if len(title.rstrip(". …")) < CUT_TITLE_LENGTH:
+            return []
+        cut = name_key(title)
+        longer = {held for name in names for held in self._titles.get(name, ()) if held.startswith(cut)}
+        return self._songs_named(key, longer.pop()) if len(longer) == 1 else []
+
     def learn_artist_names(self, plays: Iterable[Play]) -> dict[str, tuple[str, ...]]:
         """Which library artists the plays' artists are under other names: another alphabet, a joint credit or a
-        band's full name. Judged by songs the library has on the same album under that other artist only."""
+        band's full name. Judged by songs the library has on the same album under that other artist only, or for an
+        artist the library lacks, by the titles of one whose name shares a word."""
+        plays = list(plays)
         holders: dict[tuple[str, str], set[str]] = defaultdict(set)
         for (artist, title), songs in self._by_name.items():
             for song in songs:
@@ -255,11 +454,23 @@ class PlayMatcher:
             artist, song = artist_key(play.artist), (album_key(play.album), title_key(play.title))
             if play.album and artist not in holders.get(song, ()):
                 unplaced[artist].add(song)
-        self._other_names, self._similar_titles = {}, {}
+        self._other_names, self._similar_titles, self._rewritten_titles, self._by_names = {}, {}, {}, {}
         for artist, songs in unplaced.items():
             shared = Counter(holder for song in songs for holder in holders.get(song, ()))
             names = tuple(name for name, count in shared.most_common()
                           if count >= SAME_ARTIST_SONGS and count >= len(songs) * SAME_ARTIST_PART)
+            if names:
+                self._other_names[artist] = names
+        titles: dict[str, set[str]] = defaultdict(set)
+        for play in plays:
+            artist = artist_key(play.artist)
+            if artist not in self._titles and artist not in self._other_names:
+                titles[artist].add(title_key(play.title))
+        for artist, sent in titles.items():
+            shared = Counter(holder for title in sent for holder in self._title_artists.get(title, ())
+                             if _share_a_word(artist, holder))
+            names = tuple(name for name, count in shared.most_common()
+                          if count >= SAME_ARTIST_SONGS and count >= len(sent) * SAME_ARTIST_PART)
             if names:
                 self._other_names[artist] = names
         return self._other_names
@@ -304,7 +515,8 @@ class PlayMatcher:
             return False
         alike = not (song.duration and other.duration) or abs(song.duration - other.duration) < SAME_RECORDING_SECONDS
         if (song.disc or 1, song.number) == (other.disc or 1, other.number) and song.number:
-            return alike
+            return alike or (title_key(song.title) == title_key(other.title)
+                             and self._are_editions(song.album_id, other.album_id))
         if not (alike and song.duration and other.duration):
             return False
         # Another edition numbers its songs anew. Within one album that needs the album stored twice; between two,
@@ -314,8 +526,26 @@ class PlayMatcher:
         title = title_key(song.title)
         return self._title_uses[song.album_id, title] == self._title_uses[other.album_id, title] == 1
 
+    def _are_editions(self, album_id: int | None, other_id: int | None) -> bool:
+        """Whether two copies of an album, or one stored twice, hold the same recordings: most songs are as long.
+        A few may be cut or extended. An album recorded anew differs in most of them."""
+        if album_id is None or other_id is None:
+            return False
+        pair = min(album_id, other_id), max(album_id, other_id)
+        if pair not in self._editions:
+            places: dict[tuple[int, int | None, str], list[float]] = defaultdict(list)
+            for held in {pair[0], pair[1]}:
+                for song in self._album_songs[held]:
+                    if song.number and song.duration:
+                        places[song.disc or 1, song.number, title_key(song.title)].append(song.duration)
+            differences = [max(lengths) - min(lengths) for lengths in places.values() if len(lengths) > 1]
+            same = sum(difference <= SAME_EDITION_SECONDS for difference in differences)
+            self._editions[pair] = same > 1 and same >= len(differences) * SAME_EDITION_PART
+        return self._editions[pair]
+
     def match_plays(self, plays: Sequence[Play]) -> list[Match]:
         """One match per play, in the order given. `plays` must be ordered by time."""
+        plays = [self.as_written(play) for play in plays]
         matches: list[Match] = []
         open_songs: dict[int, list[LocalSong]] = {}
         for index, play in enumerate(plays):
@@ -334,6 +564,14 @@ class PlayMatcher:
             song = self._by_length(plays, index, left)
             if song is not None:
                 matches[index] = self._placed(song, "length", left)
+                continue
+            # Within one album, a label the play lacks ("alternate mix") speaks for the song without one.
+            in_full = [song for song in left if title_key(song.title) == title_key(plays[index].title)] \
+                if len({self._album_keys[song.id][:1] for song in left}) == 1 else []
+            if len(in_full) == 1:
+                matches[index] = self._placed(in_full[0], "full_title", left)
+            elif in_full:
+                matches[index] = self._unplaced("ambiguous", in_full)
         return matches
 
     def count_plays(self, matches: Iterable[Match],
@@ -378,27 +616,22 @@ class PlayMatcher:
             shares.update(_whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))
         return shares
 
-    def match_love(self, artist: str, title: str, loved_at: int, plays: Sequence[Play],
-                   matches: Sequence[Match]) -> Match:
-        """A love names no album: the song playing when it was given, when several songs share the title."""
-        named = (self.candidates(artist, title) or self._under_other_names(artist, title)
-                 or self._with_similar_title(artist, title))
-        songs = self._distinct(named)
-        if not songs:
-            return Match("not_in_library")
-        if len(songs) == 1:
-            return self._placed(songs[0], "only_song", songs)
-        ids = {song.id for song in named}
-        index = bisect_right(plays, loved_at, key=lambda play: play.timestamp) - 1
-        # People love what is playing or what just ended.
-        while index >= 0 and loved_at - plays[index].timestamp <= SESSION_GAP_SECONDS:
-            if matches[index].song_id in ids:
-                return replace(matches[index], evidence="love_time")
-            index -= 1
-        return self._unplaced("ambiguous", songs)
+    def loved_songs(self, artist: str, title: str) -> tuple[int, ...]:
+        """The songs a Last.fm love marks. It names no album, so it is every song of that artist and title."""
+        play = self.as_written(Play(0, artist, title))
+        named = {song.id for song in (*self.candidates(play.artist, play.title),
+                                      *self._under_other_names(play.artist, play.title))}
+        return tuple(sorted(named or {song.id for song in self._with_similar_title(play.artist, play.title)
+                                      or self._with_rewritten_title(play.artist, play.title)}))
 
     def _match_by_name(self, play: Play) -> tuple[Match, list[LocalSong]]:
         """The match by name, and the songs still to choose from when the names leave several."""
+        names = play.artist, play.title, play.album, play.mbid
+        if names not in self._by_names:
+            self._by_names[names] = self._find_by_name(play)
+        return self._by_names[names]
+
+    def _find_by_name(self, play: Play) -> tuple[Match, list[LocalSong]]:
         if play.mbid:
             exact = self._distinct(self._by_mbid.get(play.mbid.casefold(), []))
             if len(exact) == 1:
@@ -408,8 +641,13 @@ class PlayMatcher:
             other, other_left = self._match_named(play, self._under_other_names(play.artist, play.title))
             if match.evidence == "not_in_library" or other.evidence not in ("not_in_library", "other_album"):
                 match, left = other, other_left
+        if match.evidence in ("not_in_library", "other_album"):
+            in_order = self._by_order.get((artist_key(play.artist), album_key(play.album), title_key(play.title)))
+            if in_order is not None:
+                return self._placed(in_order, "album_order", [in_order]), []
         if match.evidence == "not_in_library":
-            return self._match_named(play, self._with_similar_title(play.artist, play.title))
+            return self._match_named(play, self._with_similar_title(play.artist, play.title)
+                                     or self._with_rewritten_title(play.artist, play.title))
         return match, left
 
     def _match_named(self, play: Play, named: list[LocalSong]) -> tuple[Match, list[LocalSong]]:

@@ -226,7 +226,7 @@ def test_an_artist_sent_under_another_name_is_recognised_by_its_songs():
     assert [match.evidence for match in matcher.match_plays(plays)] == ["not_in_library"] * 4
     matcher.learn_artist_names(plays)
     assert [match.song_id for match in matcher.match_plays(plays)] == [1, 2, 3, None]
-    assert matcher.match_love("Künstler", "Second Song", T, plays, matcher.match_plays(plays)).song_id == 2
+    assert matcher.loved_songs("Künstler", "Second Song") == (2,)
 
 
 @pytest.mark.parametrize("titles, album", [
@@ -307,15 +307,144 @@ def test_a_live_album_or_an_album_with_one_shared_title_is_not_a_repeat():
         "other_album", None)
 
 
-def test_a_love_goes_to_the_song_that_was_playing():
-    plays = [Play(T, "Artist", "Overture", "Other"), Play(T + 240, "Artist", "Road", "Other")]
+def test_a_love_marks_every_song_of_that_title():
     matcher = PlayMatcher(FIRST + OTHER)
-    matches = matcher.match_plays(plays)
-    assert matcher.match_love("Artist", "Overture", T + 100, plays, matches).song_id == 11
-    assert matcher.match_love("Artist", "Overture", T + 260, plays, matches).evidence == "love_time"
-    later = matcher.match_love("Artist", "Overture", T + 90_000, plays, matches)
-    assert (later.song_id, later.candidates) == (None, (1, 11))
-    assert matcher.match_love("Artist", "River", T + 90_000, plays, matches).song_id == 13
+    assert matcher.loved_songs("Artist", "Overture") == (1, 11)
+    assert matcher.loved_songs("Artist", "River") == (13,)
+    assert matcher.loved_songs("Artist", "Unheard") == ()
+
+
+def _in_a_row(artist, album, titles, lengths):
+    plays, at = [], T
+    for title, length in zip(titles, lengths):
+        plays.append(Play(at, artist, title, album))
+        at += length
+    return plays
+
+
+LENGTHS = {1: 190.0, 2: 128.0, 3: 134.0, 4: 184.0, 5: 81.0, 6: 240.0}
+JAPANESE = _album(41, 50, "千と千尋", ["あの夏へ", "とおり道", "誰もいない", "夜来る", "竜の少年", "帰る日"], durations=LENGTHS)
+TRANSLATED = ["One Day", "Road", "Empty Hall", "Night", "Dragon Boy", "Homeward"]
+
+
+def test_translated_titles_are_matched_by_their_order_and_lengths():
+    known = [Play(T - 9000, "Artist", "Second Song", "First"), Play(T - 8760, "Artist", "Unknown", "First")]
+    plays = _in_a_row("Artist", "Spirited", TRANSLATED, [190, 128, 135, 183, 81, 240])
+    later = Play(T + 90_000, "Artist", "Night", "Spirited")
+    learned = _learned(FIRST + JAPANESE, [*known, *plays, later])[2:]
+    assert learned == [("album_order", song) for song in (41, 42, 43, 44, 45, 46, 44)]
+
+
+def test_plays_stamped_when_a_song_ended_are_not_placed_one_song_off():
+    # Three known songs show how this player stamps: each wait is the length of the song after it.
+    known = _album(61, 60, "Known", ["Alpha", "Beta", "Gamma", "Delta"], durations={1: 100.0, 2: 150.0, 3: 210.0, 4: 330.0})
+    lengths = [100, 150, 210, 330, 190, 128, 134, 184, 81, 240]
+    titles = [("Known", title) for title in ("Alpha", "Beta", "Gamma", "Delta")] + [("Spirited", title) for title in TRANSLATED]
+    plays, at = [], T
+    for (album, title), length in zip(titles, lengths):
+        at += length
+        plays.append(Play(at, "Artist", title, album))
+    assert [song for _why, song in _learned(known + JAPANESE, plays)][5:] == [42, 43, 44, 45, 46]
+
+
+def test_without_any_sign_of_how_plays_are_stamped_the_order_says_nothing():
+    plays = _in_a_row("Artist", "Spirited", TRANSLATED, [190, 128, 135, 183, 81, 240])
+    assert {song for _why, song in _learned(JAPANESE, plays)} == {None}
+
+
+@pytest.mark.parametrize("artist, lengths", [
+    ("Artist", [190, 128, 300, 90, 81, 240]), ("Someone Else", [190, 128, 135, 183, 81, 240]),
+    ("Artist", [240] * 6)])
+def test_other_lengths_or_another_artist_match_nothing(artist, lengths):
+    known = [Play(T - 9000, "Artist", "Second Song", "First"), Play(T - 8760, "Artist", "Unknown", "First")]
+    plays = _in_a_row(artist, "Spirited", TRANSLATED, lengths)
+    assert {song for _why, song in _learned(FIRST + JAPANESE, [*known, *plays])[2:]} == {None}
+
+
+@pytest.mark.parametrize("sent, song_id", [
+    ("02. Second Song", 2), ("Artist - Second Song", 2), ("02.Artist - Second Song", 2), ("II. Second Song", 2),
+    ("Third Song (サード)", 3), ("99 Second Song", None)])
+def test_a_number_the_artist_or_another_script_in_the_title_is_set_aside(sent, song_id):
+    [match] = _match(FIRST, (T, "Artist", sent, "First"))
+    assert match.song_id == song_id
+
+
+@pytest.mark.parametrize("held, sent, same", [
+    ("Suite, Part 3: Low", "Low", True), ("Choice (We Stand)", "Choice", True), ("Choice (live)", "Choice", False),
+    ("Creation", "Creation: One Mind/In Light", True), ("Creation", "Creation: One Mind", False)])
+def test_a_title_may_leave_out_its_suite_its_note_or_name_its_parts(held, sent, same):
+    [match] = _match(_album(1, 10, "First", [held, "Other"]), (T, "Artist", sent, "First"))
+    assert (match.song_id == 1) is same
+
+
+def test_the_closest_spelling_wins_over_a_title_without_its_note():
+    songs = _album(1, 10, "First", ["Along the Road", "Along the Road (new version)"])
+    [match] = _match(songs, (T, "Artist", "Along the Road (newer version)", "First"))
+    assert match.song_id == 2
+
+
+@pytest.mark.parametrize("held, sent, same", [
+    ("Passion: Music for a Film", "Passion", True), ("Passion Live in Town", "Passion", False),
+    ("Passion II", "Passion", False), ("Passion", "Passion at the Hall", False), ("Passion Part Two", "Passion", False)])
+def test_an_album_sent_by_the_beginning_of_its_name_is_that_album(held, sent, same):
+    learned = _learned(_album(1, 10, held, ["One", "Two"]), _sent_as("Artist", ["One"], sent))
+    assert (learned == [("album", 1)]) is same
+
+
+def test_a_title_cut_off_by_an_old_tag_is_its_only_continuation():
+    songs = _album(1, 10, "First", ["Suite of the Long Road (Theme From Afar)", "Suite", "Short"])
+    [cut, short] = _match(songs, (T, "Artist", "Suite of the Long Road (Theme ", "First"), (T + 9000, "Artist", "Sho", "First"))
+    assert (cut.song_id, short.song_id) == (1, None)
+
+
+def test_garbled_names_match_the_song_they_were_written_for():
+    songs = _album(1, 10, "秒速", ["桜花抄", "夢"], artist="Bjørn")
+    damaged = [name.encode("cp932").decode("cp1251") for name in ("夢", "秒速")]
+    [match] = _match(songs, (T, "Bjшrn", *damaged))
+    assert (match.song_id, match.evidence) == (2, "album")
+
+
+def test_a_kana_title_matches_its_latin_spelling():
+    songs = _album(1, 10, "First", ["さくら", "桜"])
+    assert _match(songs, (T, "Artist", "Sakura", "First"))[0].song_id == 1
+
+
+def test_an_edition_shares_its_counts_though_a_few_lengths_differ():
+    durations = {1: 304.0, 2: 200.0, 3: 180.0, 4: 260.0}
+    titles = ["One", "Two", "Three", "Four"]
+    first = _album(1, 10, "Same", titles, durations=durations)
+    second = _album(11, 20, "Same", titles, durations={1: 330.0, 2: 204.0, 3: 176.0, 4: 264.0})
+    matches = _match(first + second, (T, "Artist", "One", "Same"))
+    counts = PlayMatcher(first + second).count_plays(matches)
+    assert (counts[1], counts[11]) == (SongPlays(1, 0), SongPlays(1, 0))
+
+
+def test_a_new_recording_of_a_whole_album_keeps_its_own_counts():
+    titles = ["One", "Two", "Three", "Four"]
+    first = _album(1, 10, "Same", titles, durations={1: 304.0, 2: 200.0, 3: 180.0, 4: 260.0})
+    again = _album(11, 20, "Same", titles, durations={1: 330.0, 2: 214.0, 3: 181.0, 4: 280.0})
+    assert PlayMatcher(first + again).recording(11) == 11
+
+
+def test_a_title_sent_without_a_label_is_the_song_without_one():
+    songs = [LocalSong(1, 10, ("Artist",), "Song", "First", 1, 2, 340.0),
+             LocalSong(2, 10, ("Artist",), "Song (alternate mix)", "First", 1, 3, 346.0, tag_title="Song")]
+    [match] = _match(songs, (T, "Artist", "Song", "First"))
+    assert (match.song_id, match.evidence) == (1, "full_title")
+
+
+def test_another_albums_label_does_not_decide_between_albums():
+    songs = [LocalSong(1, 10, ("Artist",), "Act I: Song", "Studio", 1, 2, 60.0, tag_title="Song"),
+             LocalSong(2, 20, ("Artist",), "Song", "Live in Town", 1, 3, 100.0)]
+    assert _match(songs, (T, "Artist", "Song"))[0].evidence == "ambiguous"
+
+
+def test_an_unknown_artist_sharing_a_name_and_songs_is_the_library_artist():
+    songs = [LocalSong(index, None, ("Collective of Nalich",), title) for index, title in enumerate(["Sea", "Sky", "Sun"], 1)]
+    plays = [Play(T + index * 9000, "Petr Nalich", title) for index, title in enumerate(["Sea", "Sky", "Sun"])]
+    assert [song for _why, song in _learned(songs, plays)] == [1, 2, 3]
+    other = [Play(play.timestamp, "Cover Band", play.title) for play in plays]
+    assert {song for _why, song in _learned(songs, other)} == {None}
 
 
 @pytest.mark.parametrize("left, right", [

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-293:] == [
+    assert migration_names[-294:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -765,6 +765,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0465_index_musicbrainz_bonus_disc_decisions.sql",
         "0466_create_local_track_file_levels.sql",
         "0467_keep_musicbrainz_one_file_approved_plans.sql",
+        "0468_carry_track_key_copies.sql",
         "0469_grant_musicbrainz_row_deletes.sql",
         "0470_read_folder_files_through_the_physical_parent_index.sql",
         "0471_keep_musicbrainz_replaced_cue_sheet_copy_path.sql",

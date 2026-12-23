@@ -1,0 +1,112 @@
+-- 0468_carry_track_key_copies.sql
+-- A track keeps what is stored for it by key when its key changes: a moved or renamed file (repoint_track_files),
+-- an Edit Tags copy re-keyed to its kept path. Ratings and love tiers, Last.fm loves, plays, pending scrobbles,
+-- Rules overrides and their pending intents are stored by track key, often without a track id, so they stayed
+-- behind on the old key and the track showed none of them.
+--
+-- One row-level trigger on a change of local_tracks.track_key rewrites the old key's copies to the new key, in
+-- the same statement's transaction, and fills a missing track id. Each table is reached by its track_key index;
+-- an update of any other column never fires it.
+--
+-- A new key that already holds a row of its own for the same account (or library) is an older orphan: no track
+-- had that key. The track's own row, the one shown, takes the key. The orphan keeps its values under
+-- 'superseded:<row id>:<its key>', which no file can have, and a Log History entry says so unless the two rows
+-- hold the same values. Nothing is overwritten or merged.
+
+create or replace function library.log_superseded_track_copy(selected_library_id bigint, message text)
+returns void language sql security definer set search_path = pg_catalog as $$
+  with head as (
+    insert into ops.log_history_heads as heads (library_id, revision) values (selected_library_id, 1)
+    on conflict (library_id) do update set revision = heads.revision + 1
+    returning revision
+  ), entry as (
+    select md5(random()::text || clock_timestamp()::text) as id, now() as at
+  )
+  insert into ops.log_history_events (library_id, event_id, revision, event_timestamp, payload)
+  select selected_library_id, entry.id, head.revision, entry.at,
+         jsonb_build_object(
+           'id', entry.id,
+           'timestamp', to_char(entry.at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"'),
+           'action', 'Older value kept aside', 'event_type', 'track_copy_superseded', 'source', 'library',
+           'level', 'info', 'message', message)
+  from head cross join entry;
+$$;
+
+create or replace function library.carry_track_key_copies()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  orphan record;
+begin
+  -- Ratings and love tiers, one row per account and key.
+  for orphan in
+    update app.track_preferences kept_aside set track_key = 'superseded:' || kept_aside.id || ':' || kept_aside.track_key
+    from app.track_preferences own
+    where kept_aside.track_key = new.track_key and own.track_key = old.track_key
+      and own.account_id = kept_aside.account_id
+      and coalesce(own.library_id, new.library_id) = new.library_id
+      and coalesce(kept_aside.library_id, new.library_id) = new.library_id
+    returning kept_aside.rating, kept_aside.love_tier, own.rating as own_rating, own.love_tier as own_love_tier
+  loop
+    if (orphan.rating, orphan.love_tier) is distinct from (orphan.own_rating, orphan.own_love_tier) then
+      perform library.log_superseded_track_copy(new.library_id, format(
+        'An older rating %s of %s was kept aside; the track keeps %s.',
+        coalesce(orphan.rating::text, 'none'), new.track_key, coalesce(orphan.own_rating::text, 'none')));
+    end if;
+  end loop;
+  update app.track_preferences set track_key = new.track_key, track_id = coalesce(track_id, new.id)
+  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+
+  -- Last.fm loves, one row per account and key.
+  for orphan in
+    update integration.lastfm_loved_tracks kept_aside
+    set track_key = 'superseded:' || kept_aside.id || ':' || kept_aside.track_key
+    from integration.lastfm_loved_tracks own
+    where kept_aside.track_key = new.track_key and own.track_key = old.track_key
+      and own.account_id = kept_aside.account_id
+      and coalesce(own.library_id, new.library_id) = new.library_id
+      and coalesce(kept_aside.library_id, new.library_id) = new.library_id
+    returning kept_aside.lastfm_loved, own.lastfm_loved as own_loved
+  loop
+    if orphan.lastfm_loved is distinct from orphan.own_loved then
+      perform library.log_superseded_track_copy(new.library_id, format(
+        'An older Last.fm love of %s was kept aside.', new.track_key));
+    end if;
+  end loop;
+  update integration.lastfm_loved_tracks set track_key = new.track_key, track_id = coalesce(track_id, new.id)
+  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+
+  -- Plays and scrobbles waiting to be sent: no key is unique, so nothing collides.
+  update integration.listen_history set track_key = new.track_key, track_id = coalesce(track_id, new.id)
+  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+  update integration.pending_scrobbles set track_key = new.track_key, track_id = coalesce(track_id, new.id)
+  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+
+  -- Rules overrides, one row per library and key, and the intents not applied yet.
+  for orphan in
+    update library.exception_overrides kept_aside
+    set track_key = 'superseded:' || kept_aside.id || ':' || kept_aside.track_key
+    from library.exception_overrides own
+    where kept_aside.library_id = new.library_id and kept_aside.track_key = new.track_key
+      and own.library_id = new.library_id and own.track_key = old.track_key
+    returning kept_aside.override_payload, own.override_payload as own_payload
+  loop
+    if orphan.override_payload is distinct from orphan.own_payload then
+      perform library.log_superseded_track_copy(new.library_id, format(
+        'An older Rules entry of %s was kept aside.', new.track_key));
+    end if;
+  end loop;
+  update library.exception_overrides set track_key = new.track_key, track_id = coalesce(track_id, new.id)
+  where library_id = new.library_id and track_key = old.track_key;
+  update library.exception_override_intents
+  set overrides = (overrides - old.track_key) || jsonb_build_object(new.track_key, overrides -> old.track_key)
+  where library_id = new.library_id and overrides ? old.track_key;
+  return null;
+end;
+$$;
+
+drop trigger if exists local_tracks_carry_track_key_copies on library.local_tracks;
+create trigger local_tracks_carry_track_key_copies
+  after update of track_key on library.local_tracks
+  for each row when (old.track_key is distinct from new.track_key and old.track_key is not null
+                     and new.track_key is not null)
+  execute function library.carry_track_key_copies();

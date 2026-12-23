@@ -335,14 +335,166 @@ def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_i
     assert steps.write_cue(_plan(tmp_path), replace=True) is None
     assert sheet.read_bytes() == database.written["content"] != old
     assert database.written["previous"] == old
+    # The old sheet is set aside as it was, as an inactive copy no scanner or player reads as a sheet.
+    inactive = tmp_path / "Tidewater Hours.cue.inactive"
+    assert inactive.read_bytes() == old and not os.access(inactive, os.W_OK)
     assert [step["state"] for step in database.steps.values()] == ["done"]
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
     assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
-    assert sheet.read_bytes() == old
+    assert sheet.read_bytes() == old and not inactive.exists()
     assert database.written is None
     assert [row["field"] for row in database.undone()] == [CUE_REPLACE_FIELD]
     # The old sheet is indexed again as it is, not as a removed one.
     assert reconciled[-2]["source_path"] == sheet and reconciled[-2]["checked"] is False
+
+
+def test_a_copy_already_there_is_kept_and_the_old_sheet_is_set_aside_under_the_next_free_name(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    sheet.write_bytes(b"old")
+    (tmp_path / "Tidewater Hours.cue.inactive").write_bytes(b"kept by hand")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    assert (tmp_path / "Tidewater Hours.cue.inactive").read_bytes() == b"kept by hand"
+    assert (tmp_path / "Tidewater Hours.cue.2.inactive").read_bytes() == b"old"
+    assert database.written["inactive_path"] == str(tmp_path / "Tidewater Hours.cue.2.inactive")
+    [step] = database.steps.values()
+    assert step["moves"][0]["inactive"] == database.written["inactive_path"]
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert sheet.read_bytes() == b"old" and not (tmp_path / "Tidewater Hours.cue.2.inactive").exists()
+    assert (tmp_path / "Tidewater Hours.cue.inactive").read_bytes() == b"kept by hand"
+
+
+def test_an_album_is_replaced_again_after_undo_left_an_edited_copy(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    sheet.write_bytes(b"old")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    (tmp_path / "Tidewater Hours.cue.inactive").write_bytes(b"edited copy")
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert sheet.read_bytes() == b"old"
+    # Replaced again: the edited copy stays, the old sheet goes to the next name, and Undo uses exactly that one.
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    assert (tmp_path / "Tidewater Hours.cue.inactive").read_bytes() == b"edited copy"
+    assert (tmp_path / "Tidewater Hours.cue.2.inactive").read_bytes() == b"old"
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert sheet.read_bytes() == b"old" and not (tmp_path / "Tidewater Hours.cue.2.inactive").exists()
+    assert (tmp_path / "Tidewater Hours.cue.inactive").read_bytes() == b"edited copy"
+
+
+def test_undo_of_a_replacement_writes_the_old_sheet_back_when_its_inactive_copy_is_gone_or_changed(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    for change in ("gone", "changed"):
+        sheet.write_bytes(b"old")
+        database = _Database()
+        steps, _reconciled = _steps(database)
+        assert steps.write_cue(_plan(tmp_path), replace=True) is None
+        inactive.unlink() if change == "gone" else inactive.write_bytes(b"edited copy")
+        steps._root_of = lambda _path: ("root-1", str(tmp_path))
+        assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+        assert sheet.read_bytes() == b"old", change
+        # A copy edited by hand is left as it is.
+        assert (inactive.read_bytes() == b"edited copy") if change == "changed" else not inactive.exists()
+        inactive.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("crash", ["after setting aside", "after writing"])
+def test_recovery_of_a_replacement_a_crash_interrupted_makes_the_old_sheet_active_again(tmp_path, crash):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    sheet.write_bytes(b"old")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    # The crash: everything up to its point is done, nothing is recorded as written.
+    steps._reconcile_cue = lambda **_kwargs: (_ for _ in ()).throw(SystemExit("crash"))
+    with pytest.raises(SystemExit):
+        steps.write_cue(_plan(tmp_path), replace=True)
+    if crash == "after setting aside":
+        sheet.unlink()
+    [step_id] = database.steps
+    step = {"id": step_id, "kind": "cue", "library_id": 7, "album_key": "k", "moves": database.steps[step_id]["moves"]}
+    steps.recover(step)
+    assert sheet.read_bytes() == b"old" and not inactive.exists()
+    assert database.steps[step_id]["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("copy", ["holds the old sheet", "is gone"])
+def test_undo_of_a_replacement_swaps_the_old_sheet_in_in_one_step_and_a_failed_swap_keeps_the_new_one(tmp_path,
+                                                                                                   monkeypatch, copy):
+    import os
+
+    from music_app.services import cue_external_writer, musicbrainz_one_file_steps
+
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    sheet.write_bytes(b"old")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    written = sheet.read_bytes()
+    if copy == "is gone":
+        inactive.unlink()
+    # The disk refuses the swap once: the album keeps its new sheet, and the next Undo puts the old one back.
+    for module in (musicbrainz_one_file_steps.os, cue_external_writer.os):
+        monkeypatch.setattr(module, "replace", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is not None
+    assert sheet.read_bytes() == written and database.written is not None
+    monkeypatch.undo()
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert sheet.read_bytes() == b"old" and not inactive.exists()
+    assert os.path.exists(sheet)
+
+
+def test_undo_of_a_replacement_whose_new_sheet_is_gone_still_puts_the_old_one_back(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    for copy in ("kept", "gone"):
+        sheet.write_bytes(b"old")
+        database = _Database()
+        steps, _reconciled = _steps(database)
+        steps._root_of = lambda _path: ("root-1", str(tmp_path))
+        assert steps.write_cue(_plan(tmp_path), replace=True) is None
+        sheet.unlink()
+        if copy == "gone":
+            inactive.unlink()
+        assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None, copy
+        assert sheet.read_bytes() == b"old" and not inactive.exists(), copy
+
+
+def test_a_failed_replacement_that_cannot_put_the_old_sheet_back_is_left_open_for_recovery(tmp_path, monkeypatch):
+    import os
+
+    from music_app.services import musicbrainz_one_file_steps
+
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    sheet.write_bytes(b"old")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    steps._reconcile_cue = lambda **_kwargs: (_ for _ in ()).throw(CueExternalWriteConflict("not indexed"))
+    renames, real_rename = [], os.rename
+
+    def rename_failing_once_back(source, target):
+        renames.append((source, target))
+        if str(source).endswith(".inactive") and len([1 for s, _t in renames if str(s).endswith(".inactive")]) == 1:
+            raise OSError("the copy is locked")
+        real_rename(source, target)
+
+    monkeypatch.setattr(musicbrainz_one_file_steps.os, "rename", rename_failing_once_back)
+    assert steps.write_cue(_plan(tmp_path), replace=True) == CUE_FAILED
+    assert not sheet.exists() and inactive.read_bytes() == b"old"
+    [(step_id, step)] = database.steps.items()
+    assert step["state"] == "planned", "left for recovery, not ended as failed"
+    steps.recover({"id": step_id, "kind": "cue", "library_id": 7, "album_key": "k", "moves": step["moves"]})
+    assert sheet.read_bytes() == b"old" and not inactive.exists()
+    assert database.steps[step_id]["state"] == "cancelled"
 
 
 def test_undo_of_a_replacement_keeps_a_sheet_edited_since(tmp_path):
@@ -601,6 +753,58 @@ def test_a_converted_split_records_its_temporary_cover_and_recovery_removes_it(d
         database.steps[1] = {"state": "planned"}
         steps.recover({"id": 1, "kind": "split", "library_id": 7, "album_key": "k", "moves": [move]})
         assert not covers[0].exists(), state
+
+
+def _lead_in_levels(lead_in: bytes, seconds: int = 60) -> "Levels":
+    from music_app.services.one_file_gaps import Levels
+
+    # Music at -20 dB with a 1 s pause at 20 s, after the given lead-in (one value per CUE frame).
+    return Levels(lead_in + bytes([160]) * (75 * 20) + bytes(75) + bytes([160]) * (75 * (seconds - 21)))
+
+
+@pytest.mark.parametrize("lead_in, first", [
+    (bytes(75 * 5), "silence"),                         # digital silence
+    (bytes([60]) * (75 * 5), "hiss"),                   # an old recording's hiss, 50 dB under the music
+    (bytes([160]) * 112, "under 2 s of music"),         # too short to be a song
+    (bytes(75 * 2) + bytes([160]) + bytes(75 * 3), "a click"),
+    (bytes(75 * 2) + bytes([160]) * 37 + bytes(75 * 3), "half a second of sound"),
+])
+def test_audio_before_the_first_songs_index_that_is_silent_or_short_joins_the_first_song(lead_in, first):
+    from music_app.services.musicbrainz_one_file import first_song_starts
+
+    levels = _lead_in_levels(lead_in)
+    assert first_song_starts([len(lead_in), len(lead_in) + 75 * 21], lambda: levels) == [0, len(lead_in) + 75 * 21], first
+
+
+def test_music_before_the_first_songs_index_is_a_hidden_track():
+    from music_app.services.musicbrainz_one_file import HIDDEN_TRACK, NOT_MEASURED, first_song_starts
+
+    lead_in = bytes([160]) * (75 * 4) + bytes(75)
+    assert first_song_starts([len(lead_in), len(lead_in) + 75 * 21], lambda: _lead_in_levels(lead_in)) == HIDDEN_TRACK
+    # A file that cannot be measured is not cut either, and says so.
+    assert first_song_starts([len(lead_in), len(lead_in) + 75 * 21], lambda: None) == NOT_MEASURED
+    # A first song from 0, or after a lead-in under 2 s, needs no measuring.
+    unmeasured = lambda: pytest.fail("measured")  # noqa: E731
+    assert first_song_starts([0, 75 * 21], unmeasured) == [0, 75 * 21]
+    assert first_song_starts([149, 75 * 21], unmeasured) == [0, 75 * 21]
+
+
+def test_a_file_with_a_hidden_track_before_its_first_song_is_not_split(one_file_album, monkeypatch):
+    from music_app.services import musicbrainz_one_file_steps
+
+    lead_in = bytes([160]) * (75 * 2) + bytes(75)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "plan_starts", lambda _plan, _tracks: [225, 300, 375])
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    for levels, sentence in [(_lead_in_levels(lead_in, seconds=6),
+                              "Tidewater Hours.mp3 has a hidden track before its first song, so it was not split."),
+                             (None, "The start of Tidewater Hours.mp3 could not be checked, so it was not split.")]:
+        database.steps.clear()
+        steps._levels = lambda _path, _ffmpeg, levels=levels: levels
+        assert steps.split(_plan(one_file_album)) == sentence
+        assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"] and removed == []
+        assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", sentence)]
 
 
 def test_a_part_of_the_wrong_length_stops_the_split_and_keeps_the_original(one_file_album):

@@ -111,6 +111,16 @@ def starts(plan: CutPlan) -> list[int]:
     return [cut.start_frame for cut in plan.cuts] if plan.fits else []
 
 
+# Sound before a song that adds up to less than this is a click or a breath, not music (1 s, in CUE frames).
+_SOUND_FRAMES = FRAMES_PER_SECOND
+
+
+def sounds_before(levels: Levels, frame: int) -> bool:
+    """Whether the file holds sound before ``frame`` that adds up to 1 s or more: frames that are not silence as
+    ``find_cuts`` reads silence (the local floor, at least 35 dB under the local music). A click is not."""
+    return _Shape(levels).silent[:frame].count(b"\x00") >= _SOUND_FRAMES
+
+
 def _frame_value(mean_square: float) -> int:
     if mean_square <= 0:
         return 0

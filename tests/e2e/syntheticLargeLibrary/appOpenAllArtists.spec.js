@@ -118,7 +118,10 @@ test.describe(`${CASE_ID} synthetic-large app-open All Artists UI`, () => {
       expect(fullRuntimeView, 'Expected the full app-open runtime view to be available after full-sidebar readiness.').toBeTruthy();
       expectPagedRootBrowseAuthority(fullRuntimeView, { accumulated: true });
       expect(fullSidebarArtistCount).toBe(fullRuntimeView.artist_count);
-      expect(sidebarArtistNames).toEqual(fullRuntimeView.artists_sidebar.map(item => item.artist));
+      // The runtime view holds a window of the root tree (0374): the sidebar's whole tree holds it at its rank.
+      const heldStart = fullRuntimeView.artists_sidebar_start ?? 0;
+      expect(sidebarArtistNames.slice(heldStart, heldStart + fullRuntimeView.artists_sidebar.length))
+        .toEqual(fullRuntimeView.artists_sidebar.map(item => item.artist));
       expect(fullSidebarArtistCount).toBe(fullVisibleAllArtistsCount);
       expect(sidebarArtistNames.length).toBeGreaterThan(0);
     });

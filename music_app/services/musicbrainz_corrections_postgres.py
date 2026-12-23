@@ -1723,7 +1723,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             return _row_mapping(connection.execute(_SETTINGS_SQL).fetchone()) or {
                 "auto_submit_bulks": False, "changed_at": None}
 
-    def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
                       observed_at: datetime) -> dict[str, object]:
         params = {"auto_submit_bulks": bool(auto_submit_bulks), "account_id": actor_account_id,
                   "observed_at": _aware_utc(observed_at)}

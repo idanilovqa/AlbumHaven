@@ -394,12 +394,29 @@ def root_browse_api(api, monkeypatch):
         "album_release_year": 2001, "album_cover_path": None, "track_count": 1,
         "artist_id": 90, "artist_name": "Artist", "artist_key": "artist", "featured_kind": "owner",
         "album_metadata": {"album_artist": "Artist", **deepcopy(api.saved)}}
-    def rows(*args, **kwargs):
-        api.calls.append(("root-rows", None))
-        if api.state.after_read is not None:
-            api.state.user = api.state.after_read
-        return [deepcopy(row)]
-    monkeypatch.setattr(repository, "_load_root_album_browse_rows", rows)
+    from music_app.services import gallery_projection_postgres
+    from music_app.services import library_browse_postgres as browse
+
+    page_rows_sql = browse._root_gallery_page_rows_sql()
+
+    class PageConnection:
+        """The root page reads its published page, then its albums' rows by id; no other read reaches it."""
+
+        def execute(self, sql, params=None):
+            rows = []
+            if sql == page_rows_sql:
+                api.calls.append(("root-rows", None))
+                if api.state.after_read is not None:
+                    api.state.user = api.state.after_read
+                rows = [deepcopy(row)]
+            return SimpleNamespace(fetchall=lambda: rows, fetchone=lambda: rows[0] if rows else None)
+
+    occurrence = {"artist_name": "Artist", "artist_id": 90, "album_key": "artist::release", "album_id": 72}
+    monkeypatch.setattr(repository, "_browse_connection_context", lambda: nullcontext(PageConnection()))
+    monkeypatch.setattr(browse, "_plan_keyed_reads", lambda connection: None)
+    monkeypatch.setattr(gallery_projection_postgres, "gallery_projection_context", lambda connection: object())
+    monkeypatch.setattr(gallery_projection_postgres, "load_gallery_projection_page",
+                        lambda *args, **kwargs: ([dict(occurrence)], [], 1, {"artist_count": 1}))
     # Main's root read takes the aliases by key on a connection of its own (12ae0e56b).
     monkeypatch.setattr(repository, "_owned_connection_context", lambda: nullcontext(None))
     monkeypatch.setattr(repository, "_load_keyed_alias_maps",

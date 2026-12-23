@@ -1815,7 +1815,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     with isolatedPostgres._connect(setup_url) as connection:
         owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[
             "owner_account_id"]
-    service.save_settings(auto_submit_bulks=True, actor_account_id=owner_id)
+    service.save_queue_settings(auto_submit_bulks=True, actor_account_id=owner_id)
     settings = repository.auto_submit()
     assert (settings["auto_submit_bulks"], settings["changed_by_account_id"], settings["changed_by_owner"]) == (
         True, owner_id, True)

@@ -148,9 +148,10 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 owner.repository_calls.append("problem-detail")
                 return self.album()
 
-            def build_problematic_files_payload(self, *, musicbrainz_owner=False):
+            def build_problematic_files_page(self, *, limit, cursor, reasons, musicbrainz_owner=False):
+                # The summary answers one page at a time, never the whole list.
                 owner.repository_calls.append("problem-summary")
-                return {"ok": True, "albums": [self.album()]}
+                return {"ok": True, "items": [self.album()], "complete": True, "has_more": False, "next_cursor": ""}
 
         repository_patch = patch.object(self.routes, "PostgresLibraryBrowseRepository", RepositoryReturns)
         repository_patch.start()
@@ -353,7 +354,7 @@ class DuplicateCopyReviewHttpPolicyTests(unittest.TestCase):
                 status, body = self.request(SUMMARY_URL, actor_name)
                 self.assertEqual(status, 200)
                 self.assertNotIn("duplicate_copy_review", json.dumps(body))
-                album = body["albums"][0]
+                album = body["items"][0]
                 self.assertEqual(album["duplicate_source_count"], 2)
                 self.assertEqual(album["duplicate_sources"], self.before if actor_name == "visible" else [])
                 self.assertEqual(self.sources, self.before)

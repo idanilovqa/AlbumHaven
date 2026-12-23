@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-275:] == [
+    assert migration_names[-290:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -677,9 +677,19 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0365_index_artistless_album_titles.sql",
         "0366_create_library_folder_checks.sql",
         "0367_create_background_jobs.sql",
+        "0368_count_problematic_filter_reasons.sql",
+        "0369_count_musicbrainz_artist_present_albums.sql",
         "0370_keep_album_with_tracks_when_unmarking_separate_release.sql",
+        "0371_count_gallery_membership_header_artists.sql",
+        "0372_index_local_track_file_path_prefix.sql",
+        "0374_page_gallery_artist_tree.sql",
         "0375_store_ordered_additional_album_artworks.sql",
         "0376_list_cue_sheets_without_album_in_problematic_files.sql",
+        "0377_skip_repeated_relation_album_marks.sql",
+        "0378_index_casefold_sensitive_track_files.sql",
+        "0379_index_local_artist_sort_order.sql",
+        "0380_count_custom_collection_name_statistics.sql",
+        "0381_index_ordered_cover_sources.sql",
         "0382_note_change_pending_once_per_transaction.sql",
         "0383_index_background_jobs_by_key.sql",
         "0390_mark_musicbrainz_corrections_for_untagged_discs.sql",
@@ -747,13 +757,30 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0457_mark_edition_part_albums_for_problematic_index.sql",
         "0458_add_musicbrainz_album_artist_names.sql",
         "0459_add_musicbrainz_one_file_albums.sql",
+        "0460_record_worker_instance_unclean_stops.sql",
+        "0461_mark_lagging_gallery_headers.sql",
+        "0462_vacuum_media_write_reservations_after_each_release.sql",
         "0463_restore_musicbrainz_label_inputs.sql",
         "0465_index_musicbrainz_bonus_disc_decisions.sql",
         "0466_create_local_track_file_levels.sql",
         "0467_keep_musicbrainz_one_file_approved_plans.sql",
         "0469_grant_musicbrainz_row_deletes.sql",
         "0470_read_folder_files_through_the_physical_parent_index.sql",
+        "0471_keep_musicbrainz_replaced_cue_sheet_copy_path.sql",
+        "0472_keep_series_marks_and_skip_repeated_relation_marks.sql",
     ]
+
+
+def test_the_last_relation_mark_function_keeps_the_series_mark_and_the_repeated_mark_skip():
+    """0377 and 0398 replace the same function, so the last definition must hold what each adds."""
+    definition = "create or replace function library.mark_relation_album_dirty("
+    last = [path for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+            if definition in path.read_text(encoding="utf-8")][-1]
+    body = " ".join(last.read_text(encoding="utf-8").split(definition, 1)[1].split())
+
+    series = body.index("perform library.mark_series_tree_album_dirty(selected_library_id, selected_album_id);")
+    skip = body.index("for no key update; if found then return; end if;")
+    assert series < skip < body.index("update library.local_relation_dirty_albums dirty")
 
 
 def test_other_edition_migration_adds_the_outcome_its_edition_tracks_and_a_refresh_mark():
@@ -802,6 +829,36 @@ def test_discogs_header_migration_keeps_country_genres_and_change_events_and_mar
     assert "correction_decisions" not in marks and "tag_exceptions" not in marks
 
 
+def test_casefold_sensitive_index_predicate_is_the_pg17_duplicate_read_filter():
+    """0378: the partial index answers pg17_casefold_files only while its predicate is that read's filter verbatim."""
+    from music_app.services.library_browse_postgres import (
+        _CASEFOLD_SENSITIVE_CLASS, _duplicate_candidate_album_ids_for_keys_sql,
+    )
+
+    source = (MIGRATIONS_DIR / "0378_index_casefold_sensitive_track_files.sql").read_text(encoding="utf-8")
+    predicate = ("scan_cache_stale is false and scan_file_entry_is_object is true and "
+                 f"(scan_file_album ~ '{_CASEFOLD_SENSITIVE_CLASS}' or scan_file_album_artist ~ '{_CASEFOLD_SENSITIVE_CLASS}')")
+    # Case kept: the planner uses a partial index only for a filter identical to its predicate.
+    def flat(sql):
+        return " ".join(re.sub(r"--.*", " ", sql).split())
+
+    assert f"on library.local_track_files (track_id) where {predicate};" in flat(source)
+    assert predicate in flat(_duplicate_candidate_album_ids_for_keys_sql()).replace("files.", "")
+
+
+def test_first_start_artist_index_is_the_preview_read_order():
+    """0379: the first-start preview walks the index only while the index's expressions are its ORDER BY verbatim."""
+    from music_app.services.library_browse_postgres import _FIRST_START_ARTIST_ORDER, _first_start_artist_names_sql
+
+    def flat(sql):
+        return " ".join(re.sub(r"--.*", " ", sql).split())
+
+    order = ", ".join(_FIRST_START_ARTIST_ORDER)
+    source = (MIGRATIONS_DIR / "0379_index_local_artist_sort_order.sql").read_text(encoding="utf-8")
+    assert f"on library.local_artists ( library_id, {flat(order)} );" in flat(source)
+    assert f"order by {flat(order)} limit 6" in flat(_first_start_artist_names_sql(6))
+
+
 def test_track_artist_duplicate_identity_index_keys_the_track_artist_like_0093_keys_the_album_artist():
     """The keyed duplicate read's cross-artist lookup (owner, 2026-12-06) by track artist, title and year."""
     sql = _normalized_sql((MIGRATIONS_DIR / "0355_index_track_artist_duplicate_identity.sql").read_text(encoding="utf-8"))
@@ -840,6 +897,47 @@ def test_gallery_membership_statistics_migration_analyzes_only_after_a_full_seed
     assert tail == analyze
     for forbidden in ("grant ", "revoke ", "alter function", "insert into library", "update library.", "drop "):
         assert forbidden not in _normalized_sql(source.split("create or replace function")[0] + " " + tail)
+
+
+def test_gallery_header_artist_count_migration_counts_artists_by_key_and_backfills_nothing():
+    """0371 (audit 2026-12-09 S4): the header keeps its scope's artist count as it keeps album_count. A full seed
+    starts it at 0; a patch counts the affected artists by key before and after it rewrites them. Headers published
+    before it are not counted here. The function is otherwise 0349's."""
+    def function(sql):
+        return _normalized_sql(sql[sql.index("create or replace function library.patch_gallery_membership("):]
+                               .split("$$;")[0])
+
+    source = (MIGRATIONS_DIR / "0371_count_gallery_membership_header_artists.sql").read_text(encoding="utf-8")
+    previous = function((MIGRATIONS_DIR / "0349_analyze_gallery_membership_after_full_seed.sql").read_text(
+        encoding="utf-8"))
+    replaced = function(source)
+    count = ("from library.gallery_membership_artists where library_id=target_library_id "
+             "and scope_key=target_scope_key and artist_id=any(affected_artists);")
+    additions = (
+        ("new_occurrences bigint; ", "new_occurrences bigint; old_artists bigint; new_artists bigint; "),
+        ("insert into library.gallery_membership_headers values (target_library_id,target_scope_key,"
+         "target_generation,projection_builder_version, content_revision,scope_state,0,0);",
+         "insert into library.gallery_membership_headers (library_id,scope_key,source_generation,builder_version,"
+         "revision,view_state,album_count,occurrence_count, artist_count) values (target_library_id,"
+         "target_scope_key,target_generation,projection_builder_version, content_revision,scope_state,0,0,0);"),
+        ("delete from library.gallery_membership_artists",
+         f"select count(*) into old_artists {count} delete from library.gallery_membership_artists"),
+        ("group by entry.artist_id,incoming.artist_sort,incoming.artist_display;",
+         f"group by entry.artist_id,incoming.artist_sort,incoming.artist_display; "
+         f"select count(*) into new_artists {count}"),
+        ("occurrence_count=occurrence_count-old_occurrences+new_occurrences ",
+         "occurrence_count=occurrence_count-old_occurrences+new_occurrences, "
+         "artist_count=artist_count-old_artists+new_artists "),
+    )
+    for old, new in additions:
+        assert previous.count(old) == 1, old
+        previous = previous.replace(old, new)
+    assert replaced == previous
+    preamble = _normalized_sql(source.split("create or replace function")[0])
+    assert ("alter table library.gallery_membership_headers add column if not exists artist_count bigint "
+            "check (artist_count >= 0);") in preamble
+    for forbidden in ("grant ", "revoke ", "insert into library", "update library.", "drop ", "analyze "):
+        assert forbidden not in preamble
 
 
 def test_change_journal_checkpoint_migration_keys_one_row_per_library_volume_and_setting():

@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-182:] == [
+    assert migration_names[-183:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -660,6 +660,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0460_record_worker_instance_unclean_stops.sql",
         "0461_mark_lagging_gallery_headers.sql",
         "0462_vacuum_media_write_reservations_after_each_release.sql",
+        "0475_index_file_entry_reader_versions.sql",
     ]
 
 
@@ -817,6 +818,25 @@ def test_album_cover_path_migration_adds_only_the_cover_path_index():
         "create index if not exists local_albums_cover_path_idx "
         "on library.local_albums (library_id, cover_path) where cover_path is not null;"
     )
+
+
+def test_reader_state_migration_indexes_exactly_what_the_startup_check_asks():
+    """The startup repair check asks four questions of 0475's index; its predicate and keys appear in the query
+    as the index states them, so the planner can answer each from the index."""
+    from music_app.services.scan_cache_persistence import _outdated_file_metadata_sql
+
+    migration = _normalized_sql((MIGRATIONS_DIR / "0475_index_file_entry_reader_versions.sql").read_text(encoding="utf-8"))
+    query = _normalized_sql(_outdated_file_metadata_sql()[0])
+    predicate = ("scan_cache_stale is false and scan_file_entry_is_object is true "
+                 "and metadata #> '{scan_cache,file_entry}' ? 'path'")
+
+    assert ("create index if not exists local_track_files_reader_state_idx on library.local_track_files "
+            "(library.file_entry_reader_version(metadata), library.file_entry_has_reader_keys(metadata)) "
+            f"where {predicate};") in migration
+    assert "immutable" in migration and "volatile" not in migration
+    assert query.count(predicate) == 4
+    assert query.count("order by library.file_entry_reader_version(metadata)") == 2
+    assert "library.file_entry_has_reader_keys(metadata) = false" in query
 
 
 def test_lost_text_candidate_migration_adds_only_the_partial_index_the_startup_repair_reads():

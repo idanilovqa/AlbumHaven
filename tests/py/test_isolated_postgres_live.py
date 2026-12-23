@@ -3141,6 +3141,79 @@ def test_live_outdated_file_metadata_is_detected_for_a_startup_repair_scan(watch
     assert fixture.adapter.has_outdated_file_metadata() is True
 
 
+def _grow_current_files(fixture, entry, *, files):
+    """Copies of ``entry``'s file row up to ``files`` active rows, written with the table's triggers off."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        have = connection.execute("select count(*) as n from library.local_track_files").fetchone()["n"]
+        connection.execute("alter table library.local_track_files disable trigger user")
+        connection.execute("""
+            insert into library.local_track_files
+              (track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata)
+            select track_id, library_root_id, private_path || '.' || copy, relative_path || '.' || copy,
+                   file_size_bytes, modified_at, metadata
+            from library.local_track_files cross join generate_series(%(first)s, %(last)s) as copy
+            where private_path = %(path)s
+        """, {"first": have, "last": files - 1, "path": entry["path"]})
+        connection.execute("alter table library.local_track_files enable trigger user")
+        connection.commit()
+
+
+def _reader_state_plan(fixture):
+    """The startup check's answer, the scan kinds it uses on the file table, and the buffers they touch."""
+    from music_app.services.scan_cache_persistence import _outdated_file_metadata_sql
+
+    sql, params = _outdated_file_metadata_sql()
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (plan,) = connection.execute("explain (analyze, buffers, format json) " + sql, params).fetchone().values()
+        answer = connection.execute(sql, params).fetchone()["outdated"]
+    nodes, stack = [], [plan[0]["Plan"]]
+    while stack:
+        node = stack.pop()
+        nodes.append(node)
+        stack.extend(node.get("Plans", ()))
+    scans = {node["Node Type"] for node in nodes if node.get("Relation Name") == "local_track_files"}
+    buffers = sum(node.get("Shared Hit Blocks", 0) + node.get("Shared Read Blocks", 0)
+                  for node in nodes if node.get("Relation Name") == "local_track_files")
+    return answer, scans, buffers
+
+
+def _reader_index_statistics(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute(
+            "select count(*) as n from pg_stats where schemaname='library' and tablename=%s",
+            ("local_track_files_reader_state_idx",),
+        ).fetchone()["n"]
+
+
+@pytest.mark.parametrize("analyzed", [False, True], ids=["no-statistics", "analyzed"])
+def test_live_startup_reader_check_answers_no_from_the_index(watcher_repair_inventory, analyzed):
+    """A library whose files need no read answers the startup repair check from 0475's index: four index probes,
+    the same buffers at 2,000 and at 20,000 files, never a scan of every file, with or without statistics."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+
+    fixture = watcher_repair_inventory
+    entry = {**fixture.entry("Owner/Album/01.flac", artist="Owner", album="Album"),
+             "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION, "release_date": None, "compilation_tag": None}
+    fixture.seed(entry)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # No analyze between the inserts and the plan unless the case asks for one.
+        connection.execute("alter table library.local_track_files set (autovacuum_enabled = false)")
+    measured = {}
+    for files in (2_000, 20_000):
+        _grow_current_files(fixture, entry, files=files)
+        if analyzed:
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                connection.execute("analyze library.local_track_files")
+        assert (_reader_index_statistics(fixture) > 0) is analyzed, "the index expressions' statistics"
+        measured[files] = _reader_state_plan(fixture)
+
+    for files, (answer, scans, _buffers) in measured.items():
+        assert answer is False, files
+        assert scans and "Seq Scan" not in scans, (files, scans)
+    # Four probes: a deeper index adds at most one page to each.
+    assert measured[20_000][2] <= measured[2_000][2] + 4, measured
+
+
 @pytest.mark.parametrize("version", [None, "9", 5, 6, 7, 8, 9, 10, 11])
 @pytest.mark.parametrize("has_release_date", [True, False])
 def test_live_outdated_file_metadata_means_a_file_needs_a_read(watcher_repair_inventory, version, has_release_date):

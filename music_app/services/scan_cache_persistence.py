@@ -495,6 +495,46 @@ class MetadataRepairLease:
             connection.close()
 
 
+_ACTIVE_FILE_ENTRY = (
+    "scan_cache_stale is false and scan_file_entry_is_object is true "
+    "and metadata #> '{scan_cache,file_entry}' ? 'path'"
+)
+
+
+def _outdated_file_metadata_sql() -> tuple[str, dict[str, int]]:
+    """The startup repair check as four probes of 0475's index (local_track_files_reader_state_idx), each answered
+    by the index order alone: entries without a usable version, the lowest and the highest version, and current
+    entries missing a key a current reader writes."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, OLDEST_READ_FREE_SCHEMA_VERSION
+
+    version = "library.file_entry_reader_version(metadata)"
+    return (
+        f"""
+        select
+          exists (
+            select 1 from library.local_track_files
+            where {_ACTIVE_FILE_ENTRY} and {version} is null
+          )
+          or coalesce((
+            select {version} from library.local_track_files
+            where {_ACTIVE_FILE_ENTRY} and {version} is not null
+            order by {version} limit 1
+          ) < %(read_free_version)s, false)
+          or coalesce((
+            select {version} from library.local_track_files
+            where {_ACTIVE_FILE_ENTRY} and {version} is not null
+            order by {version} desc limit 1
+          ) > %(schema_version)s, false)
+          or exists (
+            select 1 from library.local_track_files
+            where {_ACTIVE_FILE_ENTRY} and {version} = %(schema_version)s
+              and library.file_entry_has_reader_keys(metadata) = false
+          ) as outdated
+        """,
+        {"schema_version": FILE_METADATA_SCHEMA_VERSION, "read_free_version": OLDEST_READ_FREE_SCHEMA_VERSION},
+    )
+
+
 class PostgresScanCacheAdapter:
     backend = PERSISTENCE_BACKEND_POSTGRES
 
@@ -569,37 +609,9 @@ class PostgresScanCacheAdapter:
         """True when an active file entry needs its file read to become current (schema_upgrade_requires_file_read):
         a version before OLDEST_READ_FREE_SCHEMA_VERSION or after this reader's, or a current one without the keys
         a current reader writes. A read-free upgrade is no repair: it is never saved on its own."""
-        from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, OLDEST_READ_FREE_SCHEMA_VERSION
-
+        sql, params = _outdated_file_metadata_sql()
         with self._connect_to_database() as connection:
-            row = _first_row(connection.execute(
-                """
-                select exists (
-                  select 1
-                  from library.local_track_files
-                  cross join lateral (
-                    select case
-                      when jsonb_typeof(metadata #> '{scan_cache,file_entry,metadata_schema_version}') = 'number'
-                       and (metadata #>> '{scan_cache,file_entry,metadata_schema_version}') ~ '^[0-9]{1,9}$'
-                      then (metadata #>> '{scan_cache,file_entry,metadata_schema_version}')::integer
-                    end as version
-                  ) as stored
-                  where scan_cache_stale is false
-                    and scan_file_entry_is_object is true
-                    and metadata #> '{scan_cache,file_entry}' ? 'path'
-                    and (
-                      stored.version is null
-                      or stored.version < %(read_free_version)s
-                      or stored.version > %(schema_version)s
-                      or (
-                        stored.version = %(schema_version)s
-                        and not (metadata #> '{scan_cache,file_entry}' ?& array['release_date', 'compilation_tag'])
-                      )
-                    )
-                ) as outdated
-                """,
-                {"schema_version": FILE_METADATA_SCHEMA_VERSION, "read_free_version": OLDEST_READ_FREE_SCHEMA_VERSION},
-            ))
+            row = _first_row(connection.execute(sql, params))
         return bool(_row_mapping(row).get("outdated")) if row is not None else False
 
     def load_lost_text_candidate_entries(self) -> dict[str, dict[str, object]]:

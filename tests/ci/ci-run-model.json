@@ -97,12 +97,13 @@
  ],
  "unplannedJobs": {
   "Android Build, Lint and Stable Unit Tests": {
-   "definition": "test_android", "unit": "build",
+   "definition": "test_android",
    "minutes": [
     9.22,
     8.4,
     10.55
-   ]
+   ],
+   "unit": "build"
   },
   "Android Instrumentation (API 29 network and downloads)": {
    "definition": "test_android_instrumentation",
@@ -150,12 +151,13 @@
    "unit": "api36-shell-update"
   },
   "Android Sandbox Unit Tests": {
-   "definition": "test_android", "unit": "sandbox-unit-tests",
+   "definition": "test_android",
    "minutes": [
     0.6,
     0.77,
     0.82
-   ]
+   ],
+   "unit": "sandbox-unit-tests"
   },
   "CI Ownership Check": {
    "definition": "ci_ownership",
@@ -198,68 +200,76 @@
    ]
   },
   "Python Tests: 1/8": {
-   "definition": "test_python", "unit": "1",
+   "definition": "test_python",
    "minutes": [
     6.47,
     6.28,
     10.07
-   ]
+   ],
+   "unit": "1"
   },
   "Python Tests: 2/8": {
-   "definition": "test_python", "unit": "2",
+   "definition": "test_python",
    "minutes": [
     11.25,
     7.7,
     7.6
-   ]
+   ],
+   "unit": "2"
   },
   "Python Tests: 3/8": {
-   "definition": "test_python", "unit": "3",
+   "definition": "test_python",
    "minutes": [
     8.12,
     5.35,
     8.67
-   ]
+   ],
+   "unit": "3"
   },
   "Python Tests: 4/8": {
-   "definition": "test_python", "unit": "4",
+   "definition": "test_python",
    "minutes": [
     8.17,
     8.4,
     10.38
-   ]
+   ],
+   "unit": "4"
   },
   "Python Tests: 5/8": {
-   "definition": "test_python", "unit": "5",
+   "definition": "test_python",
    "minutes": [
     6.0,
     6.77,
     6.42
-   ]
+   ],
+   "unit": "5"
   },
   "Python Tests: 6/8": {
-   "definition": "test_python", "unit": "6",
+   "definition": "test_python",
    "minutes": [
     9.73,
     7.77,
     9.88
-   ]
+   ],
+   "unit": "6"
   },
   "Python Tests: 7/8": {
-   "definition": "test_python", "unit": "7",
+   "definition": "test_python",
    "minutes": [
     7.8,
     7.05,
     7.1
-   ]
+   ],
+   "unit": "7"
   },
   "Python Tests: 8/8": {
-   "definition": "test_python", "unit": "8",
+   "definition": "test_python",
    "minutes": [
     8.9,
     7.45,
     7.95
-   ]
+   ],
+   "unit": "8"
   }
  },
  "draws": 1000,

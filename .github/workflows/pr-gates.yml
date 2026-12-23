@@ -227,6 +227,7 @@ jobs:
       contents: read
     # The two flavors' unit tests were 82-85% of one 11.5-22 min job (runs 51013020331 and 51011750493), so the
     # sandbox flavor's run in its own leg. android-promote requires both legs by these names (android-promotion.cjs).
+    # The legs, {leg, title}, are tests/ci/ci-waves.json's units of test_android: the plan puts each here or in the copy.
     strategy:
       fail-fast: &android-unit-fail-fast false
       matrix:
@@ -339,7 +340,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Named for its first emulator: android-promote and its tests look the job up by this name.
+  # A copy of test_android for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each leg in exactly one of them.
   test_android_wave2:
     name: *android-unit-name
     needs:
@@ -358,6 +360,7 @@ jobs:
       matrix:
         leg: ${{ fromJSON(needs.review_scope.outputs.test_android_wave2_json != '[]' && needs.review_scope.outputs.test_android_wave2_json || '["none"]') }}
 
+  # Named for its first emulator: android-promote and its tests look the job up by this name.
   test_android_instrumentation:
     name: &instrumentation-name Android Instrumentation (${{ matrix.leg.title }})
     needs:
@@ -1305,6 +1308,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # A copy of test_python for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
   test_python_wave2:
     name: *python-name
     needs:
@@ -1872,6 +1877,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # A copy of e2e_mobile for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
   e2e_mobile_wave2:
     name: *mobile-name
     needs:
@@ -2099,6 +2106,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # A copy of e2e_functional for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each job in exactly one of them.
   e2e_functional_wave2:
     name: *functional-name
     needs:
@@ -3234,9 +3243,9 @@ jobs:
           SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
         run: node scripts/ci/main-reuse.cjs decide
 
-      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance and functional lists kept to
-      # the units this run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every unit runs in its
-      # original's wave.
+      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance and functional lists kept
+      # to the units this run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every
+      # unit runs in its original's wave.
       - name: Split the plan's units over the waves
         id: wave_lists
         env:

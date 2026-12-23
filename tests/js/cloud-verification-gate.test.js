@@ -726,7 +726,6 @@ test('a push to main may skip only the jobs its verified reuse names, and must s
   const push = (jobs, functionalLegs, results = {}, extra = {}) => {
     const base = { ...validInput('trusted', 'none'), event: 'push', reuseJson: reusedRun(jobs, functionalLegs) };
     const input = { ...(extra.functionalJobs ? withFunctionalJobs(base, extra.functionalJobs) : base), ...extra };
-    if (extra.functionalJobs) input.waveLists = withFunctionalJobs(base, extra.functionalJobs).waveLists;
     input.jobResults = { ...input.jobResults, ...results };
     for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
       if (results[original] === 'skipped' && !Object.hasOwn(results, copy)) input.jobResults[copy] = 'skipped';

@@ -83,7 +83,8 @@ def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repai
     for artist in _GUESTS[guest]:
         updated = {**previous, "album": album, "artist": artist}
         result = _edit(fixture, previous, updated)
-        if "retained_album_membership" in result:
+        if edit == "blank_album_kept" and previous is selected:
+            # The edit that blanks the Album: its siblings keep the track.
             assert result["retained_album_membership"] is True, result
         previous = updated
     ready(fixture)

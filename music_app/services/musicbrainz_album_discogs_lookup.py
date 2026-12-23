@@ -35,6 +35,8 @@ from music_app.services.musicbrainz_discogs_fallback import (
 # MAX_ORDER_VERSIONS of them more.
 MAX_ALBUMS_PER_JOB = 20
 MAX_ORDER_VERSIONS = 6
+# The not-found answers of an earlier search looked at in one idle step.
+SWEPT_PER_STEP = 20
 # An album whose artist neither MusicBrainz nor Discogs found: searched alone, strictly (``search_album_alone``).
 NO_ARTIST_FOUND = "no_artist_found"
 
@@ -158,6 +160,8 @@ class AlbumDiscogsLookupProcessor:
         # MAX_ALBUMS_PER_JOB albums at their most requests, one request a second.
         self._lease = timedelta(minutes=30)
         self._max_attempts = max_attempts
+        # Where the sweep for answers of an earlier search is (``_queue_outdated``); None once it reached the end.
+        self._swept_to: tuple[int, str] | None = (0, "")
 
     def queue_artist(self, local_artist_id: int) -> int:
         """Once an artist's albums are decided: its job, when one of its albums is due."""
@@ -169,9 +173,20 @@ class AlbumDiscogsLookupProcessor:
         return self._repository.enqueue(local_album_id=local_album_id, reason="album_releases_decided",
                                         observed_at=self._now())
 
+    def _queue_outdated(self, observed_at: datetime) -> int:
+        """While nothing is due: the artists of the next few albums an earlier search did not find, queued. One pass
+        for each start of the worker, as a search's version changes only with the program."""
+        if self._swept_to is None:
+            return 0
+        targets, self._swept_to = self._repository.outdated_targets(after=self._swept_to, limit=SWEPT_PER_STEP)
+        return sum(self._repository.enqueue(**target, reason="earlier_search", observed_at=observed_at)
+                   for target in targets)
+
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         observed_at = self._now()
         job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at, lease_duration=self._lease)
+        if not job and self._queue_outdated(observed_at):
+            job = self._repository.claim_due_job(worker_id=worker_id, now=observed_at, lease_duration=self._lease)
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)

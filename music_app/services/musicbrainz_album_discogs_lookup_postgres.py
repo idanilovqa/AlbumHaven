@@ -186,6 +186,19 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         """
         return int(self._one(sql, params).get("enqueued") or 0)
 
+    def outdated_targets(self, *, after: tuple[int, str], limit: int
+                         ) -> tuple[list[dict[str, int]], tuple[int, str] | None]:
+        """The artists (or albums without one) of the next ``limit`` albums an earlier search did not find, and where
+        the next call goes on from (its search version and album key); None at the end."""
+        with self._connect(self._database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_OUTDATED, {
+                "search_version": SEARCH_VERSION, "after_version": after[0], "after_key": after[1],
+                "limit": max(1, int(limit))}).fetchall()]
+        targets = {(row["artist_id"], None if row["artist_id"] else row["album_id"]) for row in rows if row["album_id"]}
+        return ([{"local_artist_id": int(artist)} if artist else {"local_album_id": int(album)}
+                 for artist, album in sorted(targets, key=str)],
+                (int(rows[-1]["search_version"]), rows[-1]["album_key"]) if len(rows) == limit else None)
+
     def load_albums(self, *, job_id: int, worker_id: str, limit: int,
                     observed_at: datetime) -> list[dict[str, object]]:
         params = {**self._job_params(job_id, worker_id), "limit": max(1, int(limit)),
@@ -257,6 +270,21 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         return {"job_id": _positive_id(job_id), "job_kind": JOB_KIND,
                 "worker_id": _bounded_text(worker_id, 128, required=True)}
 
+
+# Read by local_album_discogs_lookups_outdated_idx (0480).
+_OUTDATED = _active_library_cte() + """
+    select batch.search_version, batch.album_key, albums.id as album_id, albums.artist_id
+    from (select lookups.library_id, lookups.search_version, lookups.album_key
+          from library.local_album_discogs_lookups lookups
+          join active_library on active_library.library_id = lookups.library_id
+          where lookups.state = 'not_found' and lookups.search_version < %(search_version)s
+            and (lookups.search_version, lookups.album_key) > (%(after_version)s, %(after_key)s)
+          order by lookups.search_version, lookups.album_key
+          limit %(limit)s) batch
+    left join library.local_albums albums
+      on albums.library_id = batch.library_id and albums.album_key = batch.album_key
+    order by batch.search_version, batch.album_key
+"""
 
 _DROP_REORDER_PROPOSALS = """
     delete from library.local_album_musicbrainz_proposals proposals

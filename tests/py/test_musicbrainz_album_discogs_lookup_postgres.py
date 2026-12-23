@@ -623,6 +623,27 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
         albums["credited"]]
 
 
+def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_unfound_artist_again(seeded):
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
+
+    url, repository, artists, albums = seeded
+    _discogs_identity(url, artists["unknown"], found=False)
+    _answer(repository, artists["unknown"])
+    _answer(repository, artists["matched"])
+    assert repository.outdated_targets(after=(0, ""), limit=20) == ([], None), "current answers"
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
+        connection.commit()
+    found, after = [], (0, "")
+    while after is not None:
+        targets, after = repository.outdated_targets(after=after, limit=1)
+        assert len(targets) <= 1
+        found += targets
+    assert sorted(target["local_artist_id"] for target in found) == sorted([artists["unknown"], artists["matched"]])
+    assert repository.enqueue(local_artist_id=artists["unknown"], reason="earlier_search", observed_at=NOW) == 1
+    assert repository.enqueue(local_artist_id=artists["unknown"], reason="earlier_search", observed_at=NOW) == 0
+
+
 def _release_with(url, key, artist_id, **columns):
     """A release decided for the artist's album of two files, with the given pairing columns."""
     with isolatedPostgres._connect(url) as connection:

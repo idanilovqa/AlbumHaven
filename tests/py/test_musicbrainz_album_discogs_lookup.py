@@ -65,6 +65,10 @@ class _Repository:
 
     def enqueue(self, **options):
         self.enqueued.append(options)
+        return 1
+
+    def outdated_targets(self, *, after, limit):
+        return [], None
 
 
 def _run(repository, discogs):
@@ -130,6 +134,24 @@ def test_an_outage_never_reads_as_not_found(fail_after):
     assert _run(repository, _discogs(fail_after=fail_after))["state"] == "retry_wait"
     assert repository.recorded == []
     assert repository.finished[0]["retry_at"] > NOW
+
+
+def test_an_idle_worker_queues_the_answers_of_an_earlier_search_a_few_at_a_time_and_once():
+    pages = {(0, ""): ([{"local_artist_id": 11}, {"local_album_id": 900001}], (3, "key-2")), (3, "key-2"): ([], None)}
+    asked = []
+
+    class Repository(_Repository):
+        def outdated_targets(self, *, after, limit):
+            asked.append((after, limit))
+            return pages[after]
+
+    repository = Repository([], has_job=False)
+    processor = AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW)
+    for _step in range(4):
+        assert processor.process_next(worker_id="worker")["state"] == "idle"
+    assert asked == [((0, ""), 20), ((3, "key-2"), 20)]
+    assert repository.enqueued == [{"local_artist_id": 11, "reason": "earlier_search", "observed_at": NOW},
+                                   {"local_album_id": 900001, "reason": "earlier_search", "observed_at": NOW}]
 
 
 def test_answers_before_an_outage_are_kept():

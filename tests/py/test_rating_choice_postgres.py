@@ -16,8 +16,11 @@ SECRET = {"hmac": {"secret": "test-only-secret-for-rating-choice-refs", "key_ver
 @pytest.fixture
 def albums(watcher_repair_inventory):  # noqa: F811 - fixture
     fixture = watcher_repair_inventory
-    fixture.seed(fixture.entry("Harbor Field/Tidal Atlas (CD 1)/01.flac", album="Tidal Atlas (CD 1)"),
-                 fixture.entry("Harbor Field/Tidal Atlas (CD 2)/01.flac", album="Tidal Atlas (CD 2)"))
+    # Two separate albums (names a disc rule would join, such as "(CD 1)" and "(CD 2)", would make one).
+    fixture.seed(fixture.entry("Harbor Field/North Shore/01.flac", album="North Shore"),
+                 fixture.entry("Harbor Field/Salt Wind/01.flac", album="Salt Wind"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_albums").fetchone()["n"] == 2
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         rows = connection.execute("""select albums.album_key, albums.library_id, libraries.owner_account_id as account_id
             from library.local_albums albums join library.libraries libraries on libraries.id = albums.library_id
@@ -46,7 +49,7 @@ def _choice(albums):
 
 
 def _apply(albums, choice=None):
-    listed = [{"album_key": key, "album": f"Tidal Atlas (CD {index})", "folder": "",
+    listed = [{"album_key": key, "album": ("North Shore", "Salt Wind")[index - 1], "folder": "",
                "tracks": 1} for index, key in enumerate(albums.keys, 1)]
     return _choice(albums).apply(library_id=albums.library_id, account_id=albums.account_id,
                                  album_key=albums.keys[0], title="Tidal Atlas", albums=listed, choice=choice)
@@ -69,9 +72,9 @@ def test_live_the_chosen_rating_is_written_on_every_album_as_the_users_own(album
     _rate(albums, [8, 6])
     applied = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": _ref(albums)})
 
-    assert applied["rating"] == 6 and applied["replaced"] == [{"album": "Tidal Atlas (CD 1)", "rating": 8}]
+    assert applied["rating"] == 6 and applied["replaced"] == [{"album": "North Shore", "rating": 8}]
     assert _ratings(albums) == {key: (6, CHOSEN_PROVENANCE) for key in albums.keys}
-    assert _chosen_entries(albums) == ["Kept rating 6; replaced Tidal Atlas (CD 1): 8."], (
+    assert _chosen_entries(albums) == ["Kept rating 6; replaced North Shore: 8."], (
         "the replaced rating left no record with the change")
 
 

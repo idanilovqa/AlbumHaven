@@ -23,7 +23,7 @@ from pathlib import Path, PurePath
 from uuid import uuid4
 
 from music_app.services.cue_external_writer import (
-    CueExternalWriteConflict, create_external_cue, discover_external_cue, inactive_copy, publish_external_cue,
+    CueExternalWriteConflict, create_external_cue, discover_external_cue, inactive_copy, index_external_cue_in,
     read_external_cue, remove_external_cue, replace_external_cue)
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
@@ -329,9 +329,9 @@ class OneFileSteps:
         # A sheet read from disk (reconcile_cue), then indexed (publish_cue) and its album published (publish_change)
         # in the transaction that records the step: one commit, which reads no file.
         self._reconcile_cue = reconcile_cue or (lambda **kwargs: discover_external_cue(config, **kwargs))
-        self._publish_cue = publish_cue or (lambda connection, found: publish_external_cue(config, connection, found))
+        self._publish_cue = publish_cue or (lambda connection, found: index_external_cue_in(config, connection, found))
         self._publish_change = publish_change or (
-            lambda connection, library_id, album_key, action, album_id=None: publish_album(
+            lambda connection, library_id, album_key, action, album_id=None: apply_album_file_change(
                 config, connection, library_id=library_id, album_key=album_key, action=action, album_id=album_id))
         self._queue_reconcile = queue_reconcile
         self._ffmpeg = ffmpeg
@@ -788,7 +788,7 @@ class OneFileSteps:
             save_tasks._media_write_reconcile(path)
 
 
-def publish_album(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str,
+def apply_album_file_change(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str,
                   album_id: int | None = None) -> None:
     """The album of a CUE sheet step published in the step's transaction (library_file_changes): ``album_id`` when
     the step read it, else found by its key. The caller holds the inventory publication lock and commits."""

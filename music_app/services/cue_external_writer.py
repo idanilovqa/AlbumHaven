@@ -399,7 +399,7 @@ class ExternalCueFound:
 def discover_external_cue(config: Mapping[str, object], *, root_path: Path, root_id: str, source_path: Path,
                           media_durations: Mapping[str, float], checked: bool = True) -> ExternalCueFound:
     """The one CUE sheet at ``source_path`` read as a scan would (``reconcile_external_cue``'s reading half): a
-    ``checked`` sheet must be one valid program, else CueExternalWriteConflict. Indexed by ``publish_external_cue``."""
+    ``checked`` sheet must be one valid program, else CueExternalWriteConflict. Indexed by ``index_external_cue_in``."""
     from music_app.services.library_indexing import discover_cue_sources
 
     candidates = discover_cue_sources(
@@ -417,7 +417,7 @@ def discover_external_cue(config: Mapping[str, object], *, root_path: Path, root
     return ExternalCueFound(str(root_id), tuple(candidates), missing)
 
 
-def publish_external_cue(config: Mapping[str, object], connection: Any, found: ExternalCueFound) -> tuple[object, ...]:
+def index_external_cue_in(config: Mapping[str, object], connection: Any, found: ExternalCueFound) -> tuple[object, ...]:
     """Index a sheet ``discover_external_cue`` read, in the caller's transaction (which holds the inventory
     publication lock and commits); reads no file."""
     from music_app.services.scan_cache_persistence import select_scan_cache_adapter

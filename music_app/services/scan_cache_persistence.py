@@ -1763,7 +1763,10 @@ class PostgresScanCacheAdapter:
                 _row_mapping(revision_row).get("inventory_mutation_revision") or 0
             )
             lap("targeted.album_credits_and_ratings")
+            from music_app.services.album_separation_drain import decide_own_marks
             from music_app.services.scoped_relation_projection import publish_affected_relation_projection_or_defer
+            # Separated in this transaction, so a deferred publication's albums are already decided too (0464).
+            affected_album_keys = set(affected_album_keys) | set(decide_own_marks(connection, self._config))
             publish_affected_relation_projection_or_defer(
                 connection, album_keys=affected_album_keys,
                 album_ids=prior_album_ids,
@@ -3895,6 +3898,10 @@ class PostgresScanCacheAdapter:
                     remove_untouched_deleted(
                         connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
                     )
+            # The albums this batch changed are separated before anything reads them (0464): the first
+            # published state is the decided one.
+            from music_app.services.album_separation_drain import decide_own_marks
+            decide_own_marks(connection, self._config)
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
@@ -4527,12 +4534,13 @@ def _ordered_cover_membership_ctes_sql() -> str:
             where tracks.library_id = bootstrap_context.library_id and tracks.track_key = incoming.track_key
             offset 0) as tracks
         ),
-        ordered_membership as (
+        -- Materialized: its columns are read more than once. Each target's album is looked up by its id, as above.
+        ordered_membership as materialized (
           select array(
             select distinct coalesce(membership_targets.album_key, '') from membership_targets
-            join library.local_albums album
-              on album.id = membership_targets.album_id
-             and album.library_id = membership_targets.library_id
+            cross join lateral (select album.album_key, album.metadata from library.local_albums album
+              where album.id = membership_targets.album_id
+                and album.library_id = membership_targets.library_id offset 0) as album
             where {_has_ordered_cover_selection_sql("album.metadata")}
               and album.album_key is distinct from membership_targets.album_key
           ) as blocked_album_keys,
@@ -4604,10 +4612,11 @@ _FILE_ALIAS_CONFLICTS_SQL = """
         select incoming.private_path from jsonb_to_recordset(%(incoming)s::jsonb) as incoming(private_path text)
       )
     )
+    -- A value, not an exists(): that may be answered by reading every file's path.
     select incoming.private_path, existing.private_path as existing_path,
-      exists (
-        select 1 from library.local_track_files own where own.private_path = incoming.private_path
-      ) as indexed
+      coalesce((
+        select true from library.local_track_files own where own.private_path = incoming.private_path limit 1
+      ), false) as indexed
     from jsonb_to_recordset(%(incoming)s::jsonb)
       as incoming(private_path text, file_volume_id bigint, file_object_id numeric)
     left join lateral (
@@ -6250,8 +6259,12 @@ def _patch_structural_relation_projection(
         if entry.get("album_id")
     }
     with persistence_stage("relation_publication"):
+        from music_app.services.album_separation_drain import decide_own_marks
+        # Separated in this transaction, so a deferred publication's albums are already decided too (0464).
+        separated = decide_own_marks(connection, config)
         return publish_affected_relation_projection_or_defer(
             connection, album_ids=album_ids | {int(value) for value in affected_album_ids if value is not None},
+            **({"album_keys": separated} if separated else {}),
             track_paths=set(previous_entries) | set(updated_entries), reason=reason, config=config,
             expected_gallery_generation=expected_gallery_generation,
         )

@@ -1,7 +1,7 @@
 """What the decided edition says about an album's tracklist in the persisted Problematic Files index (real Postgres).
 
 - No edition has the album's tracklist: the closest one (a best fit) lists its tracks that several local tracks add
-  up to, as "MBID: No matching edition".
+  up to, as "MBID: Edition missing on MusicBrainz".
 - MusicBrainz's own data: tracks of the decided edition sharing one title and one length to the second (a length
   copied from one to another) are "MBID: Remote info update needed".
 - The exact edition has one track where several files pair (its parts, merged): "MBID: Tracks need combining", with
@@ -27,7 +27,7 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
     watcher_repair_inventory,
 )
 
-NO_MATCHING_EDITION = "MBID: No matching edition"
+EDITION_MISSING = "MBID: Edition missing on MusicBrainz"
 REMOTE_INFO = "MBID: Remote info update needed"
 TRACKS_NEED_COMBINING = "MBID: Tracks need combining"
 SUITE_PARTS = (("Harbor Suite I", 300), ("Harbor Suite II", 310), ("Harbor Suite III", 289), ("Coda", 200))
@@ -76,7 +76,7 @@ def test_live_a_best_fit_edition_lists_the_tracks_your_tracks_add_up_to(labelled
 
     assert _marked(fixture, quiet)
     item = _by_name(_page(fixture))["Quiet Album"]
-    assert NO_MATCHING_EDITION in item["problem_reasons"], "the best fit's summed tracks name no edition matching"
+    assert EDITION_MISSING in item["problem_reasons"], "the best fit's summed tracks name no edition matching"
     assert TRACKS_NEED_COMBINING not in item["problem_reasons"] and "musicbrainz_tracks_to_combine" not in item
     assert item["musicbrainz_edition_mapping"] == {
         "album_key": quiet["album_key"], "release_mbid": RELEASE,
@@ -91,7 +91,7 @@ def test_live_a_best_fit_edition_lists_the_tracks_your_tracks_add_up_to(labelled
                   " where album_key = %(album_key)s", {**quiet, "pairing": Jsonb([_pair(1, 1), _pair(1, 2, track=2)])})
     assert _marked(fixture, quiet)
     item = _by_name(_page(fixture))["Quiet Album"]
-    assert NO_MATCHING_EDITION not in item["problem_reasons"] and "musicbrainz_edition_mapping" not in item
+    assert EDITION_MISSING not in item["problem_reasons"] and "musicbrainz_edition_mapping" not in item
 
 
 def test_live_an_exact_edition_repeating_a_title_and_its_length_needs_a_remote_update(labelled_library):
@@ -147,7 +147,7 @@ def test_live_an_exact_edition_track_several_files_hold_needs_combining_with_the
     assert _marked(fixture, suite)
     item = _by_name(_page(fixture))["Suite Album"]
     assert TRACKS_NEED_COMBINING in item["problem_reasons"]
-    assert NO_MATCHING_EDITION not in item["problem_reasons"] and "musicbrainz_edition_mapping" not in item
+    assert EDITION_MISSING not in item["problem_reasons"] and "musicbrainz_edition_mapping" not in item
     assert item["musicbrainz_tracks_to_combine"] == {
         "album_key": suite["album_key"], "release_mbid": RELEASE,
         "musicbrainz_url": f"https://musicbrainz.org/release/{RELEASE}",

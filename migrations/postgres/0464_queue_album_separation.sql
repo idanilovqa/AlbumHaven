@@ -30,6 +30,11 @@ create table if not exists library.album_separation_due (
   primary key (library_id, album_id)
 );
 
+-- A writer decides the albums its own transaction queued (album_separation_drain.decide_own_marks) by this
+-- index, so a large queue left by a first build is never read by a save or scan batch.
+create index if not exists album_separation_due_marked_xid_idx
+  on library.album_separation_due (marked_xid);
+
 create table if not exists library.album_separation_joins (
   library_id bigint not null,
   -- The family's base key, as album_separation_parts keys a family.
@@ -429,8 +434,27 @@ create trigger metadata_enrichment_jobs_compare_again_queue
 revoke all on function library.compare_again_clear() from public;
 revoke all on function library.compare_again_queue() from public;
 
+-- 4. album_copy_label_pass: the one-time pass (album_copy_label_pass, scripts/relabel_album_copies_once.py) that
+--    clears "Duplicate track outside album folder" from files a folder of their own album's songs holds, stored
+--    before that folder counted as the album's copy: resume point, counts and completion marker per library.
+--    No row is written at migration time.
+create table if not exists library.album_copy_label_pass (
+  library_id bigint primary key references library.libraries (id) on delete cascade,
+  version integer not null,
+  status text not null check (status in ('building', 'ready')),
+  last_file_id bigint not null default 0,
+  done integer not null default 0,
+  cleared integer not null default 0,
+  total integer not null default 0,
+  updated_at timestamptz not null default now(),
+  check (done >= 0 and cleared >= 0 and total >= 0 and last_file_id >= 0)
+);
+
+comment on table library.album_copy_label_pass is
+  'One-time copy label pass progress: resume point, counts and completion marker per library.';
+
 revoke all on table library.album_separation_due, library.album_separation_joins,
-  library.album_separation_sources from public;
+  library.album_separation_sources, library.album_copy_label_pass from public;
 revoke all on function library.wake_album_separation_families(bigint[], bigint[]) from public;
 revoke all on function library.queue_album_separation(bigint[], bigint[]) from public;
 revoke all on function library.queue_album_separation_families(bigint[], text[], boolean) from public;
@@ -439,15 +463,15 @@ do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
     grant select, insert, update, delete on table library.album_separation_due, library.album_separation_joins,
-      library.album_separation_sources to album_haven_app;
+      library.album_separation_sources, library.album_copy_label_pass to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then
     grant select on table library.album_separation_due, library.album_separation_joins,
-      library.album_separation_sources to album_haven_readonly;
+      library.album_separation_sources, library.album_copy_label_pass to album_haven_readonly;
   end if;
   if pg_catalog.to_regrole('album_haven_migrator') is not null then
     grant all privileges on table library.album_separation_due, library.album_separation_joins,
-      library.album_separation_sources
+      library.album_separation_sources, library.album_copy_label_pass
       to album_haven_migrator;
   end if;
 end $privileges$;

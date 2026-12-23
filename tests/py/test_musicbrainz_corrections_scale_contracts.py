@@ -15,6 +15,7 @@ import re
 from music_app.services import musicbrainz_corrections_postgres as corrections
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, measure_scale_pair
+from tests.py.in_process_route_proofs import in_process_proof
 from tests.py.test_musicbrainz_corrections_asgi import app
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
@@ -184,11 +185,11 @@ def test_correction_refresh_contract_reads_only_changed_albums_at_production_alb
 
 def test_edits_queue_contract_reads_stored_totals_at_production_album_count():
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits?section=applied"),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue"))
+                       **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue"))
 
 
 def test_edits_queue_page_contract_reads_one_page_at_production_album_count():
-    contract = _registered("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page")
+    contract = in_process_proof("py:routes/musicbrainz_corrections_asgi.py#get_edits_queue_page")
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"), **contract)
     # Read through an album (the queue opened at a row): the same page, the album found by key in the same read.
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/edits/case?section=applied&limit=50"
@@ -200,7 +201,7 @@ PICKED = {"album_key": "album-1", "field": "album", "disc_number": 0, "track_num
 
 
 def test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_at_production_album_count():
-    contract = _registered("py:routes/musicbrainz_corrections_asgi.py#decide_rows")
+    contract = in_process_proof("py:routes/musicbrainz_corrections_asgi.py#decide_rows")
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
                                   {"section": "review", "rows": [PICKED]}), **contract)
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/rows/approve",
@@ -209,12 +210,12 @@ def test_decide_rows_contract_touches_only_the_picked_rows_or_the_queued_albums_
 
 def test_clear_applied_contract_reaches_only_the_applied_sections_albums_at_production_album_count():
     measure_scale_pair(run=_route("POST", "/api/musicbrainz/corrections/clear-applied"),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#clear_applied"))
+                       **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#clear_applied"))
 
 
 def test_correction_albums_contract_reads_one_page_and_the_stored_total_at_production_album_count():
     measure_scale_pair(run=_route("GET", "/api/musicbrainz/corrections/albums?limit=50"),
-                       **_registered("py:routes/musicbrainz_corrections_asgi.py#list_correction_albums"))
+                       **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#list_correction_albums"))
 
 
 def test_problematic_files_correction_labels_read_only_the_listed_albums_at_production_album_count():

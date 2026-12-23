@@ -1128,7 +1128,7 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
         album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
     # The release's titles differ from the files', so the album also needs a data correction.
-    assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL,
+    assert item["problem_reasons"] == [labels.EDITION_MISSING_LABEL, labels.REMOTE_INFO_LABEL,
                                        labels.DATA_CORRECTION_LABEL]
     remote = item["musicbrainz_remote_lengths"]
     assert (remote["field"], remote["missing"], remote["total"]) == ("track length", 1, 2)

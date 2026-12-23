@@ -2534,7 +2534,7 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
     drained = []
     monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
-                        lambda config, **_kwargs: drained.append(config) or {"initialized": True})
+                        lambda owner, **_kwargs: drained.append(owner) or {"initialized": True})
     monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
                         lambda *_a, **_k: pytest.fail("a cover save queued a whole-scope gallery rebuild"))
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://cover-save-owner-{rows}"}
@@ -2544,14 +2544,16 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     )
 
     assert result == {"album_rows_updated": rows}, "the save returned while its owner is still queued"
-    assert drained == [], "the save does not run the drain itself"
+    assert config not in drained, "the save does not run the drain itself"
     if not rows:
         assert submitted == [], "a save that changed nothing hands nothing to the owner"
         return
     assert len(submitted) == 1, "one owner queued after the commit"
     action, future = submitted[0]
     future.set_result(action())
-    assert drained == [config], "the queued owner drains the journaled album with no browse request"
+    # An earlier test's background owner may still be running and drain its own library here.
+    assert [owner for owner in drained if owner == config] == [config], (
+        "the queued owner drains the journaled album with no browse request")
 
 
 def test_a_cover_save_owner_returns_quietly_before_the_relation_projection_is_initialized(monkeypatch, caplog):
@@ -4046,6 +4048,9 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
 
 
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4080,6 +4085,9 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
 
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4103,6 +4111,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 

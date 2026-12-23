@@ -111,21 +111,31 @@ test(
       expect(await readFixtureTrackArtists(ownedFixture)).toEqual(unreadable);
     });
 
-    await stepLogger.step('Write in tags, saved: the app writes the album artist into each file', async () => {
+    // Diagnostic order: History opens before the writer records the entry, so the page must offer new activity.
+    await stepLogger.step('Write in tags, saved, History opened at once: the entry is not listed yet', async () => {
       await librarySettingsActions.chooseDataCorrectionsMode('Write in tags');
       await librarySettingsActions.save();
-      await settingsModalAppBarActions.closeSettings();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityLogHistoryActions.waitForReady();
+      expect(await utilityLogHistoryActions.readVisibleHistoryText()).not.toContain(ownedFixture.album);
+    });
+
+    await stepLogger.step('The app writes the album artist into each file', async () => {
       await expect.poll(() => readFixtureTrackArtists(ownedFixture),
         { message: 'the corrected track artist is written into every file', timeout: 300000, intervals: [5000] }).toEqual(corrected);
     });
 
     await stepLogger.step('History records the automatic correction like any tag edit', async () => {
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('log-history');
-      await utilityLogHistoryActions.waitForReady();
-      // The save records History when it completes, which can be just after the files changed and the page opened.
-      await expect.poll(() => utilityLogHistoryActions.readHistoryTextTakingNewActivity(),
-        { message: 'History lists the corrected album', timeout: 60000 }).toContain(ownedFixture.album);
+      let refreshes = 0;
+      await expect.poll(async () => {
+        if (await utilityLogHistoryActions.utilityLogHistoryTab.newActivityNotice.isVisible()) {
+          refreshes += 1;
+          stepLogger.note(`New activity notice shown; pressing Refresh (${refreshes})`);
+        }
+        return utilityLogHistoryActions.readHistoryTextTakingNewActivity();
+      }, { message: 'History lists the corrected album', timeout: 60000 }).toContain(ownedFixture.album);
+      stepLogger.note(`History lists the album after ${refreshes} Refresh press(es)`);
+      expect(refreshes, 'the entry came through the page offering new activity').toBeGreaterThan(0);
       await settingsModalAppBarActions.closeSettings();
     });
 

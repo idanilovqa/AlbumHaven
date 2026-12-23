@@ -453,11 +453,12 @@ function Restore-PerformanceDatabase {
 # target still run in the state its earlier cases leave: only the target's end restores.
 $workerPreferenceTables = @('app.user_client_layout_preferences', 'app.user_appearance_preferences')
 $workerAccountReset = Join-Path $RepositoryRoot 'tests\e2e\support\worker_account_reset.py'
-function Invoke-WorkerAccountReset([string[]]$Arguments, [string]$InputText = $null) {
+function Invoke-WorkerAccountReset([string[]]$Arguments, [string]$InputText) {
     $previous = $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL
     $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $env:DATABASE_MIGRATOR_URL
     try {
-        $output = if ($null -ne $InputText) { $InputText | & $PythonPath $workerAccountReset @Arguments } else { & $PythonPath $workerAccountReset @Arguments }
+        # A [string] parameter left out is '', not $null: only a given one is piped.
+        $output = if ($PSBoundParameters.ContainsKey('InputText')) { $InputText | & $PythonPath $workerAccountReset @Arguments } else { & $PythonPath $workerAccountReset @Arguments }
         if ($LASTEXITCODE -ne 0) { throw "The worker account's preference $($Arguments[0]) failed; the message above says why." }
         return [string]($output -join "`n")
     } finally {

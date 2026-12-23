@@ -394,6 +394,8 @@ test('FTC-PLAYBACK-OFFLINE-003 under full CPU load, each seek past the received 
   // A click shows its place within this: at once for a listener, under load included.
   const SHOWN_WITHIN_MS = 1000;
   const ONE_PRESS_BUDGET_MS = 8000;
+  // The same limit through the shared helper: 8000 ms itself fails. The grace lies inside it, not on top of it.
+  const ONE_PRESS_BUDGET = defineTimingBudget({ targetMaximum: ONE_PRESS_BUDGET_MS - 200.001, graceMs: 200 });
   const appPort = Number(new URL(testInfo.project.use.baseURL).port);
   const relay = await startNetworkRelay(appPort, { playbackBytesPerSecond: PLAYBACK_BYTES_PER_SECOND });
   const player = globalPlayerActions.globalPlayer;
@@ -521,7 +523,7 @@ test('FTC-PLAYBACK-OFFLINE-003 under full CPU load, each seek past the received 
         // Failure output only: whether the playback socket still held the older song's audio at the press.
         console.log(`[OFFLINE-003] press at ${pressedAt} took ${pressTookMs} ms; relay: ${JSON.stringify(relayDiagnostics)}`);
       }
-      expect(pressTookMs, 'one press starts it promptly').toBeLessThan(ONE_PRESS_BUDGET_MS);
+      expectTimingBudget(expect, pressTookMs, ONE_PRESS_BUDGET, 'one press starting the other song');
       await expect(player.title).toContainText(OTHER_TITLE);
       await expect(player.playButton).toHaveAttribute('aria-label', 'Pause');
     });

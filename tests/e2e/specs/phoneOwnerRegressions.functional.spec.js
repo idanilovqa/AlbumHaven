@@ -444,6 +444,8 @@ test.describe('phone Appearance section picker', () => {
     await stepLogger.step('Open the phone Appearance section picker in the running app', async () => {
       await galleryActions.goto('/');
       await expect(mobileLayout.home).toBeVisible();
+      // While it fades out, the start-up screen lets clicks through but still covers what a screenshot measures.
+      await expect(new StartupProgress(page).overlay).toBeHidden();
       await mobileLayout.openSettings();
       await mobileLayout.subsectionButton.click();
       await expect(mobileLayout.subsectionMenu).toBeVisible();

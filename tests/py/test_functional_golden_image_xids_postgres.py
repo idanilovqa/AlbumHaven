@@ -21,7 +21,7 @@ def stamped_ahead(monkeypatch):
     schema = f"xid_image_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(setup_url, autocommit=True) as connection:
         connection.execute(f'create schema "{schema}"')
-        connection.execute(f'create table "{schema}".journal (marked_xid pg_catalog.xid8 not null)')
+        connection.execute(f'create table "{schema}".journal (marked_xid pg_catalog.xid8)')
 
         def stamp(gap):
             current = int(str(connection.execute("select pg_catalog.pg_current_xact_id()").fetchone()[0]))
@@ -64,6 +64,17 @@ def test_live_the_restore_advances_this_server_past_the_image_before_the_guard(s
     image.require_server_past_image_xids(connection, "ready")
     # A server already past the image uses no ids.
     assert image.advance_server_past_image_xids(connection, "ready") == {"xid_gap": 0, "xids_used": 0, "advance_ms": 0}
+
+
+def test_live_rows_without_a_stamp_do_not_hide_the_highest_one(stamped_ahead):
+    connection, stamp = stamped_ahead
+    # Run 51154232605: an empty stamp sorts first in descending order.
+    connection.execute(f"insert into {_journal(connection)} values (null)")
+    assert image.advance_server_past_image_xids(connection, "ready") == {"xid_gap": 0, "xids_used": 0, "advance_ms": 0}
+    highest = stamp(3000)
+    assert image.advance_server_past_image_xids(connection, "ready")["xid_gap"] >= 2990
+    assert _current(connection) > highest
+    image.require_server_past_image_xids(connection, "ready")
 
 
 def test_live_a_gap_past_the_limit_stops_without_burning_ids(stamped_ahead):

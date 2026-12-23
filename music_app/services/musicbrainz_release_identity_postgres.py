@@ -241,6 +241,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'id', albums.id, 'title', albums.title, 'year', albums.release_year, 'tracks', album_tracks.tracks,
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
+                     'bonus_joins', bonus_joins.records,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
                        'state', evidence.state, 'parsed_album', evidence.parsed_album,
                        'parsed_year', evidence.parsed_year, 'tracks', evidence.tracks) end)
@@ -340,6 +341,20 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
               left join integration.discogs_release_musicbrainz_releases links on links.discogs_release_id = found.id
               where found.id = coalesce(lookups.discogs_release_id, kept.discogs_release_id)
             ) discogs_found on true
+            -- The bonus-only joins that made this album the main one (0476): their songs take no part in choosing
+            -- its edition, and those it lacks are bonus songs of the record's edition (album_bonus_joins).
+            left join lateral (
+              select json_agg(json_build_object(
+                       'release_mbid', joins.release_mbid, 'track_ids', joins.bonus_track_ids,
+                       'edition', case when editions.mbid is not null then json_build_object(
+                         'id', editions.mbid, 'release_group_id', editions.release_group_mbid,
+                         'media', editions.media) end)
+                       order by joins.bonus_album_key) as records
+              from library.album_bonus_joins joins
+              left join integration.musicbrainz_releases editions on editions.mbid = joins.release_mbid
+              where joins.library_id = albums.library_id and joins.main_album_key = albums.album_key
+                and joins.state = 'joined'
+            ) bonus_joins on true
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)

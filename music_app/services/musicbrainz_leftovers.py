@@ -77,7 +77,7 @@ def album_leftovers(album: dict[str, object], release: dict[str, object], artist
     second = {}
     for songs in album.get("editions_aside") or ():
         folder = str(songs[0]["folder"])
-        lacking = [song for song in songs if not _holds(release, song)]
+        lacking = [song for song in songs if not release_holds(release, song)]
         if lacking:
             second[folder] = _edition_disc(songs, release, of_group()) \
                 or _other_edition(songs, release, of_group(), whole=True)
@@ -105,7 +105,7 @@ def _edition_date(edition: dict[str, object]) -> tuple[bool, str]:
     return not date, date
 
 
-def _holds(release: dict[str, object], song: dict[str, object]) -> bool:
+def release_holds(release: dict[str, object], song: dict[str, object]) -> bool:
     """Whether the release has the song: its title at its length (within 3 s, or one of them unknown)."""
     seconds = float(song.get("duration_seconds") or 0)
     return any(same_track_title(song.get("title"), track.get("title"))
@@ -175,6 +175,18 @@ def _other_edition(songs: list[dict[str, object]], release: dict[str, object],
             "signals": ["durations", "track_list"] if lengths_fit else ["track_list"],
             "edition_tracks": [{"track_id": int(song["id"]), "release_disc": disc, "release_position": position,
                                 "title": title} for song, disc, position, _gap, title in chosen]}
+
+
+def edition_set(songs: list[dict[str, object]], release: dict[str, object],
+                edition: dict[str, object]) -> dict[str, object] | None:
+    """The leftover set of ``songs`` on ``edition``, another edition of the release's group that a decision names
+    (a bonus-only join's record): "BONUS FROM ANOTHER EDITION" with that edition's places; None when it does not
+    hold them all."""
+    found = _other_edition(songs, release, [edition])
+    return None if found is None else {
+        "folder": str(songs[0].get("folder") or ""), "track_ids": [int(song["id"]) for song in songs],
+        "release_mbid": None, "release_group_mbid": None, "disc_position": None, "signals": [], "diagnostic": None,
+        **found}
 
 
 def on_discogs_release(sets: list[dict[str, object]], album: dict[str, object],

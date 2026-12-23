@@ -53,17 +53,25 @@ def _ffmpeg(*arguments: str) -> bytes:
                           capture_output=True, timeout=120, creationflags=hidden_subprocess_creation_flags()).stdout
 
 
-def _write_album_file(folder: Path, extension: str, encoder: str) -> Path:
-    """The whole album in one file: each song its own tone, then silence."""
+def _write_album_file(folder: Path, extension: str, encoder: str) -> tuple[Path, bytes]:
+    """The whole album in one file (each song its own tone, then silence), and its decoded sound. A disc image
+    (".iso.wv") wraps its WavPack stream as an ISO image does."""
+    from tests.py.lossless_formats_testing import wrap_in_iso_image
+
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{ALBUM}{extension}"
+    path = folder / (f"{ALBUM}{extension}" if extension != ".iso.wv" else "stream.wv")
     tone = (f"0.5*lt(mod(t\\,{SONG_SECONDS})\\,{TONE_SECONDS})"
             f"*sin(2*PI*(440+220*floor(t/{SONG_SECONDS}))*t)")
     _ffmpeg("-f", "lavfi", "-i",
             f"aevalsrc={tone}|{tone}:s={SAMPLE_RATE}:d={SONG_SECONDS * len(SONGS)}",
             "-c:a", encoder, "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
             "-metadata", f"album={ALBUM}", "-metadata", f"title={ALBUM}", "-metadata", "date=2011", str(path))
-    return path
+    sound = _pcm(path)
+    if extension == ".iso.wv":
+        image = wrap_in_iso_image(path, folder / f"{ALBUM}{extension}")
+        path.unlink()
+        path = image
+    return path, sound
 
 
 def _pcm(path: Path) -> bytes:
@@ -215,16 +223,16 @@ def _trashed(fixture, name: str) -> list[Path]:
 
 @pytest.mark.parametrize("extension,encoder,split_format,made", [
     (".mp3", "libmp3lame", None, ".mp3"),
-    (".wv", "wavpack", "flac", ".flac"),
-    (".wv", "wavpack", "mp3", ".mp3"),
+    (".iso.wv", "wavpack", "flac", ".flac"),
+    (".iso.wv", "wavpack", "mp3", ".mp3"),
 ])
 def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tracks(
         split_inventory, monkeypatch, extension, encoder, split_format, made):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
     fixture = split_inventory
-    source = _write_album_file(fixture.folder, extension, encoder)
-    original_pcm = _pcm(source)
+    source, original_pcm = _write_album_file(fixture.folder, extension, encoder)
+    original = source.read_bytes()
     _scan_and_publish(fixture, monkeypatch)
     album = _album(fixture)
     _match_and_approve(fixture, album, split_format)
@@ -234,7 +242,8 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
 
     def rated_between():
         # The sheet is written, indexed and published before any cut: its songs are tracks a listener can rate.
-        sheet_songs.extend(_tracks(fixture, int(_album(fixture)["id"])))
+        sheet_songs.extend(track for track in _tracks(fixture, int(_album(fixture)["id"]))
+                           if track["start_frame"] is not None)
         assert [track["title"] for track in sheet_songs] == SONGS
         assert {track["file"] for track in sheet_songs} == {str(source)}
         _rate_love_and_play(fixture, account_id, library_id, sheet_songs)
@@ -259,7 +268,7 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
         assert [_seconds(part) for part in parts] == pytest.approx(lengths, abs=0.08)
 
     # The original is out of the album's folder, kept in the root's trash folder; never deleted.
-    assert not source.exists() and [len(_pcm(kept)) for kept in _trashed(fixture, source.name)] == [len(original_pcm)]
+    assert not source.exists() and [kept.read_bytes() == original for kept in _trashed(fixture, source.name)] == [True]
     assert sorted(path.name for path in fixture.folder.iterdir() if path.suffix != ".cue") == [p.name for p in parts]
 
     # Album details and search show the new files in the same step, with no scan after it.

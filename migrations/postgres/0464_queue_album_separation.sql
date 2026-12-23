@@ -284,6 +284,151 @@ begin
   end loop;
 end $triggers$;
 
+-- 3. compare_again: a join or split whose artist's (or artist-less album's) MusicBrainz job is already leased.
+--    That job may have read the album's old songs, and 0429's request for a new comparison met it and was
+--    dropped. The move now flags the leased job (in the row the conflict locks, so a completion at that moment
+--    either sees the flag or has ended, and the move then queues a new job). When a flagged job ends
+--    (succeeded, needs_review, exhausted), one new queued job compares the albums again. A retry, an expired
+--    lease or a new lease reads the album again anyway: they only clear the flag. Both triggers are off unless
+--    the job was flagged.
+alter table ops.metadata_enrichment_jobs add column if not exists compare_again boolean not null default false;
+
+-- 0429's move, its comparison requests flagged on a leased job instead of dropped.
+create or replace function library.move_album_part_tracks(
+  target_library_id bigint,
+  track_ids bigint[],
+  target_keys text[]
+)
+returns setof text
+language plpgsql
+as $$
+begin
+  perform set_config('album_haven.album_separation_move', 'on', true);
+
+  insert into library.local_albums (library_id, artist_id, album_key, title, release_year, metadata)
+  select base.library_id, base.artist_id, targets.target_key, base.title, base.release_year, base.metadata
+  from (select distinct target_key from unnest(target_keys) as target_key
+        where position('::part::' in target_key) > 0) as targets
+  join library.local_albums as base
+    on base.library_id = target_library_id
+   and base.album_key = split_part(targets.target_key, '::part::', 1)
+  on conflict (library_id, album_key) do nothing;
+
+  return query
+  with moves as (
+    select * from unnest(track_ids, target_keys) as moves(track_id, target_key)
+  ), previous as (
+    select tracks.id as track_id, tracks.album_id, albums.album_key
+    from moves
+    join library.local_tracks as tracks on tracks.id = moves.track_id and tracks.library_id = target_library_id
+    join library.local_albums as albums on albums.id = tracks.album_id
+  ), moved as (
+    update library.local_tracks as tracks
+    set album_id = albums.id
+    from moves
+    join library.local_albums as albums
+      on albums.library_id = target_library_id and albums.album_key = moves.target_key
+    where tracks.id = moves.track_id
+      and tracks.library_id = target_library_id
+      and tracks.album_id is distinct from albums.id
+    returning tracks.id as track_id, albums.id as album_id, albums.album_key
+  ), exceptions as (
+    update library.local_album_tag_exceptions as exceptions
+    set album_key = moved.album_key
+    from moved
+    where exceptions.library_id = target_library_id
+      and exceptions.local_track_id = moved.track_id
+      and exceptions.album_key is distinct from moved.album_key
+    returning exceptions.id
+  ), assertions as (
+    update library.local_mbid_assertions as assertions
+    set album_id = moved.album_id
+    from moved
+    where assertions.track_id = moved.track_id
+      and assertions.target_kind = 'track'
+      and assertions.album_id is distinct from moved.album_id
+    returning assertions.id
+  ), changed as (
+    select distinct albums.artist_id, albums.id as album_id
+    from library.local_albums as albums
+    where albums.library_id = target_library_id
+      and albums.id in (select moved.album_id from moved
+                        union select previous.album_id from previous join moved using (track_id))
+  ), compared_artists as (
+    -- The albums the tracks left and joined hold other songs now: their artist's albums are compared with
+    -- MusicBrainz again, one job per artist, as for a new album. A job already leased may have read the old
+    -- songs: it is flagged, and its end queues the comparison again (0464).
+    insert into ops.metadata_enrichment_jobs as jobs (
+      library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select distinct target_library_id, changed.artist_id, 'artist', 'musicbrainz_album_releases', 'album_separated',
+           'queued', now(), now(), now()
+    from changed where changed.artist_id is not null
+    on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+    do update set compare_again = true where jobs.state = 'leased'
+    returning jobs.id
+  ), compared_albums as (
+    -- An album with no artist has its own job (0403), flagged the same way.
+    insert into ops.metadata_enrichment_jobs as jobs (
+      library_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select target_library_id, changed.album_id, 'album', 'musicbrainz_album_releases', 'album_separated',
+           'queued', now(), now(), now()
+    from changed where changed.artist_id is null
+    on conflict (library_id, local_album_id, job_kind)
+      where state in ('queued', 'leased', 'retry_wait') and local_album_id is not null
+    do update set compare_again = true where jobs.state = 'leased'
+    returning jobs.id
+  )
+  select moved.album_key from moved
+  union
+  select previous.album_key from previous join moved using (track_id);
+
+  perform set_config('album_haven.album_separation_move', '', true);
+end;
+$$;
+
+create or replace function library.compare_again_clear()
+returns trigger
+language plpgsql
+as $$
+begin
+  new.compare_again := false;
+  return new;
+end;
+$$;
+
+create or replace function library.compare_again_queue()
+returns trigger
+language plpgsql
+as $$
+begin
+  insert into ops.metadata_enrichment_jobs (
+    library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
+    created_at, updated_at)
+  values (new.library_id, new.local_artist_id, new.local_album_id, new.target_kind, new.job_kind,
+          'album_separated', 'queued', now(), now(), now())
+  on conflict do nothing;
+  return null;
+end;
+$$;
+
+drop trigger if exists metadata_enrichment_jobs_compare_again_clear on ops.metadata_enrichment_jobs;
+create trigger metadata_enrichment_jobs_compare_again_clear
+  before update on ops.metadata_enrichment_jobs
+  for each row
+  when (old.compare_again and new.compare_again
+        and (new.state is distinct from old.state or new.lease_expires_at is distinct from old.lease_expires_at))
+  execute function library.compare_again_clear();
+
+drop trigger if exists metadata_enrichment_jobs_compare_again_queue on ops.metadata_enrichment_jobs;
+create trigger metadata_enrichment_jobs_compare_again_queue
+  after update on ops.metadata_enrichment_jobs
+  for each row
+  when (old.compare_again and old.state = 'leased' and new.state in ('succeeded', 'needs_review', 'exhausted'))
+  execute function library.compare_again_queue();
+
+revoke all on function library.compare_again_clear() from public;
+revoke all on function library.compare_again_queue() from public;
+
 revoke all on table library.album_separation_due, library.album_separation_joins,
   library.album_separation_sources from public;
 revoke all on function library.wake_album_separation_families(bigint[], bigint[]) from public;

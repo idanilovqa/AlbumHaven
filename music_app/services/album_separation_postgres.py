@@ -434,6 +434,7 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
     match of the whole album that pairs less does not split it again; a family split again forgets it. Nothing
     is written, and no statement sent, when none of them separates, had parts or was joined."""
     outcome = {} if outcome is None else outcome
+    rows = list(rows)
     _tracks, stored_keys, decided, moves = decide_album_separation(rows, outcome)
     joins, unjoins = outcome["joins"], outcome["unjoins"]
     if not stored_keys and not decided["album_keys"] and not moves and not unjoins:
@@ -454,9 +455,15 @@ def store_album_separation_parts(connection, library_id: int, rows: Iterable[Map
                  "keys": [move[1] for move in moves]}).fetchall())
             # A part its tracks left is retired as any emptied album is: what it holds for the whole album is
             # carried to the album its tracks joined when that one holds none (carry_on_join first carries what
-            # only the separation can). An album that keeps tracks is never touched.
-            carry_on_join(connection, moves)
-            retire_vacated_local_albums(connection, sorted({(move[2], move[3]) for move in moves}))
+            # only the separation can). An album that keeps tracks is never touched, so a split, which empties
+            # none, sends neither.
+            moved = {int(move[0]) for move in moves}
+            kept = {int(row["album_id"]) for row in rows
+                    if row["track_id"] is not None and int(row["track_id"]) not in moved}
+            joining = [move for move in moves if int(move[2]) not in kept]
+            if joining:
+                carry_on_join(connection, joining)
+                retire_vacated_local_albums(connection, sorted({(move[2], move[3]) for move in joining}))
             # A part this move created takes what the album held for the whole album, once (carry-over).
             carry_to_parts(connection, library_id,
                            [(key.split("::part::", 1)[0], key) for key in targets if key not in existing])

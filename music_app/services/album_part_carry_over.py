@@ -276,7 +276,7 @@ MANUAL_DECISIONS_SQL = f"""(
 def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
     """True when joining the family (its row of separation_tracks_sql) would drop a choice of the user's: two
     albums hold different ones (CHOICES_DIFFER_SQL), release decisions made by hand differ, or one names
-    another release than the one joining the family; without a joining release, a part holds one. A decision by
+    another release than the one joining the family; without a joining release, only parts hold one. A decision by
     hand for the joining release is carried. A rating row left with no rating (not rated, by hand) differs
     from a rating."""
     if row.get("choices_differ"):
@@ -288,8 +288,9 @@ def choices_conflict(row, covering: tuple[str, str] | None) -> bool:
     if len({(item.get("state"), item.get("release"), item.get("release_group")) for item in decisions}) > 1:
         return True
     if covering is None:
-        # No release joins the family: a part's choice was for that part, not for the joined album.
-        return any("::part::" in str(item.get("album_key") or "") for item in decisions)
+        # No release joins the family: a choice only a part holds was made for that part, not for the joined
+        # album. The album's own choice, carried to a part unchanged, is no difference: it goes with its row.
+        return bool(decisions) and all("::part::" in str(item.get("album_key") or "") for item in decisions)
     return any(item.get("state") != "release" or covering[0] != "musicbrainz" or item.get("release") != covering[1]
                for item in decisions)
 

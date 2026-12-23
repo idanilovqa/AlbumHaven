@@ -289,3 +289,13 @@ def test_a_parts_release_chosen_by_hand_keeps_a_join_without_a_joining_release_a
     assert choices_conflict({"manual_decisions": on_part}, None), "the part's choice is not the joined album's"
     assert not choices_conflict({"manual_decisions": on_base}, None), "the key's album keeps its own choice"
     assert not choices_conflict({"manual_decisions": on_part}, ("musicbrainz", "r1")), "the joining release"
+
+
+def test_a_release_decision_carried_unchanged_to_a_part_never_keeps_the_parts_apart():
+    from music_app.services.album_part_carry_over import choices_conflict
+
+    carried = [{"album_key": BASE, "state": "release", "release": "r1", "release_group": "g1"},
+               {"album_key": PART, "state": "release", "release": "r1", "release_group": "g1"}]
+    assert not choices_conflict({"manual_decisions": carried}, None), "the copy goes with its row"
+    changed = [carried[0], {**carried[1], "release": "r2"}]
+    assert choices_conflict({"manual_decisions": changed}, None), "a decision changed on one part differs"

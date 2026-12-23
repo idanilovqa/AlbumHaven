@@ -454,12 +454,20 @@ class _Result:
     def fetchone(self):
         return self._row
 
+    def fetchall(self):
+        return list(self._row or ())
+
+
+# The published sheet's songs of the album's file: (track id, start frame), as its segments hold them.
+SEGMENTS = [(11, 0), (12, 150), (13, 300)]
+
 
 class _Database:
-    """Records each statement; answers the step and written-sheet reads from what it holds."""
+    """Records each statement; answers the step, written-sheet and segment reads from what it holds."""
 
-    def __init__(self, written=None):
+    def __init__(self, written=None, segments=SEGMENTS):
         self.statements, self.steps, self.written = [], {}, written
+        self.segments = list(segments)
 
     def __call__(self, _url):
         return self
@@ -495,6 +503,8 @@ class _Database:
             return _Result()
         if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
             return _Result(self.written)
+        if "cue_track_segments" in sql:
+            return _Result([{"track_id": track, "start_frame": start} for track, start in self.segments])
         return _Result()
 
     def undone(self):
@@ -515,8 +525,36 @@ def _measured_six_seconds(_path):
     return Levels((bytes([160]) * 140 + bytes(10)) * 3)
 
 
+class _Changes:
+    """library_file_changes as a split uses it, recording each call with the files on disk at that moment."""
+
+    def __init__(self, events=None, playing=False):
+        self.events = [] if events is None else events
+        self.playing = playing
+
+    def hand_off(self, _connection, _library_id, step_id, album_id, tracks):
+        self.events.append(("hand_off", step_id, album_id, [
+            (track, Path(path).name, offset, Path(original).name, Path(path).exists())
+            for track, path, offset, original in tracks]))
+
+    def prove_handoff(self, _connection, _library_id, step_id):
+        self.events.append(("prove", step_id))
+
+    def apply_handed_off(self, _connection, _library_id, step_id, entries, *, action, config=None, checked=False):
+        self.events.append(("apply", step_id, sorted(Path(path).name for path in entries), action))
+        return None if self.playing else {"tracks": len(entries)}
+
+    def release_step(self, _connection, _library_id, step_id):
+        self.events.append(("release_step", step_id))
+
+    def release_originals(self, _connection, _library_id, step_id):
+        self.events.append(("release_originals", step_id))
+
+
 def _steps(database, **options):
     reconciled = []
+    options.setdefault("file_changes", _Changes())
+    options.setdefault("read_entry", lambda path, _root: {"path": str(path)})
     options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
     # The file change begun and the album published in the step's transaction (library_file_changes), recorded with
@@ -1700,3 +1738,88 @@ def test_undo_of_corrections_keeps_a_sheet_changed_since_and_its_copy(tmp_path):
                                      "inactive_path": str(inactive)}])
     assert reason == "The CUE sheet was changed since it was written, so it was kept."
     assert (sheet.read_bytes(), inactive.read_bytes()) == (b"changed since", old)
+
+
+# -- A split published as one file change (library_file_changes) ----------------------------------------------------
+
+def _publishing_split(folder, events, **database):
+    database = _Database(**database)
+    steps, reconciled = _steps(database, file_changes=_Changes(events),
+                               remove_original=lambda removal: (events.append(("removed", Path(removal["source"]).name)),
+                                                                Path(removal["source"]).unlink()))
+    steps._root_of = lambda _path: ("root-1", str(folder))
+    return database, steps, reconciled
+
+
+def test_a_split_hands_its_parts_to_their_tracks_before_writing_and_publishes_them_before_the_original_goes(
+        one_file_album):
+    events = []
+    database, steps, reconciled = _publishing_split(one_file_album, events)
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    parts = ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
+    # Each part to the track whose song starts where it does, handed off before any part is written; proven once
+    # all are written; published with their entries; only then the original goes, and its path is read again.
+    assert events == [
+        ("hand_off", 1, 5, [(11, parts[0], 0.0, "Tidewater Hours.mp3", False),
+                            (12, parts[1], 2.0, "Tidewater Hours.mp3", False),
+                            (13, parts[2], 4.0, "Tidewater Hours.mp3", False)]),
+        ("prove", 1), ("apply", 1, parts, "Split"), ("removed", "Tidewater Hours.mp3"), ("release_originals", 1)]
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+    # The library knows the parts at once: nothing waits for a scan of them.
+    assert not [item for item in reconciled if str(item.get("queued", "")).endswith(".mp3")]
+
+
+def test_a_split_cuts_at_the_published_sheets_song_starts(one_file_album):
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events, segments=[(11, 0), (12, 140), (13, 300)])
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    [step] = database.steps.values()
+    assert [part["start_frame"] for part in step["moves"][0]["parts"]] == [0, 140, 300]
+
+
+@pytest.mark.parametrize("segments", [[(11, 0), (12, 150)], [(11, 0), (12, 0), (13, 150), (14, 300)]],
+                         ids=["a song without its track", "two tracks at one start"])
+def test_a_part_without_one_track_at_its_start_is_refused_before_the_original_is_touched(one_file_album, segments):
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events, segments=segments)
+
+    reason = "The songs of Tidewater Hours.mp3 do not match its CUE sheet, so it was not split."
+    assert steps.split(_plan(one_file_album, album_id=5)) == reason
+    assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"] and events == []
+    assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", reason)]
+
+
+def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it(one_file_album):
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events)
+    steps._file_changes.playing = True
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    # Proven and not applied: the original stays and plays on, the parts wait, and the step is not done.
+    assert [event[0] for event in events] == ["hand_off", "prove", "apply"]
+    assert (one_file_album / "Tidewater Hours.mp3").exists() and len(list(one_file_album.glob("0*.mp3"))) == 3
+    [(step_id, step)] = database.steps.items()
+    assert step["state"] == "planned"
+
+    events.clear()
+    steps._file_changes.playing = False
+    steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
+                   "moves": step["moves"]})
+    assert [event[0] for event in events] == ["apply", "removed", "release_originals"]
+    assert database.steps[step_id]["state"] == "done"
+
+
+def test_recovery_of_a_handed_off_split_not_proven_removes_its_parts_and_releases_its_paths(one_file_album):
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events)
+    steps._length = lambda _path: 0.5  # A part of the wrong length: the step fails before it is proven.
+
+    assert "came out 0 s long" in steps.split(_plan(one_file_album, album_id=5))
+
+    assert [event[0] for event in events] == ["hand_off", "release_step"]
+    assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"]

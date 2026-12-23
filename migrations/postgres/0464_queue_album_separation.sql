@@ -123,37 +123,37 @@ begin
       select array_agg(library_id), array_agg(album_id) into library_ids, album_ids from old_rows;
     else
       select array_agg(changed.library_id), array_agg(changed.album_id) into library_ids, album_ids
-      from new_rows new join old_rows old on old.id = new.id
-      cross join lateral (values (old.library_id, old.album_id), (new.library_id, new.album_id))
+      from new_rows n join old_rows o on o.id = n.id
+      cross join lateral (values (o.library_id, o.album_id), (n.library_id, n.album_id))
         as changed(library_id, album_id)
-      where (old.album_id, old.title, old.disc_number, old.track_number, old.duration_seconds)
-            is distinct from (new.album_id, new.title, new.disc_number, new.track_number, new.duration_seconds);
+      where (o.album_id, o.title, o.disc_number, o.track_number, o.duration_seconds)
+            is distinct from (n.album_id, n.title, n.disc_number, n.track_number, n.duration_seconds);
     end if;
     perform library.queue_album_separation(library_ids, album_ids);
   elsif tg_table_name = 'local_track_files' then
     if tg_op = 'INSERT' then
       select array_agg(tracks.library_id), array_agg(tracks.album_id) into library_ids, album_ids
-      from new_rows new join library.local_tracks tracks on tracks.id = new.track_id;
+      from new_rows n join library.local_tracks tracks on tracks.id = n.track_id;
     elsif tg_op = 'DELETE' then
       select array_agg(tracks.library_id), array_agg(tracks.album_id) into library_ids, album_ids
-      from old_rows old join library.local_tracks tracks on tracks.id = old.track_id;
+      from old_rows o join library.local_tracks tracks on tracks.id = o.track_id;
     else
       select array_agg(tracks.library_id), array_agg(tracks.album_id) into library_ids, album_ids
-      from new_rows new join old_rows old on old.id = new.id
-      cross join lateral (values (old.track_id), (new.track_id)) as changed(track_id)
+      from new_rows n join old_rows o on o.id = n.id
+      cross join lateral (values (o.track_id), (n.track_id)) as changed(track_id)
       join library.local_tracks tracks on tracks.id = changed.track_id
-      where (old.track_id, old.private_path, old.scan_cache_stale)
-            is distinct from (new.track_id, new.private_path, new.scan_cache_stale);
+      where (o.track_id, o.private_path, o.scan_cache_stale)
+            is distinct from (n.track_id, n.private_path, n.scan_cache_stale);
     end if;
     perform library.queue_album_separation(library_ids, album_ids);
   elsif tg_table_name = 'metadata_enrichment_jobs' then
     -- A matching job that ended, with an answer or without one: the families of its albums are due again.
     select array_agg(albums.library_id), array_agg(albums.id) into library_ids, album_ids
-    from (select new.library_id, new.local_artist_id, new.local_album_id
-          from new_rows new join old_rows old on old.id = new.id
-          where new.job_kind in ('musicbrainz_album_releases', 'album_discogs_lookup')
-            and old.state in ('queued', 'leased', 'retry_wait')
-            and new.state not in ('queued', 'leased', 'retry_wait')) ended
+    from (select n.library_id, n.local_artist_id, n.local_album_id
+          from new_rows n join old_rows o on o.id = n.id
+          where n.job_kind in ('musicbrainz_album_releases', 'album_discogs_lookup')
+            and o.state in ('queued', 'leased', 'retry_wait')
+            and n.state not in ('queued', 'leased', 'retry_wait')) ended
     cross join lateral (
       select albums.library_id, albums.id from library.local_albums albums
       where albums.library_id = ended.library_id and albums.artist_id = ended.local_artist_id
@@ -168,10 +168,10 @@ begin
     elsif tg_op = 'DELETE' then
       select array_agg(library_id), array_agg(local_artist_id) into library_ids, artist_ids from old_rows;
     else
-      select array_agg(new.library_id), array_agg(new.local_artist_id) into library_ids, artist_ids
-      from new_rows new join old_rows old on old.id = new.id
-      where (old.state, old.artist_mbid, old.decision_source, old.local_artist_id)
-            is distinct from (new.state, new.artist_mbid, new.decision_source, new.local_artist_id);
+      select array_agg(n.library_id), array_agg(n.local_artist_id) into library_ids, artist_ids
+      from new_rows n join old_rows o on o.id = n.id
+      where (o.state, o.artist_mbid, o.decision_source, o.local_artist_id)
+            is distinct from (n.state, n.artist_mbid, n.decision_source, n.local_artist_id);
     end if;
     select array_agg(albums.library_id), array_agg(albums.id) into library_ids, album_ids
     from unnest(library_ids, artist_ids) changed(library_id, artist_id)
@@ -180,12 +180,12 @@ begin
     perform library.wake_album_separation_families(library_ids, album_ids);
   elsif tg_table_name = 'local_albums' then
     -- The cover the user chose, which decides whether a family with parts may join: only a real change.
-    select array_agg(new.library_id), array_agg(new.album_key) into library_ids, album_keys
-    from new_rows new join old_rows old on old.id = new.id
-    where (old.cover_path, old.metadata ->> 'cover_selection_origin', old.metadata ->> 'remote_cover_url',
-           old.metadata ->> 'selected_local_cover_source_path')
-          is distinct from (new.cover_path, new.metadata ->> 'cover_selection_origin',
-                            new.metadata ->> 'remote_cover_url', new.metadata ->> 'selected_local_cover_source_path');
+    select array_agg(n.library_id), array_agg(n.album_key) into library_ids, album_keys
+    from new_rows n join old_rows o on o.id = n.id
+    where (o.cover_path, o.metadata ->> 'cover_selection_origin', o.metadata ->> 'remote_cover_url',
+           o.metadata ->> 'selected_local_cover_source_path')
+          is distinct from (n.cover_path, n.metadata ->> 'cover_selection_origin',
+                            n.metadata ->> 'remote_cover_url', n.metadata ->> 'selected_local_cover_source_path');
     perform library.queue_album_separation_families(library_ids, album_keys, true);
   elsif tg_table_name = 'local_album_additional_artworks' then
     -- Additional artwork, which decides whether a family with parts may join.
@@ -195,10 +195,10 @@ begin
       select array_agg(album_id) into album_ids from old_rows;
     else
       select array_agg(changed.album_id) into album_ids
-      from new_rows new full join old_rows old
-        on (old.album_id, old.slot, old.position) = (new.album_id, new.slot, new.position)
-      cross join lateral (values (old.album_id), (new.album_id)) as changed(album_id)
-      where (old.source_kind, old.cover_path, old.remote_url) is distinct from (new.source_kind, new.cover_path, new.remote_url);
+      from new_rows n full join old_rows o
+        on (o.album_id, o.slot, o.position) = (n.album_id, n.slot, n.position)
+      cross join lateral (values (o.album_id), (n.album_id)) as changed(album_id)
+      where (o.source_kind, o.cover_path, o.remote_url) is distinct from (n.source_kind, n.cover_path, n.remote_url);
     end if;
     select array_agg(albums.library_id), array_agg(albums.album_key) into library_ids, album_keys
     from library.local_albums albums where albums.id = any(album_ids);
@@ -210,30 +210,30 @@ begin
       select array_agg(library_id), array_agg(album_key) into library_ids, album_keys from old_rows;
     elsif tg_table_name = 'local_album_musicbrainz_releases' then
       select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
-      from new_rows new join old_rows old on (old.library_id, old.album_key) = (new.library_id, new.album_key)
-      cross join lateral (values (old.library_id, old.album_key), (new.library_id, new.album_key))
+      from new_rows n join old_rows o on (o.library_id, o.album_key) = (n.library_id, n.album_key)
+      cross join lateral (values (o.library_id, o.album_key), (n.library_id, n.album_key))
         as changed(library_id, album_key)
-      where (old.state, old.release_mbid, old.match_quality, old.track_pairing, old.decision_source)
-            is distinct from (new.state, new.release_mbid, new.match_quality, new.track_pairing, new.decision_source);
+      where (o.state, o.release_mbid, o.match_quality, o.track_pairing, o.decision_source)
+            is distinct from (n.state, n.release_mbid, n.match_quality, n.track_pairing, n.decision_source);
     elsif tg_table_name = 'local_album_discogs_lookups' then
       select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
-      from new_rows new join old_rows old on (old.library_id, old.album_key) = (new.library_id, new.album_key)
-      cross join lateral (values (old.library_id, old.album_key), (new.library_id, new.album_key))
+      from new_rows n join old_rows o on (o.library_id, o.album_key) = (n.library_id, n.album_key)
+      cross join lateral (values (o.library_id, o.album_key), (n.library_id, n.album_key))
         as changed(library_id, album_key)
-      where (old.state, old.discogs_release_id, old.match_quality, old.track_pairing)
-            is distinct from (new.state, new.discogs_release_id, new.match_quality, new.track_pairing);
+      where (o.state, o.discogs_release_id, o.match_quality, o.track_pairing)
+            is distinct from (n.state, n.discogs_release_id, n.match_quality, n.track_pairing);
     elsif tg_table_name = 'local_album_artist_identities' then
       select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
-      from new_rows new join old_rows old on (old.library_id, old.album_key) = (new.library_id, new.album_key)
-      cross join lateral (values (old.library_id, old.album_key), (new.library_id, new.album_key))
+      from new_rows n join old_rows o on (o.library_id, o.album_key) = (n.library_id, n.album_key)
+      cross join lateral (values (o.library_id, o.album_key), (n.library_id, n.album_key))
         as changed(library_id, album_key)
-      where (old.artist_mbid, old.decision_source) is distinct from (new.artist_mbid, new.decision_source);
+      where (o.artist_mbid, o.decision_source) is distinct from (n.artist_mbid, n.decision_source);
     else
       select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
-      from new_rows new join old_rows old on old.id = new.id
-      cross join lateral (values (old.library_id, old.album_key), (new.library_id, new.album_key))
+      from new_rows n join old_rows o on o.id = n.id
+      cross join lateral (values (o.library_id, o.album_key), (n.library_id, n.album_key))
         as changed(library_id, album_key)
-      where (old.album_key, old.rating) is distinct from (new.album_key, new.rating);
+      where (o.album_key, o.rating) is distinct from (n.album_key, n.rating);
     end if;
     -- A rating or an artist identity matters only to a family with parts (whether its parts may join).
     perform library.queue_album_separation_families(library_ids, album_keys,

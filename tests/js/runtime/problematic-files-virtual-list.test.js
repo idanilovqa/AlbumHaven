@@ -92,11 +92,13 @@ function createList(overrides = {}) {
     if (tagName !== 'template') return new Element(tagName);
     const content = new Element('fragment');
     return { content, set innerHTML(html) {
-      const match = html.match(/^<([a-z]+)([^>]*)><\/\1>$/);
-      assert.ok(match, 'fixture expects one empty rendered element');
-      const element = new Element(match[1]);
-      for (const [, name, value] of match[2].matchAll(/([\w-]+)="([^"]*)"/g)) element.setAttribute(name, value);
-      content.replaceChildren(element);
+      const matches = [...html.matchAll(/<([a-z]+)([^>]*)><\/\1>/g)];
+      assert.ok(matches.length && matches.map(([whole]) => whole).join('') === html, 'fixture expects empty rendered elements');
+      content.replaceChildren(...matches.map(([, tagName, attributes]) => {
+        const element = new Element(tagName);
+        for (const [, name, value] of attributes.matchAll(/([\w-]+)="([^"]*)"/g)) element.setAttribute(name, value);
+        return element;
+      }));
     } };
   };
   return Object.assign(new Element('div'), {
@@ -144,6 +146,32 @@ test('vertical window mounts a bounded overscanned subset of 706 rows', () => {
   assert.equal(list.dataset.problematicVirtualStart, '0');
   assert.equal(list.dataset.problematicVirtualEnd, '11');
   assert.match(list.innerHTML, /data-problematic-virtual-spacer="after"/);
+});
+
+test('a row\'s attached lines mount, stay under it and unmount with it', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const virtualList = api.create({
+    list,
+    rowStride: 34,
+    overscan: 0,
+    renderRow: item => `<div data-problematic-album-key="${item.key}"></div>`
+      + (item.key === 'album-1' ? `<div data-attached-line="${item.key}"></div>` : ''),
+  });
+  virtualList.render(makeItems(40), '');
+  const order = () => list.children.map(node => node.getAttribute('data-problematic-album-key')
+    || (node.getAttribute('data-attached-line') && `line ${node.getAttribute('data-attached-line')}`)
+    || node.getAttribute('data-problematic-virtual-spacer'));
+  assert.deepEqual(order().slice(0, 5), ['before', 'album-0', 'album-1', 'line album-1', 'album-2']);
+
+  list.scrollTop = 34 * 20;
+  list.emit('scroll');
+  frames.shift()();
+  assert.equal(order().includes('line album-1'), false, 'it unmounts with its row');
+  list.scrollTop = 0;
+  list.emit('scroll');
+  frames.shift()();
+  assert.deepEqual(order().slice(0, 5), ['before', 'album-0', 'album-1', 'line album-1', 'album-2']);
 });
 
 test('scroll schedules one range update and keeps mounted rows bounded', () => {

@@ -751,7 +751,10 @@ function mountEditsQueueList(key) {
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
-      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key];
+      // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
+      // ahead from the same place would take that read's place.
+      const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
     },
   });

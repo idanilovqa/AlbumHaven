@@ -62,3 +62,16 @@ def test_the_ref_is_bound_to_its_album():
     with pytest.raises(RatingChoiceRequired):
         RatingChoiceService(CONFIG).decide(library_id=1, album_key="another::album", copies=_copies(8, 6),
                                            choice={"copy_ref": "copy-1", "ratings_ref": ref})
+
+
+# Deleting a copy loses its rating only when no remaining copy carries it.
+
+@pytest.mark.parametrize(("ratings", "deleted", "lost"), [
+    ((8, 8, 6), 0, False), ((8, 8, 6), 2, True), ((8, 6), 0, True), ((8, None), 0, True), ((None, 8), 0, False),
+    ((8, 6, 7), 0, True)], ids=["an-8-of-8-8-6", "the-6-of-8-8-6", "one-of-two", "the-rated-one", "the-unrated-one",
+                                 "one-of-three-ratings"])
+def test_a_deleted_copy_loses_a_rating_only_when_no_remaining_copy_carries_it(ratings, deleted, lost):
+    from music_app.services.rating_choice import rating_lost_by_deleting
+
+    copies = [{"ref": f"copy-{index}", "rating": rating} for index, rating in enumerate(ratings)]
+    assert rating_lost_by_deleting(copies, f"copy-{deleted}") is lost

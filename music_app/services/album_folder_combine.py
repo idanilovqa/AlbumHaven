@@ -10,7 +10,7 @@ the moved files back.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import logging
 import os
@@ -378,8 +378,11 @@ class AlbumFolderCombineService:
                  publish: Callable[..., Mapping[str, object]], refresh_entries: Callable[[dict[str, str]], dict],
                  root_for_path: Callable[[str], str | None], relocate: Callable[..., None],
                  track_ids: Callable[[list[str]], Mapping[str, int]], read_edition=None,
-                 reservation_acquirer=None, append_history: Callable[[dict], object] | None = None, ratings=None):
+                 reservation_acquirer=None, append_history: Callable[[dict], object] | None = None, ratings=None,
+                 roots: Sequence[Mapping[str, object]] = ()):
         self._config = config
+        # The configured library roots ({path, category}), naming the folders a rating choice lists.
+        self._roots = tuple(roots)
         self._ratings = ratings
         self._append_history = append_history
         self._load_detail = load_detail
@@ -458,7 +461,7 @@ class AlbumFolderCombineService:
             # The folders share the album's rating: the rating to keep, before anything moves, as for an edition.
             from music_app.services.rating_choice import copies_of_one_album
 
-            copies = copies_of_one_album(sources)
+            copies = copies_of_one_album(sources, self._roots)
             applied = None if self._ratings is None or account_id is None else self._ratings.apply_to_copies(
                 library_id=library_id, account_id=account_id, album_key=album_key,
                 title=str(next(iter(copies), {}).get("album") or ""), copies=copies, choice=rating_choice,
@@ -517,7 +520,7 @@ class AlbumFolderCombineService:
             title = str(edition.get("title") or "")
             applied = None if self._ratings is None or account_id is None else self._ratings.apply(
                 library_id=library_id, account_id=account_id, album_key=album_key, title=title,
-                albums=_rated_albums(members), choice=rating_choice)
+                albums=_rated_albums(members, self._roots), choice=rating_choice)
 
             if plan.moves:
                 self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]), title,
@@ -539,14 +542,17 @@ class AlbumFolderCombineService:
         return {"moved": len(plan.moves), "kept_folders": kept_folders, "tag_updates": tag_updates}
 
 
-def _rated_albums(members: list[Mapping[str, object]]) -> list[dict[str, object]]:
+def _rated_albums(members: list[Mapping[str, object]],
+                  roots: Sequence[Mapping[str, object]] = ()) -> list[dict[str, object]]:
     """The edition's albums as the rating choice lists them, in the order Combine lists their folders: each
-    album once, with its first folder and all its tracks."""
+    album once, with its first folder's line (``library_folder_line``, never its disk path) and all its tracks."""
+    from music_app.services.library_roots import library_folder_line
+
     albums: dict[str, dict[str, object]] = {}
     for member in members:
         album = albums.setdefault(str(member["album_key"]), {
             "album_key": str(member["album_key"]), "album": str(member.get("album_title") or ""),
-            "folder": str(member.get("folder_path") or ""), "tracks": 0})
+            "folder": library_folder_line(member.get("folder_path"), roots), "tracks": 0})
         album["tracks"] += len(member.get("tracks") or ())
     return list(albums.values())
 
@@ -606,6 +612,7 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
         publish=lambda **values: persist_moved_album_inventory_for_config(config, **values),
         refresh_entries=refresh_entries,
         root_for_path=root_for_path,
+        roots=roots,
         relocate=FileStepsPostgres(config, roots=roots).relocate_many,
         track_ids=track_ids,
         read_edition=read_edition,

@@ -1,11 +1,13 @@
 """The rating to keep when Delete folder removes a duplicate copy rated differently from the one that stays: asked
 before the folder is staged, kept as the album's rating, and put back whenever the folder is restored."""
+import os
 from pathlib import Path
+import re
 
 import pytest
 
 from music_app.services.duplicate_copy_removal import DuplicateCopyRemovalConflict, DuplicateCopyRemovalService
-from music_app.services.rating_choice import RatingChoiceRequired, RatingChoiceService
+from music_app.services.rating_choice import RatingChoiceRequired, RatingChoiceService, rating_lost_by_deleting
 from tests.py.test_duplicate_copy_removal import _Connection, _fixture, _Reservation
 
 
@@ -26,9 +28,11 @@ class _Ratings:
     def __init__(self, config, rating=None, own=False):
         self.config, self.rating, self.own = config, rating, own
         self.put_backs = []
+        self.deleted_refs = []
 
-    def apply_to_copies(self, *, library_id, account_id, album_key, title, copies, choice, source):
-        if self.own:
+    def apply_to_copies(self, *, library_id, account_id, album_key, title, copies, choice, source, deleted_ref=None):
+        self.deleted_refs.append(deleted_ref)
+        if self.own or (deleted_ref is not None and not rating_lost_by_deleting(copies, deleted_ref)):
             return None
         chosen = RatingChoiceService(self.config).decide(library_id=library_id, album_key=album_key, copies=copies,
                                                          choice=choice)
@@ -45,6 +49,8 @@ class _Ratings:
 
 def _service(tmp_path, ratings_of, publisher=None, own=False):
     config, rows, files, sidecar, copy_ref, confirmation_ref = _fixture(tmp_path)
+    for row, kind in zip(rows, ("main_library", "hoard")):
+        row["root_kind"] = kind
     ratings = _Ratings(config, rating=ratings_of[0], own=own)
     staged = []
 
@@ -71,9 +77,11 @@ def test_differently_rated_copies_are_asked_about_before_the_folder_is_staged(tm
     payload = _refusal(service, values)
 
     assert payload["message"] == "These copies have different ratings. Choose the rating to keep."
+    # Both folders are named "Release": the root's name and the path below it tell them apart.
     assert [(copy["folder"], copy["tracks"], copy["rating"]) for copy in payload["copies"]] == [
-        ("Release", 1, 8), ("Release", 1, 6)]
-    assert str(tmp_path) not in repr(payload), "a local path reached the client"
+        (os.path.join("Main Library", "Artist", "Release"), 1, 8), (os.path.join("Hoard", "Artist", "Release"), 1, 6)]
+    assert str(tmp_path) not in repr(payload) and not re.search(r"[A-Za-z]:[\\/]", repr(payload)), (
+        "a local path reached the client")
     assert files[0].exists() and not list(files[0].parent.parent.glob(".albumhaven-delete-*"))
     assert ratings.rating == 8
 
@@ -81,6 +89,7 @@ def test_differently_rated_copies_are_asked_about_before_the_folder_is_staged(tm
 def test_the_chosen_rating_stays_and_the_copy_is_deleted(tmp_path):
     service, ratings, files, values = _service(tmp_path, (8, 6))
     ref = _refusal(service, values)["ratings_ref"]
+    assert ratings.deleted_refs == ["copy-0"], "the delete did not name the copy it removes"
     assert service.remove(**values, rating_choice={"copy_ref": "copy-0", "ratings_ref": ref}) == {
         "retired_file_count": 1}
     assert ratings.rating == 8 and not files[0].parent.exists() and files[1].exists()

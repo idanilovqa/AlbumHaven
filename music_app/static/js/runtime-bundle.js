@@ -45418,21 +45418,29 @@ function reorderTagEditorTracksByPath(tracks, draggedPath, beforePath = null) {
 // answers such a request "rating_choice_required" with the copies and a ref, before it changes anything; the user
 // picks a copy and the same request goes again with that choice. Cancel sends nothing.
 
-// The choice dialog: each copy a wide NavigationTree item (the album's cover, album, artist, its folder after a
-// lead that is never cut, and its rating). Resolves to {copy_ref, ratings_ref}, or null when the user cancels.
+// The choice dialog: each copy a wide NavigationTree item (its cover, album, artist, its folder after a lead that
+// is never cut, and its rating). Resolves to {copy_ref, ratings_ref}, or null when the user cancels.
 function chooseRatingToKeep(payload, { album = null } = {}) {
   const copies = Array.isArray(payload?.copies) ? payload.copies : [];
   const ratingsRef = String(payload?.ratings_ref || '');
   if (!copies.length || !ratingsRef || typeof window.NavigationTree?.renderItem !== 'function') return Promise.resolve(null);
-  // Copies and folders of one album share its cover; an edition's albums show the one Combine started from.
-  const artworkHtml = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.name || ''}` }) : '';
+  // Copies and folders of one album share its cover. An edition's albums each carry their own (cover_ref), and
+  // one without a cover shows the missing-cover box.
+  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.name || ''}` }) : '';
+  const artworkFor = copy => {
+    if (!Object.prototype.hasOwnProperty.call(copy, 'cover_ref')) return shared;
+    const label = `Cover of ${copy.album || ''}`;
+    return copy.cover_ref
+      ? buildUtilityAlbumArtbox({ name: copy.album, cover_ref: copy.cover_ref }, { label })
+      : buildAlbumArtboxHtml({ state: 'missing', label });
+  };
   const items = copies.map((copy, index) => {
     const tracks = Number(copy.tracks || 0);
     return window.NavigationTree.renderItem({
       variant: 'wide', action: true, key: String(index), label: String(copy.album || ''),
       subtitle: String(copy.artist || ''), detail: String(copy.folder || ''),
       detailLead: tracks ? `${tracks} ${tracks === 1 ? 'track' : 'tracks'}` : '',
-      rating: copy.rating ?? null, artworkHtml,
+      rating: copy.rating ?? null, artworkHtml: artworkFor(copy),
       attributes: { 'data-rating-choice': String(index) },
     });
   }).join('');

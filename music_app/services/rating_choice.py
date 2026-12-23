@@ -25,14 +25,16 @@ class RatingChoiceRequired(Exception):
         self.payload = payload
 
 
-def copies_of_one_album(sources: object) -> tuple[dict[str, object], ...]:
+def copies_of_one_album(sources: object, roots: Sequence[Mapping[str, object]] = ()) -> tuple[dict[str, object], ...]:
     """An album's copies or folders as a delete or Combine compares their ratings: each one's position, album,
-    artist, folder name (never its path), track count and its files' album rating, as Problematic Files flags
-    "Different ratings". A guest's stray copy is no copy of the album and is left out."""
+    artist, folder line (its library root's name and the path below it, ``library_folder_line``; never the disk
+    path), track count and its files' album rating, as Problematic Files flags "Different ratings". A guest's
+    stray copy is no copy of the album and is left out."""
     from pathlib import Path
 
     from music_app.services.album_local_membership import physical_album_root
     from music_app.services.library_browse_postgres import duplicate_copy_ratings
+    from music_app.services.library_roots import library_folder_line
 
     listed = []
     sources = sources if isinstance(sources, list) else []
@@ -44,10 +46,20 @@ def copies_of_one_album(sources: object) -> tuple[dict[str, object], ...]:
         path = str(first.get("path") or "")
         listed.append({"ref": f"copy-{index}", "rating": rating, "album": str(first.get("album") or ""),
                        "artist": str(first.get("album_artist") or first.get("artist") or ""),
-                       # The album folder's own name as the file's path spells it (physical_album_root folds case).
-                       "folder": Path(path).parts[max(len(Path(physical_album_root(path)).parts), 1) - 1] if path else "",
+                       # The album folder as the file's path spells it (physical_album_root folds case).
+                       "folder": library_folder_line(
+                           Path(*Path(path).parts[:max(len(Path(physical_album_root(path)).parts), 1)]), roots)
+                       if path else "",
                        "tracks": len(tracks)})
     return tuple(listed)
+
+
+def rating_lost_by_deleting(copies: Sequence[Mapping[str, object]], deleted_ref: object) -> bool:
+    """Whether deleting the copy ``deleted_ref`` takes away a rating no remaining copy carries: of copies rated 8,
+    8 and 6, deleting an 8 loses nothing, deleting the 6 does."""
+    deleted = next((copy for copy in copies if copy.get("ref") == deleted_ref), None)
+    rating = _rating(deleted.get("rating")) if deleted is not None else None
+    return rating is not None and rating not in {_rating(copy.get("rating")) for copy in copies if copy is not deleted}
 
 
 def _rating(value: object) -> int | None:
@@ -97,8 +109,9 @@ _HELD_RATINGS_SQL = """
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
     order by album_key for update
 """
-_ARTISTS_SQL = """
-    select albums.album_key, artists.name as artist from library.local_albums albums
+# Each album's artist and its own cover (named to the client by its reference at the response boundary).
+_ALBUMS_SQL = """
+    select albums.album_key, artists.name as artist, albums.cover_path from library.local_albums albums
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.library_id = %(library_id)s and albums.album_key = any(%(album_keys)s::text[])
 """
@@ -143,16 +156,17 @@ class AlbumRatingChoice:
 
     def apply(self, *, library_id: int, account_id: int, album_key: str, title: str,
               albums: Sequence[Mapping[str, object]], choice: object) -> dict[str, object] | None:
-        """``albums``: {album_key, album, folder, tracks} each; their artists are read by key. None when no choice
-        was needed; otherwise what ``put_back`` needs. Raises RatingChoiceRequired before writing anything. The
-        Log History entry naming the ratings it replaced (under ``title``) commits with them."""
+        """``albums``: {album_key, album, folder, tracks} each; their artists and covers are read by key. None when
+        no choice was needed; otherwise what ``put_back`` needs. Raises RatingChoiceRequired before writing
+        anything. The Log History entry naming the ratings it replaced (under ``title``) commits with them."""
         keys = [str(album["album_key"]) for album in albums]
         parameters = {"account_id": int(account_id), "library_id": int(library_id), "album_keys": keys}
         with self._connect(self._url) as connection, connection.transaction():
             held = {row["album_key"]: dict(row) for row in connection.execute(_HELD_RATINGS_SQL, parameters)}
-            artists = {row["album_key"]: row["artist"] for row in connection.execute(_ARTISTS_SQL, parameters)}
+            read = {row["album_key"]: row for row in connection.execute(_ALBUMS_SQL, parameters)}
             copies = [{"ref": key, "rating": (held.get(key) or {}).get("rating"), "album_key": key,
-                       "album": album.get("album"), "artist": artists.get(key) or "",
+                       "album": album.get("album"), "artist": (read.get(key) or {}).get("artist") or "",
+                       "cover_path": (read.get(key) or {}).get("cover_path"),
                        "folder": album.get("folder"), "tracks": album.get("tracks")}
                       for key, album in zip(keys, albums)]
             rating = self._rule.decide(library_id=library_id, album_key=album_key, copies=copies, choice=choice)
@@ -162,11 +176,14 @@ class AlbumRatingChoice:
 
     def apply_to_copies(self, *, library_id: int, account_id: int, album_key: str, title: str,
                         copies: Sequence[Mapping[str, object]], choice: object,
-                        source: str) -> dict[str, object] | None:
+                        source: str, deleted_ref: object = None) -> dict[str, object] | None:
         """For copies of one album (one album_key, one app rating per account): ``copies`` are {ref, rating,
         album, artist, folder, tracks} each, ``rating`` their files' tag rating. The account's own rating, one not
         seeded from tags, stays and asks nothing; otherwise as ``apply``, the chosen rating written as the
-        album's."""
+        album's. A delete names the copy it removes (``deleted_ref``) and asks only when that loses a rating
+        (``rating_lost_by_deleting``)."""
+        if deleted_ref is not None and not rating_lost_by_deleting(copies, deleted_ref):
+            return None
         if len({_rating(copy.get("rating")) for copy in copies} - {None}) < 2:
             return None  # One rating among the copies: nothing to choose, nothing read.
         parameters = {"account_id": int(account_id), "library_id": int(library_id), "album_keys": [album_key]}

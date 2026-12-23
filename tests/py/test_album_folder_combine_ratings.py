@@ -3,6 +3,8 @@ the album's rating, so it is asked before anything moves and kept as the album's
 back, moved files keep it."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from music_app.services.album_folder_combine import AlbumCombineConflict
@@ -10,11 +12,14 @@ from music_app.services.rating_choice import RatingChoiceRequired
 from tests.py.test_album_folder_combine import _library, _ref, _relocate, _service
 from tests.py.test_duplicate_copy_removal_ratings import _Ratings
 
+_ROOTS: list = []
 CONFIG = {"hmac": {"secret": "test-only-secret-for-rating-choice-refs", "key_version": 1}}
 
 
 def _rated(tmp_path, *ratings):
     kept, other, sources = _library(tmp_path)
+    _ROOTS[:] = [{"path": str(tmp_path / "Music"), "category": "main_library_roots"},
+                 {"path": str(tmp_path / "Hoard"), "category": "hoarding_library_roots"}]
     for source, rating in zip(sources, ratings):
         for track in source["tracks"]:
             track.update(album="Album", album_artist="Band", album_rating=rating)
@@ -22,6 +27,7 @@ def _rated(tmp_path, *ratings):
 
 
 def _combine(sources, calls, ratings, choice=None, **overrides):
+    overrides.setdefault("roots", _ROOTS)
     return _service(sources, calls, ratings=ratings, **overrides).combine(
         library_id=1, album_key="band::album", keep_ref=_ref(sources[0]), account_id=3, rating_choice=choice)
 
@@ -39,7 +45,7 @@ def test_folders_rated_differently_are_asked_about_before_anything_moves(tmp_pat
     kept, other, sources = _rated(tmp_path, 8, 6)
     payload = _refusal(sources, _Ratings(CONFIG, rating=8))
     assert [(copy["folder"], copy["tracks"], copy["rating"]) for copy in payload["copies"]] == [
-        ("Album", 2, 8), ("Album (more)", 2, 6)]
+        (os.path.join("Main Library", "Band", "Album"), 2, 8), (os.path.join("Hoard", "Album (more)"), 2, 6)]
     assert str(tmp_path) not in repr(payload), "a local path reached the client"
     assert len(list(other.iterdir())) == 2
 

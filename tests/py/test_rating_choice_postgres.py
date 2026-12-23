@@ -94,6 +94,19 @@ def test_live_a_rating_saved_after_the_dialog_asks_again(albums):
     with pytest.raises(RatingChoiceRequired) as raised:
         _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": ref})
     assert [copy["rating"] for copy in raised.value.payload["copies"]] == [8, 5]
+
+
+def test_live_each_album_of_the_choice_carries_its_own_cover_and_one_without_a_cover_none(albums):
+    _rate(albums, [8, 6])
+    with isolatedPostgres._connect(albums.url) as connection:
+        connection.execute("update library.local_albums set cover_path = %s where library_id = %s and album_key = %s",
+                           ("cover-of-the-first.jpg", albums.library_id, albums.keys[0]))
+        connection.execute("update library.local_albums set cover_path = null where library_id = %s and album_key = %s",
+                           (albums.library_id, albums.keys[1]))
+    with pytest.raises(RatingChoiceRequired) as raised:
+        _apply(albums)
+    # The response boundary names each cover by its reference (cover_ref); a missing one stays null.
+    assert [copy["cover_path"] for copy in raised.value.payload["copies"]] == ["cover-of-the-first.jpg", None]
     assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (5, "file_tag_scan")}
 
 

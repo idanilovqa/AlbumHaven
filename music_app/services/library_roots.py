@@ -656,6 +656,27 @@ class RootRelativeParts:
         return None
 
 
+def library_folder_line(folder: object, roots: Iterable[dict[str, object]]) -> str:
+    """A folder as a dialog names it without its disk path: its library root's name and the path below that root
+    ("Main Library\\Artist\\Album"), the root being the longest of ``roots`` ({path, category}) that holds it.
+    Outside every root, or at a root itself, the folder's own name. Lexical: nothing is read."""
+    text = str(folder or "").strip()
+    if not text:
+        return ""
+    windows = bool(re.match(r"^[A-Za-z]:[\\/]", text)) or "\\" in text
+    best: tuple[str, ...] | None = None
+    category: object = None
+    for root in roots:
+        root_path = str(root.get("path") or "").strip() if isinstance(root, dict) else ""
+        # The root as configured, parsed in the folder's own flavour (a Path would turn "/srv" into "\\srv").
+        parts = RootRelativeParts((root_path,))(text) if root_path else None
+        if parts and (best is None or len(parts) < len(best)):
+            best, category = parts, root.get("category")
+    if best is None:
+        return (PureWindowsPath if windows else PurePosixPath)(text).name
+    return ("\\" if windows else "/").join((library_category_label(category), *best))
+
+
 def _normcase(path_type: type, text: str) -> str:
     return text.lower() if path_type is PureWindowsPath else text
 

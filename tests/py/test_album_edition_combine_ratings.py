@@ -2,7 +2,9 @@
 written on every album before the moves, and put back when the moves fail."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import re
 
 import pytest
 
@@ -76,6 +78,18 @@ def test_differently_rated_albums_are_asked_about_before_anything_moves(tmp_path
     assert "relocated" not in calls, "files moved before the rating was chosen"
     assert ratings.ratings == {keys[0]: 8, keys[1]: 6}
     assert calls["reservation"].released
+
+
+def test_an_editions_albums_are_named_by_their_root_and_the_path_below_it_never_their_disk_path(tmp_path):
+    members = _members(tmp_path)
+    keys = [member["album_key"] for member in members]
+    service = _service(members, {}, _Ratings({keys[0]: 8, keys[1]: 6}),
+                       _roots=({"path": str(tmp_path), "category": "new_arrivals_roots"},))
+    payload = _refusal(service, members)
+    assert [copy["folder"] for copy in payload["copies"]] == [
+        os.path.join("New Arrivals", "Harbor Field", "2011 - Tidal Atlas (CD 1)"),
+        os.path.join("New Arrivals", "Harbor Field", "2011 - Tidal Atlas (CD 2)")]
+    assert str(tmp_path) not in repr(payload) and not re.search(r"[A-Za-z]:[\\/]", repr(payload))
 
 
 def test_the_chosen_rating_is_on_every_album_before_the_moves_and_reaches_log_history(tmp_path):

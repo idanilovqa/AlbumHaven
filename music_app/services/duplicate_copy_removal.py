@@ -178,7 +178,8 @@ class DuplicateCopyRemovalService:
             applied = None if account_id is None else self._ratings.apply_to_copies(
                 library_id=library_id, account_id=account_id, album_key=album_key,
                 title=str(next(iter(prepared.rated_copies), {}).get("album") or ""),
-                copies=prepared.rated_copies, choice=rating_choice, source="delete")
+                copies=prepared.rated_copies, choice=rating_choice, source="delete",
+                deleted_ref=prepared.deleted_copy_ref)
 
             def put_back():
                 # The folder is back where it was: nothing changed, so the choice goes too.

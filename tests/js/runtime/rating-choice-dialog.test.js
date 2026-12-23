@@ -98,3 +98,20 @@ test('any other answer, a refusal for another reason included, passes straight t
   assert.equal(result.payload.error, 'This copy changed.');
   assert.equal(dialogs.length, 0);
 });
+
+test('an edition\'s albums each show their own cover, and one without a cover the missing-cover box', async () => {
+  const { context, dialogs } = load(() => null);
+  context.buildUtilityAlbumArtbox = (album, { label }) => `<span class="album-artbox" data-ref="${album.cover_ref ?? ''}">${label}</span>`;
+  context.buildAlbumArtboxHtml = ({ state, label }) => `<span class="album-artbox album-artbox--${state}">${label}</span>`;
+  const edition = {
+    status: 409,
+    json: async () => ({ ok: false, error: 'rating_choice_required', ratings_ref: 'rc1.1.e',
+      copies: [{ ref: 'a', rating: 8, album: 'Tidal Atlas (CD 1)', cover_ref: 'c1' },
+        { ref: 'b', rating: 6, album: 'Tidal Atlas (CD 2)', cover_ref: null }] }),
+  };
+  await context.sendWithRatingChoice(async () => edition, { album: { name: 'Tidal Atlas (CD 1)', cover_ref: 'c1' } });
+  const html = dialogs[0].contentHtml;
+  assert.match(html, /data-ref="c1">Cover of Tidal Atlas \(CD 1\)/);
+  assert.match(html, /album-artbox--missing">Cover of Tidal Atlas \(CD 2\)/);
+  assert.equal((html.match(/data-ref="c1"/g) || []).length, 1, 'another album\'s cover on a row');
+});

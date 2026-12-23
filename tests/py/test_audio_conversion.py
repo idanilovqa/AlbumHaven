@@ -552,3 +552,16 @@ def test_a_flac_tag_name_vorbis_cannot_hold_is_kept_under_the_nearest_name_it_ca
     assert result.ok, result.reason
     kept = _tags(result.parts[0].temp_path)
     assert (kept["catalog_no"], kept["release_date"], kept["cafe"]) == (["AMB-007"], ["1998"], ["Saltwind"])
+
+
+def test_a_flac_tag_name_in_another_script_keeps_one_mark_per_letter_and_names_that_meet_keep_every_value(tmp_path):
+    # Only combining marks fall away: each other letter Vorbis cannot hold stays a "_", so no name ends up empty.
+    tags = {"title": "Song 1", "Лейбл": "Amberline", "レーベル": "Saltwind", "a=b": "first", "a_b": "second",
+            "Жанр": ["Folk"], "Цвет": ["Amber"]}
+
+    result = convert_album(_one_song(tmp_path, FLAC, tags), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    kept = _tags(result.parts[0].temp_path)
+    assert kept["_____"] == ["Amberline"] and kept["____"] == ["Saltwind", "Folk", "Amber"]
+    assert kept["a_b"] == ["first", "second"], "two names that meet keep both values"

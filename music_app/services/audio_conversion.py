@@ -409,8 +409,11 @@ def write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
     from mutagen import File
 
     mp3 = path.suffix.casefold() == f".{MP3}"
-    wanted = {(name.casefold() if mp3 else _vorbis_name(name)): [value] if isinstance(value, str)
-              else [str(item) for item in value] for name, value in tags.items()}
+    wanted: dict[str, list[str]] = {}
+    for name, value in tags.items():
+        # Two names that become one ("a=b" and "a_b") keep the values of both.
+        values = wanted.setdefault(name.casefold() if mp3 else _vorbis_name(name), [])
+        values += [item for item in ([value] if isinstance(value, str) else map(str, value)) if item not in values]
     if not wanted:
         return
     try:
@@ -431,12 +434,13 @@ def write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
 
 
 def _vorbis_name(name: str) -> str:
-    """The nearest name a Vorbis comment holds (ASCII from space to "}", no "="): accents fall away, every other
-    character it cannot hold becomes "_"."""
+    """The nearest name a Vorbis comment holds (ASCII from space to "}", no "="): accents (combining marks) fall away,
+    every other character it cannot hold becomes "_", one per letter, so a name in another script is never empty."""
     import unicodedata
 
-    folded = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode("ascii")
-    return "".join(character if " " <= character <= "}" and character != "=" else "_" for character in folded)
+    letters = [character for character in unicodedata.normalize("NFKD", name.casefold())
+               if not unicodedata.combining(character)]
+    return "".join(character if " " <= character <= "}" and character != "=" else "_" for character in letters) or "_"
 
 
 def _id3_numbers(wanted: dict[str, list[str]]) -> dict[str, list[str]]:

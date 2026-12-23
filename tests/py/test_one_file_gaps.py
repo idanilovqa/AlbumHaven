@@ -15,6 +15,8 @@ import pytest
 from music_app.services.one_file_gaps import (
     CUT_LEAD_FRAMES,
     FRAMES_PER_SECOND,
+    GUESS_REACH_FRAMES,
+    STRONG_DIP_DB,
     LEVEL_SAMPLE_RATE,
     NOT_PLACED,
     find_cuts,
@@ -27,7 +29,7 @@ RATE = LEVEL_SAMPLE_RATE
 FRAME = RATE // FRAMES_PER_SECOND
 
 
-def _song(seconds: float, *, level: float = 0.3, frequency: float = 330.0, pauses=(), dips=()):
+def _song(seconds: float, *, level: float = 0.3, frequency: float = 330.0, pauses=(), dips=(), dip_gain=0.12):
     """A tone whose loudness moves (so a song is never one flat level), with optional silent pauses and quiet dips,
     each (start second, length seconds) inside the song."""
     count = round(seconds * RATE)
@@ -37,7 +39,7 @@ def _song(seconds: float, *, level: float = 0.3, frequency: float = 330.0, pause
         t = index / RATE
         swell = 0.75 + 0.25 * math.sin(2 * math.pi * t / 3.7)
         samples[index] = int(32767 * level * swell * math.sin(step * index))
-    for start, length, gain in [*((s, l, 0.0) for s, l in pauses), *((s, l, 0.12) for s, l in dips)]:
+    for start, length, gain in [*((s, l, 0.0) for s, l in pauses), *((s, l, dip_gain) for s, l in dips)]:
         for index in range(round(start * RATE), min(count, round((start + length) * RATE))):
             samples[index] = int(samples[index] * gain)
     return samples
@@ -151,6 +153,96 @@ def test_songs_that_run_together_are_cut_at_the_quietest_moment_near_the_expecte
     # The dip runs from 29.5 s to 30 s: the cut lands in it, never claimed as a gap.
     assert 29.5 * 75 - 2 <= cut.start_frame <= 30 * 75 + 2
     assert plan.cuts[2].uncertain is True
+
+
+def test_a_weak_guess_never_moves_the_songs_after_it():
+    # One continuous piece: a quiet moment (14 dB under the music) 1 s into the second song is taken for the first cut, a guess. The third
+    # song is still expected where the release's lengths sum to from the first sound, not 1 s later.
+    reach = GUESS_REACH_FRAMES / FRAMES_PER_SECOND
+    pcm, firsts = _album([_song(30, frequency=330), _song(30, frequency=440, dips=[(reach / 2, 0.4)], dip_gain=0.2),
+                          _song(30, frequency=262), _song(30, frequency=200)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30, 30, 30]))
+
+    assert plan.fits, plan.reason
+    assert plan.cuts[1].method == "quietest" and plan.cuts[1].start_frame > firsts[1]
+    assert [(cut.method, cut.uncertain) for cut in plan.cuts[2:]] == [("expected", True)] * 2
+    assert [abs(cut.start_frame - first) <= 2 for cut, first in zip(plan.cuts[2:], firsts[2:])] == [True, True]
+
+
+def test_a_dip_deep_under_the_music_moves_the_songs_after_it_and_stays_a_guess():
+    # Songs that run together through a dip 34 dB under the music: the release puts the first song 4 s long, so the
+    # dip 4 s later is where the second song really starts, and the third is expected from it, not from the lengths.
+    # The last song runs 10 s past its length, so the end of the sound spreads nothing.
+    assert STRONG_DIP_DB == 20
+    pcm, firsts = _album([_song(34, frequency=330, dips=[(33.6, 0.4)], dip_gain=0.02), _song(30, frequency=440),
+                          _song(40, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30, 30]))
+
+    assert plan.fits, plan.reason
+    assert [(cut.method, cut.uncertain) for cut in plan.cuts[1:]] == [("quietest", True), ("expected", True)]
+    assert 33.6 * FRAMES_PER_SECOND - 2 <= plan.cuts[1].start_frame <= 34 * FRAMES_PER_SECOND + 2
+    assert abs(plan.cuts[2].start_frame - (plan.cuts[1].start_frame + 30 * FRAMES_PER_SECOND)) <= 1
+
+
+def test_the_files_end_spreads_the_last_stretch_only_when_it_agrees_with_the_lengths_within_one_percent():
+    # Four songs that run together, without any dip: the file plays 0.8 % slower than the release lists them, so the
+    # last stretch is spread to the file's end; 3 % off is past that, and the last song takes the difference.
+    pcm, firsts = _album([_song(30.24, frequency=f) for f in (330, 440, 262, 200)])
+    levels = _levels(pcm)
+
+    slower = find_cuts(levels, _ms([30, 30, 30, 30]))
+    far = find_cuts(levels, _ms([29.4, 29.4, 29.4, 29.4]))
+
+    assert slower.fits and far.fits
+    assert [(cut.method, cut.uncertain) for cut in slower.cuts[1:]] == [("expected", True)] * 3
+    assert [abs(cut.start_frame - first) <= 2 for cut, first in zip(slower.cuts[1:], firsts[1:])] == [True] * 3
+    assert [abs(cut.start_frame - round(29.4 * n * FRAMES_PER_SECOND)) <= 2 for n, cut in enumerate(far.cuts[1:], 1)] \
+        == [True] * 3
+
+
+def test_silence_of_more_than_two_seconds_at_the_files_end_is_not_counted_in_the_last_stretch():
+    pcm, firsts = _album([*(_song(30.24, frequency=f) for f in (330, 440, 262, 200)), _gap(5)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30, 30, 30]))
+
+    assert plan.fits, plan.reason
+    assert [abs(cut.start_frame - first) <= 2 for cut, first in zip(plan.cuts[1:], firsts[1:4])] == [True] * 3
+
+
+def test_a_quiet_moment_beyond_the_guess_reach_of_its_length_place_is_never_taken():
+    reach = GUESS_REACH_FRAMES / FRAMES_PER_SECOND
+    pcm, firsts = _album([_song(30, frequency=330), _song(30, frequency=440, dips=[(reach + 1, 0.4)]),
+                          _song(30, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([30, 30, 30]))
+
+    assert plan.fits, plan.reason
+    assert [(cut.method, cut.uncertain) for cut in plan.cuts[1:]] == [("expected", True)] * 2
+    assert [abs(cut.start_frame - first) <= 2 for cut, first in zip(plan.cuts[1:], firsts[1:])] == [True, True]
+
+
+def test_guesses_between_two_real_gaps_share_the_difference_in_proportion_and_after_the_last_gap_none_is_spread():
+    # Three songs run together, then a gap, then two more that run together. The release puts the gap 4 s early:
+    # the two guesses before it share those 4 s by their lengths. After the last gap nothing is spread, and the
+    # last song takes the file's rest.
+    pcm, firsts = _album([_song(30, frequency=330), _song(30, frequency=440), _song(30, frequency=262), _gap(2),
+                          _song(30, frequency=200), _song(40, frequency=500)])
+    levels = _levels(pcm)
+
+    plan = find_cuts(levels, _ms([27, 27, 34, 30, 30]))
+
+    assert plan.fits, plan.reason
+    gap_sound = firsts[4]
+    scale = gap_sound / (88 * FRAMES_PER_SECOND)
+    assert [(cut.method, cut.uncertain) for cut in plan.cuts[1:]] == [
+        ("expected", True), ("expected", True), ("silence", False), ("expected", True)]
+    assert [abs(cut.start_frame - round(seconds * FRAMES_PER_SECOND * scale)) <= 1
+            for cut, seconds in zip(plan.cuts[1:3], (27, 54))] == [True, True]
+    assert plan.cuts[3].start_frame == gap_sound - CUT_LEAD_FRAMES
+    assert abs(plan.cuts[4].start_frame - (gap_sound + 30 * FRAMES_PER_SECOND)) <= 1
+    _assert_parts_fill_the_file(plan, levels)
 
 
 def test_songs_without_any_quiet_moment_are_cut_at_the_expected_place_marked_uncertain():

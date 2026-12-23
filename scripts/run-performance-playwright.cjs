@@ -506,6 +506,18 @@ const PERFORMANCE_TARGETS = {
         {
           name: 'native-response-overlap',
           cutBefore: true,
+          // Uncut, this group starts in the worker account's layout rows back-and-scroll leaves (its desktop
+          // Covers and mobile Rows cases), as the shard runner's guard printed them in heavy-gates run
+          // 51244663043. A piece that starts here starts from the same rows.
+          startsFrom: {
+            layout: {
+              web_desktop: {
+                shellLayoutPreferences: { artistTreeFolded: false, infoDrawerWidthPx: 360, contextualPaneWidthPx: 320 },
+                galleryDisplayPreferences: { defaultGalleryDisplayMode: 'covers', defaultGalleryScalePercent: 100 },
+              },
+              mobile: { galleryDisplayPreferences: { defaultGalleryDisplayMode: 'list', defaultGalleryScalePercent: 100 } },
+            },
+          },
           specs: ['galleryNativeResponseOverlap.spec.js'],
           cases: [
             'real continuation response during held touch keeps gallery coordinates stable',
@@ -1388,6 +1400,20 @@ function resolvePerformancePiece(targetInput) {
     specPaths: owned.flatMap((group) => group.specs.map((spec) => `${base.specPath}/${spec}`)),
     casePatterns: owned.flatMap((group) => group.cases),
   };
+}
+
+// The worker account's layout rows a piece starts from: those its first group finds when the target runs
+// uncut. Null for a whole target and for a piece that starts with the target's first group.
+function pieceStartingLayout(targetInput) {
+  if (!String(targetInput).includes('#')) return null;
+  const target = resolvePerformancePiece(String(targetInput).trim());
+  const groups = target.split.groups;
+  const first = groups.findIndex((group) => group.name === target.piece.groups[0]);
+  if (first === 0) return null;
+  if (!groups[first].startsFrom?.layout) {
+    throw new Error(`${targetInput} starts at ${groups[first].name}, which declares no startsFrom layout.`);
+  }
+  return groups[first].startsFrom.layout;
 }
 
 function resolvePerformanceTarget(targetInput) {
@@ -3285,6 +3311,7 @@ module.exports = {
   },
   PERFORMANCE_TARGETS,
   targetVariants,
+  pieceStartingLayout,
 };
 
 if (require.main === module) {

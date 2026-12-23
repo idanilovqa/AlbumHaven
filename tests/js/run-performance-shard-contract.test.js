@@ -31,6 +31,7 @@ function Invoke-TestPlanner { & node scripts/performance-shared-app-batch.cjs @a
 `;
 // The worker account's preferences live in Postgres; these runs have none, and nothing changes them.
 const WORKER_PREFERENCE_STUBS = `
+$guardsWorkerPreferences = $false
 function Get-WorkerPreferences { return '' }
 function Restore-WorkerPreferences { return @() }
 `;
@@ -657,6 +658,12 @@ test('each target starts from the worker account preferences the one before it f
   const verdict = loop.indexOf('$memberFailed = $targetFailure -or $targetPortFailure');
   // Captured before the target's app starts; restored once per target, after its app stopped and before its verdict.
   assert.ok(capture > 0 && capture < run, 'capture before the target runs');
+  // A later piece of a cut target then takes its declared starting rows; the restore still puts back the capture.
+  const start = loop.indexOf('if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }');
+  assert.ok(capture < start && start < run, 'starting rows after the capture, before the run');
+  const setLayout = source.slice(source.indexOf('function Set-PieceStartingLayout'), source.indexOf('\n}\n', source.indexOf('function Set-PieceStartingLayout')));
+  assert.match(setLayout, /pieceStartingLayout\(process\.argv\[2\]\)/);
+  assert.match(setLayout, /Invoke-WorkerAccountReset @\('--mode=set-layout'\) \$layout/);
   assert.ok(portsClear < restore && restore < verdict, 'restore after the app stopped, before the verdict');
   assert.equal(loop.split('Restore-WorkerPreferences').length - 1, 1, 'one restore per target, none per case');
   // A target that changed them is named; a restore that does not put them back fails the target and stops the job.

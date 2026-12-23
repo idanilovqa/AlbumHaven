@@ -67,6 +67,25 @@ test('artist-tree-scroll-navigation declares its split groups, and they partitio
   );
 });
 
+test('a piece of a cut target starts from the layout rows its first group finds uncut', () => {
+  const { pieceStartingLayout } = require('../../scripts/run-performance-playwright.cjs');
+  const groups = PERFORMANCE_TARGETS[ARTIST_TREE].split.groups;
+  // Every group a cut may start at declares its starting rows; the first group starts from what the job finds.
+  for (const group of groups.filter((candidate) => candidate.cutBefore)) assert.ok(group.startsFrom?.layout, group.name);
+  assert.equal(pieceStartingLayout(ARTIST_TREE), null);
+  assert.equal(pieceStartingLayout(`${ARTIST_TREE}#back-and-scroll`), null);
+  const later = `${ARTIST_TREE}#${groups.slice(1).map((group) => group.name).join('+')}`;
+  // Back-and-scroll's desktop Covers and mobile Rows cases leave these (heavy-gates run 51244663043).
+  assert.deepEqual(pieceStartingLayout(later), {
+    web_desktop: {
+      shellLayoutPreferences: { artistTreeFolded: false, infoDrawerWidthPx: 360, contextualPaneWidthPx: 320 },
+      galleryDisplayPreferences: { defaultGalleryDisplayMode: 'covers', defaultGalleryScalePercent: 100 },
+    },
+    mobile: { galleryDisplayPreferences: { defaultGalleryDisplayMode: 'list', defaultGalleryScalePercent: 100 } },
+  });
+  assert.equal(pieceStartingLayout('search-during-scan'), null);
+});
+
 test('every planned job fits the raw-hit target and the built worst case, and each target runs exactly once', () => {
   const plan = planPerformance({ profiles: profiles(), store: measuredStore() });
   const jobs = productionJobs(plan);

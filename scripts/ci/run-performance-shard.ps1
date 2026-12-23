@@ -471,6 +471,17 @@ function Get-WorkerPreferences {
     if (-not $guardsWorkerPreferences) { return '' }
     Invoke-WorkerAccountReset (@('--mode=capture') + @($workerPreferenceTables | ForEach-Object { "--table=$_" }))
 }
+# A piece of a cut target starts from the layout rows its first group finds uncut (its group's startsFrom in
+# scripts/run-performance-playwright.cjs); a whole target or a first piece starts from what it finds.
+function Set-PieceStartingLayout([string]$Target) {
+    if (-not $Target.Contains('#')) { return }
+    $layout = & $nodePath -e "process.stdout.write(JSON.stringify(require(process.argv[1]).pieceStartingLayout(process.argv[2])))" $performanceRunner $Target
+    if ($LASTEXITCODE -ne 0) { throw "The starting layout of $Target could not be read." }
+    if ($layout -ceq 'null') { return }
+    [void](Invoke-WorkerAccountReset @('--mode=set-layout') $layout)
+    Write-ShardProgress "target $Target starts from its declared layout rows: $layout"
+}
+
 # Restores the captured rows after the target's app stopped; returns the tables the target changed.
 function Restore-WorkerPreferences([string]$Target, [string]$Before) {
     $after = Get-WorkerPreferences
@@ -566,6 +577,7 @@ try {
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
         $preferencesBefore = Get-WorkerPreferences
+        if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }
         if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
         $targetClock = [Diagnostics.Stopwatch]::StartNew()

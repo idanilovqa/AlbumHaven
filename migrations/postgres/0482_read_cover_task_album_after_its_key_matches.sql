@@ -1,11 +1,13 @@
 -- depends on: 0266_mark_problematic_albums_named_by_rule_keys.sql
 -- A cover task's save marked its album through albums.id = split_part(task_key, ':', 1)::bigint,
--- guarded only by a regex in the same OR. Once PL/pgSQL keeps a generic plan for that query,
--- the cast can run as an index condition before the regex, so a normal task's key (uuid hex)
--- fails the save with "invalid input syntax for type bigint"; at a small library the same plan
--- seq-scans every album on each save. Possible, never observed in use. The album id is now read
--- only after the key matches, and a save without one queries no album. Only this function
--- changes, from 0266's version; its triggers and every other branch stay.
+-- guarded only by a regex in the same OR. Seen in auto plan mode: from a session's fifth task
+-- save on, PL/pgSQL keeps a generic plan that reads every album on each save, and a key whose
+-- number is past bigint fails its save in every plan. Possible, never observed in use: with that
+-- generic plan the cast can run as an index condition before the regex, so a normal task's key
+-- (uuid hex) fails the save with "invalid input syntax for type bigint". The album id is now read
+-- only after the key matches, a number past bigint names no album, and a save without one
+-- queries no album. Only this function changes, from 0266's version; its triggers and every
+-- other branch stay.
 
 create or replace function library.capture_problematic_input_changes()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$

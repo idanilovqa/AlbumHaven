@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import permutations
 
 from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, works_differ
@@ -71,9 +72,20 @@ _GREEK = re.compile(r"[\u0370-\u03ff]")
 _NUMERO_DEGREE = re.compile(r"\bn°")
 
 
+# What one title says is worked out once and remembered: an album's titles meet every release track of
+# every edition. Each remembered function depends on its text arguments alone and returns a value nothing
+# can change; the least used titles are forgotten.
+_REMEMBERED_TITLES = 8192
+
+
 def fold(value: object) -> str:
     """Lower-case words of letters and digits: no accents, no punctuation, one script."""
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return _fold(str(value or ""))
+
+
+@lru_cache(maxsize=2 * _REMEMBERED_TITLES)
+def _fold(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value).casefold()
     # "N°" writes the ordinal "Nº" (numero) with a degree sign.
     text = _NUMERO_DEGREE.sub("no", text)
     # Accents go first, so accented Greek and Cyrillic letters reach the table too.
@@ -177,8 +189,9 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
                 continue
             total = sum(_seconds(parts_side[index], parts_field) for index in run)
             whole = next((index for index, track in enumerate(whole_side) if index not in used
-                          and suite_name_in(track.get("title"), name) and parse_suite_title(track.get("title")) is None
-                          and adds_up(total, _seconds(track, whole_field))), None)
+                          and adds_up(total, _seconds(track, whole_field))
+                          and suite_name_in(track.get("title"), name)
+                          and parse_suite_title(track.get("title")) is None), None)
             if whole is not None:
                 used.add(whole)
                 found.append((run, whole))
@@ -720,12 +733,17 @@ def _spelled_out(match: re.Match) -> str:
 _TIME_SPAN = re.compile(r"^\s*\d{1,2}(?::\d{2}){1,2}\s*[-–—]\s*\d{1,2}(?::\d{2}){1,2}\s*/\s*")
 
 
-def _track_title_forms(title: object) -> set[str]:
+def _track_title_forms(title: object) -> frozenset[str]:
     """A track title with and without its brackets and edition words ("Malawëlëkaahm
     (2020 remastered)"), repaired when its tag was misread, and without a leading time span."""
+    return _title_forms(str(title or ""))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _title_forms(title: str) -> frozenset[str]:
     forms = set()
-    for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
-                 _TIME_SPAN.sub("", str(title or "")), *misread_forms(title)}:
+    for text in {title, repaired(title) or "", _CONTRACTION.sub(_spelled_out, title),
+                 _TIME_SPAN.sub("", title), *misread_forms(title)}:
         # A title and its translation in brackets: "Winter (Зима)" is "Зима" too; and beside it, in another
         # script: "Медный Экспресс · The Copper Express" is either title (matcher 12).
         translations = {inner for inner in _BRACKETS.findall(text)
@@ -742,7 +760,7 @@ def _track_title_forms(title: object) -> set[str]:
     forms |= key_forms(title)
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
-    return forms - {"", _SPACELESS}
+    return frozenset(forms - {"", _SPACELESS})
 
 
 def _without_nested_brackets(text: str) -> str:
@@ -798,7 +816,12 @@ _VERSION_WORDS = re.compile(
 def loose_title(title: object) -> str:
     """A track's song once its part and version words are gone, for telling another song apart:
     "The Sacred Union (Amduat), Pt.2" and "The Sacred Union (Amduat pt. III)" share one."""
-    return " ".join(_VERSION_WORDS.sub(" ", part_form(fold(title))).split())
+    return _loose_title(fold(title))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _loose_title(folded: str) -> str:
+    return " ".join(_VERSION_WORDS.sub(" ", part_form(folded)).split())
 
 
 def loosely_same_song(local: object, remote: object) -> bool:
@@ -820,11 +843,16 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 _SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
 
-def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> set[str]:
+def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> frozenset[str]:
     """A remote track title's forms, those of the suite title before its movements, and those
     of the movement after a work title several tracks share (``works``)."""
-    head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
-    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set()) \
+    return _release_title_forms(str(title or ""), works, bare_numbers)
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _release_title_forms(title: str, works: frozenset[str], bare_numbers: bool) -> frozenset[str]:
+    head = _SUITE_MOVEMENTS.split(title, maxsplit=1)[0]
+    return _track_title_forms(title) | (_track_title_forms(head) if head != title else frozenset()) \
         | _track_title_forms(without_work(title, works, bare_numbers=bare_numbers))
 
 
@@ -869,7 +897,11 @@ def without_work(title: object, works: frozenset[str], *, bare_numbers: bool = T
     """The folded title after one of ``works`` it starts with and the movement number after it, else "".
     Without ``bare_numbers`` a number alone after the work names no song: "" (both lists headed, "Other song 3"
     and "Night Three" share only it; "Vela Part III" still meets a release titling it "III" alone)."""
-    folded = fold(title)
+    return _without_work(fold(title), works, bare_numbers) if works else ""
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _without_work(folded: str, works: frozenset[str], bare_numbers: bool) -> str:
     rest = next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
                  if folded.startswith(work + " ")), "")
     if not bare_numbers and (rest.strip() in _ROMAN or rest.strip().isdigit()):
@@ -934,7 +966,11 @@ _PART_WORD_BEFORE = re.compile(r"\b(?:part|pt|act|no|op|vol|chapter)\s*$")
 def part_numbers(title: object) -> tuple[int, ...]:
     """The part or movement numbers a title names: digits, a roman numeral of two letters or
     more, and a single one after "part", "act", "no." and the like ("Part III" is never "Part I")."""
-    folded = fold(title)
+    return _part_numbers(fold(title))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _part_numbers(folded: str) -> tuple[int, ...]:
     numbers = []
     for match in _PART_MENTION.finditer(folded):
         word = match.group(1)
@@ -1145,6 +1181,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                        for track, song in zip(local_tracks, local_songs)]
         local_titles = [forms for forms in local_forms if forms]
         greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]
+        medleys = [track.get("title") for track in remote_tracks if _MEDLEY_PARTS.search(str(track.get("title") or ""))]
         joined = {index for run, _whole in merged for index in run} | {whole for whole, _run in split}
         shared = [forms for position, (forms, track) in enumerate(zip(local_forms, local_tracks)) if forms and (
             position in joined or forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
@@ -1152,8 +1189,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
             or any(romaji_reads_as(track.get("title"), remote.get("title")) for remote in remote_tracks)
             or any(_misspelt_with_its_length(track, remote) or _contained_with_its_length(track, remote)
                    for remote in remote_tracks)
-            or any(medley_agrees(track.get("title"), remote.get("title"), _track_title_forms)
-                   for remote in remote_tracks if _MEDLEY_PARTS.search(str(remote.get("title") or ""))))]
+            or any(medley_agrees(track.get("title"), title, _track_title_forms) for title in medleys))]
         shorter = min(len(local_titles), len(remote_tracks))
         # Most local titles, or (MusicBrainz listing fewer tracks, Karma's cassette)
         # nearly all of the shorter list from four tracks.

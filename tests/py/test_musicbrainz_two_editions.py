@@ -266,7 +266,7 @@ def test_groups_whose_editions_fit_alike_are_told_apart_by_their_first_year_neve
     first, later = _evidence(1, 700, LONG, signals), _evidence(2, 701, LONG, signals | {"year"})
     first["group"]["first_release_date"], later["group"]["first_release_date"] = "1994", "2006"
     album = _album(_files(LONG, "One", 10), year=2006)
-    assert enrichment._preference(first, album) > enrichment._preference(later, album)
+    assert enrichment._preferred(first, later, album)
     # A better tracklist still comes first.
     looser = {**first, "signals": {"track_list", "track_count"}}
-    assert enrichment._preference(later, album) > enrichment._preference(looser, album)
+    assert enrichment._preferred(later, looser, album)

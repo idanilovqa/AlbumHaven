@@ -1054,12 +1054,20 @@ def _loose_fit(trial: dict[str, object], album: dict[str, object]) -> bool:
 def _preference(trial: dict[str, object], album: dict[str, object]) -> tuple:
     """``fit_rank`` with a regular release holding the album's songs (not an incomplete copy of it) before
     another version as certain (matcher 12): an album folder holding its songs and their instrumentals is the
-    regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release. At
-    equal rank, the release carrying more of the album's titles in full, then the group first released earliest."""
+    regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release."""
     rank = fit_rank(trial)
-    return (*rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:],
-            _titles_in_full(trial, album),
-            -_date_order(trial["group"].get("first_release_date")))
+    return (*rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:])
+
+
+def _preferred(trial: dict[str, object], other: dict[str, object], album: dict[str, object]) -> bool:
+    """Whether ``trial`` leads ``other``: by ``_preference``; at equal rank, the release carrying more of the
+    album's titles in full (every title against every title, so counted only then), then the group first
+    released earliest."""
+    ranks = [_preference(each, album) for each in (trial, other)]
+    if ranks[0] == ranks[1]:
+        ranks = [(_titles_in_full(each, album), -_date_order(each["group"].get("first_release_date")))
+                 for each in (trial, other)]
+    return ranks[0] > ranks[1]
 
 
 def _open_to_other_releases(evidence: dict[str, object]) -> bool:
@@ -1458,7 +1466,7 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
                      "release_id": tracks.get("release_id") or current.get("release_id")}
             # Every attempt is kept only if it agrees better: a later release whose tracks
             # differ never replaces an earlier one's evidence.
-            if best is None or _preference(trial, album) > _preference(best, album):
+            if best is None or _preferred(trial, best, album):
                 best = trial
             if signals & {"track_list", "durations"} and not _alternate(trial, album) and not _loose_fit(trial, album):
                 break
@@ -1504,7 +1512,7 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
                 # Several albums in one ("X / Y"): the files being one of them among its other
                 # songs shows nothing about which release is the album's own.
                 found = None
-            if found and (chosen is None or _preference(found, album) > _preference(chosen, album)):
+            if found and (chosen is None or _preferred(found, chosen, album)):
                 chosen = found
             if chosen and ("year" in chosen["signals"] or not year_of(album.get("year"))):
                 break

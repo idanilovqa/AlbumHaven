@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.musicbrainz_matching import romanized_name
 from music_app.services.postgres_connections import pooled_connection
 from music_app.services.track_transliteration import latin_form_language
@@ -263,6 +264,7 @@ class MusicBrainzEnrichmentPostgresRepository:
             "now": claimed_at,
             "lease_expires_at": claimed_at + lease_duration,
             "job_kind": _JOB_KIND,
+            "in_work": jobs_in_work(),
         }
         sql = _active_library_cte() + """
             , due_job as (
@@ -279,6 +281,7 @@ class MusicBrainzEnrichmentPostgresRepository:
                   or (
                     jobs.state = 'leased'
                     and jobs.lease_expires_at <= %(now)s
+                    and not (jobs.id = any(%(in_work)s::bigint[]))
                   )
                 )
               order by jobs.priority desc, jobs.next_attempt_at, jobs.id
@@ -295,8 +298,9 @@ class MusicBrainzEnrichmentPostgresRepository:
             where jobs.id = due_job.id
             returning jobs.*;
         """
-        row = self._execute_one(sql, params)
-        return row or None
+        job = self._execute_one(sql, params) or None
+        job_claimed(job)
+        return job
 
     def load_album_folders(self, *, job_id: int, worker_id: str) -> dict[int, list[str]]:
         """Each album of the leased job's artist: the folders holding its files, as "<root id>:

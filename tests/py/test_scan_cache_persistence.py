@@ -4046,6 +4046,9 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
 
 
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4080,6 +4083,9 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
 
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4103,6 +4109,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 

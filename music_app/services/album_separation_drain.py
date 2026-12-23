@@ -136,6 +136,71 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
             "remaining": max(int(taken[0]["remaining"]) - len(album_ids), 0)}
 
 
+# The albums this transaction's own writes queued, of whichever library it wrote: the writer decides them before
+# it commits (album_separation_due_marked_xid_idx).
+_OWN_MARKS_SQL = """
+    select library_id, album_id from library.album_separation_due
+    where marked_xid = pg_current_xact_id() and not waiting
+    order by library_id, album_id
+    limit %(limit)s
+"""
+# More albums than this in one write (a first build, a whole-library change) are left to the background pass,
+# which decides them in batches with visible progress.
+OWN_MARKS_LIMIT = 1000
+_CLEAR_OWN_SQL = """
+    delete from library.album_separation_due
+    where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
+      and not (album_id = any(%(waiting_ids)s::bigint[]))
+"""
+_WAIT_OWN_SQL = """
+    update library.album_separation_due set waiting = true
+    where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
+      and album_id = any(%(waiting_ids)s::bigint[])
+"""
+
+
+def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tuple[str, ...]:
+    """Decide, inside the caller's transaction, the albums its own writes queued, so the first state anyone
+    reads is the decided one; returns the album keys whose rows changed. Their rows are cleared; a family still
+    being matched is set waiting and left to the background pass, and so is a write that queued more than
+    OWN_MARKS_LIMIT albums. One indexed read when nothing was queued."""
+    from music_app.services.album_separation_postgres import refresh_album_separation_parts
+
+    def rows(sql: str, parameters: Mapping[str, object]) -> list[tuple]:
+        # By position, whatever row factory the caller's connection uses.
+        return [tuple(row.values()) if isinstance(row, Mapping) else tuple(row)
+                for row in connection.execute(sql, parameters).fetchall()]
+
+    marked = rows(_OWN_MARKS_SQL, {"limit": OWN_MARKS_LIMIT + 1})
+    if len(marked) > OWN_MARKS_LIMIT:
+        return ()
+    by_library: dict[int, list[int]] = {}
+    for library_id, album_id in marked:
+        by_library.setdefault(int(library_id), []).append(int(album_id))
+    changed: list[str] = []
+    for library_id, album_ids in by_library.items():
+        outcome: dict[str, object] = {}
+        try:
+            # A savepoint: the write commits whatever happens here, and a failed decision leaves its albums
+            # queued for the background pass.
+            with connection.transaction():
+                keys = refresh_album_separation_parts(connection, library_id, album_ids, config, outcome)
+                waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items()
+                                      if reason == "waiting")
+                waiting_ids = [int(row[0]) for row in rows(
+                    _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys})] if waiting_keys else []
+                parameters = {"library_id": library_id, "waiting_ids": waiting_ids}
+                connection.execute(_CLEAR_OWN_SQL, parameters)
+                if waiting_ids:
+                    connection.execute(_WAIT_OWN_SQL, parameters)
+        except Exception:
+            _LOGGER.warning("Album separation is left to the background pass for %s albums.", len(album_ids),
+                            exc_info=True)
+            continue
+        changed.extend(keys)
+    return tuple(sorted(set(changed)))
+
+
 def wake_for_switched_off_sources(connection: Any, config: Mapping[str, object]) -> None:
     """Record the sources the pass waits for; when one was switched off since, the albums waiting on it are
     due again. One keyed upsert, and the update only when a source went away. Committed on its own, before

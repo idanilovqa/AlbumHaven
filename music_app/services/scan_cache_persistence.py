@@ -1800,7 +1800,10 @@ class PostgresScanCacheAdapter:
                 _row_mapping(revision_row).get("inventory_mutation_revision") or 0
             )
             lap("targeted.album_credits_and_ratings")
+            from music_app.services.album_separation_drain import decide_own_marks
             from music_app.services.scoped_relation_projection import publish_affected_relation_projection_or_defer
+            # Separated in this transaction, so a deferred publication's albums are already decided too (0464).
+            affected_album_keys = set(affected_album_keys) | set(decide_own_marks(connection, self._config))
             publish_affected_relation_projection_or_defer(
                 connection, album_keys=affected_album_keys,
                 album_ids=prior_album_ids,
@@ -3932,6 +3935,10 @@ class PostgresScanCacheAdapter:
                     remove_untouched_deleted(
                         connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
                     )
+            # The albums this batch changed are separated before anything reads them (0464): the first
+            # published state is the decided one.
+            from music_app.services.album_separation_drain import decide_own_marks
+            decide_own_marks(connection, self._config)
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
@@ -6234,8 +6241,12 @@ def _patch_structural_relation_projection(
         if entry.get("album_id")
     }
     with persistence_stage("relation_publication"):
+        from music_app.services.album_separation_drain import decide_own_marks
+        # Separated in this transaction, so a deferred publication's albums are already decided too (0464).
+        separated = decide_own_marks(connection, config)
         return publish_affected_relation_projection_or_defer(
             connection, album_ids=album_ids | {int(value) for value in affected_album_ids if value is not None},
+            **({"album_keys": separated} if separated else {}),
             track_paths=set(previous_entries) | set(updated_entries), reason=reason, config=config,
             expected_gallery_generation=expected_gallery_generation,
         )

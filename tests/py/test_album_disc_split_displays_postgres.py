@@ -116,9 +116,10 @@ def test_stale_files_do_not_make_siblings_and_the_physical_folder_index_is_used(
         rows = folder_sibling_albums(counting, library_id, [disc_one["id"], albums["Amber Cry"]["id"]])
         assert counting.statements == 1
         # The module's own query, with its own parameters, on analysed rows: with sequential and bitmap
-        # scans off, the sibling join must reach files through the physical-folder index (0088), which
-        # proves that index serves this query's folder expression. The 400 other folders share the root
-        # and the library, so reading by root or from the library's tracks would read every file.
+        # scans off, the sibling join must reach files through a folder index, the physical-folder index
+        # (0088) or the folder-key index (0448), which proves one serves this query's folder expression. The
+        # 400 other folders share the root and the library, so reading by root or from the library's tracks
+        # would read every file.
         connection.execute("analyze library.local_track_files, library.local_tracks, library.local_albums")
         connection.execute("set local enable_seqscan = off")
         connection.execute("set local enable_bitmapscan = off")
@@ -126,7 +127,9 @@ def test_stale_files_do_not_make_siblings_and_the_physical_folder_index_is_used(
             "explain " + _SIBLINGS_SQL,
             {"library_id": library_id, "album_ids": sorted([disc_one["id"], albums["Amber Cry"]["id"]])},
         ).fetchall())
-    assert "local_track_files_active_physical_parent_idx" in plan, plan
+    sibling_read = next(line for line in plan.splitlines() if "on local_track_files sibling_files" in line)
+    assert any(index in sibling_read for index in (
+        "local_track_files_active_physical_parent_idx", "local_track_files_folder_key_idx")), plan
     # Amber Cry shares no folder; Gone's only Hazel Lane file is stale.
     assert [(row["album_id"], row["album_key"], row["folder_album_key"]) for row in rows] == sorted([
         (disc_one["id"], disc_one["album_key"], disc_two["album_key"]),

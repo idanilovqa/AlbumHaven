@@ -14,11 +14,18 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
+def _length(title):
+    """A song's length, from its title: different songs differ, the same song keeps its length. Folders whose
+    songs are equally long at every shared position stay one album (the same songs, b8ee73fae)."""
+    return 150 + sum(map(ord, title)) % 200
+
+
 def _songs(fixture, folder, prefix, count):
     entries = []
     for number in range(1, count + 1):
         entry = fixture.entry(f"Library/{folder}/{number:02}.flac", album="Solenium")
-        entry.update(title=f"{prefix} song {number}", track_number=number)
+        entry.update(title=f"{prefix} song {number}", track_number=number,
+                     duration_seconds=_length(f"{prefix} song {number}"))
         entries.append(entry)
     return entries
 
@@ -90,7 +97,8 @@ def _ratings(connection, library_id):
 
 
 def _rejoin(fixture, offset):
-    _persist(fixture, [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + offset}
+    _persist(fixture, [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + offset,
+                        "duration_seconds": _length(f"Tampa song {entry['track_number']}")}
                        for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)])
 
 
@@ -135,7 +143,8 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
 
     # The second folder's songs become the first folder's: one album again, under the key. The part album held
     # nothing chosen, so it is retired.
-    same = [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + 1}
+    same = [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + 1,
+             "duration_seconds": _length(f"Tampa song {entry['track_number']}")}
             for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)]
     _persist(fixture, same)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -408,7 +417,7 @@ def _band(fixture, folder, titles):
     entries = []
     for number, title in enumerate(titles, 1):
         entry = fixture.entry(f"Library/{folder}/{number:02} - {title}.flac", artist="Halcyon Drift", album="Halcyon Drift")
-        entry.update(album_artist="", title=title, track_number=number)
+        entry.update(album_artist="", title=title, track_number=number, duration_seconds=_length(title))
         entries.append(entry)
     return entries
 

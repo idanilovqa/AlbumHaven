@@ -508,7 +508,10 @@ const PERFORMANCE_TARGETS = {
           cutBefore: true,
           // Uncut, this group starts in the worker account's layout rows back-and-scroll leaves (its desktop
           // Covers and mobile Rows cases), as the shard runner's guard printed them in heavy-gates run
-          // 51244663043. A piece that starts here starts from the same rows.
+          // 51244663043. A piece that starts here starts from the same rows. It also starts a fresh app, which is
+          // faster (PR Gates run 51250441294: 11.4 s for the full preserve-scroll case against 15.9 s uncut on the
+          // same CPU model); the cases need no aged app, since each asserts that the response arrived between the
+          // input's start and end and that the app took the deferred path, and none has a time budget.
           startsFrom: {
             layout: {
               web_desktop: {

@@ -32,9 +32,10 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 
 
 # When the album (alias `family`) last changed as matching sees it: its row, or its newest track or file first
-# seen, or a file rewritten (a retag), read through the album's own tracks.
+# seen, or a file rewritten (a retag), read through the album's own tracks. A file's modification time counts no
+# later than the scan that saw it, so a file dated in the future (a wrong clock, a copy) never keeps it waiting.
 _LAST_CHANGED_SQL = """greatest(family.first_seen_at, (
-    select max(greatest(tracks.first_seen_at, files.first_seen_at, files.modified_at))
+    select max(greatest(tracks.first_seen_at, files.first_seen_at, least(files.modified_at, files.last_seen_at)))
     from library.local_tracks tracks
     left join library.local_track_files files on files.track_id = tracks.id
     where tracks.library_id = family.library_id and tracks.album_id = family.id))"""

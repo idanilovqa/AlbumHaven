@@ -301,3 +301,27 @@ def test_an_old_ended_job_never_answers_for_an_album_scanned_after_it_and_a_late
         connection.commit()
         _drain(connection, MATCHING_ON)
         assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+
+
+def test_a_file_dated_in_the_future_never_keeps_its_album_waiting(library):  # noqa: F811
+    """A file's modification time counts no later than when the scan saw it: a wrong clock or a copied file never
+    makes an album newer than every job that ends after it."""
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                       (solenium["id"],)).fetchone()["artist_id"]
+        connection.execute("""insert into library.local_artist_musicbrainz_matches
+            (library_id, local_artist_id, state, decision_source, evidence_summary)
+            values (%s, %s, 'not_found', 'automatic', 'x')""", (library_id, artist_id))
+        connection.execute("""update library.local_track_files files set modified_at = now() + interval '10 years'
+            from library.local_tracks tracks where tracks.id = files.track_id and tracks.album_id = %s""",
+                           (solenium["id"],))
+        _job(connection, library_id, solenium["id"], "succeeded")
+        connection.execute("""update ops.metadata_enrichment_jobs set completed_at = now() + interval '1 minute'
+            where library_id = %s and local_artist_id = %s""", (library_id, artist_id))
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        _drain(connection, MATCHING_ON)
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]

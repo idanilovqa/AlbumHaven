@@ -5,8 +5,12 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import struct
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,11 +18,11 @@ import pytest
 
 from music_app.services import audio_conversion
 from music_app.services.audio_conversion import (
-    FLAC, FLOAT_AUDIO, MP3, NOT_ENOUGH_SPACE, SOURCE_CHANGED, ConversionPlan, Part, SourceFile, convert_album,
-    temp_path)
+    DAMAGED_AUDIO, DSD_TOO_FAST, FLAC, FLOAT_AUDIO, MP3, NOT_ENOUGH_SPACE, SOURCE_CHANGED, UNCOVERED_AUDIO,
+    ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, temp_path)
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 from music_app.services.one_file_levels_postgres import file_identity
-from tests.py.lossless_formats_testing import ImageTrack, wrap_in_iso_image, write_cd_image
+from tests.py.lossless_formats_testing import ImageTrack, wrap_in_iso_image, write_cd_image, write_dsd_wavpack
 
 FFMPEG = resolve_ffmpeg_executable()
 pytestmark = pytest.mark.skipif(not FFMPEG, reason="the conversion tests need ffmpeg")
@@ -244,9 +248,12 @@ def test_parts_that_do_not_match_the_source_are_all_removed(tmp_path, monkeypatc
     source = _encode(tmp_path / "Saltwind.wv", seconds=1)
     real = audio_conversion._digest
 
-    def wrong(command, bits, into=None):
-        digest = real(command, bits, into)
-        return hashlib.sha256(b"not the source") if into is None else digest
+    calls = []
+
+    def wrong(command, bits, digest):
+        calls.append(command)
+        # The source's checksum is the first: it is fed something else than its audio.
+        return real(command, bits, hashlib.sha256() if len(calls) == 1 else digest)
 
     monkeypatch.setattr(audio_conversion, "_digest", wrong)
     result = convert_album(_plan(tmp_path, [source], [(0, 0, 30), (0, 30, None)]), ffmpeg_executable=FFMPEG)
@@ -258,3 +265,177 @@ def test_parts_that_do_not_match_the_source_are_all_removed(tmp_path, monkeypatc
 def test_a_parts_temporary_name_is_its_steps_and_its_place_next_to_the_final_path(tmp_path):
     final = tmp_path / "01 - Song.flac"
     assert temp_path("step9", 3, final) == tmp_path / ".album-haven-convert-step9-3.flac"
+
+
+def test_audio_before_the_first_part_or_after_the_last_is_refused_never_left_out_silently(tmp_path):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
+
+    # Audio before track 1's INDEX 01 that no part holds, and a last part ending before the file does.
+    late_start = convert_album(_plan(tmp_path, [source], [(0, 15, 75), (0, 75, None)]), ffmpeg_executable=FFMPEG)
+    early_end = convert_album(_plan(tmp_path, [source], [(0, 0, 75), (0, 75, 150)]), ffmpeg_executable=FFMPEG)
+
+    assert (late_start.ok, late_start.reason) == (False, UNCOVERED_AUDIO)
+    assert (early_end.ok, early_end.reason) == (False, UNCOVERED_AUDIO)
+    _assert_nothing_written(tmp_path)
+
+
+def test_an_album_of_sixty_songs_with_long_tags_is_converted_and_keeps_every_value_of_a_tag(tmp_path):
+    # Sixty songs, each with a long comment: far past Windows' 32,767-character command line if they rode on it.
+    source = _encode(tmp_path / "Saltwind.wv", seconds=6, tones=(220, 330, 440, 550, 660, 770, 880, 990, 1100, 1210))
+    lyrics = "Fen Ash sings of salt and wind. " * 40
+    plan = _plan(tmp_path, [source], [(0, 75 * n, 75 * (n + 1) if n < 59 else None) for n in range(60)], cover=None)
+    plan = ConversionPlan(plan.step_id, plan.target, plan.sources, [
+        Part(part.source_index, part.start_frame, part.end_frame, part.final_path,
+             {**part.tags, "comment": lyrics, "artist": ["Mara Dune", "Fen Ash"]}) for part in plan.parts])
+
+    result = convert_album(plan, ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    assert len(result.parts) == 60
+    assert b"".join(_pcm(part.temp_path) for part in result.parts) == _pcm(source)
+    tags = _tags(result.parts[59].temp_path)
+    assert tags["artist"] == ["Mara Dune", "Fen Ash"], "two artists stay two values"
+    assert tags["comment"] == [lyrics] and tags["title"] == ["Song 60"]
+
+
+def test_mp3_parts_keep_every_value_of_a_tag(tmp_path):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1, tones=(330,))
+    plan = _plan(tmp_path, [source], [(0, 0, None)], MP3)
+    plan = ConversionPlan(plan.step_id, plan.target, plan.sources, [
+        Part(0, 0, None, plan.parts[0].final_path, {**plan.parts[0].tags, "artist": ["Mara Dune", "Fen Ash"]})],
+        plan.cover)
+
+    result = convert_album(plan, ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    tags = _tags(result.parts[0].temp_path)
+    assert tags["TPE1"].text == ["Mara Dune", "Fen Ash"]
+    assert tags["TXXX:MusicBrainz Album Id"].text == ["00000000-0000-4000-8000-000000000007"]
+
+
+def test_parts_beyond_one_command_lines_length_are_written_in_several_runs_and_still_proven(tmp_path, monkeypatch):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
+    runs = []
+    real = audio_conversion._run
+    monkeypatch.setattr(audio_conversion, "_COMMAND_LIMIT", 1500)
+    monkeypatch.setattr(audio_conversion, "_run", lambda command: (runs.append(len(" ".join(command))), real(command)))
+
+    result = convert_album(_plan(tmp_path, [source], [(0, 15 * n, 15 * (n + 1) if n < 11 else None)
+                                                      for n in range(12)]), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    assert len(runs) > 1 and max(runs) <= 1500
+    assert b"".join(_pcm(part.temp_path) for part in result.parts) == _pcm(source)
+
+
+def _run_bounded(target, seconds: float):
+    done = threading.Thread(target=target, daemon=True)
+    done.start()
+    done.join(seconds)
+    return not done.is_alive()
+
+
+def test_ffmpegs_error_messages_never_stall_its_audio_and_a_run_has_a_time_limit(monkeypatch):
+    # Half a megabyte of messages before any audio: a pipe read only after the audio fills and both sides wait.
+    noisy = [sys.executable, "-c", "import sys; sys.stderr.write('e' * 500000); sys.stderr.flush();"
+                                   " sys.stdout.buffer.write(bytes(8))"]
+    outcome = []
+
+    def stream():
+        try:
+            audio_conversion._stream(noisy, lambda _chunk: None)
+        except ConversionRefused as refusal:
+            outcome.append(str(refusal))
+
+    assert _run_bounded(stream, 30), "the messages are drained beside the audio"
+    assert outcome == [audio_conversion.NOT_PROVEN], "and they still refuse"
+
+    monkeypatch.setattr(audio_conversion, "_TIMEOUT_SECONDS", 1)
+    hung = [sys.executable, "-c", "import time; time.sleep(60)"]
+    started = time.monotonic()
+    with pytest.raises(ConversionRefused):
+        audio_conversion._stream(hung, lambda _chunk: None)
+    assert time.monotonic() - started < 15, "the whole run has a time limit"
+
+
+def test_a_damaged_source_refuses_even_when_ffmpeg_ends_well(tmp_path):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=4)
+    damaged = bytearray(source.read_bytes())
+    for at in range(len(damaged) // 3, len(damaged) // 3 + 4000):
+        damaged[at] ^= 0x5A
+    source.write_bytes(bytes(damaged))
+
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, 300), (0, 300, 600), (0, 600, None)], MP3),
+                           ffmpeg_executable=FFMPEG)
+
+    assert (result.ok, result.reason) == (False, DAMAGED_AUDIO)
+    _assert_nothing_written(tmp_path)
+
+
+def test_free_space_is_added_up_per_drive_not_per_folder(tmp_path):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=2, tones=(330,))
+    plan = _plan(tmp_path, [source], [(0, 0, 75), (0, 75, None)])
+    (tmp_path / "Disc 2").mkdir()
+    plan = ConversionPlan(plan.step_id, plan.target, plan.sources, [
+        plan.parts[0], Part(0, 75, None, tmp_path / "Disc 2" / "02 - Song 2.flac", plan.parts[1].tags)], plan.cover)
+    # Room for one disc's one-second part with its margin, not for both: each folder alone would pass.
+    one_part = 44100 * 2 * 2 + len(COVER) * 2 + audio_conversion._SPACE_MARGIN_BYTES
+
+    result = convert_album(plan, ffmpeg_executable=FFMPEG, disk_usage=lambda _folder: SimpleNamespace(free=one_part))
+
+    assert (result.ok, result.reason) == (False, NOT_ENOUGH_SPACE)
+    _assert_nothing_written(tmp_path)
+
+
+def test_the_parts_are_on_disk_before_the_call_reports_success(tmp_path, monkeypatch):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
+    flushed = []
+    real = os.fsync
+    monkeypatch.setattr(audio_conversion.os, "fsync", lambda fd: (flushed.append(os.fstat(fd).st_ino), real(fd)))
+
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, 30), (0, 30, None)]), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    assert {part.temp_path.stat().st_ino for part in result.parts} <= set(flushed)
+
+
+def test_every_ffmpeg_run_is_below_normal_priority(tmp_path, monkeypatch):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
+    started = []
+    real = subprocess.Popen
+
+    def recorded(command, *args, **kwargs):
+        started.append((command, kwargs.get("creationflags", 0)))
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(audio_conversion.subprocess, "Popen", recorded)
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, 30), (0, 30, None)]), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    assert started
+    if os.name == "nt":
+        assert all(flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS for _command, flags in started)
+    else:
+        assert all(command[:3] == ["nice", "-n", "10"] for command, _flags in started)
+
+
+def test_dsd256_is_refused_for_flac_with_a_readable_reason(tmp_path):
+    source = _dsf(tmp_path / "Saltwind.dsf", seconds=0.05, frequency=1000, amplitude=0.5, rate=11_289_600)
+
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, None)], cover=None), ffmpeg_executable=FFMPEG)
+
+    assert (result.ok, result.reason) == (False, DSD_TOO_FAST)
+    _assert_nothing_written(tmp_path)
+
+
+@pytest.mark.parametrize(("target", "rate", "bits"), [(FLAC, 176400, 24), (MP3, 44100, None)])
+def test_a_dsd_wavpack_disc_image_is_converted_as_dsd_not_refused_as_floating_point(tmp_path, target, rate, bits):
+    # FFmpeg decodes DSD in WavPack under the codec "wavpack", as floating-point PCM: it is DSD all the same.
+    image = wrap_in_iso_image(write_dsd_wavpack(tmp_path / "stream.wv", seconds=2), tmp_path / "Saltwind.iso.wv")
+
+    result = convert_album(_plan(tmp_path, [image], [(0, 0, 75), (0, 75, None)], target, cover=None),
+                           ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    assert [(part.sample_rate, part.bit_depth) for part in result.parts] == [(rate, bits)] * 2
+    assert all(abs(part.duration_ms - 1000) <= 26 for part in result.parts)

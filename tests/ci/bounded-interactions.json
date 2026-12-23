@@ -17752,6 +17752,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/audio_conversion.py#_execute.<locals>.drain",
+      "action": "One thread per conversion FFmpeg run reads its error messages beside its audio, keeping the first five lines",
+      "entrypoints": [
+        "py:music_app/services/audio_conversion.py#_execute.<locals>.drain:background:thread"
+      ],
+      "owners": [
+        "music_app/services/audio_conversion.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/audio_conversion.py#_execute.<locals>.end",
+      "action": "One timer per conversion FFmpeg run ends it at its time limit",
+      "entrypoints": [
+        "py:music_app/services/audio_conversion.py#_execute.<locals>.end:background:thread"
+      ],
+      "owners": [
+        "music_app/services/audio_conversion.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/auth_bootstrap_postgres.py#PostgresAuthBootstrapService.reconcile_owner",
       "action": "Run reconciler PostgresAuthBootstrapService.reconcile_owner",
       "entrypoints": [

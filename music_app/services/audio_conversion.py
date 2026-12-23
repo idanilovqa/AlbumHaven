@@ -15,10 +15,15 @@ again to know them.
   rate, whose filter sits far above the audible range; no volume change. An MP3 of DSD is low-passed at 20 kHz.
 - Floating-point PCM is refused with a readable reason: neither format holds it without changing it.
 
-Each source is decoded once for all its parts (one FFmpeg run, its audio split at sample-exact boundaries: a CUE
-frame is round(frame * rate / 75) samples), so neighbouring parts share their boundary and the joined parts are the
-source. Free disk space is checked first, a final path that exists refuses, and so does a source whose size or
-modification time is no longer the approved one. Any failure removes every part this call wrote.
+Each FFmpeg run decodes a source once for its parts, its audio split at sample-exact boundaries (a CUE frame is
+round(frame * rate / 75) samples), so neighbouring parts share their boundary and the joined parts are the source. A
+source's parts hold all of it: they start at its beginning and the last runs to its end, or the call refuses. Free
+disk space is checked first, per drive; a final path that exists refuses, and so does a source whose size or
+modification time is no longer the approved one, and any error FFmpeg reports while it decodes. Tags are written by
+mutagen after the audio (every value of a tag kept, nothing on the command line); parts past one command line's length
+are written in further runs of the same source. Every FFmpeg run is below normal priority, its messages drained beside
+its audio, under one time limit. The parts are flushed to disk before success is reported. Any failure removes every
+part this call wrote.
 """
 from __future__ import annotations
 
@@ -28,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,7 +49,14 @@ _MP3_FRAME_SAMPLES = 1152
 # Beside the parts' own estimate: their tags, covers and the file system's own needs.
 _SPACE_MARGIN_BYTES = 64 * 1024 * 1024
 _TIMEOUT_SECONDS = 3600
+# Windows' command line holds 32,767 characters; the parts of one FFmpeg run stay well under it.
+_COMMAND_LIMIT = 30_000
+# FLAC's rates end at 655,350 Hz: DSD128's 352.8 kHz PCM is the fastest DSD it holds at the DSD's own half rate.
+_FLAC_DSD_RATE_LIMIT = 352_800
 _CHUNK = 1 << 20
+_BLOCK_SAMPLES = 4096
+# Lines FFmpeg reports when a source's audio itself is bad (its demuxer or decoder), whatever its exit code.
+_DECODE_ERROR = re.compile(rb"\[(?:dec|in#)|Error during demuxing|Invalid data found|Decoding error")
 # FFmpeg's DSD decoders give PCM at a DSD stream's bit rate / 8 (352.8 kHz for DSD64); its 24-bit PCM is at half that.
 _DSD_CODEC = re.compile(r"^dsd_")
 _FLOAT_FORMATS = ("flt", "fltp", "dbl", "dblp")
@@ -55,6 +68,12 @@ SOURCE_CHANGED = "A file of this album changed since it was approved, so nothing
 FLOAT_AUDIO = "This album's audio is floating-point, which FLAC and MP3 cannot hold unchanged, so it was not converted."
 NOT_PROVEN = "The converted files did not match the original audio, so nothing was kept."
 NOT_READ = "This album's audio could not be read, so nothing was converted."
+UNCOVERED_AUDIO = ("Part of this album's audio is in none of its songs (before the first or after the last), so "
+                   "nothing was converted.")
+DAMAGED_AUDIO = "Part of this album's audio is damaged and could not be decoded cleanly, so nothing was converted."
+DSD_TOO_FAST = ("This album's DSD audio is faster than DSD128, which FLAC cannot hold at its own rate, so it was not "
+                "converted.")
+TAGS_NOT_KEPT = "The converted files could not keep this album's tags, so nothing was kept."
 
 
 @dataclass(frozen=True)
@@ -70,7 +89,8 @@ class Part:
     start_frame: int
     end_frame: int | None  # None: to the source's end
     final_path: Path
-    tags: Mapping[str, str] = field(default_factory=dict)
+    # Tag name (mutagen's easy names for MP3) to its value, or to all its values (two artists stay two).
+    tags: Mapping[str, str | Sequence[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -116,10 +136,9 @@ class _Audio:
     sample_format: str
     bits: int
     seconds: float  # FFmpeg's reported duration; 0 when it reports none
-
-    @property
-    def dsd(self) -> bool:
-        return bool(_DSD_CODEC.match(self.codec))
+    # DSD by its codec (dsf, dff), or a WavPack stream that holds DSD, which FFmpeg decodes under "wavpack" as
+    # floating-point PCM at the DSD's byte rate.
+    dsd: bool = False
 
 
 def temp_path(step_id: str, number: int, final_path: Path) -> Path:
@@ -184,19 +203,22 @@ def _parts_by_source(plan: ConversionPlan) -> dict[int, list[tuple[int, Part]]]:
         for (_n, left), (_m, right) in zip(numbered, numbered[1:]):
             if left.end_frame != right.start_frame:
                 raise ValueError("a source's parts follow each other: each ends where the next one starts")
-        if numbered[-1][1].end_frame is not None and numbered[-1][1].end_frame <= numbered[-1][1].start_frame:
-            raise ValueError("a part ends after it starts")
+            if left.end_frame <= left.start_frame:
+                raise ValueError("a part ends after it starts")
+        # No audio is left in no part: none before the first part, none after the last.
+        if numbered[0][1].start_frame != 0 or numbered[-1][1].end_frame is not None:
+            raise ConversionRefused(UNCOVERED_AUDIO)
     return found
 
 
 def _probe(ffmpeg: str, path: Path) -> _Audio:
-    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-    from music_app.services.playback_own_lossless import ffmpeg_input_arguments
+    from music_app.services.ffmpeg_runtime import background_command
+    from music_app.services.playback_own_lossless import ffmpeg_input_arguments, wavpack_holds_dsd
 
     try:
-        report = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", *ffmpeg_input_arguments(path)],
-                                check=False, capture_output=True, timeout=_TIMEOUT_SECONDS,
-                                creationflags=hidden_subprocess_creation_flags())
+        command, flags = background_command([ffmpeg, "-hide_banner", "-nostdin", *ffmpeg_input_arguments(path)])
+        report = subprocess.run(command, check=False, capture_output=True, stdin=subprocess.DEVNULL,
+                                timeout=_TIMEOUT_SECONDS, creationflags=flags)
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
         raise ConversionRefused(NOT_READ) from None
     found = _AUDIO_LINE.search(report.stderr.decode(errors="replace"))
@@ -209,7 +231,11 @@ def _probe(ffmpeg: str, path: Path) -> _Audio:
                                                      else 8 if fmt.startswith("u8") else 0)
     duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", report.stderr.decode(errors="replace"))
     seconds = (int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])) if duration else 0.0
-    return _Audio(found["codec"], int(found["rate"]), channels, fmt, bits, seconds)
+    try:
+        dsd = bool(_DSD_CODEC.match(found["codec"])) or (found["codec"] == "wavpack" and wavpack_holds_dsd(path))
+    except OSError:
+        raise ConversionRefused(NOT_READ) from None
+    return _Audio(found["codec"], int(found["rate"]), channels, fmt, bits, seconds, dsd)
 
 
 def _channels_of(layout: str) -> int:
@@ -227,6 +253,8 @@ def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[
     if plan.target == FLAC:
         if audio.dsd:
             rate, bits = audio.rate // 2, 24
+            if rate > _FLAC_DSD_RATE_LIMIT:
+                raise ConversionRefused(DSD_TOO_FAST)
             return rate, bits, [f"aresample={rate}:resampler=soxr:precision=28:osf=s32"], [
                 "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"]
         if audio.bits == 16 and audio.sample_format.startswith("s16"):
@@ -246,7 +274,8 @@ def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[
 
 def _check_space(plan: ConversionPlan, audio: Sequence[_Audio], disk_usage: Callable[[str], object]) -> None:
     """The parts' size at most (FLAC: the PCM it holds; MP3: 320 kbps) against each target folder's free space."""
-    needed: dict[str, int] = {}
+    needed: dict[object, int] = {}
+    folders: dict[object, str] = {}
     for part in plan.parts:
         found = audio[part.source_index]
         rate, bits, _filters, _codec = _output(plan, found)
@@ -257,12 +286,24 @@ def _check_space(plan: ConversionPlan, audio: Sequence[_Audio], disk_usage: Call
         else:
             raise ConversionRefused(NOT_READ)
         size = seconds * (320_000 / 8 if bits is None else rate * found.channels * (2 if bits == 16 else 4))
-        folder = str(part.final_path.parent)
-        needed[folder] = needed.get(folder, 0) + int(size)
-    for folder, size in needed.items():
-        free = int(getattr(disk_usage(folder), "free"))
-        if free < size + len(plan.cover or b"") * len(plan.parts) + _SPACE_MARGIN_BYTES:
+        # Added up per drive: "Disc 1" and "Disc 2" on one drive share its free space.
+        drive = _drive(part.final_path.parent)
+        folders.setdefault(drive, str(part.final_path.parent))
+        needed[drive] = needed.get(drive, 0) + int(size) + len(plan.cover or b"")
+    for drive, size in needed.items():
+        free = int(getattr(disk_usage(folders[drive]), "free"))
+        if free < size + _SPACE_MARGIN_BYTES:
             raise ConversionRefused(NOT_ENOUGH_SPACE)
+
+
+def _drive(folder: Path) -> object:
+    """The volume ``folder`` is on (its nearest existing folder's device)."""
+    for place in (folder, *folder.parents):
+        try:
+            return os.stat(place).st_dev
+        except OSError:
+            continue
+    return str(folder)
 
 
 def _cover_file(plan: ConversionPlan, written: list[Path]) -> Path | None:
@@ -281,7 +322,8 @@ def _samples(frame: int, rate: int) -> int:
 
 def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Part]], audio: _Audio,
                   cover: Path | None, ffmpeg: str, written: list[Path]) -> list[WrittenPart]:
-    """One FFmpeg run decoding the source once: its audio split into every part at sample-exact boundaries."""
+    """The source decoded once per run for its parts, split at sample-exact boundaries; as many runs as one command
+    line's length needs. Then their tags, their proof and their flush to disk."""
     from music_app.services.playback_own_lossless import ffmpeg_input_arguments
 
     source = plan.sources[index]
@@ -290,31 +332,32 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
         inputs = list(ffmpeg_input_arguments(source.path))
     except RuntimeError:
         raise ConversionRefused(NOT_READ) from None
-    graph = [f"[0:a]{','.join([*filters, f'asplit={len(numbered)}'])}" + "".join(f"[s{n}]" for n, _p in numbered)]
-    outputs: list[str] = []
-    for number, part in numbered:
-        start = _samples(part.start_frame, rate)
-        end = f":end_sample={_samples(part.end_frame, rate)}" if part.end_frame is not None else ""
-        graph.append(f"[s{number}]atrim=start_sample={start}{end},asetpts=PTS-STARTPTS[o{number}]")
-        target = temp_path(plan.step_id, number, part.final_path)
-        written.append(target)
-        tags = [argument for key, value in part.tags.items() for argument in ("-metadata", f"{key}={value}")]
-        pictures = (["-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"] if cover is not None else [])
-        outputs += ["-map", f"[o{number}]", *pictures, *codec, "-map_metadata", "-1", *tags, "-f", plan.target, "-y",
-                    str(target)]
-    command = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs,
-               *(["-i", str(cover)] if cover is not None else []),
-               "-filter_complex", ";".join(graph), *outputs]
+    head = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs,
+            *(["-i", str(cover)] if cover is not None else [])]
+    pictures = ["-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"] if cover is not None else []
+    batch: list[tuple[int, Part]] = []
+    for item in numbered:
+        if batch and len(subprocess.list2cmdline(_command(head, [*batch, item], filters, rate, codec, pictures, plan,
+                                                              written=None))) > _COMMAND_LIMIT:
+            _run(_command(head, batch, filters, rate, codec, pictures, plan, written))
+            batch = []
+        batch.append(item)
+    command = _command(head, batch, filters, rate, codec, pictures, plan, written)
+    if len(subprocess.list2cmdline(command)) > _COMMAND_LIMIT:
+        raise ConversionRefused(NOT_READ)
     _run(command)
+    for number, part in numbered:
+        _write_tags(temp_path(plan.step_id, number, part.final_path), part.tags)
     if plan.target == FLAC:
-        _prove_flac(ffmpeg, inputs, filters, rate, bits or 16, audio.channels, numbered, plan, index)
-    lengths = [_decoded_samples(ffmpeg, temp_path(plan.step_id, number, part.final_path), rate, audio.channels
-                                if plan.target == FLAC else 2) for number, part in numbered]
-    if plan.target == MP3:
+        lengths = _prove_flac(ffmpeg, inputs, filters, bits or 16, audio.channels, numbered, plan)
+    else:
+        lengths = [_decoded_samples(ffmpeg, temp_path(plan.step_id, number, part.final_path), rate, 2)
+                   for number, part in numbered]
         _prove_mp3(ffmpeg, inputs, filters, rate, numbered, lengths)
     results = []
     for (number, part), samples in zip(numbered, lengths):
         path = temp_path(plan.step_id, number, part.final_path)
+        _flush(path)
         identity = file_identity(path)
         results.append(WrittenPart(path, part.final_path, plan.target, rate, bits, round(samples * 1000 / rate),
                                    int(identity["file_size_bytes"]), identity, index, part.start_frame,
@@ -322,34 +365,87 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
     return results
 
 
-def _prove_flac(ffmpeg: str, inputs: list[str], filters: list[str], rate: int, bits: int, channels: int,
-                numbered: list[tuple[int, Part]], plan: ConversionPlan, index: int) -> None:
-    """The source's segment, decoded as the parts were made, against all its parts decoded and joined: one checksum."""
-    first, last = numbered[0][1], numbered[-1][1]
-    end = f":end_sample={_samples(last.end_frame, rate)}" if last.end_frame is not None else ""
+def _command(head: list[str], batch: list[tuple[int, Part]], filters: list[str], rate: int, codec: list[str],
+             pictures: list[str], plan: ConversionPlan, written: list[Path] | None) -> list[str]:
+    """One FFmpeg run writing ``batch``'s parts from one decode; their temporary paths are added to ``written``."""
+    graph = [f"[0:a]{','.join([*filters, f'asplit={len(batch)}'])}" + "".join(f"[s{n}]" for n, _p in batch)]
+    outputs: list[str] = []
+    for number, part in batch:
+        end = f":end_sample={_samples(part.end_frame, rate)}" if part.end_frame is not None else ""
+        # Whole blocks from the part's first sample: a cut inside a decoded frame would start it with a few samples,
+        # which FLAC's encoder cannot take as its first block.
+        graph.append(f"[s{number}]atrim=start_sample={_samples(part.start_frame, rate)}{end},"
+                     f"asetpts=PTS-STARTPTS,asetnsamples=n={_BLOCK_SAMPLES}:p=0[o{number}]")
+        target = temp_path(plan.step_id, number, part.final_path)
+        if written is not None:
+            written.append(target)
+        outputs += ["-map", f"[o{number}]", *pictures, *codec, "-map_metadata", "-1", "-f", plan.target, "-y",
+                    str(target)]
+    return [*head, "-filter_complex", ";".join(graph), *outputs]
+
+
+def _write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
+    """A part's tags, every value of each kept, read back to be sure."""
+    from mutagen import File
+
+    wanted = {name.casefold(): [value] if isinstance(value, str) else [str(item) for item in value]
+              for name, value in tags.items()}
+    if not wanted:
+        return
+    try:
+        audio = File(path, easy=True)
+        if audio.tags is None:
+            audio.add_tags()
+        for name, values in wanted.items():
+            audio[name] = values
+        audio.save()
+        kept = File(path, easy=True)
+        same = all([str(value) for value in kept.get(name, [])] == values for name, values in wanted.items())
+    except Exception:
+        same = False
+    if not same:
+        raise ConversionRefused(TAGS_NOT_KEPT)
+
+
+def _flush(path: Path) -> None:
+    """``path`` on the disk itself, so a power cut after the originals go never leaves an empty part."""
+    with open(path, "r+b") as handle:
+        os.fsync(handle.fileno())
+    if os.name != "nt":
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
+
+
+def _prove_flac(ffmpeg: str, inputs: list[str], filters: list[str], bits: int, channels: int,
+                numbered: list[tuple[int, Part]], plan: ConversionPlan) -> list[int]:
+    """The whole source, decoded as the parts were made, against all its parts decoded and joined: one checksum. The
+    samples each part decoded to."""
     raw = "s16le" if bits == 16 else "s32le"
-    trim = f"atrim=start_sample={_samples(first.start_frame, rate)}{end}"
-    source = _digest([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs, "-map", "0:a:0",
-                      "-af", ",".join([*filters, trim]), "-f", raw, "-"], bits)
+    shaped = ["-af", ",".join(filters)] if filters else []
+    source = hashlib.sha256()
+    _digest([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs, "-map", "0:a:0", *shaped,
+             "-f", raw, "-"], bits, source)
     joined = hashlib.sha256()
+    lengths = []
     for number, part in numbered:
-        _digest([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i",
-                 str(temp_path(plan.step_id, number, part.final_path)), "-map", "0:a:0", "-f", raw, "-"], bits, joined)
-    if source.digest() != joined.digest() or not channels:
+        read = _digest([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", "-i",
+                        str(temp_path(plan.step_id, number, part.final_path)), "-map", "0:a:0", "-f", raw, "-"], bits,
+                       joined)
+        lengths.append(read // (channels * (2 if bits == 16 else 4)))
+    if source.digest() != joined.digest():
         raise ConversionRefused(NOT_PROVEN)
+    return lengths
 
 
 def _prove_mp3(ffmpeg: str, inputs: list[str], filters: list[str], rate: int, numbered: list[tuple[int, Part]],
                lengths: list[int]) -> None:
-    """Each MP3 part as long as its segment, and all of them as long as the source's, within one frame per part."""
-    first, last = numbered[0][1], numbered[-1][1]
-    if last.end_frame is None:
-        end = f":end_sample={_samples(last.end_frame, rate)}" if last.end_frame is not None else ""
-        trim = f"atrim=start_sample={_samples(first.start_frame, rate)}{end}"
-        counted = _count([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs, "-map", "0:a:0", "-af",
-                          ",".join([*filters, trim]), "-ac", "2", "-f", "s16le", "-"]) // 4
-    else:
-        counted = _samples(last.end_frame, rate) - _samples(first.start_frame, rate)
+    """Each MP3 part as long as its segment, and all of them as long as the whole source, within one frame per part."""
+    shaped = ["-af", ",".join(filters)] if filters else []
+    counted = _count([ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs, "-map", "0:a:0", *shaped,
+                      "-ar", str(rate), "-ac", "2", "-f", "s16le", "-"]) // 4
     for (_number, part), samples in zip(numbered, lengths):
         if part.end_frame is not None:
             expected = _samples(part.end_frame, rate) - _samples(part.start_frame, rate)
@@ -365,10 +461,12 @@ def _decoded_samples(ffmpeg: str, path: Path, rate: int, channels: int) -> int:
                    "-ar", str(rate), "-ac", str(channels), "-f", "s16le", "-"]) // (2 * channels)
 
 
-def _digest(command: list[str], bits: int, into=None):
-    digest = into if into is not None else hashlib.sha256()
+def _digest(command: list[str], bits: int, digest) -> int:
+    """``command``'s raw output added to ``digest``; the bytes it read."""
+    read = [0]
 
     def feed(chunk: bytes) -> None:
+        read[0] += len(chunk)
         if bits == 24:
             # 24-bit audio decodes as 32-bit samples whose low byte FLAC does not keep: compare what it holds.
             chunk = bytearray(chunk)
@@ -376,7 +474,7 @@ def _digest(command: list[str], bits: int, into=None):
         digest.update(chunk)
 
     _stream(command, feed)
-    return digest
+    return read[0]
 
 
 def _count(command: list[str]) -> int:
@@ -387,37 +485,72 @@ def _count(command: list[str]) -> int:
 
 def _stream(command: list[str], feed: Callable[[bytes], None]) -> None:
     """``command``'s raw output fed in chunks (a whole album's PCM never sits in memory); any error refuses."""
-    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               creationflags=hidden_subprocess_creation_flags())
-    assert process.stdout is not None and process.stderr is not None
-    with process:
-        # Each 4-byte sample stays whole across chunks: reads are a multiple of 4 bytes.
-        pending = b""
-        while chunk := process.stdout.read(_CHUNK):
-            data = pending + chunk
-            cut = len(data) - len(data) % 4
-            feed(data[:cut])
-            pending = data[cut:]
-        if pending:
-            feed(pending)
-        errors = process.stderr.read()
-        process.wait(timeout=_TIMEOUT_SECONDS)
-    if process.returncode != 0 or errors.strip():
+    code, errors, expired = _execute(command, feed)
+    if expired or code != 0 or errors:
         raise ConversionRefused(NOT_PROVEN)
 
 
 def _run(command: list[str]) -> None:
-    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-
+    """A writing run: it fails to start or ends badly (not read), or reports any error while it decodes (damaged)."""
     try:
-        report = subprocess.run(command, check=False, capture_output=True, timeout=_TIMEOUT_SECONDS,
-                                creationflags=hidden_subprocess_creation_flags())
-    except (OSError, subprocess.TimeoutExpired):
+        code, errors, expired = _execute(command, None)
+    except OSError:
         raise ConversionRefused(NOT_READ) from None
-    if report.returncode != 0:
+    if not expired and errors and (code == 0 or any(_DECODE_ERROR.search(line) for line in errors)):
+        raise ConversionRefused(DAMAGED_AUDIO)
+    if expired or code != 0:
         raise ConversionRefused(NOT_READ)
+
+
+def _execute(command: list[str], feed: Callable[[bytes], None] | None) -> tuple[int, list[bytes], bool]:
+    """One FFmpeg run below normal priority: its exit code, its first error lines (drained beside its audio, so a
+    damaged file's many messages never stall it) and whether its time limit ended it."""
+    from music_app.services.ffmpeg_runtime import background_command
+
+    command, flags = background_command(command)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE if feed is not None else subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, creationflags=flags)
+    assert process.stderr is not None
+    errors: list[bytes] = []
+    expired = threading.Event()
+
+    def drain() -> None:
+        for line in iter(lambda: process.stderr.readline(4096), b""):
+            if line.strip() and len(errors) < 5:
+                errors.append(line.strip()[:500])
+
+    def end() -> None:
+        expired.set()
+        process.kill()
+
+    draining = threading.Thread(target=drain, daemon=True)
+    limit = threading.Timer(_TIMEOUT_SECONDS, end)
+    draining.start()
+    limit.start()
+    try:
+        if feed is not None:
+            assert process.stdout is not None
+            # Each 4-byte sample stays whole across chunks: reads are a multiple of 4 bytes.
+            pending = b""
+            while chunk := process.stdout.read(_CHUNK):
+                data = pending + chunk
+                cut = len(data) - len(data) % 4
+                feed(data[:cut])
+                pending = data[cut:]
+            if pending:
+                feed(pending)
+        code = process.wait()
+    finally:
+        limit.cancel()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        draining.join()
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
+    return code, list(errors), expired.is_set()
 
 
 def _remove(paths: Sequence[Path]) -> None:

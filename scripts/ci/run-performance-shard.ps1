@@ -115,6 +115,10 @@ $foundationWriter = Join-Path $RepositoryRoot 'scripts\ci\write-foundation-versi
 $sharedAppBatchPlanner = Join-Path $RepositoryRoot 'scripts\performance-shared-app-batch.cjs'
 $prepareArtworkDiversityFixture = Join-Path $RepositoryRoot 'scripts\ci\prepare-artwork-diversity-fixture.ps1'
 $nodePath = (Get-Command node -ErrorAction Stop).Source
+# The library variants this shard's targets start from besides 'ready': each target's declared fixtureState
+# (run-performance-playwright.cjs), once each, in target order. The image build and restore take them from here.
+$fixtureStates = @(& $nodePath -e "const t = require(process.argv[1]).PERFORMANCE_TARGETS; process.stdout.write([...new Set(process.argv.slice(2).map((name) => t[name.split('#')[0]]?.fixtureState).filter(Boolean))].join('\n'))" $performanceRunner @targetNames)
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the targets'' fixture states.' }
 $stateRoot = Join-Path $RunnerTemp "album-haven-performance-shard-$ShardName"
 $profileSessionRoot = Join-Path $stateRoot 'prepared-profile'
 $foundationRoot = Join-Path $RunnerTemp 'album-haven-performance-foundations'
@@ -152,6 +156,8 @@ $prepareSeconds = $null
 # How this job prepared its library, set where it happens: a restore that fails throws, never falls back to a build.
 $script:imageCase = 'built'
 $restoreSeconds = [System.Collections.Generic.List[double]]::new()
+# Each declared fixture state's own restore (Restore-PerformanceLibraryImage), reported apart from the prepare time.
+$stateSeconds = [ordered]@{}
 $unitTimes = [System.Collections.Generic.List[object]]::new()
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
@@ -402,8 +408,8 @@ function Build-PerformanceImage {
     } else {
         Import-FixtureIntoDatabase 'missing'
     }
-    # The cold-start target starts from the deploy step's state; the library image carries it for every shard.
-    if ($targetNames -contains 'cold-start' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
+    # A target that declares the deploy state starts from it; the library image carries it for every shard.
+    if ($fixtureStates -contains 'deploy' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
     $built = Invoke-PerformanceImage $arguments
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$built.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
@@ -426,12 +432,15 @@ function Export-PerformanceLibraryImage {
 # A shard given the run's library image restores it instead of loading and preparing the library, and freezes each
 # restored variant as its golden image, so the restores between targets are the same clones as after a build.
 function Restore-PerformanceLibraryImage {
-    $variants = if ($targetNames -contains 'cold-start') { 'deploy,ready' } else { 'ready' }
+    $variants = @($fixtureStates) + @('ready')
     $restored = Invoke-PerformanceImage @(
         '--mode=restore-library-image', "--cloner-url=$imageClonerUrl", "--library-image=$LibraryImage",
         "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT", "--profile=$FixtureProfile",
-        "--variants=$variants"
+        "--variants=$($variants -join ',')"
     )
+    foreach ($state in $fixtureStates) {
+        $stateSeconds[$state] = [Math]::Round((@($restored.variants.$state.phase_ms.PSObject.Properties.Value) | Measure-Object -Sum).Sum / 1000, 1)
+    }
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$restored.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($restored.key)"))
     $script:imageCase = 'prepared'
@@ -740,7 +749,12 @@ if ($TimesReport) {
     $setups = [ordered]@{}
     if ($null -ne $jobSetupSeconds -and $jobSetupSeconds -ge 0) { $setups['performance:job'] = $jobSetupSeconds }
     if ($null -ne $prepareSeconds -and $TimesProfile) {
-        $setups["performance:${TimesProfile}:prepare:$($script:imageCase)"] = $prepareSeconds
+        $stateTotal = 0
+        foreach ($state in $stateSeconds.Keys) {
+            $setups["performance:${TimesProfile}:state:${state}:$($script:imageCase)"] = $stateSeconds[$state]
+            $stateTotal += $stateSeconds[$state]
+        }
+        $setups["performance:${TimesProfile}:prepare:$($script:imageCase)"] = [Math]::Round($prepareSeconds - $stateTotal, 1)
         if ($restoreSeconds.Count -gt 0) { $setups["performance:${TimesProfile}:restore"] = @($restoreSeconds) }
     }
     [ordered]@{

@@ -115,6 +115,9 @@ test('performance weights split each target from the preparation or restore befo
   assert.equal(jobSeconds(['a', 'b'], profile, 100, ['b']), 100 + 400 + 350);
   // Nor does a target that reloads its own fixture (run-performance-shard.ps1 $selfRestoringTargets).
   assert.equal(jobSeconds(['a', 'b', 'c', 'd'], profile, 100, ['b'], ['c']), 100 + 400 + 420);
+  // A profile's declared fixture states add their cost to the part that holds their targets (pack-performance-shards).
+  assert.equal(jobSeconds(['a', 'b'], { ...profile, statesSeconds: (part) => (part.includes('a') ? 60 : 0) }, 100, ['b']),
+    100 + 400 + 350 + 60);
   const unsplit = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 5000);
   assert.deepEqual(unsplit.parts, [['a', 'b', 'c', 'd']], 'a profile that fits stays in one job');
   const split = splitProfile(['a', 'b', 'c', 'd'], profile, 100, ['b'], 900);

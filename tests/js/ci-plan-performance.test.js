@@ -53,6 +53,36 @@ function unitsOf(jobs) {
   return jobs.flatMap((job) => job.units);
 }
 
+// A target that declares a fixtureState (cold-start: 'deploy') makes its shard restore that variant of the library
+// image beside 'ready'. That restore is a cost of the shard, counted once for each declared state, and only in an
+// image case where it is measured on its own (performance:<profile>:state:<state>:<case>).
+test('a shard pays once for each fixture state its targets declare, as measured for that image case', () => {
+  const predicted = (targets, setups = {}, definitions = PERFORMANCE_TARGETS) => {
+    const store = measuredStore();
+    Object.assign(store.setups, setups);
+    const jobs = productionJobs(planPerformance({ profiles: profiles(targets), store, definitions }));
+    assert.equal(jobs.length, 1);
+    return jobs[0].predicted;
+  };
+  const deploy = { [`performance:${PROFILE}:state:deploy:prepared`]: [90] };
+  assert.equal(PERFORMANCE_TARGETS['cold-start'].fixtureState, 'deploy');
+
+  const without = predicted(['cold-start', 'search-browse']);
+  const withState = predicted(['cold-start', 'search-browse'], deploy);
+  assert.deepEqual(withState, { ...without, prepared: without.prepared + 90 }, 'raw and built have no measured state cost');
+
+  // Two targets of one state in one shard restore it once.
+  const both = { ...PERFORMANCE_TARGETS, 'search-browse': { ...PERFORMANCE_TARGETS['search-browse'], fixtureState: 'deploy' } };
+  assert.equal(predicted(['cold-start', 'search-browse'], deploy, both).prepared, without.prepared + 90);
+
+  // Measured for the built case too, the cost reaches the worst case the packer fits, and only that case.
+  const built = predicted(['cold-start', 'search-browse'], { ...deploy, [`performance:${PROFILE}:state:deploy:built`]: [50] });
+  assert.deepEqual(built, { ...withState, built: withState.built + 50 });
+
+  // A shard without such a target pays nothing.
+  assert.deepEqual(predicted(['cover-lookup', 'search-browse'], deploy), predicted(['cover-lookup', 'search-browse']));
+});
+
 test('artist-tree-scroll-navigation declares its split groups, and they partition its cases', () => {
   const target = PERFORMANCE_TARGETS[ARTIST_TREE];
   assert.deepEqual(target.split.groups.map((group) => group.name), Object.keys(GROUP_SECONDS));

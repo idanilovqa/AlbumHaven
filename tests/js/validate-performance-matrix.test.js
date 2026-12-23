@@ -540,7 +540,8 @@ test('the shard runner restores a given library image instead of building one an
   const runner = fs.readFileSync(shardRunnerPath, 'utf8');
   assert.match(runner, /if \(\$LibraryImageExport\) \{\s*Build-PerformanceImage\s*Export-PerformanceLibraryImage\s*\} elseif \(\$LibraryImage\) \{\s*Restore-PerformanceLibraryImage\s*\}/);
   assert.match(runner, /'--mode=restore-library-image'/);
-  assert.match(runner, /\$variants = if \(\$targetNames -contains 'cold-start'\) \{ 'deploy,ready' \} else \{ 'ready' \}/);
+  // Its targets' declared fixture states, then 'ready' (run-performance-shard-contract.test.js runs the expression).
+  assert.match(runner, /\$variants = @\(\$fixtureStates\) \+ @\('ready'\)/);
   assert.match(runner, /\$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = \[string\]\$restored\.key\s*\r?\n\s*\[void\]\(Invoke-PerformanceImage @\('--mode=verify'/);
   assert.match(runner, /The library image holds only the released synthetic-large-library fixture/);
 });

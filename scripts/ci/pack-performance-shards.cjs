@@ -38,7 +38,7 @@ function jobSeconds(targets, profile, jobSetupSeconds, mutating, selfRestoring =
   return targets.reduce((sum, target, index) => (
     sum + profile.targetSeconds[target]
       + (restoresBefore(targets, index, mutating, selfRestoring) ? profile.restoreSeconds : 0)
-  ), jobSetupSeconds + profile.prepareSeconds);
+  ), jobSetupSeconds + profile.prepareSeconds + (profile.statesSeconds ? profile.statesSeconds(targets) : 0));
 }
 
 // The fewest order-preserving parts whose longest job fits the limit (or the shortest possible).
@@ -131,17 +131,33 @@ function cartesian(lists) {
   return lists.reduce((combos, list) => combos.flatMap((combo) => list.map((item) => [...combo, item])), [[]]);
 }
 
-function profileSetup(store, profile, libraryImage) {
+// A target that declares a fixtureState (run-performance-playwright.cjs) starts from that variant of the library,
+// which its shard restores or builds beside 'ready': a cost of the shard, once for each state its targets declare.
+// It counts only in an image case where the shard measures it on its own (performance:<profile>:state:<state>:<case>);
+// elsewhere it is still inside that case's prepare time.
+function profileSetup(store, profile, libraryImage, targets, definitions) {
   const prepare = {};
   for (const imageCase of IMAGE_CASES) {
     const key = `performance:${profile}:prepare:${libraryImage ? imageCase : 'built'}`;
     prepare[imageCase] = ciTimes.setupSeconds(store, key) ?? ciTimes.setupSeconds(store, `performance:${profile}:prepare:built`) ?? 0;
   }
+  const stateOf = Object.fromEntries(targets.filter((target) => definitions[target]?.fixtureState)
+    .map((target) => [target, definitions[target].fixtureState]));
+  const state = Object.fromEntries([...new Set(Object.values(stateOf))].map((name) => [name, Object.fromEntries(IMAGE_CASES
+    .map((imageCase) => [imageCase, ciTimes.setupSeconds(store, `performance:${profile}:state:${name}:${imageCase}`) ?? 0]))]));
   return {
     job: ciTimes.setupSeconds(store, 'performance:job') ?? 0,
     prepare,
     restore: ciTimes.setupSeconds(store, `performance:${profile}:restore`) ?? 0,
+    stateOf,
+    state,
   };
+}
+
+// The declared fixture states' cost for one part of a profile, in one image case.
+function statesSeconds(setup, targets, imageCase) {
+  return [...new Set(targets.map((target) => setup.stateOf[target]).filter(Boolean))]
+    .reduce((sum, name) => sum + setup.state[name][imageCase], 0);
 }
 
 // A unit's planned seconds: its own samples; for a split target without them, its groups' samples scaled so
@@ -170,7 +186,9 @@ function predictPart(pieces, setup, seconds, mutating, selfRestoring) {
   const names = pieces.map(unitKey);
   const work = names.reduce((sum, name, index) => sum + seconds[name]
     + (index > 0 && mutating.includes(pieceTarget(pieces[index - 1].target)) && !selfRestoring.includes(pieces[index].target) ? setup.restore : 0), 0);
-  return Object.fromEntries(IMAGE_CASES.map((imageCase) => [imageCase, Math.round(setup.job + setup.prepare[imageCase] + work)]));
+  const targets = pieces.map((piece) => piece.target);
+  return Object.fromEntries(IMAGE_CASES.map((imageCase) => [imageCase,
+    Math.round(setup.job + setup.prepare[imageCase] + statesSeconds(setup, targets, imageCase) + work)]));
 }
 
 function fits(predicted, limits) {
@@ -185,7 +203,7 @@ function partsSummary(parts, limits) {
 // The fewest parts that fit, for one profile: every split variant of its splittable targets through
 // splitProfile, whose limit folds both cases into one (the built case's preparation is the larger).
 function planProfile(profile, config, store, definitions, mutating, selfRestoring, suiteUnits, estimated, limits) {
-  const setup = profileSetup(store, profile, config.libraryImage === true);
+  const setup = profileSetup(store, profile, config.libraryImage === true, config.targets, definitions);
   const limit = Math.min(limits.worstCaseSeconds, limits.targetSeconds - setup.prepare.raw + setup.prepare.built);
   let best = null;
   for (const variant of cartesian(config.targets.map((target) => targetVariants(target, definitions[target])))) {
@@ -193,7 +211,10 @@ function planProfile(profile, config, store, definitions, mutating, selfRestorin
     const seconds = Object.fromEntries(pieces.map((piece) => [unitKey(piece), pieceSeconds(store, piece, definitions, suiteUnits, estimated)]));
     const names = pieces.map(unitKey);
     const pieceMutating = names.filter((name) => mutating.includes(pieceTarget(name.slice('performance:'.length))));
-    const split = splitProfile(names, { prepareSeconds: setup.prepare.built, restoreSeconds: setup.restore, targetSeconds: seconds },
+    const split = splitProfile(names, {
+      prepareSeconds: setup.prepare.built, restoreSeconds: setup.restore, targetSeconds: seconds,
+      statesSeconds: (part) => statesSeconds(setup, part.map((name) => pieceTarget(name.slice('performance:'.length))), 'built'),
+    },
       setup.job, pieceMutating, limit, names.filter((name) => selfRestoring.includes(name.slice('performance:'.length))));
     // Two pieces of one target in one part are the coarser variant, tried on its own.
     if (split.parts.some((part) => new Set(part.map(pieceTarget)).size !== part.length)) continue;

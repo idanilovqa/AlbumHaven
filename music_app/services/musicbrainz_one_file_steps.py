@@ -86,6 +86,19 @@ _SEGMENT_TRACKS_SQL = """
     where media.library_id = %(library_id)s and media.private_path = %(path)s
     order by segments.start_frame, segments.track_id
 """
+# A handed-off split's parts still waiting for their apply (library.track_file_handoffs, by its step).
+_PARTS_WAITING_SQL = """
+    select exists (select 1 from library.track_file_handoffs
+                   where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new') as waiting
+"""
+# The originals done splits keep handed off, each still on disk when its split was finished (the Recycle Bin refused
+# it): its split's done step by its key, and its path.
+_KEPT_ORIGINALS_SQL = """
+    select handoffs.library_id, handoffs.step_id, handoffs.path
+    from library.musicbrainz_file_steps steps
+    join library.track_file_handoffs handoffs on handoffs.step_id = steps.id and handoffs.kind = 'original'
+    where steps.kind = 'split' and steps.state = 'done'
+"""
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets
     where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
@@ -876,8 +889,43 @@ class OneFileSteps:
                 self._file_changes.prove_handoff(connection, library_id, step_id)
             self._apply_split(step_id, move)
             return None
-        self._finish_split(step_id, move)
-        return None
+        with self._connect(self._database_url) as connection:
+            waiting = bool(_mapping(connection.execute(
+                _PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step_id}).fetchone())["waiting"])
+        if not waiting:
+            self._finish_split(step_id, move)  # Applied, then its original taken out: only finished.
+            return None
+        # The original went (moved or deleted) while its parts waited for their apply.
+        missing = next((str(part["target"]) for part in move["parts"] if not os.path.lexists(str(part["target"]))),
+                       None)
+        if missing is None:
+            with self._connect(self._database_url) as connection:
+                self._file_changes.prove_handoff(connection, library_id, step_id)
+            entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), tuple(move["root"]))
+                       for part in move["parts"]}
+            with self._connect(self._database_url) as connection:
+                self._file_changes.apply_handed_off(connection, library_id, step_id, entries, action="Split",
+                                                    config=self._config)
+            self._finish_split(step_id, move)
+            return None
+        reason = (f"{file_name(str(move['source']))} was gone before its split was published, and "
+                  f"{file_name(missing)} is missing, so the split was not finished.")
+        with self._connect(self._database_url) as connection:
+            self._file_changes.release_step(connection, library_id, step_id)
+            append_many(connection, library_id, [{"action": "Split not finished", "event_type": "file_change",
+                                                  "source": "library", "level": "warning", "message": reason}])
+            finish_step(connection, step_id, "failed", reason)
+        return reason
+
+    def release_gone_originals(self) -> None:
+        """An original a done split kept handed off (the Recycle Bin refused it) is read by scans again once it is no
+        longer on disk (the user removed it), so such rows go with their files."""
+        with self._connect(self._database_url) as connection:
+            kept = [_mapping(row) for row in connection.execute(_KEPT_ORIGINALS_SQL).fetchall()]
+        gone = {(int(row["library_id"]), int(row["step_id"])) for row in kept if not os.path.lexists(str(row["path"]))}
+        for library_id, step_id in sorted(gone):
+            with self._connect(self._database_url) as connection:
+                self._file_changes.release_originals(connection, library_id, step_id)
 
     # -- Shared -------------------------------------------------------------------------------------------------
 

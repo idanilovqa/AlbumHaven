@@ -600,3 +600,67 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
             assert (sheet["cue_path"], sheet["shown"]) == (f"{folder}/CD2/Image.cue", "CD2/Image.flac")
     plans = [repository.one_file_plan(library_id=None, album_key="rel-cedar", part=part) for part in (1, 2)]
     assert [plan["written"]["cue_path"] for plan in plans] == [f"{folder}/CD1/Image.cue", f"{folder}/CD2/Image.cue"]
+
+
+def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_its_kept_original_by_key(
+        watcher_repair_inventory, monkeypatch):
+    """On real Postgres: the sheet write_cue creates, indexed as a scan indexes it, gives each song its track at its
+    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an original a done
+    split keeps handed off is released once its file is gone from the disk."""
+    from pathlib import Path
+
+    from music_app.services import library_file_changes, scan_cache_persistence
+    from music_app.services.cue_external_writer import create_external_cue, reconcile_external_cue
+    from music_app.services.musicbrainz_file_steps import finish_step, record_step
+    from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
+    from music_app.services.musicbrainz_one_file_steps import _PARTS_WAITING_SQL, OneFileSteps
+
+    fixture = watcher_repair_inventory
+    image = fixture.entry("Harbor Ensemble/Tide Hours/Tide Hours.mp3", album="Tide Hours", artist="Harbor Ensemble")
+    image.update(duration_seconds=120)
+    fixture.seed(image)
+    tracks = [{"disc_number": 1, "track_number": number, "title": title, "artist": "", "length_ms": 60_000}
+              for number, title in enumerate(["Gull", "Heron"], start=1)]
+    sheet = Path(cue_path_for(image["path"]))
+    create_external_cue(sheet, render_release_cue(audio_name=Path(image["path"]).name, album_title="Tide Hours",
+                                                  album_artist="Harbor Ensemble", tracks=tracks, starts=[0, 4500]))
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: fixture.adapter)
+    reconcile_external_cue(fixture.config, root_path=Path(fixture.roots[0]["path"]), root_id=fixture.roots[0]["id"],
+                           source_path=sheet, media_durations={image["path"]: 120.0})
+    steps = OneFileSteps(fixture.config, connect=lambda _url: isolatedPostgres._connect(fixture.runtime_url))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+
+    segments = steps._segments(library_id, image["path"])
+    assert [segment["start_frame"] for segment in segments] == [0, 4500]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        titles = [connection.execute("select title from library.local_tracks where id = %s",
+                                     (segment["track_id"],)).fetchone()["title"] for segment in segments]
+    assert titles == ["Gull", "Heron"]
+    plan = {"library_id": library_id, "path": image["path"], "tracks": tracks}
+    assert steps.sheet_needed(plan) is None
+    assert steps.sheet_needed({**plan, "tracks": [*tracks, {**tracks[0], "track_number": 3}]}) == "replace"
+
+    part = str(Path(image["path"]).with_name("01 - Gull.mp3"))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        step = record_step(connection, library_id=library_id, album_key="tide", kind="split", moves=[], request_id=None)
+        library_file_changes.hand_off(connection, library_id, step, None,
+                                      [(segments[0]["track_id"], part, 0.0, image["path"])])
+        waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
+        assert waiting["waiting"] is True
+        library_file_changes.release_step(connection, library_id, step)
+        connection.execute(library_file_changes._ORIGINALS_SQL, {
+            "library_id": library_id, "step_id": step, "album_id": None, "gone": [image["path"]]})
+        finish_step(connection, step, "done")
+
+    def originals():
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            return [row["path"] for row in connection.execute(
+                "select path from library.track_file_handoffs where step_id = %s and kind = 'original'",
+                (step,)).fetchall()]
+
+    steps.release_gone_originals()
+    assert originals() == [image["path"]], "kept while the file is on disk"
+    Path(image["path"]).unlink()
+    steps.release_gone_originals()
+    assert originals() == []

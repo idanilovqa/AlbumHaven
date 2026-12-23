@@ -244,7 +244,8 @@ export class UtilityEditsQueueActions {
     await this.wheelToEnd(-1);
     // A long kind reads its next page while its loaded end is still a few screens away, so that end is never
     // reached by scrolling. Scroll into the kind until it asks for its next page; the network is slowed meanwhile,
-    // so the page is still on its way when the row at the top is read.
+    // so the page is still on its way when the row at the top is read. Earlier scrolling may have read several of
+    // its pages already, so its loaded end can lie any distance down: scroll until it asks, or the list ends.
     const session = await page.context().newCDPSession(page);
     let anchor;
     let loadingTops;
@@ -256,8 +257,9 @@ export class UtilityEditsQueueActions {
         === `/api/musicbrainz/corrections/edits/${kind}` && new URL(request.url()).searchParams.has('after'), { timeout: 30000 })
         .then((request) => { asked = request; return request; });
       await scrollArea.hover();
-      for (let turn = 0; turn < 40 && !asked; turn += 1) {
-        const { top } = await this.readScroll();
+      while (!asked) {
+        const { top, max } = await this.readScroll();
+        if (top >= max - 1) break;
         await page.mouse.wheel(0, 400);
         await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
       }

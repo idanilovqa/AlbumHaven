@@ -19,7 +19,7 @@ import os
 import subprocess
 from collections.abc import Callable, Mapping
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePath
 from uuid import uuid4
 
 from music_app.services.cue_external_writer import (
@@ -148,10 +148,15 @@ def changed_while_placed(source: str) -> str:
     return f"{file_name(source)} changed while its songs were being placed, so its CUE sheet was not written."
 
 
-def sheet_starts(audio: str) -> list[int] | None:
+def sheet_starts(audio: str, tracks: list[Mapping[str, object]], duration_seconds: float) -> list[int] | None:
     """The INDEX 01 starts (CUE frames) of the sheet beside ``audio`` under its name, when it is a sheet of that file
-    alone that reads without a problem; None otherwise (none there, broken, or another file's)."""
+    alone that reads without a problem; None otherwise (none there, broken, or another file's). A sheet of the
+    original rip, naming one audio file of the same name with another extension ("Album.wav" beside "Album.flac"),
+    counts too while it plays the release's ``tracks``: as many, every start inside the file (``duration_seconds``)
+    and each song's length agreeing with its release track's as the matcher compares them."""
     from music_app.services.cue_program import decode_cue_text, index_one_frame, parse_cue_program
+    from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
+    from music_app.services.musicbrainz_track_order import lengths_agree
 
     try:
         source = read_external_cue(Path(cue_path_for(audio)))
@@ -160,10 +165,24 @@ def sheet_starts(audio: str) -> list[int] | None:
     if source is None:
         return None
     program = parse_cue_program(decode_cue_text(source), source_name=file_name(cue_path_for(audio)))
-    if program.problems or [name.casefold() for name in program.files] != [file_name(audio).casefold()]:
+    if program.problems or len(program.files) != 1:
         return None
     starts = [index_one_frame(track) for track in program.tracks]
-    return None if None in starts else starts  # type: ignore[return-value]
+    if None in starts:
+        return None
+    named, own = PurePath(program.files[0].replace("\\", "/")).name, PurePath(file_name(audio))
+    if named.casefold() == own.name.casefold():
+        return starts  # type: ignore[return-value]
+    if PurePath(named).stem.casefold() != own.stem.casefold() \
+            or PurePath(named).suffix.casefold() not in LIBRARY_AUDIO_EXTENSIONS:
+        return None
+    end = int(float(duration_seconds or 0) * 75)
+    if len(starts) != len(tracks) or not starts or any(start >= end for start in starts):  # type: ignore[operator]
+        return None
+    lengths = [(after - start) / 75 for start, after in zip(starts, [*starts[1:], end])]  # type: ignore[operator]
+    agree = all(int(track.get("length_ms") or 0) > 0
+                and lengths_agree(length, int(track["length_ms"]) / 1000) for length, track in zip(lengths, tracks))
+    return starts if agree else None  # type: ignore[return-value]
 
 
 # The original's tags that hold for the whole album and go to every part, by mutagen's easy name, with the other
@@ -679,7 +698,8 @@ class OneFileSteps:
         """Where the album's songs start (musicbrainz_one_file.song_starts), from its sheet beside the file and its
         stored levels; with ``measure_with`` (ffmpeg) a file not measured yet is measured now (a split)."""
         audio = str(plan["path"])
-        return song_starts(plan, tracks, sheet=lambda: sheet_starts(audio),
+        return song_starts(plan, tracks,
+                           sheet=lambda: sheet_starts(audio, tracks, float(plan.get("duration_seconds") or 0)),
                            levels=lambda: self._levels(audio, measure_with))
 
     def _levels(self, source: str, ffmpeg: str | None):

@@ -274,15 +274,35 @@ def test_only_a_readable_sheet_of_the_file_itself_gives_its_starts(tmp_path):
     audio = tmp_path / "Tidewater Hours.flac"
     audio.write_bytes(b"audio")
     sheet = tmp_path / "Tidewater Hours.cue"
-    assert sheet_starts(str(audio)) is None
+    assert sheet_starts(str(audio), TRACKS, 6) is None
     sheet.write_bytes(render_release_cue(audio_name="Tidewater Hours.flac", album_title="Tidewater Hours",
                                          album_artist="Marlow Kite", tracks=TRACKS, starts=[0, 160, 310]))
-    assert sheet_starts(str(audio)) == [0, 160, 310]
+    assert sheet_starts(str(audio), TRACKS, 6) == [0, 160, 310]
     sheet.write_bytes(render_release_cue(audio_name="Another Name.flac", album_title="Tidewater Hours",
                                          album_artist="Marlow Kite", tracks=TRACKS, starts=[0, 160, 310]))
-    assert sheet_starts(str(audio)) is None
+    assert sheet_starts(str(audio), TRACKS, 6) is None
     sheet.write_bytes(b'FILE "Tidewater Hours.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 xx:yy:zz\r\n')
-    assert sheet_starts(str(audio)) is None
+    assert sheet_starts(str(audio), TRACKS, 6) is None
+
+
+@pytest.mark.parametrize(("named", "starts", "kept"), [
+    ("Tidewater Hours.wav", [0, 2250, 4500], True),  # The original rip's sheet: its starts are the songs'.
+    ("tidewater hours.APE", [0, 2250, 4500], True),
+    ("Tidewater Hours.wav", [0, 1125, 4500], False),  # Its songs' lengths are not the release's.
+    ("Tidewater Hours.wav", [0, 2250, 7000], False),  # A start past the end of the file.
+    ("Tidewater Hours.wav", [0, 2250], False),  # Not the release's track count.
+    ("Harbor Session.wav", [0, 2250, 4500], False),  # Another file's.
+    ("Tidewater Hours.log", [0, 2250, 4500], False),  # Not audio.
+])
+def test_a_sheet_of_the_original_rip_gives_its_starts_while_it_plays_the_release(tmp_path, named, starts, kept):
+    from music_app.services.musicbrainz_one_file_steps import sheet_starts
+
+    audio = tmp_path / "Tidewater Hours.flac"
+    audio.write_bytes(b"audio")
+    (tmp_path / "Tidewater Hours.cue").write_bytes(render_release_cue(
+        audio_name=named, album_title="Tidewater Hours", album_artist="Marlow Kite", tracks=LONG_TRACKS[:len(starts)],
+        starts=starts))
+    assert sheet_starts(str(audio), LONG_TRACKS, 90) == (starts if kept else None)
 
 
 def test_the_cue_sheet_is_named_as_its_file():
@@ -949,7 +969,7 @@ def test_a_file_with_a_hidden_track_before_its_first_song_is_not_split(one_file_
 
     lead_in = bytes([160]) * (75 * 2) + bytes(75)
     # The sheet beside the file starts its first song after 3 s.
-    monkeypatch.setattr(musicbrainz_one_file_steps, "sheet_starts", lambda _audio: [225, 300, 375])
+    monkeypatch.setattr(musicbrainz_one_file_steps, "sheet_starts", lambda *_args: [225, 300, 375])
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(one_file_album))

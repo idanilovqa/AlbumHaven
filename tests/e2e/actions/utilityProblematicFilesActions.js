@@ -1680,11 +1680,12 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       stop: () => page.off('response', record),
       read: async () => ({
         answers,
-        page: await page.evaluate((name) => {
+        // parity-check: allow-read-only-measurement-evaluate -- read the page's listing state without changing it
+        page: await page.evaluate(({ name, listSelector, itemSelector }) => {
           const utility = typeof state === 'undefined' ? {} : (state.utility || {});
           const owned = (items) => (items || []).filter((item) => String(item?.name || '').includes(name))
             .map((item) => item.name);
-          const list = document.querySelector('#utility-problematic-list');
+          const list = document.querySelector(listSelector);
           return {
             activeTab: utility.activeTab,
             loading: Boolean(utility.loading),
@@ -1704,10 +1705,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
             serverSearchRows: (utility.problematicServerSearchItems || []).length,
             ownedServerSearch: owned(utility.problematicServerSearchItems),
             listShown: Boolean(list && list.offsetParent !== null),
-            listRows: list ? list.querySelectorAll('[data-problematic-album-key]').length : null,
+            listRows: list ? list.querySelectorAll(itemSelector).length : null,
             listText: list ? String(list.innerText || '').slice(0, 300) : null,
           };
-        }, albumName),
+        }, {
+          name: albumName,
+          listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
+          itemSelector: this.utilityProblematicFilesTab.listItemSelector,
+        }),
       }),
     };
   }

@@ -50,6 +50,11 @@ def publisher_schema(retirement_database):
         # 0118 rebuilds indexes this bounded schema does not have.
         fold = next(MIGRATIONS.glob("0118_*.sql")).read_text(encoding="utf-8")
         db.execute(re.search(r"create or replace function library\.duplicate_identity_text\(.*?\n\$\$;", fold, re.S).group())
+        # Every scan publication reads the file steps' hand-offs (library_file_changes.handed_off), live as 0468
+        # defines them; the rest of 0468 carries keys this bounded schema does not have.
+        handoffs = next(MIGRATIONS.glob("0468_*.sql")).read_text(encoding="utf-8")
+        db.execute(re.search(r"create table if not exists library\.track_file_handoffs \(.*?\n\);", handoffs, re.S).group())
+        db.execute("grant select, insert, update, delete on library.track_file_handoffs to album_haven_app")
     return retirement_database
 
 @pytest.fixture

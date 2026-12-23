@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.album_one_copy_postgres import keep_one_copy
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_discogs_fallback_postgres import RELEASE_DETAILS_VERSION, upsert_discogs_release
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -35,7 +36,8 @@ _ASK_AGAIN_AFTER = "30 days"
 
 # How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
 # search after the fielded ones (matcher 12). 3: a title search, then title and artist, by track count and lengths (G8).
-SEARCH_VERSION = 3
+# 4: headings, karaoke copies, a master's editions, a song's title and the artist's discography (discogs_album_search).
+SEARCH_VERSION = 4
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
@@ -55,7 +57,7 @@ SEARCH_VERSION = 3
 # Discogs did not find either has each album searched alone, once until it changes (``no_artist_found``, G8).
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
-           remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
+           remote.canonical_name, asked.reason, asked.order_differs, asked.tracks_over_or_missing, searched.signature, searched.tracks,
            decision.state as mb_state,
            case when stored.state = 'found' and stored.searched_signature = searched.signature
                 then stored.discogs_release_id end as known_release_id
@@ -80,7 +82,7 @@ _DUE_ALBUMS = f"""
                                                 tracks.duration_seconds), E'\\x1d'
                                       order by tracks.disc_number, tracks.track_number, tracks.id))) as signature,
              json_agg(json_build_object(
-               'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+               'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number)
                order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks,
              count(*) as track_count
@@ -114,7 +116,15 @@ _DUE_ALBUMS = f"""
                        then jsonb_array_length(decision.track_pairing) end between 1 and searched.track_count - 1)
           then 'musicbrainz_tracks_missing'
         when decision.state = 'release' and decision.match_quality = 'reordered' then 'order_differs'
+        -- Any other automatic match that falls short of certain.
+        when decision.state = 'release' and cardinality(decision.uncertain_evidence) > 0 then 'musicbrainz_tracks_missing'
       end as reason,
+      coalesce(decision.state = 'release' and (decision.no_matching_edition
+        or jsonb_array_length(decision.unpaired_release_positions) > 0
+        or 'bonus_extras' = any(decision.uncertain_evidence)
+        or case when jsonb_typeof(decision.track_pairing) = 'array'
+                then jsonb_array_length(decision.track_pairing) end between 1 and searched.track_count - 1), false)
+        as tracks_over_or_missing,
       decision.decision_source = 'automatic' and artists.id is not null and decision.state = 'release'
         and decision.match_quality = 'reordered' as order_differs
     ) asked
@@ -124,11 +134,10 @@ _DUE_ALBUMS = f"""
     where asked.reason is not null and named.local_name is not null
       and (stored.album_key is null
            or stored.searched_signature <> searched.signature
-           -- An unfound artist's album keeps its answer until the album changes (G8).
+           -- An unfound artist's album keeps its answer until the album or the search changes (G8).
            or (stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
                and asked.reason <> 'no_artist_found')
-           or (stored.state = 'not_found' and stored.search_version < %(search_version)s
-               and asked.reason <> 'no_artist_found')
+           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))
@@ -177,6 +186,19 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         """
         return int(self._one(sql, params).get("enqueued") or 0)
 
+    def outdated_targets(self, *, after: tuple[int, str], limit: int
+                         ) -> tuple[list[dict[str, int]], tuple[int, str] | None]:
+        """The artists (or albums without one) of the next ``limit`` albums an earlier search did not find, and where
+        the next call goes on from (its search version and album key); None at the end."""
+        with self._connect(self._database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_OUTDATED, {
+                "search_version": SEARCH_VERSION, "after_version": after[0], "after_key": after[1],
+                "limit": max(1, int(limit))}).fetchall()]
+        targets = {(row["artist_id"], None if row["artist_id"] else row["album_id"]) for row in rows if row["album_id"]}
+        return ([{"local_artist_id": int(artist)} if artist else {"local_album_id": int(album)}
+                 for artist, album in sorted(targets, key=str)],
+                (int(rows[-1]["search_version"]), rows[-1]["album_key"]) if len(rows) == limit else None)
+
     def load_albums(self, *, job_id: int, worker_id: str, limit: int,
                     observed_at: datetime) -> list[dict[str, object]]:
         params = {**self._job_params(job_id, worker_id), "limit": max(1, int(limit)),
@@ -189,9 +211,10 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         """
         with self._connect(self._database_url) as connection:
             albums = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for album in albums:
-            if isinstance(album.get("tracks"), str):
-                album["tracks"] = json.loads(album["tracks"])
+            for album in albums:
+                if isinstance(album.get("tracks"), str):
+                    album["tracks"] = json.loads(album["tracks"])
+            keep_one_copy(connection, params["job_id"], albums, self._config)
         return albums
 
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,
@@ -209,17 +232,18 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "disc_position": found.get("disc_position"), "signals": list(found.get("signals") or []),
                   "match_quality": found.get("match_quality"),
                   "track_pairing": json.dumps(found.get("track_pairing") or []),
+                  "file_runs": json.dumps(found.get("file_runs") or []),
                   "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs")),
                   "search_version": SEARCH_VERSION, "mb_needs_update": mb_needs_update}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
               library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at,
-              disc_position, signals, match_quality, track_pairing, order_release_id, order_checked, search_version,
+              disc_position, signals, match_quality, track_pairing, file_runs, order_release_id, order_checked, search_version,
               mb_needs_update)
             select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
                    %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb,
-                   %(order_release_id)s, %(order_checked)s, %(search_version)s, %(mb_needs_update)s
+                   %(file_runs)s::jsonb, %(order_release_id)s, %(order_checked)s, %(search_version)s, %(mb_needs_update)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and {_job_albums_sql("scope")} and albums.id = %(album_id)s
@@ -228,7 +252,7 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 searched_signature = excluded.searched_signature, observed_at = excluded.observed_at,
                 disc_position = excluded.disc_position, signals = excluded.signals,
                 match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
-                order_release_id = excluded.order_release_id, order_checked = excluded.order_checked,
+                file_runs = excluded.file_runs, order_release_id = excluded.order_release_id, order_checked = excluded.order_checked,
                 search_version = excluded.search_version, mb_needs_update = excluded.mb_needs_update;
         """
         with self._connect(self._database_url) as connection:
@@ -246,6 +270,21 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         return {"job_id": _positive_id(job_id), "job_kind": JOB_KIND,
                 "worker_id": _bounded_text(worker_id, 128, required=True)}
 
+
+# Read by local_album_discogs_lookups_outdated_idx (0480).
+_OUTDATED = _active_library_cte() + """
+    select batch.search_version, batch.album_key, albums.id as album_id, albums.artist_id
+    from (select lookups.library_id, lookups.search_version, lookups.album_key
+          from library.local_album_discogs_lookups lookups
+          join active_library on active_library.library_id = lookups.library_id
+          where lookups.state = 'not_found' and lookups.search_version < %(search_version)s
+            and (lookups.search_version, lookups.album_key) > (%(after_version)s, %(after_key)s)
+          order by lookups.search_version, lookups.album_key
+          limit %(limit)s) batch
+    left join library.local_albums albums
+      on albums.library_id = batch.library_id and albums.album_key = batch.album_key
+    order by batch.search_version, batch.album_key
+"""
 
 _DROP_REORDER_PROPOSALS = """
     delete from library.local_album_musicbrainz_proposals proposals

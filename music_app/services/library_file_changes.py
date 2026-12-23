@@ -25,7 +25,7 @@ Nothing here is library-wide: every statement is keyed by the change's tracks, p
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -76,7 +76,7 @@ _REKEY_SQL = """
 # The tracks a gone file's row played: its path names the track of this change it held, else (an image whose
 # row held another track) the change's song that starts the file.
 _GONE_TRACKS_SQL = """
-    select files.private_path, files.track_id from library.local_track_files files
+    select files.private_path, files.track_id, files.id from library.local_track_files files
     where files.private_path = any(%(gone)s::text[])
 """
 _DROP_SEGMENTS_SQL = "delete from library.cue_track_segments where track_id = any(%(track_ids)s::bigint[])"
@@ -113,6 +113,22 @@ _REBASE_LOOPS_SQL = """
     returning decided.inside and decided.clipped as clipped, not decided.inside as outside, decided.title
 """
 _DELETE_GONE_SQL = "delete from library.local_track_files where private_path = any(%(gone)s::text[])"
+
+# The songs being played in the library: one row per account's live claim (app.playback_claims, a 30 s lease).
+_PLAYING_SQL = """
+    select track ->> 'playbackRef' as playback_ref from app.playback_claims
+    where library_id = %(library_id)s and expires_at > now()
+"""
+# Which of the originals those files and CUE media sources are, by path key.
+_PLAYING_ORIGINALS_SQL = """
+    select files.private_path as path from library.local_track_files files
+    where files.id = any(%(file_ids)s::bigint[])
+      and library.local_path_key(files.private_path) = any(%(keys)s::text[])
+    union
+    select sources.private_path from library.cue_media_sources sources
+    where sources.id = any(%(source_ids)s::bigint[]) and sources.library_id = %(library_id)s
+      and library.local_path_key(sources.private_path) = any(%(keys)s::text[])
+"""
 
 # The handoff (0468, library.track_file_handoffs), keyed by library and path, and by step.
 _HAND_OFF_SQL = """
@@ -157,7 +173,7 @@ _STEP_SQL = """
 # Every handed-off path of the active library: rows only while a step runs or waits for its recovery.
 _HANDED_OFF_SQL = """
     select handoffs.library_id, handoffs.path_key, handoffs.path, handoffs.kind, handoffs.step_id, handoffs.proven,
-           library.local_path_key(handoffs.original_path) as original_key
+           library.local_path_key(handoffs.original_path) as original_key, handoffs.original_path
     from library.track_file_handoffs handoffs
     where handoffs.library_id = (
       select libraries.id from app.bootstrap_owners owners
@@ -232,15 +248,17 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
         connection.execute(_RELEASE_STEP_SQL, handed)
         if gone:
             connection.execute(_ORIGINALS_SQL, {**handed, "album_id": change.album_id, "gone": gone})
+    replaced: dict[str, int] = {}
     if gone:
-        named.update(_old_paths_named(connection, gone, change.tracks))
+        gone_named, replaced = _old_paths_named(connection, gone, change.tracks)
+        named.update(gone_named)
         rebased = connection.execute(_REBASE_LOOPS_SQL, {
             **keyed, "offsets": [float(offset) for _track_id, _path, offset in change.tracks], "gone": gone,
         }).fetchall()
         clipped = [_value(row, "title", 2) for row in rebased if _value(row, "clipped", 0)]
         outside = [_value(row, "title", 2) for row in rebased if _value(row, "outside", 1)]
         connection.execute(_DELETE_GONE_SQL, {"gone": gone})
-    record_moved_paths(connection, library_id, named)
+    record_moved_paths(connection, library_id, named, replaced)
     moved_paths = {str(move[key]) for move in change.moves for key in ("old_path", "new_path")}
     publication = publish_affected_relation_projection_or_defer(
         connection, album_ids=set() if change.album_id is None else {int(change.album_id)},
@@ -291,16 +309,45 @@ def release_originals(connection: Any, library_id: int, step_id: int) -> None:
     connection.execute(_RELEASE_SQL, {"library_id": int(library_id), "step_id": int(step_id)})
 
 
+def originals_playing(connection: Any, library_id: int, originals: Iterable[str], *, config=None) -> set[str]:
+    """The originals a client is playing now (a live playback claim whose reference names the file, or the CUE
+    image of its segment). A stream opens its file by path on every range request and seek, so a step applies
+    and recycles its originals only once none is playing; until then it waits, as a scan that finds its files
+    does. Two keyed reads; none without originals or a playback key."""
+    from music_app.services.file_lock_keys import local_path_key
+    from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
+
+    keys = sorted({local_path_key(path) for path in originals})
+    if not keys:
+        return set()
+    try:
+        references = PlaybackReferenceService(dict(config or {}))
+    except PlaybackContractError:
+        return set()  # No playback key: no reference was ever issued.
+    media = [references.referenced_media(library_id, _value(row, "playback_ref", 0))
+             for row in connection.execute(_PLAYING_SQL, {"library_id": int(library_id)}).fetchall()]
+    file_ids = sorted({media_id for kind, media_id in filter(None, media) if kind == "file"})
+    source_ids = sorted({media_id for kind, media_id in filter(None, media) if kind == "segment"})
+    if not file_ids and not source_ids:
+        return set()
+    return {str(_value(row, "path", 0)) for row in connection.execute(_PLAYING_ORIGINALS_SQL, {
+        "library_id": int(library_id), "file_ids": file_ids, "source_ids": source_ids, "keys": keys}).fetchall()}
+
+
 def apply_handed_off(connection: Any, library_id: int, step_id: int, entries: Mapping[str, Mapping[str, object]],
-                     *, action: str = "Recovered", config=None) -> dict[str, object] | None:
+                     *, action: str = "Recovered", config=None, checked: bool = False) -> dict[str, object] | None:
     """Apply a proven step from its handoff rows and the scan entries of its files (``entries`` by path), all
-    at once; None, applying nothing, while the step is not proven or one of its files is missing. The step's
+    at once; None, applying nothing, while the step is not proven, one of its files is missing or an original
+    is playing (originals_playing; ``checked``: the caller's handed_off checked it under this lock). The step's
     recovery and a scan that reads its files first both call this under the publication lock: whichever comes
     first applies it, and the other finds no rows."""
     rows = connection.execute(_STEP_SQL, {"library_id": int(library_id), "step_id": int(step_id)}).fetchall()
     rows = [dict(row) if isinstance(row, Mapping) else dict(zip(
         ("path", "album_id", "track_id", "offset_seconds", "original_path", "proven"), row)) for row in rows]
     if not rows or not all(row["proven"] for row in rows) or any(str(row["path"]) not in entries for row in rows):
+        return None
+    if not checked and originals_playing(connection, library_id, {str(row["original_path"]) for row in rows},
+                                         config=config):
         return None
     return apply_file_change(connection, library_id, FileChange(
         action=action, album_id=rows[0]["album_id"], step_id=int(step_id),
@@ -322,13 +369,14 @@ class HandedOff:
         return self.skip == other.skip and [step[:2] for step in self.ready] == [step[:2] for step in other.ready]
 
 
-def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]]) -> HandedOff:
+def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]], *, config=None) -> HandedOff:
     """Sort a scan's or watcher pass's file entries against the active library's handoff rows (one keyed read;
-    rows exist only while a step runs or waits for its recovery). A proven step whose files are all here is
-    ready, and its originals are skipped; every other handed-off path, written or replaced, is skipped: no new
+    rows exist only while a step runs or waits for its recovery). A proven step whose files are all here and
+    none of whose originals is playing (originals_playing) is ready, and its originals are skipped; every other
+    handed-off path, written or replaced, is skipped, and the originals of a step not ready stay in: no new
     track, nothing marked missing."""
     handed = [dict(row) if isinstance(row, Mapping) else dict(zip(
-        ("library_id", "path_key", "path", "kind", "step_id", "proven", "original_key"), row))
+        ("library_id", "path_key", "path", "kind", "step_id", "proven", "original_key", "original_path"), row))
         for row in connection.execute(_HANDED_OFF_SQL).fetchall()]
     if not handed:
         return HandedOff()
@@ -342,7 +390,8 @@ def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]]) -> 
         mine = [row for row in handed
                 if (int(row["library_id"]), int(row["step_id"])) == (library_id, step_id) and row["kind"] == "new"]
         found = [by_key.get(str(row["path_key"])) for row in mine]
-        if None not in found and all(row["proven"] for row in mine):
+        if None not in found and all(row["proven"] for row in mine) and not originals_playing(
+                connection, library_id, {str(row["original_path"]) for row in mine}, config=config):
             ready.append((library_id, step_id, {str(row["path"]): entries[path] for row, path in zip(mine, found)}))
             # Its originals are still on disk until the Recycle Bin: the apply removes their rows, and this pass
             # must not write them back.
@@ -364,23 +413,28 @@ def apply_ready(connection: Any, handed: HandedOff, expected_revision: int | Non
 
     current = _load_inventory_mutation_revision(connection)
     for library_id, step_id, files in handed.ready:
-        apply_handed_off(connection, library_id, step_id, files, action="Recovered by a scan", config=config)
+        # handed_off decided it under this lock, playback included: applied as decided, or the pass stops.
+        if apply_handed_off(connection, library_id, step_id, files, action="Recovered by a scan",
+                            config=config, checked=True) is None:
+            raise FileChangeConflict(f"File step {step_id} changed while a scan applied it.")
     return _load_inventory_mutation_revision(connection) if current == expected_revision else expected_revision
 
 
-def _old_paths_named(connection: Any, gone: list[str], tracks) -> dict[str, int]:
+def _old_paths_named(connection: Any, gone: list[str], tracks) -> tuple[dict[str, int], dict[str, int]]:
     """Which track each gone path names from now on (see _GONE_TRACKS_SQL): in a conversion, one file for one
-    track, the track it held; in a split, the song that starts the old file, so a page loaded before plays it."""
+    track, the track it held; in a split, the song that starts the old file, so a page loaded before plays it.
+    With it, each gone path's file row id, which playback references name."""
     ids = {int(track_id) for track_id, _path, _offset in tracks}
     first = min(tracks, key=lambda track: float(track[2]))[0] if tracks else None
-    named = {}
+    named, file_ids = {}, {}
     for row in connection.execute(_GONE_TRACKS_SQL, {"gone": gone}).fetchall():
         path, track_id = str(_value(row, "private_path", 0)), _value(row, "track_id", 1)
+        file_ids[path] = int(_value(row, "id", 2))
         if len(tracks) == len(gone) and track_id is not None and int(track_id) in ids:
             named[path] = int(track_id)
         elif first is not None:
             named[path] = int(first)
-    return named
+    return named, file_ids
 
 
 def _value(row: object, key: str, index: int) -> object:

@@ -260,6 +260,7 @@ _FOUND = {
     "genres": ["Rock"], "styles": ["Art Rock"], "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}],
     "country": "Germany", "formats": [{"name": "CD", "qty": 1, "descriptions": ["Album"], "text": None}],
     "released": "2010-03", "disc_position": None, "signals": ["track_count", "track_list"],
+    "file_runs": [{"local_track_id": 1, "release_disc": 1, "release_position": 1, "count": 2}],
     "match_quality": "order_exact", "track_pairing": [
         {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1, "position": "A1"}],
 }
@@ -270,14 +271,14 @@ def test_a_found_release_is_stored_whole_with_how_the_tracks_pair(seeded):
     _answer(repository, artists["matched"], found=_FOUND)
     with isolatedPostgres._connect(url) as connection:
         stored = connection.execute(
-            "select disc_position, signals, match_quality, track_pairing from library.local_album_discogs_lookups"
+            "select disc_position, signals, match_quality, track_pairing, file_runs from library.local_album_discogs_lookups"
         ).fetchone()
         release = connection.execute(
             "select release_year, extraartists, tracks, genres, styles, labels, country, formats, released,"
             " details_version from integration.discogs_releases where id = 600").fetchone()
     assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
         None, ["track_count", "track_list"], "order_exact")
-    assert stored["track_pairing"] == _FOUND["track_pairing"]
+    assert (stored["track_pairing"], stored["file_runs"]) == (_FOUND["track_pairing"], _FOUND["file_runs"])
     assert release["extraartists"] == _FOUND["extraartists"]
     assert release["tracks"][0]["extraartists"] == _FOUND["tracks"][0]["extraartists"]
     assert (release["release_year"], release["genres"], release["styles"], release["country"], release["released"]) == (
@@ -505,7 +506,7 @@ def test_an_album_the_artist_fallback_kept_a_release_for_or_an_artist_discogs_la
     assert _queue_and_load(repository, artists["unknown"]) == (None, [])
 
 
-def test_an_artist_neither_musicbrainz_nor_discogs_found_has_each_album_asked_once_until_it_changes(seeded):
+def test_an_artist_neither_musicbrainz_nor_discogs_found_has_each_album_asked_once_until_it_or_the_search_changes(seeded):
     url, repository, artists, albums = seeded
     _discogs_identity(url, artists["unknown"], found=False)
     job, due = _queue_and_load(repository, artists["unknown"])
@@ -513,10 +514,17 @@ def test_an_artist_neither_musicbrainz_nor_discogs_found_has_each_album_asked_on
     repository.record(job_id=job["id"], worker_id="worker", album=due[0], found=None, observed_at=NOW)
     repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
                       observed_at=NOW)
-    # Its not-found answer stands: no rest period or search version asks it again.
+    # Its not-found answer stands: no rest period asks it again.
+    assert _queue_and_load(repository, artists["unknown"], now=NOW + timedelta(days=90)) == (None, [])
+    # An answer of an earlier search is asked again, once.
     with isolatedPostgres._connect(url) as connection:
         connection.execute("update library.local_album_discogs_lookups set search_version = 1")
         connection.commit()
+    job, due = _queue_and_load(repository, artists["unknown"], now=NOW + timedelta(days=90))
+    assert [album["id"] for album in due] == [albums["unknown"]]
+    repository.record(job_id=job["id"], worker_id="worker", album=due[0], found=None, observed_at=NOW + timedelta(days=90))
+    repository.finish(job_id=job["id"], worker_id="worker", state="succeeded", classification="complete",
+                      observed_at=NOW + timedelta(days=90))
     assert _queue_and_load(repository, artists["unknown"], now=NOW + timedelta(days=90)) == (None, [])
     # A retagged album is asked again.
     with isolatedPostgres._connect(url) as connection:
@@ -615,6 +623,27 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
         albums["credited"]]
 
 
+def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_unfound_artist_again(seeded):
+    from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
+
+    url, repository, artists, albums = seeded
+    _discogs_identity(url, artists["unknown"], found=False)
+    _answer(repository, artists["unknown"])
+    _answer(repository, artists["matched"])
+    assert repository.outdated_targets(after=(0, ""), limit=20) == ([], None), "current answers"
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 1,))
+        connection.commit()
+    found, after = [], (0, "")
+    while after is not None:
+        targets, after = repository.outdated_targets(after=after, limit=1)
+        assert len(targets) <= 1
+        found += targets
+    assert sorted(target["local_artist_id"] for target in found) == sorted([artists["unknown"], artists["matched"]])
+    assert repository.enqueue(local_artist_id=artists["unknown"], reason="earlier_search", observed_at=NOW) == 1
+    assert repository.enqueue(local_artist_id=artists["unknown"], reason="earlier_search", observed_at=NOW) == 0
+
+
 def _release_with(url, key, artist_id, **columns):
     """A release decided for the artist's album of two files, with the given pairing columns."""
     with isolatedPostgres._connect(url) as connection:
@@ -631,10 +660,10 @@ def _release_with(url, key, artist_id, **columns):
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
             " release_mbid, signals, decision_source, matcher_version, observed_at, track_pairing,"
-            " unpaired_release_positions, no_matching_edition)"
-            " values (%s, %s, 'release', %s, %s, '{track_list}', 'automatic', 12, %s, %s::jsonb, %s::jsonb, %s)",
+            " unpaired_release_positions, no_matching_edition, uncertain_evidence)"
+            " values (%s, %s, 'release', %s, %s, '{track_list}', 'automatic', 12, %s, %s::jsonb, %s::jsonb, %s, %s::text[])",
             (library_id, f"dl-{key}", GROUP, RELEASE, NOW, json.dumps(columns.get("pairing", [])),
-             json.dumps(columns.get("unpaired", [])), columns.get("no_matching_edition", False)))
+             json.dumps(columns.get("unpaired", [])), columns.get("no_matching_edition", False), columns.get("uncertain")))
         connection.commit()
     return album_id
 
@@ -653,6 +682,20 @@ def test_g8_a_release_missing_some_files_or_tracks_is_asked_for_an_edition_that_
     reasons = {album["id"]: (album["reason"], album["mb_state"]) for album in due}
     assert {reasons[album_id] for album_id in lacking.values()} == {("musicbrainz_tracks_missing", "release")}
     assert complete not in reasons and albums["agreed"] not in reasons
+
+
+def test_a_match_with_uncertain_evidence_is_asked_and_only_one_with_tracks_over_or_missing_can_lack_an_edition(seeded):
+    url, repository, artists, _albums = seeded
+    pair = {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1}
+    whole = [pair, {**pair, "track_number": 2, "release_position": 2}]
+    extra = _release_with(url, "extra", artists["matched"], pairing=whole, uncertain=["bonus_extras"])
+    shifted = _release_with(url, "shifted", artists["matched"], pairing=whole, uncertain=["speed_shifted"])
+    certain = _release_with(url, "certain", artists["matched"], pairing=whole)
+    _job, due = _queue_and_load(repository, artists["matched"])
+    asked = {album["id"]: (album["reason"], album["tracks_over_or_missing"]) for album in due}
+    assert asked[extra] == ("musicbrainz_tracks_missing", True)
+    assert asked[shifted] == ("musicbrainz_tracks_missing", False)
+    assert certain not in asked
 
 
 def test_g8_an_answer_keeps_what_musicbrainz_lacks(seeded):

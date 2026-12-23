@@ -252,7 +252,7 @@ def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen
         {EXACT: _release(EXACT)})
     assert (result["release_mbid"], result["edition"]) == (
         EXACT, {"match_quality": "order_exact", "track_pairing": _in_place(12), "track_order_differs": False,
-                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False})
+                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False, "file_runs": []})
     assert EXACT in releases
     # One browse, then only the chosen edition's whole release.
     assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions", "lookup_release_tracklist"]

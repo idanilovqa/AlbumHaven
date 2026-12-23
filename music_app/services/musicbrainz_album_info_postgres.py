@@ -325,7 +325,7 @@ _UPSERT_RELEASE_DECISION_SQL = """
                             then library.local_album_musicbrainz_releases.artist_names else '[]'::jsonb end,
         signals = '{}'::text[], match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
         unpaired_release_positions = excluded.unpaired_release_positions,
-        track_order_cause = excluded.track_order_cause, no_matching_edition = false,
+        track_order_cause = excluded.track_order_cause, file_runs = '[]'::jsonb, no_matching_edition = false,
         track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
         edition_year = excluded.edition_year, edition_kind = excluded.edition_kind, decision_source = 'manual',
         decided_by_account_id = excluded.decided_by_account_id, decided_at = excluded.decided_at,

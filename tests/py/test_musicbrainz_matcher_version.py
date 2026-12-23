@@ -13,13 +13,13 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 12
-PINNED_FINGERPRINT = "398314106212ce3d78cc8cca8796199a8330ba7161a3c38591096107e251808d"
+PINNED_VERSION = 13
+PINNED_FINGERPRINT = "6a43c585972437b0cf7717b3597a09fdc6d0537c60dc3c30f29e8e70e6ce0a36"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
                     "musicbrainz_track_order", "musicbrainz_album_credit_match", "musicbrainz_leftovers",
-                    "tracklist_sections", "musicbrainz_musical_keys")
+                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy")
 _SERVICES = Path(__file__).resolve().parents[2] / "music_app" / "services"
 
 

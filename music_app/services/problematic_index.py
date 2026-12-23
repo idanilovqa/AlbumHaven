@@ -580,6 +580,15 @@ def _enabled(config: Mapping[str, object]) -> bool:
     return enabled.strip().casefold() not in {"0", "false", "no"}
 
 
+def duplicate_results_kept_current(config: Mapping[str, object]) -> bool:
+    """Whether a pass of this app brings changed albums' stored duplicate results up to date: a reader may wait for it."""
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    with _QUEUED_LOCK:
+        parked = _PARKED_BACKFILLS.get(database_url)
+    return _enabled(config) and not config.get("SHARED_LIBRARY_BROWSE_ONLY") \
+        and database_url not in _UNAVAILABLE_DATABASES and (parked is None or parked[0] != BUILDER_VERSION)
+
+
 def _available(repository: Any) -> bool:
     return (
         _enabled(repository._config)

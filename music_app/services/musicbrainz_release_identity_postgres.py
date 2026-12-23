@@ -123,6 +123,7 @@ class EnrichmentJobQueue:
     job_kind = ""
 
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
+        self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz enrichment.")
@@ -160,17 +161,19 @@ class EnrichmentJobQueue:
         return job
 
     def finish(self, *, job_id: int, worker_id: str, state: str, classification: str, observed_at: datetime,
-               retry_at: datetime | None = None, safe_error: str | None = None) -> bool:
+               retry_at: datetime | None = None, safe_error: str | None = None, attempted: bool = True) -> bool:
+        """``attempted`` False: the job only waited (``wait_for_copies``), which is no attempt."""
         if state not in {"succeeded", "retry_wait", "exhausted"}:
             raise ValueError("Enrichment job state is invalid.")
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": self.job_kind, "state": state,
                   "classification": _bounded_text(classification, 64, required=True),
                   "observed_at": _aware_utc(observed_at), "retry_at": _aware_utc(retry_at) if retry_at else None,
-                  "safe_error": _bounded_text(safe_error, 1024) or None}
+                  "safe_error": _bounded_text(safe_error, 1024) or None, "attempted": attempted}
         sql = """
             update ops.metadata_enrichment_jobs
             set state = %(state)s, lease_owner = null, lease_expires_at = null,
+                attempt_count = case when %(attempted)s then attempt_count else greatest(attempt_count - 1, 0) end,
                 next_attempt_at = coalesce(%(retry_at)s, next_attempt_at),
                 provider_classification = %(classification)s, provider_observed_at = %(observed_at)s,
                 last_error = %(safe_error)s, updated_at = %(observed_at)s,
@@ -207,7 +210,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         belongs to (none for albums found by their credits): one resolver context per group. An
         album job (an album with no local artist) is one context, named by its album artist.
         Placeholder tags are read through the albums' file-name evidence (0285), refreshed first for
-        this artist's albums only (an album job's own album); each filled field is flagged derived."""
+        this artist's albums only (an album job's own album); each filled field is flagged derived. Each track
+        names the stored copy of its album it is of (``mark_copies``); ``CopiesOutOfDate`` while that is not known."""
+        # Here, not above: that module reads this one's COMPARED_TRACK_SQL.
+        from music_app.services.album_one_copy_postgres import mark_copies
+
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
         sql = _active_library_cte() + """
@@ -335,9 +342,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             elif job.get("local_album_id") is not None:
                 refresh_filename_evidence(connection, job["library_id"], [job["local_album_id"]])
             rows = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for row in rows:
-            row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
-                             for album in row.get("albums") or []]
+            for row in rows:
+                row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
+                                 for album in row.get("albums") or []]
+            mark_copies(connection, params["job_id"], [album for row in rows for album in row["albums"]], self._config)
         return rows
 
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:
@@ -866,6 +874,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "unpaired_release_positions": (edition or {}).get("unpaired_release_positions") or [],
             "track_order_cause": (edition or {}).get("track_order_cause"),
+            "file_runs": (edition or {}).get("file_runs") or [],
             "no_matching_edition": bool((edition or {}).get("no_matching_edition")),
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
             "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
@@ -1776,7 +1785,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, artist_names jsonb,
         signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
-        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text,
+        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text, file_runs jsonb,
         no_matching_edition boolean, track_order_differs boolean,
         original_year smallint, edition_year smallint, edition_kind text, certainty_tier text,
         uncertain_evidence text[])
@@ -1790,7 +1799,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, disc_names,
         artist_names, signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
-        match_quality, track_pairing, unpaired_release_positions, track_order_cause, no_matching_edition,
+        match_quality, track_pairing, unpaired_release_positions, track_order_cause, file_runs, no_matching_edition,
         track_order_differs, original_year,
         edition_year, edition_kind, certainty_tier, uncertain_evidence, decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
@@ -1804,7 +1813,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
              coalesce(incoming.unpaired_release_positions, '[]'::jsonb), incoming.track_order_cause,
-             coalesce(incoming.no_matching_edition, false),
+             coalesce(incoming.file_runs, '[]'::jsonb), coalesce(incoming.no_matching_edition, false),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
              incoming.edition_kind, incoming.certainty_tier, incoming.uncertain_evidence, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
@@ -1826,7 +1835,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
           unpaired_release_positions = excluded.unpaired_release_positions,
-          track_order_cause = excluded.track_order_cause, no_matching_edition = excluded.no_matching_edition,
+          track_order_cause = excluded.track_order_cause, file_runs = excluded.file_runs, no_matching_edition = excluded.no_matching_edition,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
           certainty_tier = excluded.certainty_tier, uncertain_evidence = excluded.uncertain_evidence,

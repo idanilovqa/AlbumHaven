@@ -368,10 +368,12 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id
 # A moved file's old path names its track for this long: a page loaded before the move plays it from its new file.
 MOVED_PATH_DAYS = 30
 _MOVED_PATH_SQL = """
-    insert into library.local_track_file_moves (library_id, old_path_key, track_id, moved_at, expires_at)
-    values (%(library_id)s, library.local_path_key(%(old_path)s), %(track_id)s, now(), now() + make_interval(days => %(days)s))
+    insert into library.local_track_file_moves (library_id, old_path_key, track_id, moved_at, expires_at, old_file_id)
+    values (%(library_id)s, library.local_path_key(%(old_path)s), %(track_id)s, now(), now() + make_interval(days => %(days)s),
+            %(old_file_id)s)
     on conflict (library_id, old_path_key) do update
-    set track_id = excluded.track_id, moved_at = excluded.moved_at, expires_at = excluded.expires_at
+    set track_id = excluded.track_id, moved_at = excluded.moved_at, expires_at = excluded.expires_at,
+        old_file_id = coalesce(excluded.old_file_id, library.local_track_file_moves.old_file_id)
 """
 # Each move prunes a bounded batch of expired moved paths (the expires_at index answers it).
 _PRUNE_MOVED_PATHS_SQL = """
@@ -380,11 +382,15 @@ _PRUNE_MOVED_PATHS_SQL = """
 """
 
 
-def record_moved_paths(connection, library_id: int, tracks_by_old_path: Mapping[str, int]) -> None:
-    """Each moved file's old path names its track for MOVED_PATH_DAYS; a bounded batch of expired ones goes."""
+def record_moved_paths(connection, library_id: int, tracks_by_old_path: Mapping[str, int],
+                       file_ids: Mapping[str, int] | None = None) -> None:
+    """Each moved file's old path names its track for MOVED_PATH_DAYS, and so does the id of a file row the move
+    replaced (``file_ids`` by old path), which playback references name; a bounded batch of expired ones goes."""
     for old_path, track_id in tracks_by_old_path.items():
+        old_file_id = (file_ids or {}).get(str(old_path))
         connection.execute(_MOVED_PATH_SQL, {"library_id": int(library_id), "old_path": str(old_path),
-                                             "track_id": int(track_id), "days": MOVED_PATH_DAYS})
+                                             "track_id": int(track_id), "days": MOVED_PATH_DAYS,
+                                             "old_file_id": None if old_file_id is None else int(old_file_id)})
     if tracks_by_old_path:
         connection.execute(_PRUNE_MOVED_PATHS_SQL)
 

@@ -97,27 +97,40 @@ class PlaybackReferenceService:
             raise ValueError()
         return data
 
-    @staticmethod
-    def _file_row(connection, library_id, *, path=None, file_id=None):
-        """The current inventory row of one track file, without touching the file."""
-        row = connection.execute(
-            """select f.id, f.private_path, r.root_path,
+    _FILE_ROW_SQL = """select f.id, f.private_path, r.root_path,
                       f.metadata #>> '{scan_cache,file_entry,sample_rate}' as sample_rate
                from library.local_track_files f
                join library.local_tracks t on t.id = f.track_id
                join library.library_roots r on r.id = f.library_root_id
                where t.library_id = %s and r.library_id = t.library_id
                  and r.is_active is true and f.scan_cache_stale is false
-                 and """ + ("f.private_path = %s" if path is not None else "f.id = %s"),
-            (library_id, path if path is not None else file_id),
-        ).fetchone()
+                 and """
+    # A file row a step replaced: its id names the track that took its songs (0468), whose file plays on.
+    _REPLACED_FILE_TRACK_SQL = """select moves.track_id from library.local_track_file_moves moves
+               where moves.library_id = %s and moves.old_file_id = %s and moves.expires_at > now()"""
+
+    @classmethod
+    def _file_row(cls, connection, library_id, *, path=None, file_id=None, track_id=None):
+        """The current inventory row of one track file, without touching the file. A file id whose row a step
+        replaced names the track that took its songs, and so does ``track_id``: that track's file."""
+        if path is not None:
+            row = connection.execute(cls._FILE_ROW_SQL + "f.private_path = %s", (library_id, path)).fetchone()
+        elif track_id is None:
+            row = connection.execute(cls._FILE_ROW_SQL + "f.id = %s", (library_id, file_id)).fetchone()
+            moved = None if row is not None else connection.execute(
+                cls._REPLACED_FILE_TRACK_SQL, (library_id, file_id)).fetchone()
+            if moved is not None:
+                return cls._file_row(connection, library_id, track_id=moved["track_id"])
+        else:
+            row = connection.execute(cls._FILE_ROW_SQL + "t.id = %s order by f.id limit 1",
+                                     (library_id, track_id)).fetchone()
         if row is None:
             raise PlaybackContractError(404)
         return row
 
     @classmethod
-    def _file(cls, connection, library_id, *, path=None, file_id=None):
-        row = cls._file_row(connection, library_id, path=path, file_id=file_id)
+    def _file(cls, connection, library_id, *, path=None, file_id=None, track_id=None):
+        row = cls._file_row(connection, library_id, path=path, file_id=file_id, track_id=track_id)
         resolved = resolve_media_path_within_roots(row["private_path"], [Path(row["root_path"])])
         if resolved is None:
             raise PlaybackContractError(404)
@@ -374,9 +387,17 @@ class PlaybackReferenceService:
 
     def resolve(self, actor, playback_ref):
         """The media file a reference names, for decoding."""
-        kind, _values = self._verified_reference(actor, playback_ref)
+        kind, values = self._verified_reference(actor, playback_ref)
         if kind == "segment":
-            return self.resolve_segment(actor, playback_ref)["source_path"]
+            try:
+                return self.resolve_segment(actor, playback_ref)["source_path"]
+            except PlaybackContractError as error:
+                if error.status_code != 404:
+                    raise
+            # The segment's CUE image was split into the songs' own files: its track plays on from its file.
+            with self._connect(self._database_url) as connection:
+                require_playback_membership(connection, actor)
+                return self._file(connection, values[2], track_id=values[4])["media_path"]
         return self._resolve_file(actor, playback_ref)["media_path"]
 
     def resolve_segment(self, actor, playback_ref):
@@ -458,6 +479,18 @@ class PlaybackReferenceService:
         with self._connect(self._database_url) as connection:
             require_playback_membership(connection, actor)
             return self._file(connection, library_id, file_id=file_id)
+
+    def referenced_media(self, library_id, playback_ref):
+        """What a reference this key signed for the library plays, without an actor: ("file", file id) or
+        ("segment", CUE media source id); None for anything else. Expiry is the holder's to judge."""
+        for kind, length in (("segment", 11), ("file", 5)):
+            try:
+                values = self._verified(_REFERENCE_DOMAIN, playback_ref, length)
+            except (ValueError, TypeError, UnicodeError):
+                continue
+            if values[2] == int(library_id):
+                return (kind, int(values[6] if kind == "segment" else values[3]))
+        return None
 
     def _verified_reference(self, actor, playback_ref):
         _, library_id = playback_scope(actor)

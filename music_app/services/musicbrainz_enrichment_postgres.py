@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.album_one_copy import one_copy
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.postgres_connections import pooled_connection
 
@@ -366,7 +367,8 @@ class MusicBrainzEnrichmentPostgresRepository:
                        case when local_albums.evidence_source = 'lastfm.public.albums'
                             then local_albums.mbid::text end as lastfm_release_mbid,
                        coalesce(json_agg(json_build_object(
-                         'title', tracks.title, 'duration_seconds', tracks.duration_seconds)
+                         'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+                         'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
                          order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
                          filter (where tracks.id is not null), '[]'::json) as tracks
                 from library.local_albums local_albums
@@ -431,7 +433,18 @@ class MusicBrainzEnrichmentPostgresRepository:
               limit 1
             ) assertion on true;
         """
-        row = self._execute_one(sql, params)
+        # Here, not above: that module reads a module that reads this one.
+        from music_app.services.album_one_copy_postgres import mark_copies
+
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(sql, params).fetchone())
+            albums = row.get("albums") or []
+            mark_copies(connection, params["job_id"], albums, {}, wait=False)
+        for album in albums:
+            # An album held more than once counts each song once.
+            held = one_copy(album, stored=True)
+            album["tracks"] = [{key: track.get(key) for key in ("title", "duration_seconds")}
+                               for track in (held if held["copies"] else album)["tracks"]]
         return row or None
 
     def schedule_retry(

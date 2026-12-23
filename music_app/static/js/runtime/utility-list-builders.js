@@ -3640,6 +3640,8 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
 function normalizeProblemFilterReason(reason) {
   const normalized = String(reason || '').trim();
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
+  // The retired name of the one edition label (a filter saved under it still finds the label).
+  if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
   return normalized.startsWith('Incomplete track order:')
     ? 'Incomplete track order'
     : normalized;
@@ -4568,11 +4570,11 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
-const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matching edition',
+const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: Edition missing on MusicBrainz',
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
+  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];

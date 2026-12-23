@@ -49,15 +49,25 @@ _REPOINT_SQL = """
         as m(old_path text, new_path text, relative_path text, root_id text)
       where (select true from library.local_track_files existing where existing.private_path = m.new_path limit 1) is null
     ),
+    -- Per library, as the track key's index leads with it; offset 0 keeps the lookup per moved file.
+    keyed as (
+      select track.id, moved.new_path
+      from moved
+      cross join library.libraries libraries
+      cross join lateral (
+        select tracks.id from library.local_tracks tracks
+        where tracks.library_id = libraries.id and tracks.track_key = moved.old_path offset 0
+      ) as track
+      where (
+        select true from library.local_tracks existing
+        where existing.library_id = libraries.id and existing.track_key = moved.new_path limit 1) is null
+    ),
     tracks as (
       update library.local_tracks
-         set track_key = moved.new_path
-        from moved
-       where library.local_tracks.track_key = moved.old_path
-         and (
-           select true from library.local_tracks existing
-           where existing.library_id = library.local_tracks.library_id and existing.track_key = moved.new_path
-           limit 1) is null
+         set track_key = keyed.new_path
+        from keyed
+       where library.local_tracks.id = any(array(select id from keyed))
+         and library.local_tracks.id = keyed.id
       returning library.local_tracks.id
     )
     update library.local_track_files files

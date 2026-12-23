@@ -60,7 +60,7 @@ def test_missing_track_lengths_list_the_album_with_its_rows_for_the_owner_only()
 
 
 def test_an_album_without_a_matching_edition_is_listed_with_its_label_for_the_owner_only():
-    edition = labels.NO_MATCHING_EDITION_LABEL
+    edition = labels.EDITION_MISSING_LABEL
     [(_id, item)] = labels.labelled_items([], {6: _album(6, edition)})
 
     assert item["problem_reasons"] == [edition]
@@ -86,3 +86,24 @@ def test_only_the_release_matcher_writes_the_partial_album_reason():
     writers = sorted(str(path.relative_to(root)).replace("\\", "/") for path in root.rglob("*.py")
                      if "'musicbrainz_incomplete'" in path.read_text(encoding="utf-8"))
     assert writers == ["services/musicbrainz_problem_labels.py", "services/musicbrainz_release_identity_postgres.py"]
+
+
+def test_no_matching_edition_and_an_edition_musicbrainz_lacks_are_one_label():
+    """Either reason, or both, lists "MBID: Edition missing on MusicBrainz"; the old name is no label."""
+    assert labels.LABEL_PARAMETERS["edition_missing"] == "MBID: Edition missing on MusicBrainz"
+    assert "edition" not in labels.LABEL_PARAMETERS
+    assert "MBID: No matching edition" not in labels.LABELS
+    assert not hasattr(labels, "NO_MATCHING_EDITION_LABEL")
+
+
+def test_the_old_label_name_filters_as_the_one_label():
+    from music_app.services.library_browse_postgres import _problematic_filter_reason
+
+    assert _problematic_filter_reason("MBID: No matching edition") == "MBID: Edition missing on MusicBrainz"
+    assert _problematic_filter_reason("MBID: Edition missing on MusicBrainz") == "MBID: Edition missing on MusicBrainz"
+
+
+def test_the_index_is_filled_again_for_the_one_label():
+    from music_app.services import problematic_index
+
+    assert problematic_index.BUILDER_VERSION == "16", "stored items still name the old label"

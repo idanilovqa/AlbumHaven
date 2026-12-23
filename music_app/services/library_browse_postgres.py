@@ -9125,10 +9125,13 @@ def _problematic_track_problem_rows(
 
 def _problematic_filter_reason(value: object) -> str:
     """A problem reason as the filter names it (0368's library.problematic_filter_reason; the client's
-    normalizeProblemFilterReason)."""
+    normalizeProblemFilterReason). Only here and in the client, a filter saved under the retired edition label
+    asks for the one that replaced it; the stored items name the new one once the index is filled again (16)."""
     reason = str(value or "").strip()
     if reason == "Inconsistent year" or reason.startswith("Year mismatch"):
         return "Year mismatch"
+    if reason == musicbrainz_problem_labels.RETIRED_EDITION_LABEL:
+        return musicbrainz_problem_labels.EDITION_MISSING_LABEL
     return "Incomplete track order" if reason.startswith("Incomplete track order:") else reason
 
 

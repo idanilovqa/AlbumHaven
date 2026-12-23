@@ -11,6 +11,7 @@ from pathlib import Path
 
 from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 from tests.py.test_cue_bounded_contracts import _Cursor, _CueConnection, _adapter, _image_album, _registered, _sibling_albums
 
 _CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@127.0.0.1:1/unreachable",
@@ -90,4 +91,4 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
         assert queued[-1] == str(image)
         return counts
 
-    measure_scale_pair(run=run, **_registered("py:routes/musicbrainz_corrections_asgi.py#undo_written_cue"))
+    measure_scale_pair(run=run, **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#undo_written_cue"))

@@ -2368,12 +2368,12 @@ for (const snapshotFailure of [false, true]) test(`tests-complete without run-fi
       processObject: { pid: process.pid, exitCode: null },
       readProcessTreeIdentitiesFn: (_pid, options) => {
         snapshotOptions.push(options);
-        if (options && snapshotFailure) throw new Error('/private/snapshot --token=fixture-secret');
+        if (options?.timeoutMs && snapshotFailure) throw new Error('/private/snapshot --token=fixture-secret');
         return [
           { pid: child.pid, creationIdentity: 'cli-start', processName: 'node', parentPid: 0, depth: 0 },
           { ...shellRoot, processName: '/private/custom-shell', commandLine: '--token=fixture-secret', parentPid: child.pid, depth: 1 },
           { ...serviceOwner, processName: 'python', parentPid: shellRoot.pid, depth: 2 },
-        ].map(owner => options && owner.pid === serviceOwner.pid
+        ].map(owner => options?.timeoutMs && owner.pid === serviceOwner.pid
           ? { ...owner, creationIdentity: 'replacement-process' } : owner);
       },
       readPortOwningProcessIdentitiesFn: () => [serviceOwner],
@@ -2733,6 +2733,130 @@ test('a slow completion snapshot neither stops the output relay nor reaches clea
   assert.ok(reclaimOptions.length > 0);
   assert.ok(reclaimOptions.every((options) => options.allowedOwners.length === 1
     && options.allowedOwners[0] === owner));
+});
+
+function startCompletionSnapshotRun({ env = {}, readOwnersFn = () => [], ...options } = {}) {
+  const child = createFakeChildProcess(4242, { autoCloseOnExit: false });
+  const timerHarness = createTimerHarness();
+  const snapshots = [];
+  const run = { child, timerHarness, snapshots, stopped: [], stderr: '' };
+  run.promise = _private.runPlaywrightProcess(
+    ['test', '-c', 'playwright.performance.config.cjs'], env, 600000, {
+      spawnFn: () => child,
+      readProcessTreeIdentitiesFn: (_pid, snapshotOptions) => {
+        // The finalization diagnostic reads the current tree itself, synchronously and with its own bound.
+        if (snapshotOptions?.timeoutMs) return [];
+        return new Promise((resolve, reject) => {
+          snapshots.push({ resolve, reject, signal: snapshotOptions?.signal });
+        });
+      },
+      readPortOwningProcessIdentitiesFn: readOwnersFn,
+      readProcessCreationIdentityFn: () => 'other-start',
+      stopProcessTreeFn: (pid) => { run.stopped.push(pid); },
+      reclaimPortFn: (port, reclaimOptions) => _private.reclaimPort(port, {
+        ...reclaimOptions,
+        readPortOwningProcessIdentitiesFn: readOwnersFn,
+        readProcessCreationIdentityFn: () => 'other-start',
+        stopProcessTreeFn: (pid) => { run.stopped.push(pid); },
+      }),
+      setTimeoutFn: timerHarness.setTimeoutFn,
+      clearTimeoutFn: timerHarness.clearTimeoutFn,
+      stdout: { write() {} },
+      stderr: { write(text) { run.stderr += text; } },
+      ...options,
+    },
+  );
+  run.completeTests = () => {
+    child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT.replace('run-final', 'tests-complete')}\n`));
+    child.stdout.emit('data', Buffer.from(`${PASS_FINAL_RESULT}\n`));
+  };
+  run.closeChild = () => {
+    child.emit('exit', 0, null);
+    child.emit('close', 0, null);
+  };
+  return run;
+}
+
+const snapshotTimeout = () => Object.assign(new Error('powershell.exe timed out after 15000 ms'), { code: 'ETIMEDOUT' });
+
+test('a run-final snapshot that fails before the tests-complete one settles does not end the wrapper', async () => {
+  // Performance job 158890827483: both snapshots timed out, and a rejection nobody handled yet
+  // ended the wrapper after its only test had passed.
+  const run = startCompletionSnapshotRun();
+  run.completeTests();
+  assert.equal(run.snapshots.length, 2);
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error.message);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    run.snapshots[1].reject(snapshotTimeout());
+    await new Promise((resolve) => setImmediate(resolve));
+    run.snapshots[0].reject(snapshotTimeout());
+    run.closeChild();
+    assert.equal((await run.promise).exitCode, 0);
+    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, []);
+  assert.equal(run.stderr.match(/\[playwright-wrapper-snapshot-unavailable\] /g)?.length, 2);
+  assert.deepEqual(run.stopped, []);
+});
+
+test('a clean exit without managed ports does not wait for the completion snapshots and ends them', async () => {
+  const run = startCompletionSnapshotRun({ env: { [_private.MANAGED_ISOLATED_APP_ENV]: '1' } });
+  run.completeTests();
+  run.closeChild();
+  const result = await Promise.race([
+    run.promise,
+    new Promise((resolve) => setTimeout(() => resolve('still waiting for the snapshots'), 1000)),
+  ]);
+  assert.equal(result.exitCode, 0, String(result));
+  assert.deepEqual(run.snapshots.map(({ signal }) => signal.aborted), [true, true]);
+  for (const snapshot of run.snapshots) snapshot.reject(new Error('aborted'));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.stderr, '', 'a snapshot the finished run ended is not a failure');
+});
+
+test('without managed ports a child that never closes still waits for its snapshot and is reported', async () => {
+  const run = startCompletionSnapshotRun({ env: { [_private.MANAGED_ISOLATED_APP_ENV]: '1' } });
+  run.completeTests();
+  await new Promise((resolve) => setImmediate(resolve));
+  const finalization = run.timerHarness.timers.find((timer) => timer.delay === 45000 && !timer.cleared);
+  finalization.fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.doesNotMatch(run.stderr, /finalization-diagnostic/);
+  const leftBehind = { pid: 5151, creationIdentity: 'browser-start', parentPid: run.child.pid, processName: 'chrome', depth: 1 };
+  run.snapshots[0].resolve([leftBehind]);
+  run.snapshots[1].reject(snapshotTimeout());
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(run.stderr, /\[playwright-wrapper-finalization-diagnostic\] .*"pid":5151/);
+  assert.deepEqual(run.stopped, [run.child.pid]);
+  assert.equal((await run.promise).exitCode, 1);
+});
+
+test('a port owner no snapshot could identify is reported and never stopped', async () => {
+  const run = startCompletionSnapshotRun({
+    env: { PLAYWRIGHT_PORT: '4999' },
+    readOwnersFn: (port) => (port === 4999 ? [{ pid: 6161, creationIdentity: 'other-start' }] : []),
+  });
+  run.completeTests();
+  for (const snapshot of run.snapshots) snapshot.reject(snapshotTimeout());
+  run.closeChild();
+  assert.equal((await run.promise).exitCode, 0);
+  assert.deepEqual(run.stopped, []);
+  assert.match(run.stderr, /\[playwright-wrapper-port-owner-unidentified\] {"port":4999,"pid":6161}\n/);
+});
+
+test('runCommandAsync ends its own process when its signal aborts', async () => {
+  const controller = new AbortController();
+  const pending = _private.runCommandAsync(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    timeout: 20000, signal: controller.signal,
+  });
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.error?.name, 'AbortError');
+  assert.notEqual(result.status, 0);
 });
 
 test('readProcessTreeIdentitiesAsync reads the snapshot without blocking and keeps its bound', async () => {

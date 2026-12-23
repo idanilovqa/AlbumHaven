@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -77,4 +78,26 @@ test('a crash dump is reduced to its exception, module and offset, and the dump 
   assert.deepEqual(summarizeAndRemoveDumps(directory).map((summary) => summary.offset), ['0x2345678']);
   assert.equal(fs.existsSync(path.join(directory, 'reports', 'crash.dmp')), false);
   assert.deepEqual(summarizeAndRemoveDumps(path.join(directory, 'missing')), []);
+});
+
+test('a shared browser that goes away in a test is reported once, and one that stays is not', async () => {
+  const { watchForLostBrowser } = await import('../e2e/helpers/chromeFailureDiagnostics.js');
+  const attached = [];
+  const testInfo = { attach: async (name, { body }) => attached.push([name, String(body)]) };
+  const browser = Object.assign(new EventEmitter(), { isConnected: () => true });
+
+  await watchForLostBrowser(browser).attachIfLost(testInfo);
+  assert.deepEqual(attached, []);
+  assert.equal(browser.listenerCount('disconnected'), 0, 'a passing test leaves no listener on the shared browser');
+
+  const report = watchForLostBrowser(browser);
+  browser.emit('disconnected');
+  await report.attachIfLost(testInfo);
+  assert.equal(attached.length, 1);
+  assert.equal(attached[0][0], 'chrome-lost.txt');
+  assert.match(attached[0][1], /^Chrome went away: \d{4}-.*\n--- browser processes ---\n/u);
+
+  // Lost between two tests: the next one says so.
+  await watchForLostBrowser(Object.assign(new EventEmitter(), { isConnected: () => false })).attachIfLost(testInfo);
+  assert.match(attached[1][1], /^Chrome went away: before the test/u);
 });

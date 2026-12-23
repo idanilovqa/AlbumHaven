@@ -502,6 +502,7 @@ const PERFORMANCE_TARGETS = {
             'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
             'root continuation starts eight viewports early and never reaches a hard stop during its real request',
             'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
+            'a deep tree scrolls, selects and reloads by window without reading the whole tree',
           ],
         },
         {

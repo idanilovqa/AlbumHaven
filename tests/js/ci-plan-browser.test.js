@@ -66,7 +66,10 @@ test('a new spec file without a measured time is planned with its suite\'s media
     listFiles: (testDir) => [...browserSpecFiles(testDir), `${testDir}/brandNew.spec.js`],
   });
   assert.ok(plannedUnits(plan).includes('components:tests/components/brandNew.spec.js'));
-  assert.deepEqual(plan.estimated, [{ unit: 'components:tests/components/brandNew.spec.js', source: 'suite estimate' }]);
+  // The seeded file is named; so is any real file that has no measured time yet (a spec added since the fallback).
+  const measured = new Set(Object.keys(fallback().units));
+  assert.ok(plan.estimated.some((entry) => entry.unit === 'components:tests/components/brandNew.spec.js'));
+  assert.ok(plan.estimated.every((entry) => entry.source === 'suite estimate' && !measured.has(entry.unit)), 'only files without a time');
 });
 
 test('files stay in their previous job unless a move is worth it, and every move is logged', () => {

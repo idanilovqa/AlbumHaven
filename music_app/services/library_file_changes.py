@@ -76,7 +76,7 @@ _REKEY_SQL = """
 # The tracks a gone file's row played: its path names the track of this change it held, else (an image whose
 # row held another track) the change's song that starts the file.
 _GONE_TRACKS_SQL = """
-    select files.private_path, files.track_id from library.local_track_files files
+    select files.private_path, files.track_id, files.id from library.local_track_files files
     where files.private_path = any(%(gone)s::text[])
 """
 _DROP_SEGMENTS_SQL = "delete from library.cue_track_segments where track_id = any(%(track_ids)s::bigint[])"
@@ -248,15 +248,17 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
         connection.execute(_RELEASE_STEP_SQL, handed)
         if gone:
             connection.execute(_ORIGINALS_SQL, {**handed, "album_id": change.album_id, "gone": gone})
+    replaced: dict[str, int] = {}
     if gone:
-        named.update(_old_paths_named(connection, gone, change.tracks))
+        gone_named, replaced = _old_paths_named(connection, gone, change.tracks)
+        named.update(gone_named)
         rebased = connection.execute(_REBASE_LOOPS_SQL, {
             **keyed, "offsets": [float(offset) for _track_id, _path, offset in change.tracks], "gone": gone,
         }).fetchall()
         clipped = [_value(row, "title", 2) for row in rebased if _value(row, "clipped", 0)]
         outside = [_value(row, "title", 2) for row in rebased if _value(row, "outside", 1)]
         connection.execute(_DELETE_GONE_SQL, {"gone": gone})
-    record_moved_paths(connection, library_id, named)
+    record_moved_paths(connection, library_id, named, replaced)
     moved_paths = {str(move[key]) for move in change.moves for key in ("old_path", "new_path")}
     publication = publish_affected_relation_projection_or_defer(
         connection, album_ids=set() if change.album_id is None else {int(change.album_id)},
@@ -418,19 +420,21 @@ def apply_ready(connection: Any, handed: HandedOff, expected_revision: int | Non
     return _load_inventory_mutation_revision(connection) if current == expected_revision else expected_revision
 
 
-def _old_paths_named(connection: Any, gone: list[str], tracks) -> dict[str, int]:
+def _old_paths_named(connection: Any, gone: list[str], tracks) -> tuple[dict[str, int], dict[str, int]]:
     """Which track each gone path names from now on (see _GONE_TRACKS_SQL): in a conversion, one file for one
-    track, the track it held; in a split, the song that starts the old file, so a page loaded before plays it."""
+    track, the track it held; in a split, the song that starts the old file, so a page loaded before plays it.
+    With it, each gone path's file row id, which playback references name."""
     ids = {int(track_id) for track_id, _path, _offset in tracks}
     first = min(tracks, key=lambda track: float(track[2]))[0] if tracks else None
-    named = {}
+    named, file_ids = {}, {}
     for row in connection.execute(_GONE_TRACKS_SQL, {"gone": gone}).fetchall():
         path, track_id = str(_value(row, "private_path", 0)), _value(row, "track_id", 1)
+        file_ids[path] = int(_value(row, "id", 2))
         if len(tracks) == len(gone) and track_id is not None and int(track_id) in ids:
             named[path] = int(track_id)
         elif first is not None:
             named[path] = int(first)
-    return named
+    return named, file_ids
 
 
 def _value(row: object, key: str, index: int) -> object:

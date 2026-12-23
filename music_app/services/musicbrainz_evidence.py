@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Mapping
 from difflib import SequenceMatcher
 from functools import lru_cache
 from itertools import permutations
@@ -1115,14 +1116,31 @@ _SPEED_RANGE = (0.95, 1.05)
 _SPEED_AGREEMENT = 0.005
 
 
+def _places_by_form(forms_of_each: Iterable[Iterable[str]]) -> dict[str, list[int]]:
+    """Each title form with the places of the release tracks that have it: a release may have a song several times."""
+    places: dict[str, list[int]] = {}
+    for index, forms in enumerate(forms_of_each):
+        for form in forms:
+            places.setdefault(form, []).append(index)
+    return places
+
+
+def _closest_named(track: dict[str, object], forms: Iterable[str], places: Mapping[str, list[int]],
+                   remote_tracks: list[dict[str, object]]) -> int | None:
+    """The place of the release track named as a file, of several the one closest in length, then the first."""
+    seconds = float(track.get("duration_seconds") or 0)
+    return min({index for form in forms for index in places.get(form, ())}, default=None, key=lambda index: (
+        abs(seconds - float(remote_tracks[index].get("length") or 0) / 1000), index))
+
+
 def _speed_factor(local_album: dict[str, object], remote: dict[str, object]) -> float | None:
     """The one ratio of local to release lengths of the album's same-titled tracks (each release track
     once), or None when the ratios disagree, fall outside the range or show no shift."""
     remote_tracks = [track for track in remote.get("tracks") or [] if isinstance(track, dict)]
-    by_form = {form: index for index, track in enumerate(remote_tracks) for form in _track_title_forms(track.get("title"))}
+    by_form = _places_by_form(_track_title_forms(track.get("title")) for track in remote_tracks)
     ratios, used = [], set()
     for track in local_album.get("tracks") or []:
-        index = next((by_form[form] for form in _track_title_forms(track.get("title")) if form in by_form), None)
+        index = _closest_named(track, _track_title_forms(track.get("title")), by_form, remote_tracks)
         if index is None or index in used:
             continue
         used.add(index)
@@ -1236,9 +1254,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         bare = not (remote_works and local_works)
         # A suite part also agrees by its song alone, whatever marks the part ("Part I -", "A)").
         remote_songs, local_songs = _suite_songs(remote_tracks), _suite_songs(local_tracks)
-        remote_by_title = {form: track for track, song in zip(remote_tracks, remote_songs)
-                           for form in _remote_title_forms(track.get("title"), works, bare_numbers=bare)
-                           | _track_title_forms(song) | _numbered_part_forms(track.get("title"))}
+        remote_by_title = _places_by_form(
+            _remote_title_forms(track.get("title"), works, bare_numbers=bare) | _track_title_forms(song)
+            | _numbered_part_forms(track.get("title")) for track, song in zip(remote_tracks, remote_songs))
         remote_compacts = {_compact(fold(track.get("title"))) for track in remote_tracks} - {""}
         local_forms = [_track_title_forms(track.get("title"))
                        | _track_title_forms(without_work(track.get("title"), works, bare_numbers=bare))
@@ -1290,9 +1308,10 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                     else:
                         signals.add("lengths_differ")
             else:
-                pairs = [(float(track.get("duration_seconds") or 0),
-                          float(remote_by_title[next(iter(forms & remote_by_title.keys()))].get("length") or 0) / 1000)
-                         for track, forms in zip(local_tracks, local_forms) if forms & remote_by_title.keys()]
+                named = [(track, _closest_named(track, forms, remote_by_title, remote_tracks))
+                         for track, forms in zip(local_tracks, local_forms)]
+                pairs = [(float(track.get("duration_seconds") or 0), float(remote_tracks[index].get("length") or 0) / 1000)
+                         for track, index in named if index is not None]
                 # A matching total speaks only where the names do not differ: most agree, or
                 # they cannot be compared (placeholders, another script).
                 if len(pairs) >= 3 and all(abs(a - b) <= 3 for a, b in pairs) \

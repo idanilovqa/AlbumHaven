@@ -21,6 +21,9 @@ def log_store():
     assert parsed.hostname in {'localhost','127.0.0.1','::1'}
     assert re.fullmatch(r'(?:album_haven_ci_|pytest_|album_haven_fake_e2e)[a-z0-9_]*',parsed.path.lstrip('/'))
     assert setup and urlparse(setup).hostname==parsed.hostname and urlparse(setup).path==parsed.path
+    # Migrated here, through the ledger (a no-op once migrated), so the test needs no other test to run first.
+    from tests.e2e.support import isolatedPostgres
+    isolatedPostgres.apply_all_migrations(setup)
     def connect(): return psycopg.connect(setup,row_factory=dict_row)
     account=None; libraries=[]
     try:

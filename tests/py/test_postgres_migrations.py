@@ -747,6 +747,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0457_mark_edition_part_albums_for_problematic_index.sql",
         "0458_add_musicbrainz_album_artist_names.sql",
         "0459_add_musicbrainz_one_file_albums.sql",
+        "0469_grant_musicbrainz_row_deletes.sql",
     ]
 
 

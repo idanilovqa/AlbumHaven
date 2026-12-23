@@ -687,6 +687,11 @@ def create_asgi_app():
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
         _app.state.empty_album_retirement_backfill.start()
+        # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
+        from music_app.services.one_time_grouping_passes import GroupingPasses
+
+        _app.state.grouping_passes = GroupingPasses(runtime.config, logger=runtime.logger)
+        _app.state.grouping_passes.start()
         from music_app.worker import web_runs_background
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
@@ -791,6 +796,11 @@ def create_asgi_app():
                     "empty album retirement",
                     lambda: asyncio.to_thread(_app.state.empty_album_retirement_backfill.stop)
                     if getattr(_app.state, "empty_album_retirement_backfill", None) is not None else None,
+                ),
+                (
+                    "grouping passes",
+                    lambda: asyncio.to_thread(_app.state.grouping_passes.stop)
+                    if getattr(_app.state, "grouping_passes", None) is not None else None,
                 ),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),

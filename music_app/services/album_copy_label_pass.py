@@ -2,15 +2,17 @@
 with "Duplicate track outside album folder" before such a folder counted as the album's copy, lose the label.
 
 A publication labels its albums under the current rule (album_local_membership); this pass is for the albums no
-publication has touched since. It runs only from ``scripts/relabel_album_copies_once.py``, never at startup, on a
-request or in a watcher pass. It reads only labelled files, by file id on the sparse 0112 index, in keyed batches;
-for each batch it reads the files of the batch's albums and of the labelled files' folders (0088), decides them
-with ``rejected_local_album_paths`` and clears the label from the files the old rule labels on that context and the
-current rule doesn't. It never writes
-another label: a file the rule now leaves unlabelled sits in a folder of its album's songs alone, where neither
-the loose-track rule nor the missing-tag rule gives one. The cleared albums are marked for the Problematic Files
-index and published; the pass's row moves its resume point in the same commit. A stopped run resumes after the
-last committed batch; a row of the current version with status 'ready' is the completion marker.
+publication has touched since. It runs once per library from the grouping passes' worker job
+(one_time_grouping_passes), after regroup and carry, or by hand from ``scripts/relabel_album_copies_once.py``;
+never on a request or in a watcher pass. It reads only labelled files, by file id on the sparse 0112 index, in
+keyed batches; for each batch it reads the files of the batch's albums and of the labelled files' folders (0088),
+decides them with ``rejected_local_album_paths`` and clears the label from the files the old rule labels on that
+context and the current rule doesn't. It never writes another label: a file the rule now leaves unlabelled sits
+in a folder of its album's songs alone, where neither the loose-track rule nor the missing-tag rule gives one.
+The cleared albums are marked for the Problematic Files index and published; the pass's row
+(library.one_time_grouping_passes, 'copy_labels') moves its resume point in the same commit. A stopped run
+resumes after the last committed batch; a row of the current version with status 'ready' is the completion
+marker.
 """
 from __future__ import annotations
 
@@ -23,10 +25,10 @@ from music_app.services.album_local_membership import physical_album_folder_sql,
 VERSION = 1
 BATCH_FILES = 500
 REASON = "album_copy_label_pass"
+PASS = "copy_labels"
 LABEL = "Duplicate track outside album folder"
 
 _LABEL_PATH = "'{scan_cache,file_entry,local_album_membership_problem}'"
-_STATE_SQL = "select * from library.album_copy_label_pass where library_id = %(library_id)s for update"
 # The labelled files, by id on the sparse 0112 index (its predicate repeated so the planner can use it).
 _LABELLED = f"""
     files.scan_cache_stale is false
@@ -37,15 +39,6 @@ _TOTAL_SQL = f"""
     select count(*) as total from library.local_track_files files
     join library.library_roots roots on roots.id = files.library_root_id and roots.library_id = %(library_id)s
     where {_LABELLED}
-"""
-_START_SQL = """
-    insert into library.album_copy_label_pass as pass (library_id, version, status, last_file_id, done, cleared, total)
-    values (%(library_id)s, %(version)s, 'building', 0, 0, 0, %(total)s)
-    on conflict (library_id) do update
-      set version = excluded.version, status = 'building', last_file_id = 0, done = 0, cleared = 0,
-          total = excluded.total, updated_at = now()
-      where pass.version <> excluded.version
-    returning *
 """
 _BATCH_SQL = f"""
     select files.id, files.private_path, tracks.album_id
@@ -86,14 +79,6 @@ _MARK_SQL = """
     from unnest(%(album_ids)s::bigint[]) album_id
 """
 _ALBUM_KEYS_SQL = "select album_key from library.local_albums where id = any(%(album_ids)s)"
-_ADVANCE_SQL = """
-    update library.album_copy_label_pass
-    set last_file_id = %(last_file_id)s, done = done + %(files)s, cleared = cleared + %(cleared)s, updated_at = now()
-    where library_id = %(library_id)s
-"""
-_READY_SQL = """
-    update library.album_copy_label_pass set status = 'ready', updated_at = now() where library_id = %(library_id)s
-"""
 
 
 def _entries(rows) -> list[dict[str, object]]:
@@ -106,8 +91,10 @@ def _entries(rows) -> list[dict[str, object]]:
 
 
 def apply(connection, config, *, report: Callable[[str], None], batch_files: int = BATCH_FILES,
-          publish=None) -> dict[str, object]:
-    """Run or resume the pass. ``connection`` is a connection of its own: each batch commits on it."""
+          publish=None, stopped: Callable[[], bool] = lambda: False) -> dict[str, object]:
+    """Run or resume the pass. ``connection`` is a connection of its own: each batch commits on it; a ``stopped``
+    run ends after its last committed batch."""
+    from music_app.services import one_time_grouping_passes as passes
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
@@ -121,21 +108,21 @@ def apply(connection, config, *, report: Callable[[str], None], batch_files: int
         if context is None:
             raise RuntimeError("The library is not set up yet. Start the app once, then run the pass.")
         library_id = int(context["library_id"])
-        state = connection.execute(_STATE_SQL, {"library_id": library_id}).fetchone()
-        if state is None or int(state["version"]) != VERSION:
-            total = int(connection.execute(_TOTAL_SQL, {"library_id": library_id, "label": LABEL}).fetchone()["total"])
-            state = connection.execute(_START_SQL, {"library_id": library_id, "version": VERSION,
-                                                    "total": total}).fetchone()
-        result = {"done": int(state["done"]), "total": int(state["total"]), "cleared": int(state["cleared"]),
+        state = passes.state(connection, library_id, PASS, VERSION, lambda: int(connection.execute(
+            _TOTAL_SQL, {"library_id": library_id, "label": LABEL}).fetchone()["total"]))
+        result = {"done": int(state["done"]), "total": int(state["total"]), "cleared": int(state["changed"]),
                   "read_albums": read_albums}
         if state["status"] == "ready":
             connection.commit()
             report("The copy label pass already finished; nothing to do.")
             return {**result, "ready": True}
-        batch = connection.execute(_BATCH_SQL, {"library_id": library_id, "after": int(state["last_file_id"]),
+        if stopped():
+            connection.rollback()
+            return {**result, "ready": False}
+        batch = connection.execute(_BATCH_SQL, {"library_id": library_id, "after": int(state["resume_after"]),
                                                 "label": LABEL, "limit": batch_files}).fetchall()
         if not batch:
-            connection.execute(_READY_SQL, {"library_id": library_id})
+            passes.mark_ready(connection, library_id, PASS)
             connection.commit()
             report(f"Done: {result['cleared']} files are their album's copy again; the pass is marked ready.")
             return {**result, "ready": True}
@@ -159,8 +146,8 @@ def apply(connection, config, *, report: Callable[[str], None], batch_files: int
                 _ALBUM_KEYS_SQL, {"album_ids": cleared_albums}).fetchall()]
             publish(connection, album_ids=cleared_albums, album_keys=keys, reason=REASON, config=config,
                     context=context)
-        connection.execute(_ADVANCE_SQL, {"library_id": library_id, "last_file_id": file_ids[-1],
-                                          "files": len(batch), "cleared": len(unlabelled)})
+        progress = passes.advance(connection, library_id, PASS, resume_after=file_ids[-1], done=len(batch),
+                                  changed=len(unlabelled))
         connection.commit()
-        report(f"Checked {int(state['done']) + len(batch)} of {int(state['total'])} labelled files "
+        report(f"Checked {int(progress['done'])} of {int(progress['total'])} labelled files "
                f"({len(unlabelled)} cleared in this batch)")

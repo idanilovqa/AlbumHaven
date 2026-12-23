@@ -22594,6 +22594,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/one_time_grouping_passes.py#GroupingPasses.run",
+      "action": "Run the one-time grouping passes (regroup, carry, copy labels; 0464) in process: keyed batches by id, each committed with its resume point; a library with all passes ready reads one row set and stops",
+      "entrypoints": [
+        "py:music_app/services/one_time_grouping_passes.py#GroupingPasses.run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/one_time_grouping_passes.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/one_time_grouping_passes.py#run_job",
+      "action": "Run the one-time grouping passes (0464) as the worker's keyed job, batch by batch with progress on the job row",
+      "entrypoints": [
+        "py:music_app/services/one_time_grouping_passes.py#run_job:worker:job:job dynamic"
+      ],
+      "owners": [
+        "music_app/services/one_time_grouping_passes.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/ordered_cover_sources.py#OrderedCoverSourceIdentityOwner._run",
       "action": "Stat the next batch of saved cover selection sources waiting for their file identity and store them (migration 0381); the first pass shows its progress, later wakes read only the waiting sources",
       "entrypoints": [

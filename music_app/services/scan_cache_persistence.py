@@ -7118,28 +7118,7 @@ def _inventory_rows_from_albums(
                     ),
                 }
             )
-            track_file_rows.append(
-                {
-                    "track_key": track_key,
-                    "private_path": private_path,
-                    "relative_path": None,
-                    "file_size_bytes": safe_int(file_entry.get("size")),
-                    "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
-                    **_file_identity_columns(file_entry),
-                    "metadata": _jsonb(
-                        {
-                            "source": _SOURCE,
-                            "library_root_id": file_entry.get("library_root_id"),
-                            "library_root_category": file_entry.get("library_root_category"),
-                            "scan_cache": {
-                                "source": _SOURCE,
-                                "stale": False,
-                                "file_entry": serialize_file_entry(file_entry),
-                            },
-                        }
-                    ),
-                }
-            )
+            track_file_rows.append(file_row_for_entry(private_path, file_entry, track_key=track_key))
         album_rows[-1]["metadata"] = _jsonb(
             {
                 "source": _SOURCE,
@@ -7258,29 +7237,7 @@ def _inventory_rows_from_albums(
                 ),
             }
         )
-        track_file_rows.append(
-            {
-                "track_key": track_key,
-                "private_path": private_path,
-                "relative_path": None,
-                "file_size_bytes": safe_int(file_entry.get("size")),
-                "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
-                **_file_identity_columns(file_entry),
-                "metadata": _jsonb(
-                    {
-                        "source": _SOURCE,
-                        "library_root_id": file_entry.get("library_root_id"),
-                        "library_root_category": file_entry.get("library_root_category"),
-                        "scan_cache": {
-                            "source": _SOURCE,
-                            "stale": False,
-                            "file_entry": serialize_file_entry(file_entry),
-                            "cache_only": True,
-                        },
-                    }
-                ),
-            }
-        )
+        track_file_rows.append(file_row_for_entry(private_path, file_entry, track_key=track_key, cache_only=True))
 
     return (
         sorted(artists.values(), key=lambda row: str(row["artist_key"])),
@@ -7436,6 +7393,29 @@ def _identities(entries: Iterable[Mapping[str, object]]) -> list[tuple[str, obje
          entry.get("file_object_id"))
         for entry in entries
     ]
+
+
+def file_row_for_entry(private_path: str, file_entry: Mapping[str, object], *, track_key: str | None = None,
+                       cache_only: bool = False) -> dict[str, object]:
+    """The local_track_files row a publication writes for a file and its scan entry, onto the track keyed
+    ``track_key`` (its path when not given)."""
+    scan_cache = {"source": _SOURCE, "stale": False, "file_entry": serialize_file_entry(dict(file_entry))}
+    if cache_only:
+        scan_cache["cache_only"] = True
+    return {
+        "track_key": private_path if track_key is None else track_key,
+        "private_path": private_path,
+        "relative_path": None,
+        "file_size_bytes": safe_int(file_entry.get("size")),
+        "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+        **_file_identity_columns(dict(file_entry)),
+        "metadata": _jsonb({
+            "source": _SOURCE,
+            "library_root_id": file_entry.get("library_root_id"),
+            "library_root_category": file_entry.get("library_root_category"),
+            "scan_cache": scan_cache,
+        }),
+    }
 
 
 def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:

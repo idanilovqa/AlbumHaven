@@ -47,10 +47,19 @@ def _due(connection):
         "select album_id, waiting from library.album_separation_due order by album_id").fetchall()
 
 
+def _scan(fixture, *entries):
+    """A full scan's save of these files, alone: no journal drain and no separation pass after it (seed runs
+    both, as after a first build)."""
+    fixture.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
+                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+
+
 def test_live_a_scan_batch_publishes_two_folders_of_other_songs_as_two_albums_without_the_pass(
         watcher_repair_inventory):
     fixture = watcher_repair_inventory
-    fixture.seed(*_songs(fixture, "Marrowind (North)", "North", 3), *_songs(fixture, "Marrowind (South)", "South", 4))
+    north = _songs(fixture, "Marrowind (North)", "North", 3)
+    fixture.seed(*north)
+    _scan(fixture, *north, *_songs(fixture, "Marrowind (South)", "South", 4))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _folders_by_album(connection) == [["Marrowind (North)"], ["Marrowind (South)"]]
         assert _due(connection) == [], "nothing left for the background pass"
@@ -108,14 +117,21 @@ def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_
     from music_app.services import album_separation_drain
 
     fixture = watcher_repair_inventory
+    fixture.seed(*_songs(fixture, "Marrowind (North)", "North", 3), *_songs(fixture, "Marrowind (South)", "South", 4))
     monkeypatch.setattr(album_separation_drain, "OWN_MARKS_LIMIT", 1)
-    fixture.seed(*_songs(fixture, "Marrowind (North)", "North", 3), *_songs(fixture, "Marrowind (South)", "South", 4),
-                 *_songs(fixture, "Ostrava Lights", "Ostrava", 2, album="Ostrava Lights"))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _folders_by_album(connection) == [["Marrowind (North)", "Marrowind (South)"]]
-        assert len(_due(connection)) >= 2
+        album_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where lower(title) = 'marrowind' order by id").fetchall()]
+        assert len(album_ids) == 2
+        # A write that marks both albums: more than the limit, so it decides none of them itself.
+        connection.execute("update library.local_tracks set title = rtrim(title) where album_id = any(%s)",
+                           (album_ids,))
+        assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
+        connection.commit()
+        assert [row["album_id"] for row in _due(connection)] == album_ids, "left queued for the pass"
     album_separation_drain.drain(fixture.config, connect=isolatedPostgres._connect)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _due(connection) == [], "the pass decided them"
         assert _folders_by_album(connection) == [["Marrowind (North)"], ["Marrowind (South)"]]
 
 

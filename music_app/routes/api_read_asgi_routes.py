@@ -642,6 +642,10 @@ async def status(request: Request) -> JSONResponse:
 
     payload["empty_album_retirement_backfill"] = empty_album_retirement_backfill.backfill_progress(
         _app_config(request))
+    # The one-time grouping passes (0464): their last progress line in this process, from memory only.
+    from music_app.services import one_time_grouping_passes
+
+    payload["grouping_passes"] = await run_in_threadpool(one_time_grouping_passes.progress, _app_config(request))
     # An open Problematic Files list reads again when this moves (one keyed read, FTC-UTIL-PROBLEMS-014).
     try:
         payload["problematic_index_revision"] = (

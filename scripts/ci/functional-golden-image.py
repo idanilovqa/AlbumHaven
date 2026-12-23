@@ -403,6 +403,8 @@ _BACKFILLS_SQL = """
                      join library on backfills.library_id = library.id), false) as folder_file_counts,
            coalesce((select retirement.completed_at is not null from library.empty_album_retirement_backfill retirement
                      join library on retirement.library_id = library.id), false) as empty_album_retirement,
+           (select count(*) = 3 from library.one_time_grouping_passes passes
+            join library on passes.library_id = library.id where passes.status = 'ready') as grouping_passes,
            (select count(*) from library.local_track_files files
             join library.local_tracks tracks on tracks.id = files.track_id
             join library on tracks.library_id = library.id
@@ -412,15 +414,18 @@ _BACKFILLS_SQL = """
 
 def backfills(connection: Any) -> dict[str, Any]:
     """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row,
-    the folder file counts' completion row and the empty album retirement's) and how many track files are marked missing. A backfill that
+    the folder file counts' completion row, the empty album retirement's and the three grouping passes' ready rows) and how many track files are marked missing. A backfill that
     has not started yet has no completion, so it never reads as done."""
-    file_identity, folder_file_counts, empty_album_retirement, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    file_identity, folder_file_counts, empty_album_retirement, grouping_passes, missing = connection.execute(
+        _BACKFILLS_SQL).fetchone()
     return {
         "golden_image": "backfills",
-        "complete": file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement),
+        "complete": (file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement)
+                     and bool(grouping_passes)),
         "file_identity": file_identity,
         "folder_file_counts": bool(folder_file_counts),
         "empty_album_retirement": bool(empty_album_retirement),
+        "grouping_passes": bool(grouping_passes),
         "missing_track_files": int(missing),
     }
 

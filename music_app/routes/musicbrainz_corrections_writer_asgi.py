@@ -21,7 +21,7 @@ import ntpath
 import os
 import threading
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
@@ -43,6 +43,8 @@ _SAVE_POLL_SECONDS = 0.25
 _SAVE_TIMEOUT_SECONDS = 600.0
 _PAGE = 50
 _SHEET_PAGE = 20
+# A catch-up page that failed is tried again from the kept place an hour later, once each hour.
+_SHEET_RETRY = timedelta(hours=1)
 WRITES_OFF = "Writing to files is turned off on this server."
 
 
@@ -110,6 +112,7 @@ class MusicBrainzCorrectionsWriter:
         self._sheets_lock = threading.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._catching_up = True
+        self._catch_up_retry_at: datetime | None = None
         # What each album's sheet was last tried for (its row and file): a refresh after a failed try hands the
         # album over again, and it is not tried again until one of them changes.
         self._sheet_tried: dict[str, tuple] = {}
@@ -214,6 +217,8 @@ class MusicBrainzCorrectionsWriter:
                 album_key = next(iter(self._sheets))
                 del self._sheets[album_key]
             await self._write_sheet(album_key)
+        if not self._catching_up and self._catch_up_retry_at is not None and self._now() >= self._catch_up_retry_at:
+            self._catching_up, self._catch_up_retry_at = True, None
         if self._catching_up:
             self._catching_up = await self._catch_up_page()
             if self._catching_up:
@@ -221,7 +226,7 @@ class MusicBrainzCorrectionsWriter:
 
     async def _catch_up_page(self) -> bool:
         """Write the CUE sheets of the next page of albums with a sheet row, after where the pass stopped (kept in
-        Postgres, 0473); False once it reached the end."""
+        Postgres, 0473); False once it reached the end, or after an error until the hour's retry."""
         repository = _repository(self._config)
         try:
             after = await run_in_threadpool(repository.sheet_catch_up) or ""
@@ -234,8 +239,10 @@ class MusicBrainzCorrectionsWriter:
             return not done
         except asyncio.CancelledError:
             raise
-        except Exception:
-            _LOGGER.exception("The CUE sheets of albums in one file could not be caught up.")
+        except Exception as error:
+            # No traceback is formatted on the event loop (BI-08).
+            _LOGGER.warning("The CUE sheets of albums in one file could not be caught up: %s.", type(error).__name__)
+            self._catch_up_retry_at = self._now() + _SHEET_RETRY
             return False
 
     async def _write_sheet(self, album_key: str) -> None:
@@ -250,8 +257,8 @@ class MusicBrainzCorrectionsWriter:
                 await self._write_album(album_key, rows, None)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            _LOGGER.exception("A CUE sheet of an album in one file was not written.")
+        except Exception as error:
+            _LOGGER.warning("A CUE sheet of an album in one file was not written: %s.", type(error).__name__)
 
     def _sheet_rows(self, album_key: str) -> list[Mapping[str, object]]:
         """The album's CUE sheet row to write now, or none: no such row, its songs cannot be placed yet (not

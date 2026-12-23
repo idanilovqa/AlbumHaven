@@ -165,6 +165,44 @@ def test_the_catch_up_walks_the_sheet_rows_a_page_at_a_time_and_goes_on_from_whe
     assert repository.pages == ["b", "d"] and repository.saved == ["d", None]
 
 
+def test_a_failed_catch_up_goes_on_from_its_kept_place_an_hour_later_once_each_hour(monkeypatch, placed, written,
+                                                                                   caplog):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setattr(writer_module, "_SHEET_PAGE", 2)
+    repository = SheetRepository({key: _album(album_id) for album_id, key in enumerate("abcd", start=1)})
+    repository.catch_up = "a"
+    failing = {"left": 2}
+    pages = repository.one_file_sheet_albums
+
+    def one_file_sheet_albums(*, after, limit):
+        if failing["left"]:
+            failing["left"] -= 1
+            raise RuntimeError("database away")
+        return pages(after=after, limit=limit)
+
+    repository.one_file_sheet_albums = one_file_sheet_albums
+    writer = _writer(monkeypatch, repository)
+    clock = {"now": datetime(2026, 12, 23, 9, 0, tzinfo=timezone.utc)}
+    writer._now = lambda: clock["now"]
+
+    def run(minutes):
+        clock["now"] += timedelta(minutes=minutes)
+        asyncio.run(writer.write_requested())
+
+    run(0)  # Fails: no traceback, only the error's type.
+    assert writer._catching_up is False and "could not be caught up: RuntimeError." in caplog.text
+    assert "Traceback" not in caplog.text
+    run(30)  # Not tried again within the hour.
+    assert failing["left"] == 1
+    run(31)  # The hour's one try, which fails again.
+    assert failing["left"] == 0 and writer._catching_up is False
+    run(61)  # From the kept place on.
+    while writer._catching_up:
+        run(0)
+    assert [key for key, _fields, _actor in written] == ["b", "c", "d"] and repository.saved == ["c", None]
+
+
 def test_an_album_handed_over_from_another_thread_wakes_the_writer(monkeypatch, placed, written):
     repository = SheetRepository({"harbor": _album()})
     writer = _writer(monkeypatch, repository, enabled=True)

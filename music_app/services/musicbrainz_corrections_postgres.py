@@ -764,8 +764,6 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
     order by groups.sort_title, groups.album_key
     limit %(limit)s;
 """
-# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically) with
-# its library and album ids.
 # The given albums with a CUE sheet row, by their ids and then 0198's album index.
 _SHEET_ROW_ALBUMS_SQL = f"""
     select distinct albums.album_key
@@ -798,6 +796,8 @@ _SAVE_SHEET_CATCH_UP_SQL = _active_library_cte() + """
         finished_at = coalesce(excluded.finished_at, ops.musicbrainz_one_file_sheet_catch_up.finished_at),
         updated_at = excluded.updated_at;
 """
+# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically; with
+# %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
            listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,

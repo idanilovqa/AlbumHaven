@@ -21,7 +21,9 @@ const ciWaves = require('./ci-waves.cjs');
 const MODEL_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-run-model.json');
 const MODEL = JSON.parse(fs.readFileSync(MODEL_PATH, 'utf8'));
 const WAVES = 3;
-const { slots: SLOTS, reservedSlots: RESERVED } = ciWaves.WAVES;
+// The account runs accountSlots jobs at once across all runs; the model gives a run `slots` of them, `reservedSlots` of
+// those to the start jobs.
+const { accountSlots: ACCOUNT_SLOTS, slots: SLOTS, reservedSlots: RESERVED } = ciWaves.WAVES;
 const FIRST_WAVE = SLOTS - RESERVED;
 
 function generator(seed) {
@@ -94,8 +96,9 @@ function splitLists(waves) {
   return lists;
 }
 
-// factorById: a planned job's machine factor when it is known (a finished run's own machines), else drawn.
-function simulate(waves, random, model = MODEL, factorById = {}) {
+// factorById: a planned job's machine factor when it is known (a finished run's own machines), else drawn. slots: the
+// slots the run has, the reserved ones included.
+function simulate(waves, random, model = MODEL, factorById = {}, slots = SLOTS) {
   const machines = model.machines.flatMap(({ model: name, jobs }) => Array(jobs).fill(ciTimes.cpuFactor(name)));
   const prelude = pick(random, model.preludeMinutes);
   const tail = pick(random, model.tailMinutes);
@@ -114,7 +117,7 @@ function simulate(waves, random, model = MODEL, factorById = {}) {
     return drawn;
   });
   const created = batches.map((_, index) => prelude + model.waveStartMinutes * index);
-  const free = [...Array(FIRST_WAVE).fill(prelude), ...Array(RESERVED).fill(created[created.length - 1])];
+  const free = [...Array(slots - RESERVED).fill(prelude), ...Array(RESERVED).fill(created[created.length - 1])];
   let end = 0;
   let slowestFunctional = 0;
   batches.forEach((batch, index) => {
@@ -130,9 +133,9 @@ function simulate(waves, random, model = MODEL, factorById = {}) {
   return { minutes: end + tail, testsEnd: end, slowestFunctional };
 }
 
-function summarize(waves, { draws = MODEL.draws, seed = MODEL.seed, model = MODEL, factorById = {} } = {}) {
+function summarize(waves, { draws = MODEL.draws, seed = MODEL.seed, model = MODEL, factorById = {}, slots = SLOTS } = {}) {
   const random = generator(seed);
-  const runs = Array.from({ length: draws }, () => simulate(waves, random, model, factorById));
+  const runs = Array.from({ length: draws }, () => simulate(waves, random, model, factorById, slots));
   const minutes = runs.map((run) => run.minutes).sort((left, right) => left - right);
   const testsEnd = runs.map((run) => run.testsEnd).sort((left, right) => left - right);
   const slowest = runs.map((run) => run.slowestFunctional).sort((left, right) => left - right);
@@ -184,12 +187,35 @@ function chooseFunctionalTarget(planAt, model = MODEL) {
 
 // A finished run against its plan's prediction: the plan's own waves replayed with the machines the run's planned jobs
 // reported (time reports' cpu), so a lucky or unlucky draw of machines is not read as the waves' doing.
-function replayWithMachines(plan, reports, model = MODEL) {
+function replayWithMachines(plan, reports, { model = MODEL, slots = SLOTS } = {}) {
   const jobs = new Map(runJobs(plan, model).map((job) => [job.id, job]));
   const waves = plan.run.waves.map((wave) => wave.map((id) => jobs.get(id)).filter(Boolean));
   const factorById = Object.fromEntries(reports.filter((report) => typeof report.cpu === 'string')
     .map((report) => [report.job, ciTimes.cpuFactor(report.cpu)]));
-  return { ...summarize(waves, { model, factorById }), machinesKnown: Object.keys(factorById).length };
+  return { ...summarize(waves, { model, factorById, slots }), machinesKnown: Object.keys(factorById).length };
+}
+
+// The slots a finished run held while one of its jobs waited for one: the time-weighted median of its running jobs
+// over the minutes when at least one of its jobs was created and not yet started. The account was full then, so the
+// rest of its slots were taken by other runs. held is null when no job waited.
+function heldSlots(jobLines) {
+  const time = (value) => Date.parse(value);
+  const ran = jobLines.filter((job) => job && job.conclusion !== 'skipped' && job.started_at && job.completed_at);
+  const moments = [...new Set(ran.flatMap((job) => [job.created_at, job.started_at, job.completed_at].map(time)))].sort((a, b) => a - b);
+  const spans = [];
+  for (let index = 0; index + 1 < moments.length; index += 1) {
+    const [from, to] = [moments[index], moments[index + 1]];
+    const waiting = ran.some((job) => time(job.created_at) <= from && time(job.started_at) >= to);
+    if (!waiting) continue;
+    const running = ran.filter((job) => time(job.started_at) <= from && time(job.completed_at) >= to).length;
+    spans.push({ running, minutes: (to - from) / 60000 });
+  }
+  const waitedMinutes = spans.reduce((sum, span) => sum + span.minutes, 0);
+  if (!waitedMinutes) return { held: null, waitedMinutes: 0 };
+  let seen = 0;
+  const sorted = [...spans].sort((left, right) => left.running - right.running);
+  const median = sorted.find((span) => (seen += span.minutes) >= waitedMinutes / 2);
+  return { held: median.running, waitedMinutes: Math.round(waitedMinutes * 10) / 10 };
 }
 
 // The jobs that are not tests: they come before the tests, after them, or beside them (reviews), and the real end of the
@@ -208,17 +234,28 @@ function formatRunAgainstModel(plan, jobLines, reports) {
   if (!tests.length || !Number.isFinite(start)) return `${lines.join('\n')}No finished test job to measure.\n`;
   const real = (Math.max(...tests.map((job) => time(job.completed_at))) - start) / 60000;
   const replay = replayWithMachines(plan, reports);
+  const { held, waitedMinutes } = heldSlots(jobs);
+  const slots = held === null ? null : Math.min(SLOTS, Math.max(RESERVED + 1, held));
   const fixed = (value) => value.toFixed(1);
+  // The shared account: what other runs took while this one waited, and the waves replayed with the slots it had.
+  const shared = held === null ? ['No job of this run waited for a slot.', '']
+    : [`While its jobs waited (${fixed(waitedMinutes)} min), this run held ${held} of the account's ${ACCOUNT_SLOTS} slots: `
+      + `other runs took ${ACCOUNT_SLOTS - held}, where the model leaves them ${ACCOUNT_SLOTS - SLOTS}.`, ''];
   lines.push('Minutes from the run\'s first job to the end of its last test job.', '',
     '| | median | p90 |', '|---|---|---|',
     `| predicted before the run (machines drawn) | ${fixed(plan.run.testsEndMedianMinutes)} | ${fixed(plan.run.testsEndP90Minutes)} |`,
-    `| the plan's waves with this run's machines (${replay.machinesKnown} planned jobs' machines known) | `
+    `| the plan's waves with this run's machines (${replay.machinesKnown} planned jobs' machines known), ${SLOTS} slots | `
       + `${fixed(replay.testsEndMedianMinutes)} | ${fixed(replay.testsEndP90Minutes)} |`,
+    ...(slots === null ? [] : [(() => {
+      const own = replayWithMachines(plan, reports, { slots });
+      return `| the plan's waves with this run's machines and the ${slots} slots it held | `
+        + `${fixed(own.testsEndMedianMinutes)} | ${fixed(own.testsEndP90Minutes)} |`;
+    })()]),
     `| this run | ${fixed(real)} | |`);
-  return `${lines.join('\n')}\n`;
+  return `${[...lines, '', ...shared].join('\n')}`;
 }
 
 module.exports = {
-  FIRST_WAVE, MODEL, MODEL_PATH, WAVES, chooseFunctionalTarget, formatRunAgainstModel, generator, predictRun, replayWithMachines,
+  FIRST_WAVE, MODEL, MODEL_PATH, WAVES, chooseFunctionalTarget, heldSlots, formatRunAgainstModel, generator, predictRun, replayWithMachines,
   runJobs, splitLists, summarize, wavesOf,
 };

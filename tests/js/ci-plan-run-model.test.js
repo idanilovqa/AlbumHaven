@@ -166,8 +166,36 @@ test('the run summary sets the real end of the tests against the prediction and 
     { job: 'functional:functional-job-1', cpu: 'AMD EPYC 9V45 96-Core Processor' },
   ]);
   assert.match(summary, /\| predicted before the run \(machines drawn\) \| 20\.0 \| 21\.0 \|/);
-  assert.match(summary, /\| the plan's waves with this run's machines \(1 planned jobs' machines known\) \| \d+\.\d \| \d+\.\d \|/);
+  assert.match(summary, /\| the plan's waves with this run's machines \(1 planned jobs' machines known\), 38 slots \| \d+\.\d \| \d+\.\d \|/);
   assert.match(summary, /\| this run \| 21\.5 \| \|/);
+});
+
+// The account's 40 slots are shared with other runs (orchestrator, 2026-12-23): the slots this run held while one of its
+// jobs waited are measured from its jobs, and the summary replays the plan's waves with them as well as with 38.
+test('the run summary says how many slots other runs took and replays the waves with the slots this run had', () => {
+  const at = (minutes) => new Date(Date.parse('2026-12-23T04:00:00Z') + minutes * 60000).toISOString();
+  const running = (count, from, to) => Array.from({ length: count }, (_, index) => ({
+    name: `E2E: functional-job-${index + 1}`, created_at: at(from), started_at: at(from), completed_at: at(to), conclusion: 'success' }));
+  // 30 jobs run from 1 to 12 min; one waits from 3 to 12 (the account was full with 30 of this run's), then starts.
+  const waited = { name: 'Python Tests: 1/8', created_at: at(3), started_at: at(12), completed_at: at(20), conclusion: 'success' };
+  const skipped = { name: 'Android Instrumentation ()', created_at: at(3), started_at: at(3), completed_at: at(3), conclusion: 'skipped' };
+  assert.deepEqual(model.heldSlots([...running(30, 1, 12), waited, skipped]), { held: 30, waitedMinutes: 9 });
+  // When no job waited, nothing was taken from it.
+  assert.deepEqual(model.heldSlots(running(30, 1, 12)), { held: null, waitedMinutes: 0 });
+  // The time-weighted median: 30 held for 6 of the 9 waiting minutes, 20 for 3.
+  const fewer = [...running(20, 1, 12), ...running(10, 1, 9).map((job, index) => ({ ...job, name: `E2E: functional-job-${index + 21}` })), waited];
+  assert.equal(model.heldSlots(fewer).held, 30);
+
+  const plan = { times: { source: 'store' }, jobs: planAt(780).jobs };
+  plan.run = { ...model.predictRun(plan), testsEndMedianMinutes: 20, testsEndP90Minutes: 21 };
+  const summary = model.formatRunAgainstModel(plan, [...running(30, 1, 12), waited], []);
+  assert.match(summary, /While its jobs waited \(9\.0 min\), this run held 30 of the account's 40 slots: other runs took 10, where the model leaves them 2\./);
+  const rows = (label) => summary.match(new RegExp(`\\| ${label} \\| (\\d+\\.\\d) \\| (\\d+\\.\\d) \\|`)).slice(1).map(Number);
+  const full = rows("the plan's waves with this run's machines \\(0 planned jobs' machines known\\), 38 slots");
+  const held = rows("the plan's waves with this run's machines and the 30 slots it held");
+  assert.ok(held[0] >= full[0] && held[1] >= full[1], `${held} against ${full}`);
+  assert.doesNotMatch(model.formatRunAgainstModel(plan, running(30, 1, 12), []), /slots it held/);
+  assert.match(model.formatRunAgainstModel(plan, running(30, 1, 12), []), /No job of this run waited for a slot\./);
 });
 
 test('the plan\'s shortest functional job measures one migrated-cluster restore after its lanes, and it never fails the job', () => {

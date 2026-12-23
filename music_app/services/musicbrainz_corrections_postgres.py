@@ -248,7 +248,7 @@ _ALBUM_FOLDERS_SQL = f"""(
 
 # An album that is one file holding its whole decided release (musicbrainz_one_file): the file's name, the
 # release's track count, whether the release's lengths fit the file (every length known, the last track starting
-# inside it, as track_starts counts), and whether a CUE sheet the app does not play is already there under the file's
+# inside it), and whether a CUE sheet the app does not play is already there under the file's
 # name: the scan's index holds it (by root and path), the app's last try to write one found it (the album's steps
 # index), or Undo put it back over the app's (the decisions' key). Null otherwise, so other signatures hold. The
 # album's tracks, the release and the sheet, by key.
@@ -788,8 +788,40 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
     order by groups.sort_title, groups.album_key
     limit %(limit)s;
 """
-# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically) with
-# its library and album ids.
+# The given albums with a CUE sheet row, by their ids and then 0198's album index.
+_SHEET_ROW_ALBUMS_SQL = f"""
+    select distinct albums.album_key
+    from library.local_albums albums
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = albums.library_id and correction.album_key = albums.album_key
+     and correction.kind = '{CUE_KIND}'
+    where albums.id = any(%(album_ids)s::bigint[]);
+"""
+# The active library's albums with a CUE sheet row, by key: an index range of 0198's kind index.
+_SHEET_ALBUMS_SQL = _active_library_cte() + f"""
+    select distinct correction.album_key
+    from active_library
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = active_library.library_id and correction.mode in ('auto', 'review')
+     and correction.kind = '{CUE_KIND}' and correction.album_key > %(after)s
+    order by correction.album_key
+    limit %(limit)s;
+"""
+_SHEET_CATCH_UP_SQL = _active_library_cte() + """
+    select catch_up.after_album_key from active_library
+    join ops.musicbrainz_one_file_sheet_catch_up catch_up on catch_up.library_id = active_library.library_id;
+"""
+_SAVE_SHEET_CATCH_UP_SQL = _active_library_cte() + """
+    insert into ops.musicbrainz_one_file_sheet_catch_up (library_id, after_album_key, finished_at, updated_at)
+    select library_id, %(after)s, case when %(after)s::text is null then %(observed_at)s end, %(observed_at)s
+    from active_library
+    on conflict (library_id) do update
+    set after_album_key = excluded.after_album_key,
+        finished_at = coalesce(excluded.finished_at, ops.musicbrainz_one_file_sheet_catch_up.finished_at),
+        updated_at = excluded.updated_at;
+"""
+# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically; with
+# %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
            listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,
@@ -803,7 +835,10 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
-    where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
+    where (listed.state in ('applied', 'approved')
+           -- A CUE sheet is written without a click once its songs can be placed (the writer picks its row).
+           or (%(picked)s and listed.kind = '{CUE_KIND}' and listed.state = 'pending'))
+      and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
     order by listed.disc_number, listed.track_number, listed.field;
 """
 # The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
@@ -1397,6 +1432,22 @@ def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, o
     return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
 
 
+def _hand_over_sheets(connection: Any, album_ids: list[int]) -> None:
+    """After a refresh's commit: its albums with a CUE sheet row go to the writer, which writes the sheet once their
+    songs can be placed (one_file_sheet_requests). A new decision (a rematch, a release the user picked) reaches the
+    rows here, its levels already measured. Never fails the refresh."""
+    from music_app.services.one_file_sheet_requests import request_sheets
+
+    try:
+        with _transaction(connection):  # A failed read leaves the connection usable for the next batch.
+            keys = [str(_row_mapping(row)["album_key"])
+                    for row in connection.execute(_SHEET_ROW_ALBUMS_SQL, {"album_ids": album_ids}).fetchall()]
+    except Exception as error:
+        _logger.warning("Albums in one file were not handed to the writer: %s.", type(error).__name__)
+        return
+    request_sheets(keys)
+
+
 class MusicBrainzCorrectionsPostgresRepository:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None,
                  on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
@@ -1520,9 +1571,28 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "after_title": after_title, "after_key": after_key, "limit": max(1, int(limit)),
                 "may_write": self._may_write}).fetchall()]
 
+    def one_file_sheet_albums(self, *, after: str, limit: int) -> list[str]:
+        """The next albums of the active library with a CUE sheet row, by key after ``after``: a page of 0198's kind
+        index, for the writer's catch-up."""
+        with self._connect(self._database_url) as connection:
+            return [str(_row_mapping(row)["album_key"]) for row in connection.execute(_SHEET_ALBUMS_SQL, {
+                "after": str(after), "limit": max(1, int(limit))}).fetchall()]
+
+    def sheet_catch_up(self) -> str | None:
+        """Where the catch-up of the active library stopped (an album key), None when no pass is under way."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_SHEET_CATCH_UP_SQL).fetchone()
+        return str(_row_mapping(row)["after_album_key"]) if row is not None and _row_mapping(row)["after_album_key"] \
+            else None
+
+    def save_sheet_catch_up(self, *, after: str | None, observed_at: datetime) -> None:
+        """Keep how far the catch-up got (None: it reached the end)."""
+        with self._connect(self._database_url) as connection:
+            connection.execute(_SAVE_SHEET_CATCH_UP_SQL, {"after": after, "observed_at": observed_at})
+
     def album_write(self, *, album_key: str, picked: bool = False) -> dict[str, object]:
-        """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick) and its compared
-        tracks with their files, read together."""
+        """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick, and a CUE sheet row
+        still waiting) and its compared tracks with their files, read together."""
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(
                 _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)], "picked": bool(picked),
@@ -1670,6 +1740,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 with _transaction(connection):
                     connection.execute(_LOCK_SQL)
                     compared, synced = self._refresh_albums(connection, ids, now)
+                _hand_over_sheets(connection, ids)
             self._changed(synced)
             return compared
         total = after = 0
@@ -1706,6 +1777,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 run_ids = [int(mark["run_id"]) for mark in marks if mark.get("run_id") is not None]
                 if run_ids:
                     connection.execute(_CHECK_RUNS_SQL, {"run_ids": run_ids})
+            _hand_over_sheets(connection, album_ids)
             return compared, synced
         except Exception as exc:
             if not _album_data_error(exc):

@@ -571,6 +571,7 @@ def create_asgi_app():
         stop_musicbrainz_enrichment_worker,
     )
     from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
+    from music_app.services.one_file_sheet_requests import request_sheets
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -942,7 +943,8 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
-            start_one_file_levels_worker(_app)
+            # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
+            start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(

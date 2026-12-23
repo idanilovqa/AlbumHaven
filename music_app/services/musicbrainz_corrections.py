@@ -76,9 +76,11 @@ def holds_dsd(path: str) -> bool:
 class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
-    def __init__(self, repository, *, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None) -> None:
         self._repository = repository
         self._now = now or (lambda: datetime.now(timezone.utc))
+        # Where a one-file album's songs start (OneFileSteps.song_starts): the sheet write's own.
+        self._song_starts = song_starts
 
     def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
                                   after: tuple[str, str] | None = None) -> dict[str, object]:
@@ -198,12 +200,12 @@ class MusicBrainzCorrectionService:
     def split_plan(self, *, album_key: str) -> dict[str, object] | None:
         """What the album's one file becomes (its Split dialog), read by the album's key: the files a split makes, or
         for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name, length, start (CUE
-        frames; None when the lengths do not fit the file) and note (None: a start worked out from the lengths), and
+        frames, as its CUE sheet and split place them; None when they cannot be placed) and note ("best_guess": a cut
+        where no gap was found), and
         ``format``, how they are made: "copy" (an MP3 cut as it is), "flac" or "mp3" (a converted file: its
         approval's format, else the library's choice), and ``dsd``, whether a converted file is DSD, whose FLAC parts
         are 24-bit PCM rather than its exact audio. None when the album is not one file."""
-        from music_app.services.musicbrainz_one_file import (
-            file_name, part_format, part_names, plan_starts, split_format)
+        from music_app.services.musicbrainz_one_file import file_name, part_format, part_names, split_format
 
         plan = self._repository.one_file_plan(library_id=None, album_key=album_key)
         if plan is None:
@@ -212,13 +214,16 @@ class MusicBrainzCorrectionService:
         tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
         made = part_format(how, plan.get("format")) if how else None
         names = part_names(tracks, f".{made}") if how else [str(track.get("title") or "") for track in tracks]
-        starts = plan_starts(plan, list(tracks)) or [None] * len(tracks)
+        found = self._song_starts(plan, list(tracks)) if self._song_starts is not None else None
+        starts = (found.starts if found else None) or [None] * len(tracks)
+        notes = [("best_guess" if guess else None) for guess in found.best_guess] if found and found.starts \
+            else [None] * len(tracks)
         return {"file_name": file_name(str(plan["path"])), "cue": how is None,
                 "format": None if how is None else "copy" if how == "copy" else made,
                 "dsd": how == "convert" and holds_dsd(str(plan["path"])),
                 "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000),
-                           "start": start, "note": None}
-                          for name, track, start in zip(names, tracks, starts)]}
+                           "start": start, "note": note}
+                          for name, track, start, note in zip(names, tracks, starts, notes)]}
 
     def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
         return self._settings_payload(self._repository.save_queue_settings(
@@ -266,8 +271,10 @@ def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None
 
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config))
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
+                                        song_starts=OneFileSteps(config).song_starts)
 
 
 def _section(section: str) -> None:

@@ -106,7 +106,7 @@ async function waitForSeededPair(galleryActions, album = TWIN) {
 const renameTo = album => actions => actions.setAlbumName(album);
 
 // Shown within the budget, and never anything else in a later frame.
-async function expectFromTheClick(frames, albums, { within = BUDGET_MS } = {}) {
+async function expectFromTheClick(frames, albums, { within = BUDGET_MS, note = '' } = {}) {
   const wanted = JSON.stringify([...albums].sort());
   const shows = frame => JSON.stringify(frame.albums) === wanted;
   await expect.poll(async () => (await frames.read()).at(-1)?.at ?? 0).toBeGreaterThan(within + 500);
@@ -114,7 +114,7 @@ async function expectFromTheClick(frames, albums, { within = BUDGET_MS } = {}) {
   const first = seen.findIndex(shows);
   expect(first, `No frame showed ${wanted}; the last showed ${JSON.stringify(seen.at(-1)?.albums)}.`)
     .toBeGreaterThanOrEqual(0);
-  expect(seen[first].at, 'The cards changed too long after the Save click.').toBeLessThanOrEqual(within);
+  expect(seen[first].at, `The cards changed too long after the Save click.${note}`).toBeLessThanOrEqual(within);
   expect(seen.slice(first).filter(frame => !shows(frame)), 'A later frame went back on the change.').toEqual([]);
 }
 
@@ -232,10 +232,15 @@ test.describe('Cards change at Save', () => {
       if (outdated) {
         // Owner (2026-12-11, "Approve"): a commit landing while the fold is decided is asked about once
         // more, so the copy folds when that answer arrives, with no warning.
+        // The other writer's change is made now, so the release after decidedAt is only its COMMIT.
+        await decisionGate.prepare();
         const decidedAt = (await frames.read()).at(-1).at;
-        await decisionGate.release();
+        const { committedAt } = await decisionGate.release();
         decisionGate = null;
-        await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS });
+        // Information only (run 51282626774): where the commit fell between the click and the change.
+        const note = ` Save click ${await frames.clickedAtWallClock()}, decidedAt ${decidedAt.toFixed(1)} ms, `
+          + `the release committed ${committedAt} (Postgres clock).`;
+        await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS, note });
         await expect(foldUncheckedNotice).toHaveCount(0);
       } else {
         await expect(foldUncheckedNotice).toBeVisible();

@@ -275,7 +275,11 @@ function Invoke-TestPython { $global:LASTEXITCODE = 0 }
 function Invoke-TestNode {
   if ($args -contains 'local-verify') {
     $blobs = $args[[array]::IndexOf($args, '--blobs') + 1]
-    Get-ChildItem -LiteralPath $blobs -Recurse -File | ForEach-Object { "VERIFY:$($_.FullName.Substring($blobs.Length + 1))" }
+    # Each lane folder and blob by name: a full path's prefix or separator differs between hosts.
+    Get-ChildItem -LiteralPath $blobs -Directory | ForEach-Object {
+      $lane = $_.Name
+      Get-ChildItem -LiteralPath $_.FullName -File | ForEach-Object { "VERIFY:$lane/$($_.Name)" }
+    }
     $global:LASTEXITCODE = 0
   } else {
     & '${process.execPath}' '${shard}' @($args | Select-Object -Skip 1)
@@ -292,7 +296,7 @@ ${source.slice(loopStart)}
   }
   assert.equal(result.status, 1, result.stderr || result.stdout);
   assert.doesNotMatch(result.stdout + result.stderr, /must be a non-root child of RUNNER_TEMP/);
-  assert.deepEqual(result.stdout.match(/VERIFY:.+/g), ['VERIFY:first\\wave-1.zip', 'VERIFY:second\\wave-1.zip']);
+  assert.deepEqual(result.stdout.match(/VERIFY:.+/g), ['VERIFY:first/wave-1.zip', 'VERIFY:second/wave-1.zip']);
   assert.equal((result.stdout.match(/Failure artifacts retained at:/g) || []).length, 1);
 });
 

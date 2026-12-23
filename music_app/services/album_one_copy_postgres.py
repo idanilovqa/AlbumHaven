@@ -22,7 +22,6 @@ from music_app.services.musicbrainz_evidence import GUEST, part_numbers
 from music_app.services.musicbrainz_release_identity import fold_copies
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
 from music_app.services.musicbrainz_track_order import same_track_title
-from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
 
 LONGEST_WAIT = timedelta(days=1)
 # Copies of one song differ by a few seconds at most, unless their titles say they are one song.
@@ -89,6 +88,9 @@ def read_one_copy(connection: Any, library_id: int, album_ids: Iterable[int], *,
 
     ``waiting_since``: when the caller first found an album waiting, for those it did. It keeps that time, as nothing
     stored says how old a mark is. ``refresh_failed``: the pass that would end the wait has parked."""
+    # Here, not above: that module's labels read album research, which reads this.
+    from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
+
     rows = connection.execute(_ALBUMS_SQL, {
         "library_id": library_id, "album_ids": sorted(set(album_ids)), "version": DUPLICATE_RESULTS_VERSION}).fetchall()
     albums = {}

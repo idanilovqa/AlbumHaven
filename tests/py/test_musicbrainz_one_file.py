@@ -890,9 +890,7 @@ def test_a_conversion_that_is_not_proven_keeps_the_image_and_says_why(disc_image
 
 
 def test_a_disc_image_that_changes_during_its_split_writes_nothing_and_its_approval_is_outdated(disc_image_album):
-    from types import SimpleNamespace
-
-    from music_app.services.audio_conversion import SOURCE_CHANGED
+    from music_app.services.audio_conversion import SOURCE_CHANGED, SOURCE_CHANGED_TEXT, ConversionResult
     from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
 
     database, removed = _Database(), []
@@ -904,7 +902,7 @@ def test_a_disc_image_that_changes_during_its_split_writes_nothing_and_its_appro
         # Another program writes the image while it is being converted; the converter says so by its code.
         with image.open("ab") as written:
             written.write(b"changed")
-        return SimpleNamespace(ok=False, reason=SOURCE_CHANGED, code="source_changed", parts=())
+        return ConversionResult(False, SOURCE_CHANGED_TEXT.format(name=image.name), code=SOURCE_CHANGED)
 
     steps._convert = changed_meanwhile
     reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac"))
@@ -917,15 +915,14 @@ def test_a_disc_image_that_changes_during_its_split_writes_nothing_and_its_appro
 
 
 def test_only_the_converters_code_makes_a_refusal_outdate_the_approval(disc_image_album):
-    from types import SimpleNamespace
-
+    from music_app.services.audio_conversion import ConversionResult
     from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
 
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(disc_image_album))
     sentence = "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again."
-    steps._convert = lambda _plan, **_kwargs: SimpleNamespace(ok=False, reason=sentence, code=None, parts=())
+    steps._convert = lambda _plan, **_kwargs: ConversionResult(False, sentence, code="not_proven")
     reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac"))
     assert reason == sentence and not isinstance(reason, ApprovalOutdated)
 

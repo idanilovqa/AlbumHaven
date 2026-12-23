@@ -26,7 +26,8 @@ from music_app.services.cue_external_writer import (
     CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
     replace_external_cue)
 from music_app.services import musicbrainz_history as history
-from music_app.services.audio_conversion import ConversionPlan, Part, SourceFile, convert_album, temp_path
+from music_app.services.audio_conversion import (
+    SOURCE_CHANGED, ConversionPlan, Part, SourceFile, convert_album, temp_path)
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
@@ -121,10 +122,6 @@ def _copy_pictures(source: str, target: str) -> None:
     for picture in pictures:
         tags.add(picture)
     tags.save(target)
-
-
-# The converter's code for a source that is no longer the approved file (``ConversionResult.code``).
-SOURCE_CHANGED_CODE = "source_changed"
 
 
 class ApprovalOutdated(str):
@@ -559,7 +556,7 @@ class OneFileSteps:
                             tags=part_tags(plan, track, discs, carried))
                        for part, track in zip(parts, tracks)],
                 cover=embedded_cover(source)), ffmpeg_executable=ffmpeg)
-            if not result.ok and getattr(result, "code", None) == SOURCE_CHANGED_CODE:
+            if not result.ok and result.code == SOURCE_CHANGED:
                 # Changed during the step: as if the check before it had found it.
                 raise _OutdatedDuringStep(changed_since_approval(source))
             if not result.ok:

@@ -37,7 +37,8 @@ from music_app.services.one_file_levels_postgres import file_identity, unchanged
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
-    file_name, part_format, part_names, render_release_cue, song_starts, split_format)
+    file_name, part_format, part_names, path_ends_with_sql, render_release_cue, shown_file_name_sql, song_starts,
+    split_format)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -60,9 +61,9 @@ _WRITTEN_CUE_SQL = """
 """
 # Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
 # (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
-_ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
+_ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
-           written.content, albums.id as album_id,
+           written.content, albums.id as album_id, {shown_file_name_sql("written.audio_path", "albums.id")} as shown,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -70,7 +71,7 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
       on albums.library_id = written.library_id and albums.album_key = written.album_key
     where written.library_id = (select library_id from active_library) and written.album_key = %(album_key)s
       and (case when %(file)s::text is null then written.part = %(part)s
-                else regexp_replace(written.audio_path, '^.*[\\\\/]', '') = %(file)s end)
+                else {path_ends_with_sql("written.audio_path", "%(file)s::text")} end)
     order by (written.part = %(part)s) desc, written.id desc
     limit 1
 """
@@ -513,7 +514,7 @@ class OneFileSteps:
                                                  "cue_path": cue_path,
                                                  "part": int(written.get("part") or 0),
                                                  "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
-                                                 "current": file_name(audio),
+                                                 "current": str(written.get("shown") or file_name(audio)),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id,
                                                  "undo_ref": undo_ref, **logged})
             self._publish_change(connection, library_id, album_key, "CUE sheet undone", written.get("album_id"))

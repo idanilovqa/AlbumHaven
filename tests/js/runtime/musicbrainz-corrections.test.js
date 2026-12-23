@@ -1859,6 +1859,30 @@ test('Split of an album in several files shows one table per file under its name
     .map(([, , body]) => body.rows.map((entry) => [entry.field, entry.track_number])), [[['split', 1]], [['split', 2]]]);
 });
 
+test('Split of two files of one album with the same name names each by its folder, as its row shows it', async () => {
+  const cd1 = { ...SPLIT_ROW, track_number: 1, current_value: 'CD1/Image.mp3', proposed_value: '1' };
+  const cd2 = { ...SPLIT_ROW, track_number: 2, current_value: 'CD2/Image.mp3', proposed_value: '1' };
+  const plan = (name) => ({ file_name: 'Image.mp3', format: 'copy', parts: [{ name, length_seconds: 281 }] });
+  const { context } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 2 }],
+      pages: { one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [cd1, cd2] }], next_after: null } } } },
+    [`${SPLIT_PLAN_URL}&part=1`]: { status: 200, body: plan('01 - Lantern Suite.mp3') },
+    [`${SPLIT_PLAN_URL}&part=2`]: { status: 200, body: plan('02 - Ferry Song.mp3') } },
+  { allowed: [MOVE_ACTION, 'library.files.edit_tags'] });
+  const dialogs = [];
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return false; };
+  await context.loadUtilityEditsQueue(true);
+  const second = context.editsQueueShownListedRows().find((entry) => entry.current_value === 'CD2/Image.mp3');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': second.id }), preventDefault() {} });
+  for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(dialogs[0].description, /^CD1\/Image\.mp3 and CD2\/Image\.mp3 are cut into the release's 2 tracks/);
+  assert.match(text(dialogs[0].contentHtml),
+    /CD1\/Image\.mp3 .*1 01 - Lantern Suite\.mp3 4:41 .*CD2\/Image\.mp3 .*2 02 - Ferry Song\.mp3 4:41/);
+});
+
 test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown as its reason', async () => {
   const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
   const { context, requests, toasts } = oneFileQueue({ extra: { [url]: { status: 409,

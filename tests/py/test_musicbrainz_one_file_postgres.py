@@ -227,7 +227,8 @@ def test_the_row_undone_and_its_log_history_entry_commit_in_one_statement(monkey
                            scope=history.scope(library_id=library_id, account_id=None))
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": "rel-cedar", "field": "cue",
-                                             "current": FLAC, "proposed": "3", "actor": None,
+                                             "cue_path": "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue",
+                                             "part": 0, "current": FLAC, "proposed": "3", "actor": None,
                                              "undo_ref": "cue_sheet:1", **logged})
         decision = connection.execute(
             "select decision from library.local_album_musicbrainz_correction_decisions"
@@ -320,11 +321,12 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
     content, previous = b"\xef\xbb\xbfFILE \"Amber Cedar.flac\" WAVE\r\n", b"FILE \"Other.wav\" WAVE\r\n"
     with isolatedPostgres._connect(setup_url) as connection:
         written = connection.execute(steps._RECORD_CUE_SQL, {
-            "library_id": library_id, "album_key": "rel-cedar", "cue_path": f"{folder}/Amber Cedar.cue",
+            "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": f"{folder}/Amber Cedar.cue",
             "audio_path": f"{folder}/{FLAC}", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
             "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
             "tracks": json.dumps([])}).fetchone()
-        active = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar"}).fetchone()
+        active = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar", "part": 0,
+                                                                     "file": None}).fetchone()
         # As Log History's load() reads it: by the entry's ids and its undo_ref.
         logged = connection.execute(musicbrainz_history_undo._CUE_SHEET_SQL, {
             "ids": [written["id"]], "undo_ref": f"cue_sheet:{written['id']}"}).fetchone()
@@ -426,7 +428,8 @@ def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(
     with isolatedPostgres._connect(setup_url) as connection:
         assert written_by_app(connection, b"the user's own sheet") is False
         connection.execute(steps._RECORD_CUE_SQL, {
-            "library_id": library_id, "album_key": "rel-cedar", "cue_path": cue_path, "audio_path": f"{folder}/{FLAC}",
+            "library_id": library_id, "album_key": "rel-cedar", "part": 0, "cue_path": cue_path,
+            "audio_path": f"{folder}/{FLAC}",
             "content": b"app sheet", "sha256": hashlib.sha256(b"app sheet").hexdigest(), "previous": None,
             "inactive_path": None, "tracks": json.dumps([])})
         # The one-file album's own sheet, as the app wrote it; not once edited, nor under another name.

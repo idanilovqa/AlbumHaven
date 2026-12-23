@@ -56,8 +56,9 @@ class Connection:
                           "done": 0, "total": params["total"]}
             return Rows([dict(self.state)])
         if "set last_album_id" in text:
-            self.state.update(last_album_id=params["last_album_id"], done=self.state["done"] + params["albums"])
-            return Rows([])
+            done = self.state["done"] + params["albums"]
+            self.state.update(last_album_id=params["last_album_id"], done=done, total=max(self.state["total"], done))
+            return Rows([{"done": done, "total": self.state["total"]}])
         if "set status = 'ready'" in text:
             self.state["status"] = "ready"
             return Rows([])

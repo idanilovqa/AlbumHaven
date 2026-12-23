@@ -43,10 +43,14 @@ _START_SQL = """
 _BATCH_SQL = """
     select id from library.local_albums where library_id = %(library_id)s and id > %(after)s order by id limit %(limit)s
 """
+# A split's new part albums take later ids, so later batches read them too: the total grows with them, and the
+# progress never shows more albums done than in all.
 _ADVANCE_SQL = """
     update library.album_regroup_backfill_state
-    set last_album_id = %(last_album_id)s, done = done + %(albums)s, updated_at = now()
+    set last_album_id = %(last_album_id)s, done = done + %(albums)s, total = greatest(total, done + %(albums)s),
+        updated_at = now()
     where library_id = %(library_id)s
+    returning done, total
 """
 _READY_SQL = """
     update library.album_regroup_backfill_state set status = 'ready', updated_at = now()
@@ -222,7 +226,8 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
                     reason=REASON, config=config, context=context)
             queue(connection, library_id, albums, now())
             changed_total += len(changed)
-        connection.execute(_ADVANCE_SQL, {"library_id": library_id, "last_album_id": ids[-1], "albums": len(ids)})
+        progress = connection.execute(_ADVANCE_SQL, {"library_id": library_id, "last_album_id": ids[-1],
+                                                     "albums": len(ids)}).fetchone()
         connection.commit()
-        report(f"Regrouped {int(state['done']) + len(ids)} of {int(state['total'])} albums "
+        report(f"Regrouped {int(progress['done'])} of {int(progress['total'])} albums "
                f"({len(changed)} changed in this batch)")

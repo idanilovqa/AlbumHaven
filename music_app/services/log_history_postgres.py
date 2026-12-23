@@ -47,7 +47,7 @@ _APPEND_MANY_SQL = """
     insert into ops.log_history_events (library_id, event_id, revision, event_timestamp, payload)
     select %(library_id)s, entry.event_id, head.revision - %(count)s + entry.position, entry.event_timestamp,
            entry.payload
-    from entries cross join head"""
+    from entries entry cross join head"""
 
 
 def append_many(connection, library_id: int, entries) -> None:

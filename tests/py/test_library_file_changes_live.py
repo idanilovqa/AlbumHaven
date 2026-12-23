@@ -221,38 +221,86 @@ def test_live_a_relocated_file_is_published_in_its_step_and_keeps_its_file_row(w
     assert moved_path == before["id"], "the old path still names its track"
 
 
-def test_live_a_caller_that_took_both_locks_publishes_without_another_lock_statement(watcher_repair_inventory):
-    from music_app.services.library_file_changes import FileChange, apply_file_change
-    from music_app.services.relation_projection_postgres import (
-        inventory_publication_advisory_lock_sql, relation_projection_advisory_lock_sql)
+def test_live_a_begun_file_change_publishes_without_beginning_again(watcher_repair_inventory):
+    from music_app.services.library_file_changes import (
+        FileChange, apply_file_change, begin_file_change, begin_file_change_sql)
 
     fixture = watcher_repair_inventory
     files = _album(fixture, "Loose", 1)
     fixture.seed(*files)
     target = fixture.entry("Tessaly Drift/Quiet Lantern/01.flac", album="Quiet Lantern")["path"]
-    relation_lock = relation_projection_advisory_lock_sql().strip()
 
     class Counting:
         def __init__(self, connection):
-            self.connection, self.relation_locks = connection, 0
+            self.connection, self.begins = connection, 0
 
         def execute(self, sql, *args, **kwargs):
-            self.relation_locks += str(sql).strip() == relation_lock
+            self.begins += str(sql) == begin_file_change_sql()
             return self.connection.execute(sql, *args, **kwargs)
 
         def __getattr__(self, name):
             return getattr(self.connection, name)
 
+    revision = fixture.adapter.load_inventory_mutation_revision()
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         before = _track(connection, files[0]["path"])
         library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
-        connection.execute(inventory_publication_advisory_lock_sql())
-        connection.execute(relation_projection_advisory_lock_sql())
+        assert begin_file_change(connection, library_id) == revision + 1
         counting = Counting(connection)
         apply_file_change(counting, library_id, FileChange(action="Moved", moves=(
             {"old_path": files[0]["path"], "new_path": target, "relative_path": "Tessaly Drift/Quiet Lantern/01.flac"},
-        )), config=fixture.config, locks_held=True)
+        )), config=fixture.config, begun=True)
         connection.commit()
         after = _track(connection, target)
-    assert counting.relation_locks == 0
-    assert after["id"] == before["id"], "published as without the keyword"
+    assert counting.begins == 0
+    assert after["id"] == before["id"], "published as without begun"
+    assert fixture.adapter.load_inventory_mutation_revision() == revision + 1, "the revision moved once"
+
+
+def test_live_begin_file_change_locks_the_inventory_then_the_relations_then_moves_the_revision(
+        watcher_repair_inventory):
+    import threading
+
+    from music_app.services.library_file_changes import begin_file_change
+    from music_app.services.relation_projection_postgres import (
+        inventory_publication_advisory_lock_sql, relation_projection_advisory_lock_sql)
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_album(fixture, "Loose", 1))
+    with isolatedPostgres._connect(fixture.runtime_url) as probe:
+        library_id = probe.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+
+    def waiting_begin(held_sql, other_lock_sql, *, other_free):
+        """Hold one lock elsewhere, start begin_file_change, and look at what it holds while it waits."""
+        with isolatedPostgres._connect(fixture.runtime_url) as holder, \
+                isolatedPostgres._connect(fixture.runtime_url) as begin, \
+                isolatedPostgres._connect(fixture.runtime_url) as probe:
+            holder.execute(held_sql)
+            pid = begin.execute("select pg_backend_pid() as pid").fetchone()["pid"]
+            worker = threading.Thread(target=lambda: (begin_file_change(begin, library_id), begin.rollback()))
+            worker.start()
+            for _attempt in range(200):
+                if probe.execute("select wait_event_type from pg_stat_activity where pid = %s",
+                                 (pid,)).fetchone()["wait_event_type"] == "Lock":
+                    break
+                threading.Event().wait(0.05)
+            else:
+                raise AssertionError("begin_file_change never waited")
+            free = probe.execute(other_lock_sql).fetchone()["free"]
+            row = probe.execute("select id from library.libraries where id = %s for update skip locked",
+                                (library_id,)).fetchone()
+            probe.rollback()
+            holder.rollback()
+            worker.join(10)
+            assert not worker.is_alive()
+            assert free is other_free
+            assert row is not None, "the library row is not updated before both locks are held"
+
+    inventory, relation = inventory_publication_advisory_lock_sql(), relation_projection_advisory_lock_sql()
+    try_relation = ("select pg_try_advisory_xact_lock(hashtextextended('album-haven:local-relation-projection', 0))"
+                    " as free")
+    try_inventory = "select pg_try_advisory_xact_lock(hashtext('album-haven:local-inventory-publication')) as free"
+    # Waiting for the inventory lock: it holds neither the relation lock nor the library row yet.
+    waiting_begin(inventory, try_relation, other_free=True)
+    # Waiting for the relation lock: it already holds the inventory lock, and not the library row.
+    waiting_begin(relation, try_inventory, other_free=False)

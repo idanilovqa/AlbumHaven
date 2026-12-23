@@ -112,14 +112,6 @@ _REBASE_LOOPS_SQL = """
     from decided where loops.id = decided.id
     returning decided.inside and decided.clipped as clipped, not decided.inside as outside, decided.title
 """
-# A scan that listed the disk before this change and saves after it is superseded (scan_state merges the rows
-# published since its start and drops scanned files gone from the library and the disk), as after a tag edit.
-_BUMP_INVENTORY_REVISION_SQL = """
-    update library.libraries
-    set metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), '{inventory_mutation_revision}', to_jsonb(
-      coalesce(nullif(metadata ->> 'inventory_mutation_revision', '')::bigint, 0) + 1), true)
-    where id = %(library_id)s
-"""
 _DELETE_GONE_SQL = "delete from library.local_track_files where private_path = any(%(gone)s::text[])"
 
 # The handoff (0468, library.track_file_handoffs), keyed by library and path, and by step.
@@ -176,11 +168,40 @@ _HANDED_OFF_SQL = """
 """
 
 
+def begin_file_change_sql() -> str:
+    """One statement: the inventory publication lock, then the relation projection lock, then the library's
+    inventory revision one higher, returned. Each step reads the row of the one before, so their order is
+    certain. A scan that listed the disk before the change and saves after it is superseded: its retry merges
+    the rows published since it started and drops scanned files gone from the library and the disk."""
+    from music_app.services.scan_cache_persistence import NEXT_INVENTORY_REVISION_METADATA_SQL
+
+    return """
+        with inventory_lock as (
+          select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication')) as locked
+        ), relation_lock as (
+          select pg_advisory_xact_lock(hashtextextended('album-haven:local-relation-projection', 0)) as locked
+          from inventory_lock
+        ), moved as (
+          update library.libraries set metadata = """ + NEXT_INVENTORY_REVISION_METADATA_SQL + """, updated_at = now()
+          from relation_lock
+          where library.libraries.id = %(library_id)s
+          returning (library.libraries.metadata ->> 'inventory_mutation_revision')::bigint as revision
+        )
+        select revision from moved
+    """
+
+
+def begin_file_change(connection: Any, library_id: int) -> int:
+    """Begin a file change in the caller's transaction (begin_file_change_sql); returns the new revision. A caller
+    that runs it passes ``begun=True`` to apply_file_change."""
+    return int(_value(connection.execute(begin_file_change_sql(), {"library_id": int(library_id)}).fetchone(),
+                      "revision", 0))
+
+
 def apply_file_change(connection: Any, library_id: int, change: FileChange, *, config=None,
-                      locks_held: bool = False) -> dict[str, object]:
-    """Publish ``change`` in the caller's transaction (see the module); returns what it did. The caller holds the
-    inventory publication lock and commits. ``locks_held``: the caller also took the relation projection lock
-    (after the inventory lock, as everywhere), so this takes neither."""
+                      begun: bool = False) -> dict[str, object]:
+    """Publish ``change`` in the caller's transaction (see the module); returns what it did. The caller commits.
+    ``begun``: begin_file_change ran in this transaction; without it, this runs it first."""
     from music_app.services.log_history_postgres import append_many
     from music_app.services.moved_track_files import repoint_track_files
     from music_app.services.musicbrainz_file_steps import record_moved_paths
@@ -188,13 +209,9 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
         _execute_set_based_batches, _upsert_local_track_file_sql, file_row_for_entry)
     from music_app.services.scoped_relation_projection import publish_affected_relation_projection_or_defer
 
-    from music_app.services.relation_projection_postgres import relation_projection_advisory_lock_sql
-
     library_id = int(library_id)
-    # The publication below needs both locks; the caller holds the inventory lock, taken first as everywhere.
-    if not locks_held:
-        connection.execute(relation_projection_advisory_lock_sql())
-    connection.execute(_BUMP_INVENTORY_REVISION_SQL, {"library_id": library_id})
+    if not begun:
+        begin_file_change(connection, library_id)
     moved = repoint_track_files(connection, change.moves) if change.moves else 0
     track_ids = [int(track_id) for track_id, _path, _offset in change.tracks]
     paths = [str(path) for _track_id, path, _offset in change.tracks]
@@ -337,10 +354,18 @@ def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]]) -> 
     return HandedOff(frozenset(skip), tuple(ready))
 
 
-def apply_ready(connection: Any, handed: HandedOff, *, config=None) -> None:
-    """Apply the ready steps (see ``handed_off``) in the caller's transaction, under its publication lock."""
+def apply_ready(connection: Any, handed: HandedOff, expected_revision: int | None, *, config=None) -> int | None:
+    """Apply the ready steps (see ``handed_off``) in the caller's transaction, under its publication lock; returns
+    the inventory revision the caller expects from then on. Each apply moves the revision; the pass that applied
+    it read every file of the step, so it is not superseded by its own apply, only by a change before it."""
+    if not handed.ready:
+        return expected_revision
+    from music_app.services.scan_cache_persistence import _load_inventory_mutation_revision
+
+    current = _load_inventory_mutation_revision(connection)
     for library_id, step_id, files in handed.ready:
         apply_handed_off(connection, library_id, step_id, files, action="Recovered by a scan", config=config)
+    return _load_inventory_mutation_revision(connection) if current == expected_revision else expected_revision
 
 
 def _old_paths_named(connection: Any, gone: list[str], tracks) -> dict[str, int]:

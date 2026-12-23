@@ -270,8 +270,11 @@ def many(tmp_path, monkeypatch):
                             (step_id, [(move["source"], move["target"]) for move in moves])))
     monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain",
                         lambda _config: None)
+    monkeypatch.setattr("music_app.services.library_file_changes.begin_file_change",
+                        lambda _connection, library_id: store.begun.append(library_id))
     root = tmp_path / "Library"
     store = _ManySteps(root)
+    store.begun = []
     store._connect = lambda _url: contextlib.nullcontext(type("C", (), {"execute": lambda *_a, **_k: None})())
     kept, other = root / "Ember Season", root / "Ember Season (bonus tracks)"
     kept.mkdir(parents=True)

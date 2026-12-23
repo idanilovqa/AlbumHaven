@@ -3136,9 +3136,29 @@ def test_live_outdated_file_metadata_is_detected_for_a_startup_repair_scan(watch
     assert fixture.adapter.has_outdated_file_metadata() is False
 
     # An entry read before the subtitle/edition fix still carries a per-track edition.
-    stale_reader = {**tracks[1], "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION - 1, "edition": "Speedy Gonzalez"}
+    stale_reader = {**tracks[1], "metadata_schema_version": 6, "edition": "Speedy Gonzalez"}
     fixture.seed(tracks[0], stale_reader)
     assert fixture.adapter.has_outdated_file_metadata() is True
+
+
+@pytest.mark.parametrize("version", [None, "9", 5, 6, 7, 8, 9, 10, 11])
+@pytest.mark.parametrize("has_release_date", [True, False])
+def test_live_outdated_file_metadata_means_a_file_needs_a_read(watcher_repair_inventory, version, has_release_date):
+    """Startup asks for the repair scan only for entries a scan would read: one a stored-value step brings to the
+    current version (7 and later) is no repair, so a library at an older but read-free version starts no scan."""
+    from music_app.services.metadata import schema_upgrade_requires_file_read
+
+    fixture = watcher_repair_inventory
+    entry = {**fixture.entry("Owner/Album/01.flac", artist="Owner", album="Album"), "compilation_tag": None}
+    entry.pop("metadata_schema_version", None)
+    entry.pop("release_date", None)
+    if version is not None:
+        entry["metadata_schema_version"] = version
+    if has_release_date:
+        entry["release_date"] = None
+    fixture.seed(entry)
+
+    assert fixture.adapter.has_outdated_file_metadata() is schema_upgrade_requires_file_read(entry)
 
 
 @pytest.mark.parametrize("stale_track_editions", [False, True])

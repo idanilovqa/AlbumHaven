@@ -30,6 +30,20 @@ def _normalize_artist_key(value: object) -> str:
     return text.translate(_ARTIST_PUNCT_TRANSLATION).casefold()
 
 
+def credit_may_split(value: object) -> bool:
+    """Whether track_artist_credit_members can return anything but the text itself, from its own patterns: a
+    ';' list, an owner-led feature, a spaced or numeric slash, or text its display repair changes. A credit for
+    which this is False is one member, itself, whatever the album owner."""
+    text = str(value or "").strip()
+    return bool(text) and (
+        ";" in text
+        or _OWNER_LED_FEATURE_RE.match(text) is not None
+        or _STABLE_ARTIST_COMPOSITE_RE.search(text) is not None
+        or _NUMERIC_ARTIST_SLASH_RE.search(text) is not None
+        or (repair_display_text(text) or text) != text
+    )
+
+
 def track_artist_credit_members(value: object, album_owner: object) -> list[str]:
     text = (repair_display_text(str(value or "")) or str(value or "")).strip()
     if not text:

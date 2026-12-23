@@ -39,3 +39,19 @@ from music_app.services.artist_credits import track_artist_credit_members
 )
 def test_track_artist_credit_members_are_explicit_and_stable(credit, owner, expected):
     assert track_artist_credit_members(credit, owner) == expected
+
+
+@pytest.mark.parametrize(
+    ("credit", "may_split"),
+    [
+        ("Owner feat. Guest", True), ("Owner FEAT Guest", True), ("Owner featuring  Guest", True),
+        ("Owner with Guest", True), ("Owner vs Guest", True), ("Owner x Guest", True), ("Owner;Guest", True),
+        ("A / B", True), ("25/17", True), ("25 /17", True), ("Fire & Ash", False), ("To/Die/For", False),
+        ("Earth, Wind & Fire", False), ("Me and That Man", False), ("Xavier", False), ("Owner featuringGuest", False),
+        ("", False), (None, False),
+    ],
+)
+def test_credit_may_split_answers_from_the_splitters_own_patterns(credit, may_split):
+    from music_app.services.artist_credits import credit_may_split
+
+    assert credit_may_split(credit) is may_split

@@ -20,7 +20,7 @@ except ImportError:
 from music_app.services.utils import safe_int, clamp_rating_10, repair_display_text, title_case_tag_value
 from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
-from music_app.services.artist_credits import track_artist_credit_members
+from music_app.services.artist_credits import credit_may_split, track_artist_credit_members
 from music_app.services.music_identity_matching import same_artist_credit_spelling
 
 
@@ -47,7 +47,7 @@ NON_ALBUM_EXCEPTION_TAG_NAMES = [
     "album haven exception",
     "album_haven_exception",
 ]
-FILE_METADATA_SCHEMA_VERSION = 9
+FILE_METADATA_SCHEMA_VERSION = 10
 # What each reader version changed in a file entry. A version that only adds
 # or re-derives the listed fields names them, and an unchanged file stored by an
 # older reader takes just those fields from its fresh read; "fields": None means
@@ -80,6 +80,13 @@ FILE_METADATA_SCHEMA_CHANGES: dict[int, dict[str, object]] = {
         "requires_file_read": False,
         "filled_on_read": True,
     },
+    # Credits stored before scans split them ("Owner feat. Guest" on Owner's album) split as a fresh read
+    # splits them. Only the artists list changes, and only for values the splitter can split.
+    10: {
+        "fields": ("artists",),
+        "requires_file_read": False,
+        "derive": lambda entry: split_stored_artist_credits(entry),
+    },
 }
 FIELDS_FILLED_ON_READ = tuple(
     field
@@ -88,6 +95,12 @@ FIELDS_FILLED_ON_READ = tuple(
     for field in change["fields"]
 )
 _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
+# The oldest reader version whose unchanged entries become current without a read: every later step derives
+# from stored values or fills on read. Older entries, and any newer than this reader, need their file read.
+OLDEST_READ_FREE_SCHEMA_VERSION = 1 + max(
+    version for version, change in FILE_METADATA_SCHEMA_CHANGES.items()
+    if change["fields"] is None or change["requires_file_read"]
+)
 
 if EasyID3 is not None:
     EasyID3.RegisterTXXXKey("albumrating", "Album Rating")
@@ -411,6 +424,34 @@ def text_correction_reason(field: str, kind: object) -> str:
     return TRACK_ARTIST_UNREADABLE_REASON if field == "artist" else "Undecoded characters"
 
 
+def _split_artist_credits(credits: list[str], album_artist: str) -> list[str]:
+    # Each tag value is split by the rule a tag edit applies to the edited text, with the same owner
+    # (the entry's album_artist), so a scan and an edit credit one file alike.
+    members: list[str] = []
+    for credit in credits:
+        for member in track_artist_credit_members(credit, album_artist):
+            if not any(same_artist_credit_spelling(member, existing) for existing in members):
+                members.append(member)
+    return members
+
+
+def split_stored_artist_credits(entry: dict[str, object]) -> dict[str, object]:
+    """The stored artists list split as a fresh read splits it, or {} when nothing in it can split.
+
+    A stored entry's artists are already readable, so only the split applies; rebuilding "artist" or
+    text_corrections from them would lose the tag's own text. Values none of which carries a separator are
+    skipped, several of them included, so a scan pays the split only for credits that carry one.
+    """
+    stored = entry.get("artists")
+    if not isinstance(stored, list):
+        return {}
+    credits = [text for text in (str(artist or "").strip() for artist in stored) if text]
+    if not any(map(credit_may_split, credits)):
+        return {}
+    members = _split_artist_credits(credits, str(entry.get("album_artist") or "").strip())
+    return {"artists": members} if members else {}
+
+
 def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object]:
     raw_album_artist = str(entry.get("album_artist") or "").strip()
     stored = entry.get("artists")
@@ -421,13 +462,7 @@ def derive_readable_artist_credits(entry: dict[str, object]) -> dict[str, object
     track_artist = " & ".join(credits) if credits else None
     album_artist = repair_artist_text(raw_album_artist) or track_artist or "Unknown Artist"
     track_artist = track_artist or album_artist
-    # Each tag value is split by the rule a tag edit applies to the edited text, with the same owner
-    # (the entry's album_artist), so a scan and an edit credit one file alike (owner, 2026-12-15).
-    members: list[str] = []
-    for credit in credits:
-        for member in track_artist_credit_members(credit, album_artist):
-            if not any(same_artist_credit_spelling(member, existing) for existing in members):
-                members.append(member)
+    members = _split_artist_credits(credits, album_artist)
     derived = {"album_artist": album_artist, "artist": track_artist, "artists": members or [track_artist]}
     # What the tags say versus what the app shows, kept so the correction can
     # be listed in Problematic Files and, when the library asks, written back.

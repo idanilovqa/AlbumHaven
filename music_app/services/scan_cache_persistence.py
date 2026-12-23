@@ -566,8 +566,10 @@ class PostgresScanCacheAdapter:
         return None
 
     def has_outdated_file_metadata(self) -> bool:
-        """True when an active file entry was read by an older metadata reader."""
-        from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+        """True when an active file entry needs its file read to become current (schema_upgrade_requires_file_read):
+        a version before OLDEST_READ_FREE_SCHEMA_VERSION or after this reader's, or a current one without the keys
+        a current reader writes. A read-free upgrade is no repair: it is never saved on its own."""
+        from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION, OLDEST_READ_FREE_SCHEMA_VERSION
 
         with self._connect_to_database() as connection:
             row = _first_row(connection.execute(
@@ -575,17 +577,28 @@ class PostgresScanCacheAdapter:
                 select exists (
                   select 1
                   from library.local_track_files
+                  cross join lateral (
+                    select case
+                      when jsonb_typeof(metadata #> '{scan_cache,file_entry,metadata_schema_version}') = 'number'
+                       and (metadata #>> '{scan_cache,file_entry,metadata_schema_version}') ~ '^[0-9]{1,9}$'
+                      then (metadata #>> '{scan_cache,file_entry,metadata_schema_version}')::integer
+                    end as version
+                  ) as stored
                   where scan_cache_stale is false
                     and scan_file_entry_is_object is true
                     and metadata #> '{scan_cache,file_entry}' ? 'path'
                     and (
-                      coalesce(metadata #>> '{scan_cache,file_entry,metadata_schema_version}', '')
-                        <> %(schema_version)s
-                      or not (metadata #> '{scan_cache,file_entry}' ? 'release_date')
+                      stored.version is null
+                      or stored.version < %(read_free_version)s
+                      or stored.version > %(schema_version)s
+                      or (
+                        stored.version = %(schema_version)s
+                        and not (metadata #> '{scan_cache,file_entry}' ?& array['release_date', 'compilation_tag'])
+                      )
                     )
                 ) as outdated
                 """,
-                {"schema_version": str(FILE_METADATA_SCHEMA_VERSION)},
+                {"schema_version": FILE_METADATA_SCHEMA_VERSION, "read_free_version": OLDEST_READ_FREE_SCHEMA_VERSION},
             ))
         return bool(_row_mapping(row).get("outdated")) if row is not None else False
 

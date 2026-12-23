@@ -6761,7 +6761,7 @@ def test_startup_republishes_only_the_albums_whose_stored_credits_lost_their_cha
     ]
     assert published[0][1]["C:/main/lost.mp3"]["artists"] == ["Album Artist"]
     assert published[1][1]["C:/new/lost.mp3"]["artists"] == ["Guest"]
-    assert all(entry["metadata_schema_version"] == 9 for _root, entries in published for entry in entries.values())
+    assert all(entry["metadata_schema_version"] == 10 for _root, entries in published for entry in entries.values())
     assert logs and "2" in " ".join(str(part) for part in logs[-1])
 
 

@@ -742,7 +742,7 @@ def test_read_metadata_for_generated_mp3_parses_real_id3_album_rating_txxx(
     assert parsed["album_artist"] == "Christopher Tin"
     assert parsed["genre"] == "Classical Crossover"
     assert parsed["album_rating"] == 9
-    assert parsed["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION == 9
+    assert parsed["metadata_schema_version"] == metadata.FILE_METADATA_SCHEMA_VERSION == 10
     assert parsed["codec"] == "MP3"
     assert parsed["bitrate"] > 0
     assert parsed["sample_rate"] == 44_100
@@ -1112,3 +1112,87 @@ def test_file_free_repair_returns_only_entries_whose_tags_the_upgrade_changes():
     # An entry that needs a read, or is current, is never repaired without one.
     assert repair_stored_entry_without_read({**lost, "metadata_schema_version": 5}) is None
     assert repair_stored_entry_without_read({**repaired}) is None
+
+
+# Credits as entries stored before scans split them: (stored artist value, album artist).
+_STORED_WHOLE_CREDITS = [
+    ("Owner feat. Guest", "Owner"), ("Owner FEAT Guest", "Owner"), ("Owner feat Guest", "Owner"),
+    ("Owner Feat. Guest", "Owner"), ("Owner   featuring    Guest", "Owner"), ("Owner with Guest", "Owner"),
+    ("Owner vs Guest", "Owner"), ("Owner x Guest", "Owner"), ("Owner;Guest", "Owner"), ("Guest;Owner", "Owner"),
+    ("Jason Derulo; Adam Levine", "Maroon 5"), ("Guest feat. Owner", "Owner"), ("Other feat. Guest", "Owner"),
+    ("25 / 17", "25 / 17"), ("25/17", "Owner"), ("25 /17", "Owner"), ("Ногу Свело! feat 25 / 17", "Ногу Свело!"),
+    ("Charlotte Wessels / Simone Simons", "Charlotte Wessels"), ("Jordsjø / Breidablik", "Jordsjø / Breidablik"),
+    ("Alpha / Beta", "Gamma"), ("To/Die/For", "To"), ("Fire & Ash", "Fire"), ("Earth, Wind & Fire", "Earth"),
+    ("Me and That Man", "Me"), ("Owner", "Owner"), ("Xavier Reedham", "Owner"), ("Max Rowanson", "Max"),
+    ("Owner featuringGuest", "Owner"), ("Owner feat. Guest / Partner", "Owner"), ("Björk", "Owner"), ("Beyoncé feat. Jay-Z", "Beyoncé"),
+]
+
+
+def _stored_whole(credit, owner, *values):
+    return {"album_artist": owner, "artist": credit, "artists": list(values or (credit,)), "title": "Song",
+            "metadata_schema_version": 9, "release_date": None, "compilation_tag": None}
+
+
+@pytest.mark.parametrize(("credit", "owner"), _STORED_WHOLE_CREDITS)
+def test_the_reader_10_step_splits_a_stored_credit_exactly_as_a_fresh_read_does(credit, owner):
+    from music_app.services.artist_credits import credit_may_split
+
+    # A stored entry holds readable text: its read already repaired it (reader 7).
+    assert metadata.repair_artist_text(credit) == credit
+    stored = _stored_whole(credit, owner)
+    fresh_artists = metadata.derive_readable_artist_credits(stored)["artists"]
+    upgraded = metadata.upgrade_stored_file_entry(stored)
+
+    assert upgraded["artists"] == fresh_artists
+    # Both directions: whatever a fresh read changes passes the filter, and what the filter skips no read changes.
+    if fresh_artists != [credit]:
+        assert credit_may_split(credit)
+    if not credit_may_split(credit):
+        assert fresh_artists == [credit] and metadata.split_stored_artist_credits(stored) == {}
+    # Only the artists list moves: the tag's own text and its corrections stay as stored.
+    assert {key: value for key, value in upgraded.items() if key not in {"artists", "metadata_schema_version"}} == {
+        key: value for key, value in stored.items() if key not in {"artists", "metadata_schema_version"}
+    }
+
+
+def test_the_reader_10_step_splits_several_stored_values_only_when_one_carries_a_separator():
+    # Without a separator several values stay exactly as stored: dropping duplicates alone is no part of the step.
+    several = _stored_whole("Guest & Owner", "Owner", "Guest", "owner", "Guest")
+    assert metadata.split_stored_artist_credits(several) == {}
+    assert metadata.repair_stored_entry_without_read(several) is None
+    # With one, the values split as a read splits them, which also drops a member spelled twice.
+    marked = _stored_whole("Owner feat. Guest & Owner", "Owner", "Owner feat. Guest", "owner", "Guest")
+    upgraded = metadata.upgrade_stored_file_entry(marked)["artists"]
+    assert upgraded == metadata.derive_readable_artist_credits(marked)["artists"] == ["Owner", "Guest"]
+
+
+def test_the_reader_10_step_keeps_the_tag_text_and_corrections_of_an_entry_read_after_the_rule():
+    corrections = {"album_artist": {"original": "Owner", "corrected": "Owner", "kind": "decoded"}}
+    whole = {**_stored_whole("Owner feat. Guest", "Owner"), "text_corrections": corrections}
+    upgraded = metadata.upgrade_stored_file_entry(whole)
+    assert upgraded == {**whole, "artists": ["Owner", "Guest"],
+                        "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+
+    corrections = {"artist": {"original": "Owner feat. Guest", "corrected": "Owner feat. Guest", "kind": "decoded"}}
+    split = {**_stored_whole("Owner feat. Guest", "Owner", "Owner", "Guest"), "text_corrections": corrections}
+    upgraded = metadata.upgrade_stored_file_entry(split)
+    assert upgraded == {**split, "metadata_schema_version": metadata.FILE_METADATA_SCHEMA_VERSION}
+    assert metadata.stored_upgrade_changed_tags(split, upgraded) is False
+    assert metadata.repair_stored_entry_without_read(split) is None
+
+
+@pytest.mark.parametrize("entries", [1_000, 10_000])
+def test_the_reader_10_step_splits_only_credits_with_a_separator(monkeypatch, entries):
+    calls = []
+    split = metadata._split_artist_credits
+    monkeypatch.setattr(metadata, "_split_artist_credits", lambda *args: calls.append(args) or split(*args))
+    marked = 25
+    stored = [
+        _stored_whole(f"Artist {index} feat. Guest" if index < marked else f"Artist {index}", f"Artist {index}")
+        for index in range(entries)
+    ]
+
+    changed = [entry for entry in stored if metadata.stored_upgrade_changed_tags(entry, metadata.upgrade_stored_file_entry(entry))]
+
+    assert len(calls) == marked
+    assert len(changed) == marked

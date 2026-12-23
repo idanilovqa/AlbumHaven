@@ -14,7 +14,7 @@ from music_app.services.album_local_cover_integrity import clear_ambiguous_folde
 from music_app.services.exception_overrides import apply_exception_override
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
-from music_app.services.metadata import file_metadata_schema_is_current
+from music_app.services.metadata import schema_upgrade_requires_file_read
 from music_app.services.library_roots import (
     get_library_roots,
     library_category_slug,
@@ -416,8 +416,10 @@ def hydrate_library_state_from_disk(
         )
 
     library_state["file_cache"] = sanitized_file_cache
+    # A repair scan is owed only for entries a scan reads; a read-free upgrade is never saved on its own, so an
+    # older number alone would ask for the scan again at every start.
     library_state["scan_metadata_repair_required"] = any(
-        not file_metadata_schema_is_current(entry)
+        schema_upgrade_requires_file_read(entry)
         for entry in sanitized_file_cache.values()
     )
     if relation_views:

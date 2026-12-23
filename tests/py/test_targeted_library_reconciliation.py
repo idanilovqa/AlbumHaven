@@ -2177,3 +2177,22 @@ def test_a_watcher_deletion_publishes_even_when_every_remaining_file_is_unchange
 
     assert result.revision == 12
     assert repository.calls[0]["deleted_paths"] == (str(album / "03.flac"),)
+
+
+def test_a_watcher_pass_splits_a_whole_stored_credit_only_for_the_file_it_is_handed(tmp_path: Path):
+    """The reader 10 step runs per handed file, from that file's own stored entry: no read, no other file."""
+    from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
+    from music_app.services.targeted_library_reconciliation import _unchanged_persisted_entry
+
+    track = tmp_path / "01.mp3"
+    track.write_bytes(b"audio")
+    persisted = {
+        "path": str(track), "mtime": track.stat().st_mtime, "size": track.stat().st_size, "title": "01",
+        "album_artist": "Owner", "artist": "Owner feat. Guest", "artists": ["Owner feat. Guest"],
+        "metadata_schema_version": 9, "release_date": None, "compilation_tag": None,
+    }
+
+    entry = _unchanged_persisted_entry(persisted, track)
+
+    assert entry == {**persisted, "artists": ["Owner", "Guest"], "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION}
+    assert persisted["artists"] == ["Owner feat. Guest"]

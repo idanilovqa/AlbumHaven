@@ -2382,3 +2382,57 @@ def test_quick_scan_rereads_an_untagged_image_its_folders_cue_sheet_names(tmp_pa
     assert set().union(*reports) == {str(image)}
     assert updated[str(image)]["album_artist"] == "Album Haven Synthetic Test"
     assert updated[str(image)]["album"] == "Four Tone CUE Boundary Fixture"
+
+
+@pytest.mark.parametrize("reports_folders", [True, False], ids=["quick", "cached-full"])
+def test_a_scan_splits_an_unchanged_file_whose_credit_was_stored_whole_once(tmp_path: Path, monkeypatch, reports_folders):
+    """An entry stored before scans split credits ("Owner feat. Guest" on Owner's album) splits on the next scan
+    without a read and publishes as changed; an already split or plain entry is not saved, and a second scan
+    changes nothing more."""
+    main = tmp_path / "Main"
+    whole, split, plain = (main / name / "01.mp3" for name in ("Whole", "Split", "Plain"))
+    for track in (whole, split, plain):
+        track.parent.mkdir(parents=True, exist_ok=True)
+        track.write_bytes(b"audio")
+
+    def stored(path, credit, artists):
+        return {
+            "path": str(path), "mtime": path.stat().st_mtime, "size": path.stat().st_size, "title": "01",
+            "album": path.parent.name, "album_artist": "Owner", "artist": credit, "artists": artists,
+            "metadata_schema_version": 9, "release_date": None, "compilation_tag": None,
+        }
+
+    def no_read(path):
+        raise AssertionError(f"unchanged file read: {path}")
+
+    monkeypatch.setattr(library_indexing, "read_metadata_for_file", no_read)
+
+    def scan(cache):
+        reports = []
+        updated, _last_scan = library_indexing.scan_library_file_cache(
+            {"file_cache": cache, "albums": [object()]},
+            roots=[main],
+            supported_extensions={".mp3"},
+            image_extensions=set(),
+            exception_overrides={},
+            root_definitions=[{"id": "main", "path": str(main)}],
+            on_entries_ready=(
+                (lambda root_id, folders, complete, changed: reports.append(set(changed))) if reports_folders else None
+            ),
+        )
+        return updated, set().union(*reports)
+
+    updated, changed = scan({
+        str(whole): stored(whole, "Owner feat. Guest", ["Owner feat. Guest"]),
+        str(split): stored(split, "Owner feat. Guest", ["Owner", "Guest"]),
+        str(plain): stored(plain, "Owner", ["Owner"]),
+    })
+
+    assert updated[str(whole)]["artists"] == ["Owner", "Guest"]
+    assert updated[str(whole)]["artist"] == "Owner feat. Guest"
+    assert {path: entry["metadata_schema_version"] for path, entry in updated.items()} == dict.fromkeys(
+        map(str, (whole, split, plain)), FILE_METADATA_SCHEMA_VERSION
+    )
+    if reports_folders:
+        assert changed == {str(whole)}
+        assert scan(updated)[1] == set()

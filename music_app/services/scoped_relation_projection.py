@@ -1052,15 +1052,25 @@ def _compatibility_state(connection, library_id, *, context=None):
     return state
 
 
-def _store_compatibility_state(connection, library_id, metadata, relations_last_built):
-    connection.execute("""insert into library.local_relation_compatibility_state
+def _store_compatibility_state(connection, library_id, metadata, relations_last_built, *, gallery_context=False):
+    """Upsert the library's compatibility state; with ``gallery_context``, also return the gallery projection
+    context (gallery_projection_context) as it stands after the upsert, which changes no gallery row."""
+    from music_app.services.gallery_projection_postgres import GALLERY_PROJECTION_CONTEXT_SQL
+
+    returning = (f""" returning (select to_jsonb(context) from ({GALLERY_PROJECTION_CONTEXT_SQL}) context)
+        as gallery_context""" if gallery_context else "")
+    cursor = connection.execute("""insert into library.local_relation_compatibility_state
       (library_id,legacy_semantics,current_semantics,source_fingerprint,relations_last_built,last_publication_xid)
       values (%s,%s,%s,%s,%s,pg_current_xact_id())
       on conflict(library_id) do update set
         legacy_semantics=excluded.legacy_semantics,current_semantics=excluded.current_semantics,
         source_fingerprint=excluded.source_fingerprint,relations_last_built=excluded.relations_last_built,last_publication_xid=excluded.last_publication_xid,
-        pending_scan_receipt=NULL,pending_scan_xid=NULL""",
+        pending_scan_receipt=NULL,pending_scan_xid=NULL""" + returning,
       (library_id, LEGACY_ALIAS_POLICY, CURRENT_ALIAS_POLICY, metadata['source_fingerprint'], relations_last_built))
+    if not gallery_context:
+        return None
+    row = _first_row(cursor) if cursor is not None else None
+    return (row or {}).get('gallery_context') if isinstance(row, Mapping) else (row[0] if row else None)
 
 
 def _prepare_compatibility_in_transaction(connection, context, metadata, captured_legacy_views, *, cancel_requested=None, progress=None):
@@ -1117,11 +1127,14 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
     metadata['status'] = 'ready'
     connection.execute('update library.local_relation_projection_state set source_fingerprint=%s,last_publication_xid=pg_current_xact_id() where library_id=%s',
                        (metadata['source_fingerprint'], library_id))
-    _store_compatibility_state(connection, library_id, metadata, result['relations_last_built'])
+    gallery_context = _store_compatibility_state(
+        connection, library_id, metadata, result['relations_last_built'], gallery_context=config is not None)
     bridge_started = perf_counter()
     # 0312: the relation views live only in their indexed rows. The library row keeps just the projection
     # marker, written when a replay changes it; a save that leaves it as it was never rewrites the row.
     if metadata != (context.get('metadata') or {}):
+        # Its gallery triggers may move the generation: the context is read again below.
+        gallery_context = None
         connection.execute("""update library.libraries set metadata=jsonb_set(metadata,
             '{scan_cache,relation_projection}',%(metadata)s::jsonb),updated_at=now() where id=%(library_id)s""",
             {'library_id': library_id, 'metadata': _jsonb(metadata)})
@@ -1134,7 +1147,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             gallery_membership_headers_behind,
         )
         # Read once: the checks below and the patch that follows share these headers.
-        membership = gallery_membership_baseline(connection)
+        membership = gallery_membership_baseline(connection, context=gallery_context)
         baseline_ready = gallery_membership_baseline_ready(
             connection, result['first_gallery_generation'], baseline=membership)
         # R3: the journal is never emptied ahead of the headers. A save leaves these albums journaled when a

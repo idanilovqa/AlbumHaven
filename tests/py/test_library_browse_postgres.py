@@ -19333,6 +19333,25 @@ def test_live_watcher_artist_change_patches_families_at_once_without_a_rebuild(
     assert 'Owner' not in sidebar
 
 
+def test_live_the_compatibility_upsert_returns_the_gallery_context_a_read_after_it_gives(watcher_repair_inventory):
+    """The relation publication takes its second gallery context from the compatibility state's upsert: the
+    same row gallery_projection_context reads after it, membership flag included."""
+    from music_app.services.gallery_projection_postgres import gallery_projection_context
+    from music_app.services.scoped_relation_projection import _store_compatibility_state
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        library_id = gallery_projection_context(connection)['library_id']
+        returned = _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'},
+                                              None, gallery_context=True)
+        assert returned == dict(gallery_projection_context(connection))
+        assert returned['incremental_membership'] is True
+        assert _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'}, None) is None
+        connection.rollback()
+
+
 _ARTIST_LISTINGS = ('library.local_artist_search_projection', 'library.local_artist_search_projection_current_entries',
                     'library.gallery_membership_headers', 'library.gallery_artist_tree_blocks',
                     'library.gallery_artist_tree_upper_blocks')

@@ -140,10 +140,11 @@ class GalleryPublicationConflict(RuntimeError):
     was published; the journal keeps the albums, and its owner's drain publishes them (owner, 2026-12-07)."""
 
 
-def gallery_membership_baseline(connection):
+def gallery_membership_baseline(connection, *, context=None):
     """The projection context and membership headers a publication reads once and hands to the checks and
-    patches below (two statements); None without a context or before membership is installed."""
-    context = gallery_projection_context(connection)
+    patches below (two statements, one when the caller passes the ``context`` it already read); None without
+    a context or before membership is installed."""
+    context = context if context is not None else gallery_projection_context(connection)
     if not context or not context.get("incremental_membership"):
         return None
     return {"context": context,

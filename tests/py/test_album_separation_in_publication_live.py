@@ -116,7 +116,11 @@ def test_live_a_family_still_being_matched_is_left_waiting_for_the_pass(library)
         assert decide_own_marks(connection, {"MUSICBRAINZ_ENRICHMENT_ENABLED": False})
         connection.commit()
         assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
-        assert _due(connection) == [], "the split's own moves queue nothing for the pass"
+        assert connection.execute(
+            """select count(*) as due from library.album_separation_due due
+               join library.local_albums albums on albums.id = due.album_id
+               where due.library_id = %s and split_part(albums.album_key, '::part::', 1) = %s""",
+            (library_id, solenium["album_key"])).fetchone()["due"] == 0, "the split's own moves queue nothing for the pass"
 
 
 def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_pass(

@@ -206,3 +206,20 @@ def test_a_reference_names_the_rate_the_scan_read_so_the_first_open_is_not_refus
     issued = service.issue_batch(actor, [{"clientKey": str(row["id"]), "path": row["private_path"]} for row in rows])
 
     assert [track.get("sampleRate") for track in issued["tracks"]] == [44_100, None, None]
+
+
+def test_referenced_media_names_a_reference_s_file_or_cue_image_only_for_its_own_library():
+    from datetime import datetime, timedelta, timezone
+
+    from music_app.services.playback_references import PlaybackReferenceService
+
+    references = PlaybackReferenceService({"hmac": {"secret": "k" * 32, "key_version": 1}})
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    segment = references._segment_reference(3, {"track_id": 5, "program_id": 6, "media_source_id": 77,
+                                                "start_frame": 0, "end_frame": 10, "sample_rate": 44100}, later)
+    assert references.referenced_media(3, references._reference(3, 41, later)) == ("file", 41)
+    assert references.referenced_media(3, segment) == ("segment", 77)
+    assert references.referenced_media(4, references._reference(3, 41, later)) is None
+    assert references.referenced_media(3, "not-a-reference") is None
+    other_key = PlaybackReferenceService({"hmac": {"secret": "o" * 32, "key_version": 1}})
+    assert references.referenced_media(3, other_key._reference(3, 41, later)) is None

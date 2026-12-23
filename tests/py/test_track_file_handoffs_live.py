@@ -249,3 +249,45 @@ def test_live_a_scan_that_listed_the_disk_before_a_whole_step_saves_the_step_s_f
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
         assert _handoffs(connection) == []
+
+
+def test_live_a_proven_step_waits_while_its_original_is_playing(watcher_repair_inventory):
+    from datetime import datetime, timedelta, timezone
+
+    from music_app.services import library_file_changes as changes
+    from music_app.services.playback_references import PlaybackReferenceService
+
+    fixture = watcher_repair_inventory
+    keyed = {**fixture.config, "hmac": {"secret": "s" * 32, "key_version": 1}}
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+        playing = connection.execute("select id from library.local_track_files where private_path = %s",
+                                     (flac[1]["path"],)).fetchone()["id"]
+    library_id, _album_id = _hand_off(fixture, flac, opus, proven=True)
+    reference = PlaybackReferenceService(keyed)._reference(
+        library_id, playing, datetime.now(timezone.utc) + timedelta(hours=1))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        account = connection.execute("select id from app.accounts order by id limit 1").fetchone()["id"]
+        connection.execute("""insert into app.playback_claims (account_id, library_id, client_id, client_surface,
+                                token_digest, expires_at, track)
+                              values (%s, %s, gen_random_uuid(), 'private_web', %s, now() + interval '30 seconds',
+                                      jsonb_build_object('playbackRef', %s::text))""",
+                           (account, library_id, b"d" * 32, reference))
+        connection.commit()
+        assert changes.originals_playing(connection, library_id, [entry["path"] for entry in flac], config=keyed) == {
+            flac[1]["path"]}
+        assert changes.originals_playing(connection, library_id, [flac[0]["path"]], config=keyed) == set()
+
+    fixture.adapter._config = keyed  # The scan's config carries the playback key, as the app's does.
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert [name for _id, name in _tracks(connection)] == ["01.flac", "02.flac"], "it waits for the song"
+        assert _handoffs(connection) == [("new", "opus"), ("new", "opus")]
+        # The song stopped: the claim's lease ran out.
+        connection.execute("update app.playback_claims set expires_at = now() - interval '1 second'")
+        connection.commit()
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]

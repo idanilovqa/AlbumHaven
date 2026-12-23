@@ -459,6 +459,18 @@ class PlaybackReferenceService:
             require_playback_membership(connection, actor)
             return self._file(connection, library_id, file_id=file_id)
 
+    def referenced_media(self, library_id, playback_ref):
+        """What a reference this key signed for the library plays, without an actor: ("file", file id) or
+        ("segment", CUE media source id); None for anything else. Expiry is the holder's to judge."""
+        for kind, length in (("segment", 11), ("file", 5)):
+            try:
+                values = self._verified(_REFERENCE_DOMAIN, playback_ref, length)
+            except (ValueError, TypeError, UnicodeError):
+                continue
+            if values[2] == int(library_id):
+                return (kind, int(values[6] if kind == "segment" else values[3]))
+        return None
+
     def _verified_reference(self, actor, playback_ref):
         _, library_id = playback_scope(actor)
         for kind, length in (("segment", 11), ("file", 5)):

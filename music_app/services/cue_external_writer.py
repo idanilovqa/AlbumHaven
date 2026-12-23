@@ -583,16 +583,20 @@ class CueExternalWriteService:
                     (conflict, new_program_id),
                 )
 
-    def write_program(self, *, library_id: int, program_id: int, backup: bool = True) -> dict[str, object]:
+    def write_program(self, *, library_id: int, program_id: int, backup: bool = True,
+                      written_by_app: Callable[[str, bytes], bool] | None = None) -> dict[str, object]:
         """Write the program's corrections into its sheet and index it again. Without ``backup`` (the Edits Queue,
         which keeps the old bytes in Postgres) the sheet as it was is kept beside it as its inactive copy
-        (``inactive_copy``), and the result holds the sheet's path with its old and new bytes and the copy's path."""
+        (``inactive_copy``), once: a sheet the app wrote and nobody changed since (``written_by_app`` of its path and
+        bytes) gets no further copy, its Undo going back through the old bytes alone. The result holds the sheet's
+        path with its old and new bytes and the copy's path (None without a copy)."""
         plan = self._load(library_id, program_id)
         if plan.source_kind != "external":
             return {"written_to_tags": False, "write_reason": "embedded"}
         rendered = render_external_cue(plan.source_bytes, plan.corrections)
         if not rendered.persisted_fields:
             return {"written_to_tags": False, "write_reason": "no_supported_changes"}
+        inactive: str | None = None
         try:
             if backup:
                 atomic_replace_external_cue(
@@ -600,6 +604,9 @@ class CueExternalWriteService:
                     expected_source=plan.source_bytes,
                     replacement=rendered.source_bytes,
                 )
+            elif written_by_app is not None and written_by_app(str(plan.source_path), plan.source_bytes):
+                replace_external_cue(plan.source_path, expected_source=plan.source_bytes,
+                                     replacement=rendered.source_bytes)
             else:
                 inactive = inactive_copy(str(plan.source_path))
                 create_external_cue(Path(inactive), plan.source_bytes)
@@ -626,7 +633,7 @@ class CueExternalWriteService:
                 os.replace(temporary, plan.source_path)
             finally:
                 temporary.unlink(missing_ok=True)
-            if not backup:
+            if inactive is not None:
                 Path(inactive).unlink(missing_ok=True)  # Only once the sheet holds its old bytes again.
             if isinstance(error, CueExternalWriteConflict):
                 raise

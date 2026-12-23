@@ -325,8 +325,8 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
     written, saved = [], []
 
     class Writer:
-        def write_program(self, *, library_id, program_id, backup=True):
-            written.append((library_id, program_id, backup))
+        def write_program(self, *, library_id, program_id, backup=True, written_by_app=None):
+            written.append((library_id, program_id, backup, written_by_app("/music/Album/image.cue", b"old sheet")))
             return {"written_to_tags": True, "program_id": program_id, "path": "/music/Album/image.cue",
                     "previous": b"old sheet", "content": b"new sheet", "inactive": "/music/Album/image.cue.inactive"}
 
@@ -338,6 +338,9 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
         return {"images": ["/music/Album/image.flac"], "before": {"album": "Harbor Light"}}
 
     monkeypatch.setattr(service, "save_sheet_fields_to_image_album", save)
+    # Whether the app wrote the sheet as it is now is asked of this album's own records.
+    asked = []
+    monkeypatch.setattr(service, "_written_by_app", lambda **key: asked.append(key) or False)
 
     writes = service.apply_track_fields(library_id=5, album_key="harbor", account_id=3, fields_by_track={
         41: {"album": "Harbor Lights", "artist": "Fixture Band"}, 42: {"album": "Harbor Lights", "title": "Lantern Song"}})
@@ -352,7 +355,9 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
                       42: {"title": "Lantern Song", "album": "Harbor Lights"},
                       43: {"album": "Harbor Lights"}}
     assert {params[2] for sql, params in connection.writes if "cue_store_correction" in sql} == {3}  # The run's actor.
-    assert written == [(5, 7, False)]
+    assert written == [(5, 7, False, False)]
+    assert asked == [{"library_id": 5, "album_key": "harbor", "cue_path": "/music/Album/image.cue",
+                      "content": b"old sheet"}]
     assert saved == [{"program_id": 7, "sheet_fields": {"album": "Harbor Lights"}}]
 
 

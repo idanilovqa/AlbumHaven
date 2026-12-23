@@ -211,6 +211,25 @@ def test_external_write_service_reconciles_then_rebases_only_unwritten_fields(tm
     assert Path(f"{source}.inactive").read_bytes() == SOURCE
 
 
+def test_a_sheet_the_app_wrote_and_nobody_changed_gets_no_further_inactive_copy(tmp_path):
+    from music_app.services.cue_external_writer import CueExternalWritePlan, CueExternalWriteService
+
+    source = tmp_path / "album.cue"
+    source.write_bytes(SOURCE)
+    plan = CueExternalWritePlan(program_id=7, source_kind="external", root_id="main", root_path=tmp_path,
+                                source_path=source, source_bytes=SOURCE,
+                                corrections=({"id": 1, "program_ordinal": 0, "kind": "metadata",
+                                              "payload": {"fields": {"title": "Written"}}},), media_durations={})
+    asked = []
+    service = CueExternalWriteService({}, load_plan=lambda _l, _p: plan, reconcile=lambda _plan: 8,
+                                      finalize=lambda *_args: None)
+    result = service.write_program(library_id=5, program_id=7, backup=False,
+                                   written_by_app=lambda path, content: asked.append((path, content)) or True)
+    assert asked == [(str(source), SOURCE)]
+    assert (result["inactive"], result["previous"]) == (None, SOURCE) and b"Written" in source.read_bytes()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue"]
+
+
 def test_a_corrected_sheet_that_is_refused_or_not_indexed_leaves_no_inactive_copy(tmp_path, monkeypatch):
     from music_app.services.cue_external_writer import (
         CueExternalWriteConflict,

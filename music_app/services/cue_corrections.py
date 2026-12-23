@@ -41,6 +41,19 @@ _RECORD_SHEET_WRITE_SQL = """/* cue_record_sheet_write */
     insert into library.musicbrainz_cue_sheet_writes
       (library_id, album_key, cue_path, previous_content, content, inactive_path, images, album_fields, written_at)
     values (%s, %s, %s, %s, %s, %s, %s, %s, now()) returning id"""
+# Whether the sheet holds, byte for byte, what the app last wrote there: the one-file album's own sheet (its primary
+# key), or the album's latest correction of it not undone (the album index). Such a sheet already has its copy.
+_WRITTEN_BY_APP_SQL = """/* cue_written_by_app */
+    select exists (
+      select 1 from library.musicbrainz_written_cue_sheets written
+      where written.library_id = %(library_id)s and written.album_key = %(album_key)s
+        and written.cue_path = %(cue_path)s and written.content = %(content)s
+    ) or coalesce((
+      select corrected.content = %(content)s from library.musicbrainz_cue_sheet_writes corrected
+      where corrected.library_id = %(library_id)s and corrected.album_key = %(album_key)s
+        and corrected.cue_path = %(cue_path)s and corrected.undone_at is null
+      order by corrected.id desc limit 1
+    ), false) as written"""
 
 
 class CueCorrectionError(ValueError):
@@ -373,7 +386,10 @@ class CueCorrectionService:
             if not self._write_enabled(library_id):
                 continue
             try:
-                written = writer.write_program(library_id=library_id, program_id=program_id, backup=False)
+                written = writer.write_program(
+                    library_id=library_id, program_id=program_id, backup=False,
+                    written_by_app=lambda cue_path, content: self._written_by_app(
+                        library_id=library_id, album_key=album_key, cue_path=cue_path, content=content))
             except CueExternalWriteConflict as error:
                 raise CueCorrectionError(str(error)) from error
             if written.get("written_to_tags"):
@@ -384,6 +400,12 @@ class CueCorrectionService:
                          written.get("inactive"), images, Jsonb(album_fields)),
                     ).fetchone()["id"])
         return writes
+
+    def _written_by_app(self, *, library_id: int, album_key: str, cue_path: str, content: bytes) -> bool:
+        with self._connect(self._database_url) as connection:
+            return bool(connection.execute(_WRITTEN_BY_APP_SQL, {
+                "library_id": library_id, "album_key": album_key, "cue_path": cue_path,
+                "content": content}).fetchone()["written"])
 
     def save_sheet_fields_to_image_album(self, *, program_id: int | None, sheet_fields: Mapping[str, str],
                                          images: list[str] | None = None) -> dict[str, object]:

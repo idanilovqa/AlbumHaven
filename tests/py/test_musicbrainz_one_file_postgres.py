@@ -384,3 +384,44 @@ def test_corrections_written_into_a_sheet_record_its_inactive_copy_for_undo(monk
     with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
         connection.execute("update library.musicbrainz_cue_sheet_writes set inactive_path = '' where id = %s",
                            (written["id"],))
+
+
+def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    from music_app.services import cue_corrections, musicbrainz_history_undo, musicbrainz_one_file_steps as steps
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    cue_path, other = f"{folder}/Amber Cedar.cue", f"{folder}/Amber Cedar (Disc 2).cue"
+
+    def written_by_app(connection, content, path=cue_path):
+        return connection.execute(cue_corrections._WRITTEN_BY_APP_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": path, "content": content}).fetchone()[
+            "written"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert written_by_app(connection, b"the user's own sheet") is False
+        connection.execute(steps._RECORD_CUE_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": cue_path, "audio_path": f"{folder}/{FLAC}",
+            "content": b"app sheet", "sha256": hashlib.sha256(b"app sheet").hexdigest(), "previous": None,
+            "inactive_path": None, "tracks": json.dumps([])})
+        # The one-file album's own sheet, as the app wrote it; not once edited, nor under another name.
+        assert written_by_app(connection, b"app sheet") is True
+        assert written_by_app(connection, b"edited by hand") is False
+        assert written_by_app(connection, b"app sheet", other) is False
+        # Its latest correction counts while not undone; an earlier one no longer does. A write recorded before
+        # 0474 has no copy, and its Undo reads none.
+        record = cue_corrections._RECORD_SHEET_WRITE_SQL
+        first = connection.execute(record, (library_id, "rel-cedar", cue_path, b"app sheet", b"corrected once", None,
+                                            [], Jsonb({}))).fetchone()["id"]
+        latest = connection.execute(record, (library_id, "rel-cedar", cue_path, b"corrected once", b"corrected twice",
+                                             None, [], Jsonb({}))).fetchone()["id"]
+        assert written_by_app(connection, b"corrected twice") is True
+        assert written_by_app(connection, b"corrected once") is False
+        connection.execute("update library.musicbrainz_cue_sheet_writes set undone_at = now() where id = %s",
+                           (latest,))
+        assert written_by_app(connection, b"corrected twice") is False
+        read = connection.execute(musicbrainz_history_undo._CUE_TAGS_SQL, {
+            "ids": [first], "undo_ref": f"cue_tags:{first}"}).fetchone()
+    assert read["inactive_path"] is None and bytes(read["previous"]) == b"app sheet"

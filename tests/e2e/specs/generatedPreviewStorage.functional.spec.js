@@ -7,7 +7,9 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
-import { holdRecordedPreviews, previewTheMoveWaitsOn, releaseTheMove, waitForRecordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
+import {
+  describeHeldPreview, holdRecordedPreviews, previewTheMoveWaitsOn, releaseTheMove, waitForRecordedAlbumPreviews,
+} from '../helpers/generatedPreviewMoveHold.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
@@ -216,6 +218,17 @@ test(
     const customRoot = path.join(tempRoot, 'generated-preview-storage-custom');
     let fixture;
     let originalFailure;
+    // The album's previews the page itself asked for before generateVariants, and the sizes generateVariants asked
+    // for. The page can ask for its own sizes again at any time, so only generateVariants' previews are held.
+    let pagePreviews;
+    let coverPath;
+    const pageSizes = new Set();
+    const coverSizesAsked = (sizes) => (request) => {
+      const url = new URL(request.url());
+      if (/^\/cover\//u.test(url.pathname) && url.searchParams.has('size')) sizes.add(`${url.pathname} ${url.searchParams.get('size')}`);
+    };
+    const recordPageSize = coverSizesAsked(pageSizes);
+    const GENERATED_SIZES = Array.from({ length: 160 }, (_, index) => 80 + index);
 
     try {
       await stepLogger.step('Create owned real media and generate inventoried previews through the production cover route', async () => {
@@ -229,6 +242,7 @@ test(
         });
         fs.writeFileSync(path.join(fixture.albumDirectory, 'cover.png'), PNG_RED);
         fs.writeFileSync(path.join(fixture.albumDirectory, 'alternate.png'), PNG_BLUE);
+        page.on('request', recordPageSize);
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();
         await appBarActions.triggerFullRescanAndWait();
@@ -239,9 +253,12 @@ test(
         await coverLookupActions.readDisplayedImageEvidence(cover, 'owned album cover');
         const productionSource = await cover.getAttribute('data-production-cover-src');
         expect(productionSource).toContain('/cover/');
-        await generateVariants(page, productionSource, Array.from({ length: 160 }, (_, index) => 80 + index));
-
+        coverPath = new URL(productionSource, page.url()).pathname;
         const albumCacheRoot = path.join(fixture.albumDirectory, '.album-haven');
+        page.off('request', recordPageSize);
+        pagePreviews = Object.keys(await hashTree(albumCacheRoot)).filter((relative) => relative.startsWith('cover_variants/'));
+        await generateVariants(page, productionSource, GENERATED_SIZES);
+
         const preexistingPreview = path.join(
           albumCacheRoot,
           'cover_variants',
@@ -272,12 +289,17 @@ test(
         // with the inventory recorder off, as on sandbox3) has a stale checksum, and one may disappear. The stale
         // one still moves and is re-checked; the missing one is left to be regenerated. Neither fails the move.
         // The move outruns a test that only watches it (run 51282626774), so the test pauses it: it holds the
-        // inventory rows of the album's recorded previews, and their files are away while the move searches album
-        // folders for previews, so it records none of them again. The move stages its list, then waits on the first
-        // held preview it reaches, which it found missing; nothing else of the album has moved.
-        // Every generated preview, once its row is written; the pre-feature one has none until the move finds it.
+        // inventory rows of the previews generateVariants added, and their files are away while the move searches
+        // album folders for previews, so it records none of them again. The page's own previews stay where they
+        // are and move normally: the page can ask for them again at any moment, which would regenerate a missing
+        // one or have the recorder write a held row (run 51335381544, size 480). The move stages its list, then
+        // waits on the first held preview it reaches, which it found missing; of the album's previews only the
+        // page's own can have moved by then.
+        // Every preview generateVariants added, once its row is written; the pre-feature one has none until the
+        // move finds it.
         const recorded = await waitForRecordedAlbumPreviews(Object.keys(initialHashes).filter((relative) => (
-          relative.startsWith('cover_variants/') && relative !== conflictRelative && !relative.includes('f'.repeat(40)))));
+          relative.startsWith('cover_variants/') && !pagePreviews.includes(relative) && relative !== conflictRelative
+          && !relative.includes('f'.repeat(40)))));
         expect(recorded.length).toBeGreaterThanOrEqual(150);
         // A real preview of another size stands in for the regenerated one: a valid image with a new checksum.
         const regenerated = fs.readFileSync(path.join(albumCacheRoot, recorded[0]));
@@ -290,6 +312,12 @@ test(
           }
         };
         let away = [];
+        let missingRelative;
+        // Every size of this cover the page asks for from here to the end of the step: none may be one the test
+        // holds, or the page regenerates the missing preview and the move finds it after all.
+        const askedSizes = new Set();
+        const recordAskedSize = coverSizesAsked(askedSizes);
+        page.on('request', recordAskedSize);
         const lateRelative = `cover_variants/ee/${'e'.repeat(40)}.webp`;
         if (fs.existsSync(setAside)) fs.rmSync(setAside, { recursive: true });
         const hold = await holdRecordedPreviews(recorded);
@@ -301,7 +329,7 @@ test(
           }
           const started = await selectStorage(page, { mode: 'custom', root: customRoot });
           expect(['queued', 'running']).toContain(started.operation_state);
-          const missingRelative = await previewTheMoveWaitsOn();
+          missingRelative = await previewTheMoveWaitsOn();
           expect(recorded).toContain(missingRelative);
           putBack(away.filter((relative) => relative !== missingRelative));
           away = [missingRelative];
@@ -430,6 +458,13 @@ test(
         fs.rmSync(conflictTarget);
         // Owner (11-10): "I clicked Retry failed files - but saw no reaction". The button shows it is working at
         // once, the note goes once Retry is clicked, and the summary line carries the progress and result.
+        const missingBeforeRetry = {
+          ...(await describeHeldPreview(missingRelative)),
+          disk: {
+            albumFolder: fs.existsSync(path.join(albumCacheRoot, missingRelative)),
+            customRoot: fs.existsSync(path.join(customRoot, 'v1', missingRelative)),
+          },
+        };
         await adminServer.startRetryObservation();
         await adminServer.retry.click();
         await expect(adminServer.counts).toContainText('cleaned up 1 cache folders', { timeout: 60_000 });
@@ -447,6 +482,24 @@ test(
           'custom preview relocation should complete after the retry',
         );
         expect(completed.failed_count).toBe(0);
+        page.off('request', recordAskedSize);
+        const missingOnDisk = (relative) => ({
+          albumFolder: fs.existsSync(path.join(albumCacheRoot, relative)),
+          customRoot: fs.existsSync(path.join(customRoot, 'v1', relative)),
+        });
+        console.log(`[preview-missing] ${JSON.stringify({
+          relative: missingRelative,
+          beforeRetry: { ...missingBeforeRetry.item, ...missingBeforeRetry.disk },
+          afterRetry: { ...(await describeHeldPreview(missingRelative)).item, ...missingOnDisk(missingRelative) },
+        })}`);
+        // A size the page asked for before generateVariants is its own preview, which stays and is not held.
+        const sizeOf = (asked) => Number(asked.split(' ')[1]);
+        const heldSizesAsked = [...askedSizes]
+          .filter((asked) => asked.startsWith(`${coverPath} `) && GENERATED_SIZES.includes(sizeOf(asked)) && !pageSizes.has(asked))
+          .map(sizeOf).sort((a, b) => a - b);
+        expect(heldSizesAsked, `the page asked for sizes of the cover that the test holds (all it asked: ${[...askedSizes]
+          .filter((asked) => asked.startsWith(`${coverPath} `)).map(sizeOf).sort((a, b) => a - b).join(', ')}), `
+          + 'so it may have regenerated the missing preview').toEqual([]);
         expect({ rechecked: completed.rechecked_count, regenerateLater: completed.regenerate_later_count })
           .toEqual({ rechecked: 1, regenerateLater: 1 });
         expect(await hashTree(path.join(customRoot, 'v1'))).toMatchObject(initialHashes);

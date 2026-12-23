@@ -78,7 +78,24 @@ export async function previewTheMoveWaitsOn({ timeout = 60_000 } = {}) {
         and waiting.relation = 'app.generated_preview_inventory'::regclass;
     `));
     return waitingOn.length;
-  }, { timeout, intervals: [100, 250, 500], message: 'the preview move should wait on a held preview' }).toBeGreaterThan(0);
+  }, { timeout, intervals: [100, 250, 500], message: 'the preview move should wait on a held preview' }).toBeGreaterThan(0)
+    .catch(async (error) => {
+      // What the app's sessions wait on instead: which lock, held by whom, and the start of their statement.
+      const waits = lines(await runIsolatedSetupStatement(`
+        select concat_ws(' | ', activity.pid, activity.wait_event_type || ':' || activity.wait_event,
+          coalesce(row_lock.relation, lock.relation)::regclass::text || ' (' || lock.locktype || ')',
+          'blocked by ' || pg_blocking_pids(activity.pid)::text,
+          left(regexp_replace(activity.query, '\\s+', ' ', 'g'), 80))
+        from pg_stat_activity activity
+        left join pg_locks lock on lock.pid = activity.pid and not lock.granted
+        -- A first waiter on a row holds its tuple lock and waits on the holder's transaction.
+        left join pg_locks row_lock on row_lock.pid = activity.pid and row_lock.locktype = 'tuple' and row_lock.granted
+        where activity.datname = current_database() and activity.wait_event_type = 'Lock'
+        order by activity.pid;
+      `));
+      error.message = `${error.message}\nThe app's lock waits instead: ${waits.length ? `\n  ${waits.join('\n  ')}` : 'none'}`;
+      throw error;
+    });
   expect(waitingOn, 'the move waits on one held preview').toHaveLength(1);
   return waitingOn[0];
 }
@@ -89,14 +106,21 @@ const ALBUM_PREVIEW_PATH = "replace(inventory.album_preview_path, E'\\\\', '/')"
 // complete_item sets to its own transaction's start, just before it waits on the held row.
 async function heldMoveItem(relative) {
   likeAnyAlbumPreview([relative]);
-  const [status = '', finishedAt = ''] = lines(await runIsolatedSetupStatement(`
-    select item.status, coalesce(to_char(item.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '')
+  const [status = '', finishedAt = '', expectedSha = '', actualSha = ''] = lines(await runIsolatedSetupStatement(`
+    select item.status, coalesce(to_char(item.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), ''),
+      item.expected_sha256, coalesce(item.actual_sha256, '')
     from app.generated_preview_relocation_items item
     join app.generated_preview_storage storage on storage.storage_key = 1 and item.operation_id = storage.operation_id
     join app.generated_preview_inventory inventory on inventory.id = item.inventory_id
     where ${ALBUM_PREVIEW_PATH} like '%${ALBUM_CACHE}${relative}';
   `)).join('|').split('|');
-  return { status, finishedAt };
+  return { status, finishedAt, expectedSha, actualSha };
+}
+
+// The move's item for this preview, for a log line: its status and checksums (short).
+export async function describeHeldPreview(relative) {
+  const { status, expectedSha, actualSha } = await heldMoveItem(relative);
+  return { item: { status, expectedSha: expectedSha.slice(0, 12), actualSha: actualSha.slice(0, 12) || null } };
 }
 
 // Releases the hold on the preview the move waits on and records how long the move waited and that it finished

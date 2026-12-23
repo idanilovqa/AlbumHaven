@@ -1,0 +1,279 @@
+"""Live: an album held in one file split into its songs on real Postgres, from real audio.
+
+The file is three tones made by FFmpeg with a short silence between them, indexed by the production scan, measured
+by the levels lane, matched to a three-track release and approved as the Split dialog approves it. One Write to files
+then writes its CUE sheet first (indexed and published as a step of its own), cuts it at that sheet's songs and
+publishes the parts in one file change; the original goes to the root's trash folder (the Recycle Bin is forced off,
+so no test file reaches a real one).
+"""
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from config import Config
+from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags, resolve_ffmpeg_executable
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import _finish_live_startup, watcher_repair_inventory  # noqa: F401
+from tests.py.test_lossless_formats_live import _scan_and_publish
+from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
+
+ARTIST, ALBUM = "Marlow Kite", "Tidewater Hours"
+SONGS = ["Harbor Gate", "Low Tide Signal", "Copper Morning"]
+RELEASE = "00000000-0000-4000-8000-0000000000e1"
+# Each song: 3 s of its tone, then 0.6 s of silence (the gap the levels lane finds).
+TONE_SECONDS, SONG_SECONDS = 3.0, 3.6
+SAMPLE_RATE = 44100
+NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def split_inventory(watcher_repair_inventory, monkeypatch):
+    from music_app.services import musicbrainz_file_steps
+
+    fixture = watcher_repair_inventory
+    fixture.config.update({
+        "SUPPORTED_EXTENSIONS": set(Config.SUPPORTED_EXTENSIONS), "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": True,
+        "hmac": {"secret": "live-split-playback-key-for-tests-only", "key_version": 1}})
+    real_plan = musicbrainz_file_steps.plan_removal
+    monkeypatch.setattr(musicbrainz_file_steps, "plan_removal",
+                        lambda path, root, *, today: real_plan(path, root, today=today, recycle_bin=lambda _p: False))
+    return SimpleNamespace(**vars(fixture), folder=Path(fixture.roots[0]["path"]) / ARTIST / ALBUM)
+
+
+def _ffmpeg(*arguments: str) -> bytes:
+    ffmpeg = resolve_ffmpeg_executable()
+    assert ffmpeg, "the live split needs ffmpeg"
+    return subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *arguments], check=True,
+                          capture_output=True, timeout=120, creationflags=hidden_subprocess_creation_flags()).stdout
+
+
+def _write_album_file(folder: Path, extension: str, encoder: str) -> Path:
+    """The whole album in one file: each song its own tone, then silence."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{ALBUM}{extension}"
+    tone = (f"0.5*lt(mod(t\\,{SONG_SECONDS})\\,{TONE_SECONDS})"
+            f"*sin(2*PI*(440+220*floor(t/{SONG_SECONDS}))*t)")
+    _ffmpeg("-f", "lavfi", "-i",
+            f"aevalsrc={tone}|{tone}:s={SAMPLE_RATE}:d={SONG_SECONDS * len(SONGS)}",
+            "-c:a", encoder, "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
+            "-metadata", f"album={ALBUM}", "-metadata", f"title={ALBUM}", "-metadata", "date=2011", str(path))
+    return path
+
+
+def _pcm(path: Path) -> bytes:
+    return _ffmpeg("-i", str(path), "-f", "s16le", "-ac", "2", "-ar", str(SAMPLE_RATE), "-")
+
+
+def _seconds(path: Path) -> float:
+    return len(_pcm(path)) / (SAMPLE_RATE * 4)
+
+
+def _connect(fixture):
+    return isolatedPostgres._connect(fixture.setup_url)
+
+
+def _album(fixture) -> dict:
+    with _connect(fixture) as connection:
+        return connection.execute(
+            "select id, album_key, library_id from library.local_albums where title = %s", (ALBUM,)).fetchone()
+
+
+def _tracks(fixture, album_id: int) -> list[dict]:
+    """The album's tracks in order, with the file each plays and, for a song of a sheet, its start."""
+    with _connect(fixture) as connection:
+        return [dict(row) for row in connection.execute(
+            """
+            select tracks.id, tracks.title, files.private_path as file, segments.start_frame
+            from library.local_tracks tracks
+            left join library.local_track_files files on files.track_id = tracks.id
+             and files.scan_cache_stale is false
+            left join library.cue_track_segments segments on segments.track_id = tracks.id
+            where tracks.album_id = %s
+            order by coalesce(tracks.track_number, 0), tracks.id
+            """, (album_id,)).fetchall()]
+
+
+def _listener(fixture, library_id: int) -> int:
+    with _connect(fixture) as connection:
+        return connection.execute(
+            """
+            insert into app.accounts (display_name, account_kind, username_display, username_normalized,
+                                      contact_email, contact_email_normalized)
+            values ('Split Listener', 'managed_user', 'split-listener', 'split-listener',
+                    'split-listener@example.test', 'split-listener@example.test') returning id
+            """).fetchone()["id"]
+
+
+def _rate_love_and_play(fixture, account_id: int, library_id: int, tracks: list[dict]) -> None:
+    """A listener rates, loves and plays the sheet's songs before the file is cut."""
+    with _connect(fixture) as connection:
+        for rating, track in enumerate(tracks, start=3):
+            key = connection.execute("select track_key from library.local_tracks where id = %s",
+                                     (track["id"],)).fetchone()["track_key"]
+            connection.execute(
+                "insert into app.track_preferences (account_id, library_id, track_id, track_key, rating, love_tier)"
+                " values (%s, %s, %s, %s, %s, 'favorite')", (account_id, library_id, track["id"], key, rating))
+            connection.execute(
+                "insert into integration.listen_history (library_id, account_id, track_id, track_key, played_at)"
+                " values (%s, %s, %s, %s, %s)", (library_id, account_id, track["id"], key, NOW))
+
+
+def _kept(fixture, account_id: int) -> list[tuple]:
+    with _connect(fixture) as connection:
+        return [tuple(row.values()) for row in connection.execute(
+            """
+            select tracks.id, preferences.rating, preferences.love_tier,
+                   (select count(*) from integration.listen_history listens
+                    where listens.track_id = tracks.id and listens.account_id = %(account)s) as listens
+            from library.local_tracks tracks
+            join app.track_preferences preferences on preferences.track_id = tracks.id
+             and preferences.account_id = %(account)s
+            order by tracks.id
+            """, {"account": account_id}).fetchall()]
+
+
+def _measure(fixture, album_id: int) -> None:
+    """The levels lane measures the album's one file, as after the matcher queued it."""
+    from music_app.services.one_file_levels_jobs import (OneFileLevelsJobs, OneFileLevelsProcessor,
+                                                         queue_one_file_levels)
+    from music_app.services.one_file_gaps import measure_levels
+    from music_app.services.one_file_levels_postgres import PostgresOneFileLevels
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert queue_one_file_levels(connection, album_ids=[album_id], now=NOW) == 1
+    processor = OneFileLevelsProcessor(jobs=OneFileLevelsJobs(fixture.config),
+                                       store=PostgresOneFileLevels(fixture.config),
+                                       ffmpeg_executable=resolve_ffmpeg_executable())
+    processor._measure = measure_levels
+    assert processor.process_next(worker_id="live-split")["processed"] is not False
+
+
+def _match_and_approve(fixture, album: dict, split_format: str | None) -> None:
+    """The album matched to its three-song release in one file, and its split approved by the Split dialog."""
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.one_file_levels_postgres import file_identity
+
+    with _connect(fixture) as connection:
+        media = [_medium(1, *[(song, ARTIST) for song in SONGS])]
+        for track in media[0]["tracks"]:
+            track["length"] = int(SONG_SECONDS * 1000)
+        _store_release(connection, RELEASE, ALBUM, _credit(ARTIST), media)
+        _decide(connection, album["album_key"], release=RELEASE, signals=("durations", "whole_release_in_one_file"))
+    _measure(fixture, int(album["id"]))
+    repository = MusicBrainzCorrectionsPostgresRepository(fixture.config)
+    repository.refresh(album_ids=[int(album["id"])], observed_at=NOW)
+    [row] = [row for row in repository.album_rows(album_key=album["album_key"]) if row["kind"] == "one_file_split"]
+    assert (row["state"], row["proposed_value"]) == ("pending", "3")
+    source = fixture.folder / row["current_value"]
+    identity = file_identity(source)
+    assert repository.decide(
+        decision="approved", from_states=("pending",), actor_account_id=None, observed_at=NOW,
+        rows=[{name: row[name] for name in ("field", "disc_number", "track_number", "current_value",
+                                            "proposed_value")} | {"album_key": album["album_key"]}],
+        plan={"split_format": split_format, "approved_starts": None,
+              "file_size_bytes": identity["file_size_bytes"], "file_mtime_ns": identity["modified_at_ns"]}) == 1
+
+
+def _write_to_files(fixture, album_key: str, account_id: int, monkeypatch, before_cut=None) -> int | None:
+    """One Write to files of the album, as the writer's task runs it; ``before_cut`` runs between the album's sheet
+    and its split."""
+    from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
+    from music_app.services import musicbrainz_one_file_steps
+
+    if before_cut is not None:
+        real_split = musicbrainz_one_file_steps.OneFileSteps.split
+
+        def split(steps, plan):
+            before_cut()
+            return real_split(steps, plan)
+
+        monkeypatch.setattr(musicbrainz_one_file_steps.OneFileSteps, "split", split)
+    writer = MusicBrainzCorrectionsWriter(SimpleNamespace(state=SimpleNamespace(
+        config=fixture.config, library_state={"scan_in_progress": False})))
+    return asyncio.run(writer._write_album(album_key, None, account_id))
+
+
+def _history(fixture, library_id: int) -> list[tuple]:
+    with _connect(fixture) as connection:
+        return [(row["payload"].get("event_type"), row["payload"].get("action"), row["payload"].get("message"))
+                for row in connection.execute(
+                    "select payload from ops.log_history_events where library_id = %s order by revision",
+                    (library_id,)).fetchall()]
+
+
+def _trashed(fixture, name: str) -> list[Path]:
+    from music_app.services.library_trash import TRASH_FOLDER
+
+    return list((Path(fixture.roots[0]["path"]) / TRASH_FOLDER).rglob(name))
+
+
+@pytest.mark.parametrize("extension,encoder,split_format,made", [
+    (".mp3", "libmp3lame", None, ".mp3"),
+    (".wv", "wavpack", "flac", ".flac"),
+    (".wv", "wavpack", "mp3", ".mp3"),
+])
+def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tracks(
+        split_inventory, monkeypatch, extension, encoder, split_format, made):
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+    fixture = split_inventory
+    source = _write_album_file(fixture.folder, extension, encoder)
+    original_pcm = _pcm(source)
+    _scan_and_publish(fixture, monkeypatch)
+    album = _album(fixture)
+    _match_and_approve(fixture, album, split_format)
+    library_id = int(album["library_id"])
+    account_id = _listener(fixture, library_id)
+    sheet_songs: list[dict] = []
+
+    def rated_between():
+        # The sheet is written, indexed and published before any cut: its songs are tracks a listener can rate.
+        sheet_songs.extend(_tracks(fixture, int(_album(fixture)["id"])))
+        assert [track["title"] for track in sheet_songs] == SONGS
+        assert {track["file"] for track in sheet_songs} == {str(source)}
+        _rate_love_and_play(fixture, account_id, library_id, sheet_songs)
+
+    assert _write_to_files(fixture, album["album_key"], account_id, monkeypatch, before_cut=rated_between) == 1
+
+    # The songs keep their tracks (ids, ratings, loves, listens), each now playing a file of its own.
+    split_album = _album(fixture)
+    tracks = _tracks(fixture, int(split_album["id"]))
+    parts = [fixture.folder / f"{number:02} - {song}{made}" for number, song in enumerate(SONGS, start=1)]
+    assert [(track["id"], track["title"], track["file"], track["start_frame"]) for track in tracks] == [
+        (song["id"], song["title"], str(part), None) for song, part in zip(sheet_songs, parts)]
+    assert _kept(fixture, account_id) == [(song["id"], rating, "favorite", 1)
+                                          for rating, song in enumerate(sheet_songs, start=3)]
+
+    # The parts play the original's sound: sample for sample when lossless, its length otherwise.
+    starts = [int(song["start_frame"]) * SAMPLE_RATE // 75 * 4 for song in sheet_songs] + [len(original_pcm)]
+    if made == ".flac":
+        assert [_pcm(part) for part in parts] == [original_pcm[start:end] for start, end in zip(starts, starts[1:])]
+    else:
+        lengths = [(end - start) / (SAMPLE_RATE * 4) for start, end in zip(starts, starts[1:])]
+        assert [_seconds(part) for part in parts] == pytest.approx(lengths, abs=0.08)
+
+    # The original is out of the album's folder, kept in the root's trash folder; never deleted.
+    assert not source.exists() and [len(_pcm(kept)) for kept in _trashed(fixture, source.name)] == [len(original_pcm)]
+    assert sorted(path.name for path in fixture.folder.iterdir() if path.suffix != ".cue") == [p.name for p in parts]
+
+    # Album details and search show the new files in the same step, with no scan after it.
+    browse = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    details = browse.build_album_detail_payload(split_album["album_key"])
+    assert [track["path"] for track in details["tracks"]] == [str(part) for part in parts]
+    found = str(browse.build_search_payload(query_params={"q": ALBUM, "surface": "albums"}))
+    assert ALBUM in found and str(source) not in found
+
+    # Log History: the sheet first, then the split, with their texts.
+    events = [entry for entry in _history(fixture, library_id) if entry[0] in ("cue_sheet_write", "file_split")]
+    assert [entry[0] for entry in events] == ["cue_sheet_write", "file_split"]
+    assert events[1][2] is None or f"{source.name} → 3 files" in str(events[1])
+
+    # A second Write to files finds nothing left to do.
+    assert _write_to_files(fixture, split_album["album_key"], account_id, monkeypatch) == 0
+    assert _tracks(fixture, int(split_album["id"])) == tracks

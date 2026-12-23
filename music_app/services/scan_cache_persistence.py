@@ -7785,7 +7785,7 @@ def _reconcile_semantic_local_albums_sql(
         if scoped_target_ids
         else ""
     )
-    # The album a save merges into is the oldest that holds tracks or a user decision. An older row kept only
+    # The album a save merges into is the oldest that holds tracks. An older row kept only
     # for its separate-release key or a cover task would otherwise take the tracks of the album the save
     # wrote, so that album's id changed on every save (owner, 2026-12-09: ДДТ "Ремиксы").
     holds_identity_join_sql = (

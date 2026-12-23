@@ -724,6 +724,43 @@ def test_a_pcm_wavpack_disc_image_splits_into_flac_files_that_joined_are_its_eve
     assert b"".join(_pcm(str(part), pcm) for part in parts) == samples
 
 
+@pytest.mark.parametrize("made", ["flac", "mp3"])
+def test_a_converted_disc_images_parts_carry_its_genres_and_cover_and_nothing_writes_to_them_after(disc_image_album,
+                                                                                                 made):
+    from mutagen import File as MutagenFile
+    from mutagen.apev2 import APEv2, APEValue, BINARY
+
+    image = disc_image_album / "Tidewater Hours.iso.wv"
+    tags = APEv2()
+    tags["Genre"] = "Ambient\0Field Recording"
+    import io
+
+    from PIL import Image
+
+    made_cover = io.BytesIO()
+    Image.new("RGB", (16, 16), (40, 90, 160)).save(made_cover, "JPEG")
+    cover = made_cover.getvalue()
+    tags["Cover Art (Front)"] = APEValue(b"cover.jpg\0" + cover, BINARY)
+    tags.save(image)
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    steps._tag = lambda *_args: (_ for _ in ()).throw(AssertionError("nothing writes to a converted part"))
+    two_discs = [TRACKS[0], {**TRACKS[1], "disc_number": 2, "track_number": 1},
+                 {**TRACKS[2], "disc_number": 2, "track_number": 2}]
+    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format=made, tracks=two_discs)) is None
+    parts = sorted(path for path in disc_image_album.iterdir() if path.suffix == f".{made}")
+    assert len(parts) == 3
+    for part, track in zip(parts, two_discs):
+        easy = MutagenFile(part, easy=True)
+        assert easy["genre"] == ["Ambient", "Field Recording"], "every value of the album's genre"
+        assert easy["discnumber"] == [f"{track['disc_number']}/2"] and easy["title"] == [track["title"]]
+        assert easy["musicbrainz_albumid"] == [RELEASE] and easy["albumartist"] == ["Marlow Kite"]
+        full = MutagenFile(part)
+        pictures = full.pictures if made == "flac" else full.tags.getall("APIC")
+        assert [bytes(picture.data) for picture in pictures] == [cover], "the original's cover on every part"
+
+
 def test_a_disc_image_of_floating_point_audio_is_not_split_into_flac_and_is_kept(tmp_path):
     from music_app.services.audio_conversion import FLOAT_AUDIO
 

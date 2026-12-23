@@ -121,6 +121,69 @@ def changed_since_approval(source: str) -> ApprovalOutdated:
                             "Approve it again.")
 
 
+# A split's part tags by mutagen's easy names (the converter's, and EasyID3's for MP3), as the app's tag writer
+# names those it writes on an MP3's cut parts.
+_APP_TAG_NAMES = {"title": "title", "artist": "artist", "album": "album", "albumartist": "album_artist",
+                  "tracknumber": "track_number", "date": "year", "genre": "genre",
+                  "musicbrainz_albumid": "musicbrainz_release_id",
+                  "musicbrainz_releasegroupid": "musicbrainz_release_group_id"}
+# The original's tags that hold for the whole album and go to every part. Track-level tags (comments, lyrics, sort
+# names, ReplayGain) describe the one file and stay with it.
+_ALBUM_TAGS = ("genre",)
+
+
+def album_tags(source: str) -> dict[str, list[str]]:
+    """The original file's album-wide tags (``_ALBUM_TAGS``), every value, read once; none when unreadable."""
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(source, easy=True)
+    except Exception:
+        return {}
+    tags = getattr(audio, "tags", None)
+    if tags is None:
+        return {}
+    found: dict[str, list[str]] = {}
+    for key in _ALBUM_TAGS:
+        stored = next((tags[name] for name in tags.keys() if name.casefold() == key), None)
+        # A list (ID3, Vorbis), or an APEv2 text value, which iterates over its values.
+        values = [str(value) for value in ([stored] if isinstance(stored, str) else stored or [])]
+        if values := [value for value in values if value.strip()]:
+            found[key] = values
+    return found
+
+
+def part_tags(plan: Mapping[str, object], track: Mapping[str, object], discs: set[int],
+              carried: Mapping[str, list[str]]) -> dict[str, str | list[str]]:
+    """One part's tags by mutagen's easy names: its song, the release, and the original's album-wide tags. Total discs
+    go in ``discnumber`` as "1/2" (EasyID3 has no disc total)."""
+    tags: dict[str, str | list[str]] = {
+        "title": str(track["title"]), "artist": str(track.get("artist") or plan.get("album_artist") or ""),
+        "album": str(plan.get("album_title") or ""), "albumartist": str(plan.get("album_artist") or ""),
+        "tracknumber": str(track["track_number"]), "date": str(plan.get("year") or ""),
+        "musicbrainz_albumid": str(plan.get("release_mbid") or ""),
+        "musicbrainz_releasegroupid": str(plan.get("release_group_mbid") or ""), **carried}
+    if len(discs) > 1:
+        tags["discnumber"] = f"{int(track['disc_number'])}/{max(discs)}"
+    return {key: value for key, value in tags.items() if value}
+
+
+def embedded_cover(source: str) -> bytes | None:
+    """The picture embedded in the original (a WavPack image's APEv2 front cover), for every part."""
+    from music_app.services.apev2_tag_file import apev2_front_cover
+
+    try:
+        return apev2_front_cover(Path(source))
+    except OSError:
+        return None
+
+
+def _flush(path: str) -> None:
+    """A part on the disk before its original goes."""
+    with open(path, "rb+") as written:
+        os.fsync(written.fileno())
+
+
 def approved_identity(plan: Mapping[str, object]) -> dict[str, int] | None:
     """The file as its approval saw it (0467), in ``one_file_levels_postgres.file_identity``'s keys; None for an
     approval made before plans were kept."""
@@ -417,8 +480,9 @@ class OneFileSteps:
         source = str(plan["path"])
         name = file_name(source)
         discs = {int(track["disc_number"]) for track in tracks}
+        carried = album_tags(source)
         if how == "copy":
-            for part in parts:
+            for part, track in zip(parts, tracks):
                 try:
                     self._cut(ffmpeg, source, str(part["temp"]), float(part["start"]), part["end"])
                 except (OSError, subprocess.SubprocessError) as error:
@@ -430,29 +494,31 @@ class OneFileSteps:
                 if abs(length - float(part["length"])) > _LENGTH_TOLERANCE_SECONDS:
                     raise FileStepFailed(f"A part of {name} came out {length:.0f} s long instead of "
                                          f"{float(part['length']):.0f} s, so {name} was not split.")
+                tags = part_tags(plan, track, discs, carried)
+                written = {_APP_TAG_NAMES[key]: value if isinstance(value, str) else value[0]
+                           for key, value in tags.items() if key in _APP_TAG_NAMES}
+                if "discnumber" in tags:
+                    written["disc_number"], written["total_discs"] = str(tags["discnumber"]).split("/")
+                try:
+                    self._tag(str(part["temp"]), written)
+                    _flush(str(part["temp"]))
+                except Exception as error:
+                    raise FileStepFailed(f"A part of {name} could not be tagged: {error}.") from error
         else:
+            # The converter writes the tags and the cover, reads them back and flushes the parts: nothing writes to
+            # a part after it.
             result = self._convert(ConversionPlan(
                 step_id=conversion, target=made,
                 sources=[SourceFile(Path(source), approved_identity(plan) or file_identity(Path(source)))],
-                parts=[Part(0, int(part["start_frame"]), part["end_frame"], Path(str(part["target"])))
-                       for part in parts]), ffmpeg_executable=ffmpeg)
+                parts=[Part(0, int(part["start_frame"]), part["end_frame"], Path(str(part["target"])),
+                            tags=part_tags(plan, track, discs, carried))
+                       for part, track in zip(parts, tracks)],
+                cover=embedded_cover(source)), ffmpeg_executable=ffmpeg)
             if not result.ok and getattr(result, "code", None) == SOURCE_CHANGED_CODE:
                 # Changed during the step: as if the check before it had found it.
                 raise _OutdatedDuringStep(changed_since_approval(source))
             if not result.ok:
                 raise FileStepFailed(result.reason or f"{name} could not be converted.")
-        for part, track in zip(parts, tracks):
-            tags = {"title": str(track["title"]), "artist": str(track.get("artist") or plan.get("album_artist") or ""),
-                    "album": str(plan.get("album_title") or ""), "album_artist": str(plan.get("album_artist") or ""),
-                    "track_number": str(track["track_number"]), "year": str(plan.get("year") or ""),
-                    "musicbrainz_release_id": str(plan.get("release_mbid") or ""),
-                    "musicbrainz_release_group_id": str(plan.get("release_group_mbid") or "")}
-            if len(discs) > 1:
-                tags.update({"disc_number": str(track["disc_number"]), "total_discs": str(max(discs))})
-            try:
-                self._tag(str(part["temp"]), {field: value for field, value in tags.items() if value})
-            except Exception as error:
-                raise FileStepFailed(f"A part of {name} could not be tagged: {error}.") from error
         for part in parts:
             if os.path.lexists(str(part["target"])):
                 raise FileStepFailed(f"{file_name(str(part['target']))} already exists, so {name} was not split.")

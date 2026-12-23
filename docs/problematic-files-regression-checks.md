@@ -37,8 +37,9 @@ error handling, and bounded virtual rows with stable focus. Payload guards must 
 
 ## Real application
 
-Run the `problematic-files` functional area through the exact cases in
-`tests/ci/functional-shards.json`, using `scripts/run-functional-e2e-local.ps1`.
+Run the `problematic-files` functional area, every case of the registry in
+`tests/ci/functional-shards.json` that names it, with
+`scripts/run-functional-e2e-local.ps1 -Area problematic-files`.
 Also retain settings-shell and tag-edit integration cases affecting this surface.
 
 Run both existing measured targets against the approved

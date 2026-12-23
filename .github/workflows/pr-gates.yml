@@ -1832,8 +1832,9 @@ jobs:
     strategy:
       fail-fast: false
       # P9-CI-041: each job runs its lanes of the run's plan side by side (scripts/ci/plan-functional-suite.cjs);
-      # a runner-exclusive lane runs alone in its job (question 27).
-      max-parallel: 33
+      # a runner-exclusive lane runs alone in its job (question 27). The most jobs a plan can hold
+      # (MAXIMUM_FUNCTIONAL_JOBS), so every planned job takes a runner at once.
+      max-parallel: 90
       matrix:
         job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_run_json) }}
     steps:

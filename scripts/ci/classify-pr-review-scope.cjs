@@ -459,7 +459,7 @@ function runCli(env = process.env) {
   if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
     && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
-    focusedSelection = selectFunctionalCases({ shards: [{ name: 'registry', invocations: [{ cases: registry.cases }] }] },
+    focusedSelection = selectFunctionalCases(registry,
       pipeline.focusedStage === 'exact'
         ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
         : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });

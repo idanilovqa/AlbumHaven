@@ -3,10 +3,10 @@
 // The CI planner's functional suite (scripts/ci/plan-ci.cjs). The units are the registry's cases
 // (tests/ci/functional-shards.json `cases`), `functional:<config>|<project>|<test>|<case>`. What is placed is what
 // the shard runner executes whole: each mutator or isolated invocation group, in its order, and each shared
-// read-only case, which joins its lane's one shared invocation (pack-functional-shards.cjs assignmentItems). No
+// read-only case, which joins its lane's one shared invocation (functional-lane-packing.cjs assignmentItems). No
 // lane gets a second global mutation or a second owner of a database or media copy in one wave (placeItems).
 //
-// A lane is the packer's shard (`functional-<n>`); a job (`functional-job-<n>`) runs two lanes side by side, or one
+// A lane (`functional-<n>`) is what the shard runner runs; a job (`functional-job-<n>`) runs two lanes side by side, or one
 // lane of runner-exclusive cases (tests/ci/ci-plan-constraints.json `functional`). A lane's time is the job's
 // setup plus each invocation's setup and its cases; a job takes its longest lane. The plan takes the fewest lanes
 // whose every lane stays within the functional target (FUNCTIONAL_LIMITS), but for a lane holding only one invocation too long for
@@ -17,13 +17,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ciTimes = require('./ci-times.cjs');
-const pack = require('./pack-functional-shards.cjs');
+const pack = require('./functional-lane-packing.cjs');
 const { executionWavesForShard } = require('./validate-functional-shards.cjs');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8'));
 const CONSTRAINTS = readJson('tests', 'ci', 'ci-plan-constraints.json').functional;
 const MAXIMUM_LANES = 60;
+// The most jobs a plan can hold: MAXIMUM_LANES shared lanes paired, and MAXIMUM_LANES runner-exclusive lanes alone.
+// The functional job's max-parallel (pr-gates.yml) is this, so every planned job takes a runner at once.
+const MAXIMUM_FUNCTIONAL_JOBS = Math.ceil(MAXIMUM_LANES / CONSTRAINTS.lanesPerJob) + MAXIMUM_LANES;
 const MOVE_GAIN_SECONDS = 60;
 const MOVE_GAIN_SHARE = 0.05;
 
@@ -104,7 +107,7 @@ function fewestLanes(items, exclusive, weights, limits, oversized) {
 // wave ownership, or a new case with no lane of its kind.
 function keptLanes(previousLanes, items, cases, matrixRows, weights) {
   const selected = new Map(cases.map((ownedCase) => [functionalUnit(ownedCase), ownedCase]));
-  const laneOf = new Map(previousLanes.flatMap((lane) => pack.contractCases({ shards: [lane] })
+  const laneOf = new Map(previousLanes.flatMap((lane) => pack.laneCases([lane])
     .map((ownedCase) => [functionalUnit(ownedCase), lane.name])));
   for (const item of items) {
     const lanes = new Set(item.cases.map((ownedCase) => laneOf.get(functionalUnit(ownedCase))));
@@ -113,9 +116,9 @@ function keptLanes(previousLanes, items, cases, matrixRows, weights) {
   const bins = [];
   try {
     for (const lane of previousLanes) {
-      const own = pack.contractCases({ shards: [lane] }).map(functionalUnit).filter((unit) => selected.has(unit));
+      const own = pack.laneCases([lane]).map(functionalUnit).filter((unit) => selected.has(unit));
       if (!own.length) continue;
-      bins.push({ ...pack.binOf(own.map((unit) => selected.get(unit)), matrixRows, weights), exclusive: pack.isExclusiveShard(lane), name: lane.name });
+      bins.push({ ...pack.binOf(own.map((unit) => selected.get(unit)), matrixRows, weights), exclusive: pack.isExclusiveLane(lane), name: lane.name });
     }
     const fresh = items.filter((item) => !laneOf.has(functionalUnit(item.cases[0])));
     pack.placeItems(fresh, bins, weights);
@@ -127,7 +130,7 @@ function keptLanes(previousLanes, items, cases, matrixRows, weights) {
 
 // Lane names for new bins: the previous lane each shares the most cases with, else the next free number.
 function nameLanes(bins, previousLanes) {
-  const previous = previousLanes.map((lane) => ({ name: lane.name, units: new Set(pack.contractCases({ shards: [lane] }).map(functionalUnit)) }));
+  const previous = previousLanes.map((lane) => ({ name: lane.name, units: new Set(pack.laneCases([lane]).map(functionalUnit)) }));
   const names = bins.map((bin) => bin.name || null);
   const pairs = bins.flatMap((bin, index) => previous.map((lane) => ({
     index, name: lane.name, shared: bin.cases.filter((ownedCase) => lane.units.has(functionalUnit(ownedCase))).length,
@@ -209,7 +212,7 @@ function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL
         : !keptFit ? 'a functional lane was over the limit'
           : fewer ? `functional needs ${keptJobs - bestJobs} fewer job${keptJobs - bestJobs === 1 ? '' : 's'}`
             : `the longest functional job drops by ${Math.round(gain)} s`;
-      const before = new Map(previousLanes.flatMap((lane) => pack.contractCases({ shards: [lane] }).map((ownedCase) => [functionalUnit(ownedCase), lane.name])));
+      const before = new Map(previousLanes.flatMap((lane) => pack.laneCases([lane]).map((ownedCase) => [functionalUnit(ownedCase), lane.name])));
       const names = nameLanes(best, previousLanes);
       moves = best.flatMap((bin, index) => bin.cases.map(functionalUnit)
         .filter((unit) => before.has(unit) && before.get(unit) !== names[index])
@@ -219,21 +222,21 @@ function planFunctional({ cases, store, previousPlan = null, limits = FUNCTIONAL
   }
   const names = chosen.some((bin) => !bin.name) ? nameLanes(chosen, previousLanes) : chosen.map((bin) => bin.name);
   const order = new Map(cases.map((ownedCase, index) => [functionalUnit(ownedCase), index]));
-  const lanes = chosen.map((bin, index) => pack.formatShard(names[index],
+  const lanes = chosen.map((bin, index) => pack.formatLane(names[index],
     [...bin.cases].sort((left, right) => order.get(functionalUnit(left)) - order.get(functionalUnit(right))),
     matrixRows, weights, suitePrerequisites));
   for (const lane of lanes) executionWavesForShard(lane, matrixRows);
-  const planned = pack.contractCases({ shards: lanes }).map(functionalUnit);
+  const planned = pack.laneCases(lanes).map(functionalUnit);
   if (planned.length !== cases.length || new Set(planned).size !== cases.length) {
     throw new Error(`the functional plan holds ${planned.length} case runs for ${cases.length} cases`);
   }
   const byName = new Map(lanes.map((lane) => [lane.name, lane]));
-  const jobs = pairLanes(lanes.map((lane) => ({ name: lane.name, seconds: lane.predictedSeconds, exclusive: pack.isExclusiveShard(lane) })),
+  const jobs = pairLanes(lanes.map((lane) => ({ name: lane.name, seconds: lane.predictedSeconds, exclusive: pack.isExclusiveLane(lane) })),
     previousJobs).map((job) => {
     const own = job.lanes.map((name) => byName.get(name));
     return {
       id: `functional:${job.name}`, suite: 'functional', name: job.name, lanes: own,
-      units: pack.contractCases({ shards: own }).map(functionalUnit),
+      units: pack.laneCases(own).map(functionalUnit),
       predicted: { usual: Math.max(...own.map((lane) => lane.predictedSeconds)) },
     };
   }).sort((left, right) => Number(left.name.split('-').pop()) - Number(right.name.split('-').pop()));
@@ -259,4 +262,4 @@ function readPlanLanes(planFile, expectedSha256) {
   return JSON.parse(bytes.toString('utf8')).jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
 }
 
-module.exports = { FUNCTIONAL_LIMITS, functionalUnit, pairLanes, planFunctional, readPlanLanes, readRegistry };
+module.exports = { FUNCTIONAL_LIMITS, MAXIMUM_FUNCTIONAL_JOBS, functionalUnit, pairLanes, planFunctional, readPlanLanes, readRegistry };

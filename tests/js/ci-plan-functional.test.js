@@ -250,10 +250,11 @@ test('the shard runner takes its shards from a given plan, and its lanes resolve
   const file = path.join(directory, 'ci-plan.json');
   fs.writeFileSync(file, `${JSON.stringify(planFor(metadataUnits), null, 2)}\n`);
   const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8'));
-  const planned = shardsForRun(contract, [`--plan=${file}`, `--plan-sha256=${hash}`]);
+  const planned = shardsForRun([`--plan=${file}`, `--plan-sha256=${hash}`]);
   assert.deepEqual(new Set(planned.flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map(functionalUnit)))), new Set(metadataUnits));
-  assert.throws(() => shardsForRun(contract, [`--plan=${file}`]), /^Error: the run's plan SHA-256 is missing/);
+  assert.throws(() => shardsForRun([`--plan=${file}`]), /^Error: the run's plan SHA-256 is missing/);
+  // There is no other list of lanes: a lane is always one of the run's plan.
+  assert.throws(() => shardsForRun([]), /--run-shard runs a lane of the run's plan: add --plan=<ci-plan\.json> and --plan-sha256=<its hash>/);
   const bases = functionalPortBases(70);
   assert.equal(resolveFunctionalShard('functional-70').portBase, bases[69]);
   assert.equal(resolveFunctionalShard('functional-7').portBase, bases[6]);

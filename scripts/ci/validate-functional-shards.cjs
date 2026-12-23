@@ -160,20 +160,6 @@ function registryOrderErrors(registryCases, discoveredCases) {
   return errors;
 }
 
-function flattenOwnedCases(contract) {
-  return (contract.shards || []).flatMap((shard) => (
-    (shard.invocations || []).flatMap((invocation) => (
-      (invocation.cases || []).map((ownedCase) => ({
-        ...ownedCase,
-        shard: shard.name,
-        invocationConfig: invocation.config,
-        invocationProject: invocation.project,
-        invocationWorkers: invocation.workers,
-      }))
-    ))
-  ));
-}
-
 function duplicateKeys(values) {
   const seen = new Set();
   const duplicates = new Set();
@@ -185,23 +171,15 @@ function duplicateKeys(values) {
   return duplicates;
 }
 
-// A complete invocation group (a shared setup group, or one mutator) runs on one shard, and
-// every shard's waves keep their ownership rules: the packer may move groups, never split them.
-function invocationGroupErrors(shards, owned, matrixRows) {
-  const errors = [];
+// Every registry case forms its invocation group from its matrix row. The planner keeps each group whole in one lane
+// and each lane's waves within their ownership rules (functional-lane-packing.cjs, executionWavesForShard per lane).
+function invocationGroupErrors(owned, matrixRows) {
   try {
-    for (const group of functionalInvocationGroups(owned, matrixRows)) {
-      if (group.invocation.baselineMode === 'shared-setup') continue;
-      const owners = new Set(group.invocation.cases.map((ownedCase) => ownedCase.shard));
-      if (owners.size > 1) {
-        errors.push(`functional invocation group is split across ${[...owners].join(', ')}: ${group.invocation.cases[0].case}`);
-      }
-    }
-    for (const shard of shards) executionWavesForShard(shard, matrixRows);
+    functionalInvocationGroups(owned, matrixRows);
+    return [];
   } catch (error) {
-    errors.push(error.message);
+    return [error.message];
   }
-  return errors;
 }
 
 function validateFunctionalShardContract(contract, discoveredCases, matrixRows = null, { repoRoot = null } = {}) {
@@ -209,33 +187,23 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   if (contract?.schemaVersion !== 2) errors.push('functional shard schemaVersion must be 2');
   if (contract?.browser !== 'chrome') errors.push('functional shard browser must be Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard workers must be 1');
-  if (contract?.assignment?.item !== 'P9-CI-034' || !String(contract?.assignment?.approval || '').trim()) {
-    errors.push('functional shard assignment must name P9-CI-034 and how the owner approves it');
+  const planning = contract?.planning;
+  if (planning?.item !== 'P9-CI-034' || !['method', 'constraints', 'approval'].every((field) => String(planning?.[field] || '').trim())) {
+    errors.push('functional planning must name P9-CI-034, its method, the constraints every plan keeps, and how the owner approves them');
+  }
+  // Each run plans its lanes and jobs (scripts/ci/plan-ci.cjs). A second, fixed list would need every new case twice.
+  for (const field of ['shards', 'jobs', 'assignment']) {
+    if (contract && Object.hasOwn(contract, field)) {
+      errors.push(`functional contract must not hold a fixed ${field}: each run plans its lanes from the registry`);
+    }
+  }
+  if (!Array.isArray(contract?.cases) || contract.cases.length === 0) errors.push('functional contract must hold the case registry');
+  for (const [suite, prerequisites] of Object.entries(contract?.suitePrerequisites || {})) {
+    if (!Array.isArray(prerequisites) || prerequisites.length === 0) errors.push(`functional suite ${suite} must declare prerequisites`);
   }
 
-  const shards = Array.isArray(contract?.shards) ? contract.shards : [];
-  if (shards.length < 1 || shards.length > MAXIMUM_FUNCTIONAL_SHARDS) {
-    errors.push(`functional shards must number 1 through ${MAXIMUM_FUNCTIONAL_SHARDS}`);
-  }
-  if (JSON.stringify(shards.map((shard) => shard.name))
-    !== JSON.stringify(shards.map((_, index) => `functional-${index + 1}`))) {
-    errors.push('functional shards must be named functional-1 through functional-N in order');
-  }
-  for (const shard of shards) {
-    if (!Array.isArray(shard.invocations) || shard.invocations.length === 0) {
-      errors.push(`functional shard ${shard.name} must not be empty`);
-      continue;
-    }
-    if (shard.fixtureProfile !== FUNCTIONAL_FIXTURE_PROFILE) {
-      errors.push(`functional shard ${shard.name} must use ${FUNCTIONAL_FIXTURE_PROFILE}`);
-    }
-    if (!Array.isArray(shard.suitePrerequisites) || shard.suitePrerequisites.length === 0) {
-      errors.push(`functional shard ${shard.name} must declare prerequisites`);
-    }
-  }
-  errors.push(...validateFunctionalJobs(contract, shards));
-
-  const owned = flattenOwnedCases(contract || {});
+  // The registry's cases; a lane groups them into invocations by config and project (functional-lane-packing.cjs).
+  const owned = Array.isArray(contract?.cases) ? contract.cases : [];
   for (const ownedCase of owned) {
     if (!/^[a-z]+(?:-[a-z]+)*$/.test(String(ownedCase.area || ''))) {
       errors.push(`functional case requires a product area: ${ownedCase.case}`);
@@ -245,23 +213,14 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
         errors.push(`functional case has an invalid product area ${area}: ${ownedCase.case}`);
       }
     }
-    if (!EXPECTED_CONFIGS.includes(ownedCase.invocationConfig)) {
-      errors.push(`unknown functional config: ${ownedCase.invocationConfig}`);
-    }
-    if (
-      ownedCase.config !== ownedCase.invocationConfig
-      || ownedCase.project !== ownedCase.invocationProject
-    ) {
-      errors.push(`case and invocation config/project disagree: ${ownedCase.case}`);
-    }
-    if (ownedCase.invocationWorkers !== 1) {
-      errors.push(`functional invocation must use one worker: ${ownedCase.invocationConfig}`);
+    if (!EXPECTED_CONFIGS.includes(ownedCase.config)) {
+      errors.push(`unknown functional config: ${ownedCase.config}`);
     }
     if (!Object.hasOwn(FUNCTIONAL_SUITES, ownedCase.suite)) {
       errors.push(`functional case requires a known suite: ${ownedCase.case}`);
     }
     if (
-      ownedCase.invocationConfig === 'playwright.autoplay-allowed.config.js'
+      ownedCase.config === 'playwright.autoplay-allowed.config.js'
       && ownedCase.suite !== 'playback-utilities'
     ) {
       errors.push('autoplay-allowed coverage must belong only to the playback-utilities suite');
@@ -279,7 +238,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
         + `set FUNCTIONAL_SUITES['${suite}'].cases in scripts/ci/validate-functional-shards.cjs to ${count}`);
     }
   }
-  if (matrixRows) errors.push(...invocationGroupErrors(shards, owned, matrixRows));
+  if (matrixRows) errors.push(...invocationGroupErrors(owned, matrixRows));
 
   const ownedDuplicates = duplicateKeys(owned);
   if (ownedDuplicates.size > 0) errors.push('duplicate functional case ownership detected');
@@ -298,7 +257,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
         : `functional case is runnerExclusive in the contract but has no ${RUNNER_EXCLUSIVE_TAG} tag: ${ownedCase.case}`);
     }
   }
-  if (Array.isArray(contract?.cases)) errors.push(...registryOrderErrors(contract.cases, discovered));
+  errors.push(...registryOrderErrors(owned, discovered));
   const discoveredDuplicates = duplicateKeys(discovered);
   if (discoveredDuplicates.size > 0) errors.push('duplicate Playwright functional discovery detected');
 
@@ -436,57 +395,8 @@ const FUNCTIONAL_SUITES = Object.freeze({
 // other case, because cases with different environments never share an invocation.
 const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
-const MAXIMUM_FUNCTIONAL_SHARDS = 60;
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
 const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';
-
-// P9-CI-041: each CI job runs up to lanesPerJob shards side by side, and every shard runs in exactly one job.
-function validateFunctionalJobs(contract, shards) {
-  const errors = [];
-  const jobs = Array.isArray(contract?.jobs) ? contract.jobs : [];
-  const lanesPerJob = contract?.assignment?.lanesPerJob;
-  if (!Number.isInteger(lanesPerJob) || lanesPerJob < 1) errors.push('functional assignment must state lanesPerJob');
-  if (jobs.length < 1 || JSON.stringify(jobs.map((job) => job.name))
-    !== JSON.stringify(jobs.map((_, index) => `functional-job-${index + 1}`))) {
-    errors.push('functional jobs must be named functional-job-1 through functional-job-N in order');
-  }
-  const shardNames = new Set(shards.map((shard) => shard.name));
-  const laneJobs = new Map();
-  for (const job of jobs) {
-    const lanes = Array.isArray(job.lanes) ? job.lanes : [];
-    if (lanes.length < 1 || lanes.length > lanesPerJob) {
-      errors.push(`functional job ${job.name} must run 1 through ${lanesPerJob} lanes`);
-    }
-    for (const lane of lanes) {
-      if (!shardNames.has(lane)) errors.push(`functional job ${job.name} names unknown shard ${lane}`);
-      if (laneJobs.has(lane)) errors.push(`functional shard ${lane} runs in both ${laneJobs.get(lane)} and ${job.name}`);
-      laneJobs.set(lane, job.name);
-    }
-  }
-  for (const name of shardNames) {
-    if (!laneJobs.has(name)) errors.push(`functional shard ${name} must run in a functional job`);
-  }
-  // Question 27: a runner-exclusive case never shares its runner with another lane.
-  for (const job of jobs) {
-    if (!Array.isArray(job.lanes) || job.lanes.length < 2) continue;
-    for (const shard of shards.filter((candidate) => job.lanes.includes(candidate.name))) {
-      for (const ownedCase of (shard.invocations || []).flatMap((invocation) => invocation.cases || [])) {
-        if (ownedCase.runnerExclusive === true) {
-          errors.push(`runner-exclusive case runs in two-lane job ${job.name} (${shard.name}): ${ownedCase.case}`);
-        }
-      }
-    }
-  }
-  return errors;
-}
-
-// The jobs that run any of the selected shards, each with only its selected lanes, in contract order.
-function functionalJobsForShards(contract, selectedShardNames) {
-  const selected = new Set(selectedShardNames);
-  return contract.jobs
-    .map((job) => ({ name: job.name, lanes: job.lanes.filter((lane) => selected.has(lane)) }))
-    .filter((job) => job.lanes.length > 0);
-}
 
 function appEnvironmentKey(ownedCase) {
   return JSON.stringify(Object.entries(ownedCase.appEnvironment || {}).sort());
@@ -1432,7 +1342,9 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
     || functionalCaseAreas(ownedCase).some((area) => requestedAreas.has(area))
     || requestedSuites.has(ownedCase.suite)
   );
-  const shards = (contract.shards || []).map((shard) => ({
+  // A run's lanes (a plan's), or the registry's cases as one lane.
+  const lanes = contract.shards || [{ name: 'registry', invocations: [{ cases: contract.cases || [] }] }];
+  const shards = lanes.map((shard) => ({
     ...shard,
     invocations: (shard.invocations || []).map((invocation) => ({
       ...invocation,
@@ -1455,12 +1367,12 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
   return { shards, selectedCases };
 }
 
-// The shards a --run-shard runs from: the lanes of the run's plan (--plan, checked against --plan-sha256),
-// else the contract's own.
-function shardsForRun(contract, argv) {
+// The lanes a --run-shard runs from: those of the run's plan (--plan, checked against --plan-sha256). There is no
+// other list of lanes.
+function shardsForRun(argv) {
   const value = (name) => argv.find((argument) => String(argument).startsWith(`--${name}=`))?.slice(name.length + 3);
   const plan = value('plan');
-  if (!plan) return contract.shards || [];
+  if (!plan) throw new Error('--run-shard runs a lane of the run\'s plan: add --plan=<ci-plan.json> and --plan-sha256=<its hash>');
   return require('./plan-functional-suite.cjs').readPlanLanes(plan, value('plan-sha256'));
 }
 
@@ -1476,7 +1388,7 @@ function main(argv = process.argv.slice(2)) {
   }
   const shardArgument = argv.find((argument) => String(argument).startsWith('--run-shard='));
   if (shardArgument) {
-    const runContract = { ...contract, shards: shardsForRun(contract, argv) };
+    const runContract = { ...contract, shards: shardsForRun(argv) };
     let focusedCases = argv
       .filter((argument) => String(argument).startsWith('--run-case='))
       .map((argument) => String(argument).slice('--run-case='.length));
@@ -1522,9 +1434,9 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.write(`${JSON.stringify({
       schemaVersion: 1,
       cases: discovered.length,
-      shards: Object.fromEntries(contract.shards.map((shard) => [
-        shard.name,
-        shard.invocations.flatMap((invocation) => invocation.cases).length,
+      suites: Object.fromEntries(Object.keys(FUNCTIONAL_SUITES).map((suite) => [
+        suite,
+        contract.cases.filter((ownedCase) => ownedCase.suite === suite).length,
       ])),
     })}\n`);
   }
@@ -1540,7 +1452,6 @@ module.exports = {
   executionWavesForShard,
   functionalCaseResults,
   filterFunctionalShardCases,
-  functionalJobsForShards,
   selectFunctionalCases,
   parseListOutput,
   unownedMediaChanges,

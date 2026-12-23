@@ -68,6 +68,13 @@ function selectedCases(selection, registry) {
   return registry.cases.filter((ownedCase) => wanted.has(functionalUnit(ownedCase)));
 }
 
+// The plan of these registry cases (by default every one) from the checked-in fallback times alone: what a run
+// with no measured store plans, for a local run, a sample report or a test.
+function fallbackPlan(cases = readRegistry().cases) {
+  const { store } = ciTimes.readStore(null);
+  return planRun({ selection: { functional: cases.map(functionalUnit) }, store, storeSource: { source: 'fallback' } });
+}
+
 function planRun({ selection, store, storeSource, run = {} }) {
   const planned = planSuites({ selection, store, previousPlan: store.plan || null });
   return {
@@ -389,8 +396,7 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
       const chosen = registry.cases.filter((ownedCase) => !narrowed || cases.includes(ownedCase.case)
         || suites.includes(ownedCase.suite) || functionalCaseAreas(ownedCase).some((area) => areas.includes(area)));
       if (!chosen.length) throw new Error('Focused functional selection did not match any owned case.');
-      const { store } = ciTimes.readStore(null);
-      const plan = planRun({ selection: { functional: chosen.map(functionalUnit) }, store, storeSource: { source: 'fallback' } });
+      const plan = fallbackPlan(chosen);
       fs.mkdirSync(path.dirname(out), { recursive: true });
       fs.writeFileSync(out, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
       lanes = plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
@@ -462,6 +468,7 @@ if (require.main === module) process.exitCode = main();
 
 module.exports = {
   SCHEMA_VERSION,
+  fallbackPlan,
   formatSummary,
   inheritPlan,
   jobUnits,

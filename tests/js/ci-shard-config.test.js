@@ -4,10 +4,13 @@ const test = require('node:test');
 
 const resolverPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'resolve-ci-shard.cjs');
 
-test('functional shard resolver gives each generated shard its own port block and artifacts', () => {
-  const { resolveFunctionalShard, FUNCTIONAL_SHARDS } = require(resolverPath);
-  const contract = require('../ci/functional-shards.json');
-  assert.deepEqual(Object.keys(FUNCTIONAL_SHARDS), contract.shards.map((shard) => shard.name));
+test('functional shard resolver gives each planned lane its own port block and artifacts', () => {
+  const { resolveFunctionalShard, functionalPortBases } = require(resolverPath);
+  // Every lane a plan can name resolves to its own port block.
+  const lanes = Array.from({ length: 90 }, (_, index) => resolveFunctionalShard(`functional-${index + 1}`));
+  assert.equal(new Set(lanes.map((lane) => lane.portBase)).size, 90);
+  assert.deepEqual(lanes.map((lane) => lane.portBase), functionalPortBases(90));
+  assert.throws(() => resolveFunctionalShard('functional-91'), /outside the 90 lanes/);
   assert.deepEqual(resolveFunctionalShard('functional-1'), {
     shard: 'functional-1',
     displayName: 'Functional 1',

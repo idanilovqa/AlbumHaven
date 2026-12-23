@@ -3151,7 +3151,7 @@ def _grow_current_files(fixture, entry, *, files):
               (track_id, library_root_id, private_path, relative_path, file_size_bytes, modified_at, metadata)
             select track_id, library_root_id, private_path || '.' || copy, relative_path || '.' || copy,
                    file_size_bytes, modified_at, metadata
-            from library.local_track_files cross join generate_series(%(first)s, %(last)s) as copy
+            from library.local_track_files cross join generate_series(%(first)s::int, %(last)s::int) as copy
             where private_path = %(path)s
         """, {"first": have, "last": files - 1, "path": entry["path"]})
         connection.execute("alter table library.local_track_files enable trigger user")

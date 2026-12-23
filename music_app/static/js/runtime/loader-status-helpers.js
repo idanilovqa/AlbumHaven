@@ -115,6 +115,14 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
     });
   }
+  // Migration 0381: recording the file identities of saved cover selections, shown only while it runs.
+  if (data.cover_identity_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Recording cover file identities',
+      detail: `${count(data.cover_identity_checked)} of ${count(data.cover_identity_total)}`,
+    });
+  }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
     const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({

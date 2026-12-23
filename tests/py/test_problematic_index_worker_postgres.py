@@ -27,7 +27,8 @@ def worker_mode(watcher_repair_inventory, monkeypatch):
     with repository._search_connection_context() as connection:
         browse._load_duplicate_candidate_album_ids(connection, [], repository=repository)
     url = repository._database_url
-    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._WARMED):
+    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._REASON_COUNTS_READY,
+                 problematic_index._WARMED):
         seen.discard(url)
     problematic_index._PARKED_BACKFILLS.pop(url, None)
     problematic_index._RETRY_NOT_BEFORE.pop(url, None)
@@ -97,6 +98,11 @@ def test_live_in_worker_mode_the_pass_runs_as_a_job_and_web_hears_the_index_is_r
         first = connection.execute("""select item_key from library.problematic_index_items
             order by sort_name, sort_artist, sort_year, sort_key limit 1""").fetchone()
     assert ready["first_item_key"] == first["item_key"], "web is told the first page's item to warm"
+    # This worker shares web's process and set web's flags itself; a web process of its own knows only what the
+    # announcement tells it.
+    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._REASON_COUNTS_READY):
+        seen.discard(repository._database_url)
+    problematic_index.web_announcements(repository._config)[problematic_index.READY_ANNOUNCEMENT](ready)
     assert not problematic_index.in_progress(repository), "web reads readiness from the announcement"
     assert store.live_job(problematic_index.MAINTENANCE_JOB_KIND) is None, "a ready index queues nothing more"
 

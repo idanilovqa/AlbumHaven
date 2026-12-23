@@ -22,12 +22,12 @@ def _normalized(sql: str) -> str:
 # group from the one CTE, which reads only per_album artists' proven groups.
 
 _SPLIT_QUERIES = {
-    "tree": browse._root_sidebar_sql,
+    # The tree is counted from the published membership (0374), so both of its forms name the group.
     "gallery membership": browse._root_gallery_membership_sql,
+    "changed albums' membership": lambda: browse._root_gallery_membership_sql(candidate_albums_only=True),
     "gallery page rows": browse._root_gallery_page_rows_sql,
-    "root album browse": browse._root_album_browse_sql,
     "selected artist": browse._selected_artist_sql,
-    "selected artist preview": lambda: browse._selected_artist_preview_sql(12, balance_across_artists=True),
+    "selected artist preview": browse._selected_artist_preview_sql,
     "artist preview": browse._artist_preview_rows_sql,
     "search": browse._search_preview_sql,
     "album details": browse._album_detail_sql,
@@ -71,13 +71,18 @@ def test_a_matched_artist_is_never_split_and_undecided_albums_keep_the_plain_nam
     # left out (inner joins), so they keep the local name; the live test compares the view.
     assert "join library.local_album_artist_identities identities" in cte
     assert "join integration.musicbrainz_artists remote on remote.mbid = proven.artist_mbid" in cte
-    for factory in (browse._root_sidebar_sql, browse._root_gallery_membership_sql, browse._selected_artist_sql):
+    for factory in (browse._root_gallery_membership_sql, browse._selected_artist_sql):
         assert re.search(r"coalesce\(artist_group\.group_label, [a-z_.]+\) as artist_name", _normalized(factory()))
 
 
 def test_the_tree_groups_a_split_name_per_label_and_the_album_details_show_the_group():
-    sidebar = _normalized(browse._root_sidebar_sql())
-    assert "group by artist_id, artist_name" in sidebar
+    # The published tree (0374) counts one row per artist id and name the membership gives.
+    rows = [{"artist_id": 7, "artist_name": name, "album_id": number, "album_key": name, "album_title": name,
+             "album_release_year": 2001, "featured_kind": "owner"}
+            for number, name in enumerate(("Avelok (Poland)", "Avelok (Spain)"), 1)]
+    snapshot = browse._prepare_root_gallery_snapshot(rows, [], {}, browse._root_sidebar_view_state({}))
+    assert len({row["artist_id"] for row in snapshot["ordered"]}) == 2
+    assert {row["artist_name"] for row in snapshot["ordered"]} == {"Avelok (Poland)", "Avelok (Spain)"}
 
 
 def test_a_proven_group_takes_its_own_musicbrainz_artist_and_skips_the_identity_list():
@@ -191,4 +196,4 @@ def test_the_gallery_snapshot_gives_each_label_its_own_tree_row_and_group():
 def test_the_stored_gallery_projection_is_rebuilt_for_the_split():
     from music_app.services.gallery_projection_postgres import BUILDER_VERSION
 
-    assert BUILDER_VERSION == "root-gallery-v6"
+    assert BUILDER_VERSION == "root-gallery-v8"

@@ -14,6 +14,20 @@ def prepare(fixture):
     return ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
 
 
+def test_root_gallery_is_unpublished_only_until_its_first_publication(watcher_repair_inventory):
+    """FTC-OPS-015: start-up skips its warm-up grace only while the root scope has no header a page could serve;
+    once published it stays published, also when the library moves on and its header goes stale."""
+    from music_app.services.gallery_projection_postgres import root_gallery_header_missing
+
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry("Solo/First/one.flac", album="First"), startup_baseline=False)
+    assert root_gallery_header_missing(fixture.config) is True
+    prepare(fixture)
+    assert root_gallery_header_missing(fixture.config) is False
+    fixture.seed(fixture.entry("Solo/Second/two.flac", album="Second"), startup_baseline=False)
+    assert root_gallery_header_missing(fixture.config) is False
+
+
 def test_gallery_summary_builds_exact_page_and_invalidates_old_writer(watcher_repair_inventory):
     from music_app.services.gallery_projection_postgres import (
         ensure_gallery_projection_ready, load_gallery_projection_page,
@@ -102,6 +116,10 @@ def test_gallery_summary_all_scopes_preserve_pages_and_cross_path_cursors(watche
                     connection.execute("set transaction isolation level repeatable read, read only")
                     actual = projection.load_gallery_projection_page(connection, state, page_params)
                 cursor, expected_cursor = actual[3]["next_cursor"], expected[3]["next_cursor"]
+                # A page that reads the tree's first window carries the whole tree's count (0374).
+                tree_count = actual[3].pop("artist_count", None)
+                if actual[1] is not None:
+                    assert tree_count == len(expected[1])
                 assert (*actual[:3], {**actual[3], "next_cursor": None}) == (
                     *expected[:3], {**expected[3], "next_cursor": None})
                 if not cursor:

@@ -44,7 +44,7 @@ def publisher_schema(retirement_database):
         for table in ("track_preferences", "saved_loops"):
             definition = re.search(r"create table if not exists app\." + table + r" \(.*?\n\);", baseline, re.S).group()
             db.execute(definition)
-        for prefix in ("0015", "0016", "0021", "0023", "0025", "0026", "0084", "0086", "0104", "0109", "0117b", "0416"):
+        for prefix in ("0015", "0016", "0021", "0023", "0025", "0026", "0084", "0086", "0104", "0109", "0117b", "0416", "0461"):
             db.execute(next(MIGRATIONS.glob(prefix + "_*.sql")).read_text(encoding="utf-8"))
         # The publisher's duplicate SQL calls library.duplicate_identity_text, live as 0118 defines it; the rest of
         # 0118 rebuilds indexes this bounded schema does not have.

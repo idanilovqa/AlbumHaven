@@ -143,7 +143,9 @@ _ENQUEUE_SQL = f"""{GRANT_STATEMENT_MARK}
         limit {PRUNE_LIMIT}
       )
     ),
-    free as (
+    -- Materialized: inlined, Postgres ran this check once per use of its answer below (three times), each a GIN
+    -- search over every key of a whole-root reservation (CI, 2026-12-21: 199 s at 163k files).
+    free as materialized (
       select not exists (
         select 1 from library.media_write_reservations earlier, reservation
         where earlier.resource_keys && reservation.keys and ({_LIVE.format(row="earlier")})

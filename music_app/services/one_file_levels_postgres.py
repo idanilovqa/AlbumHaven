@@ -50,10 +50,10 @@ class PostgresOneFileLevels:
         self._connect = connect or leased_connection
 
     def get(self, path: Path) -> Levels | None:
-        state, levels = self.status(path)
+        state, levels = self.levels_state(path)
         return levels if state == READY else None  # type: ignore[return-value]
 
-    def status(self, path: Path) -> tuple[str, Levels | str | None]:
+    def levels_state(self, path: Path) -> tuple[str, Levels | str | None]:
         """READY with the file's levels, FAILED with the reason it could not be decoded, or WAITING (not measured
         as it is now): one keyed read, for one dialog or one write."""
         try:

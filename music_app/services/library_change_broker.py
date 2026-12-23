@@ -200,14 +200,26 @@ async def stream_library_changes(
 
 
 def close_streams_on_exit_signal(broker: LibraryChangeBroker, loop: asyncio.AbstractEventLoop) -> None:
-    """Chain the server's exit-signal handlers so open streams end as shutdown begins.
+    """End open streams as the server's stop begins: on an exit signal, and on any stop of the server.
 
     Uvicorn waits for open responses before it runs the application's shutdown, so a stream
-    left open would hold every restart for the whole graceful-shutdown timeout. The handler
-    only schedules the wake-up on the loop; it takes no lock inside the signal handler.
+    left open would hold every restart for the whole graceful-shutdown timeout. Production
+    stops through its control pipe without a signal (owner Q57, 2026-12-21), so the server's
+    own stop also ends them (`server_stop`). The signal handler only schedules the wake-up on
+    the loop; it takes no lock inside the signal handler.
     """
     import signal
 
+    from music_app.services.server_stop import on_server_stop
+
+    def close() -> None:
+        broker.closing = True
+        try:
+            loop.call_soon_threadsafe(broker.publish)
+        except RuntimeError:  # that app's loop already closed; never block the stop
+            pass
+
+    on_server_stop(broker, close)
     if threading.current_thread() is not threading.main_thread():
         return
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
@@ -217,11 +229,7 @@ def close_streams_on_exit_signal(broker: LibraryChangeBroker, loop: asyncio.Abst
             continue
 
         def on_exit(signum, frame, previous=previous):
-            broker.closing = True
-            try:
-                loop.call_soon_threadsafe(broker.publish)
-            except RuntimeError:  # that app's loop already closed; never block the exit
-                pass
+            close()
             previous(signum, frame)
 
         signal.signal(number, on_exit)

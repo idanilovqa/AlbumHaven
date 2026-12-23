@@ -20,6 +20,7 @@ from music_app.services.folder_file_counts import (
     backfill_progress,
 )
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.rating_choice import copies_of_one_album
 
 
 class DuplicateCopyPreviewConflict(ValueError):
@@ -36,6 +37,8 @@ class PreparedDuplicateCopyPreview:
     # The deleted copy's music files no remaining copy holds, and the remaining copy's folder they would go to.
     extra_paths: tuple[str, ...] = ()
     extra_target: Path | None = None
+    # The listed copies as the rating choice compares them (``rated_copies``).
+    rated_copies: tuple[dict[str, object], ...] = ()
 
 
 def _conflict():
@@ -487,6 +490,7 @@ class DuplicateCopyPreviewService:
             configured_root_id=str(selected[0]["configured_root_id"]),
             extra_paths=extra_paths,
             extra_target=extra_target,
+            rated_copies=copies_of_one_album(sources),
         )
 
     def preview(self, *, library_id: int, album_key: str, copy_ref: str) -> dict[str, object]:

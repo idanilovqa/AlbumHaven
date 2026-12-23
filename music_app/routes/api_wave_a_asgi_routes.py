@@ -2092,6 +2092,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
     # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
     values["copy_extra_files"] = payload.get("copy_extra_files", False)
+    # The rating to keep when the copies' ratings differ ({copy_ref, ratings_ref}); checked by the removal.
+    values["rating_choice"] = payload.get("rating_choice")
+    values["account_id"] = request.state.current_actor.account_id
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2104,6 +2107,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         )
     except DuplicateCopyRemovalConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The copies' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     except DuplicateCopyRemovalCleanupPending as exc:
         return JSONResponse(
             {"ok": True, "cleanup_pending": True, "message": str(exc)},
@@ -2156,10 +2162,13 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref,
+                account_id=request.state.current_actor.account_id, rating_choice=payload.get("rating_choice")),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     await run_in_threadpool(
         log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
         album_key=album_key, moved_file_count=int(result.get("moved") or 0),

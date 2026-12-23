@@ -418,6 +418,19 @@ class AlbumFolderCombineService:
         return self._publish(root_id=self._root_for_path(kept_folder),
                              active_file_entries=self._refresh_entries(dict(plan)), moves=())
 
+    def _putting_back(self, library_id: int, account_id: int | None, applied) -> Callable[[], None]:
+        """What runs when the relocation stopped with every file back in its place: the rating choice goes too.
+        Moved files (a failed publish, a crash) keep it, so the join that follows still carries the chosen
+        rating."""
+        def put_back():
+            if applied is not None:
+                try:
+                    self._ratings.put_back(library_id=library_id, account_id=account_id, applied=applied)
+                except Exception:
+                    # The move's own error is the one the user reads.
+                    logging.getLogger(__name__).exception("Combine moved nothing; its rating choice stayed")
+        return put_back
+
     def _sources(self, library_id: int, album_key: str, keep_ref: object) -> tuple[list, int]:
         detail = self._load_detail(album_key) or {}
         sources = [source for source in detail.get("folder_sources") or () if isinstance(source, Mapping)]
@@ -428,7 +441,8 @@ class AlbumFolderCombineService:
             _changed()
         return sources, keep
 
-    def combine(self, *, library_id: int, album_key: str, keep_ref: object) -> dict[str, object]:
+    def combine(self, *, library_id: int, album_key: str, keep_ref: object, account_id: int | None = None,
+                rating_choice: object = None) -> dict[str, object]:
         sources, keep = self._sources(library_id, album_key, keep_ref)
         paths = {str(track["path"]) for source in sources for track in source["tracks"]}
         reservation = self._reserve(structural_tag_edit_resource_keys(album_key, paths))
@@ -441,8 +455,17 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_combine(sources, keep)
+            # The folders share the album's rating: the rating to keep, before anything moves, as for an edition.
+            from music_app.services.rating_choice import copies_of_one_album
+
+            copies = copies_of_one_album(sources)
+            applied = None if self._ratings is None or account_id is None else self._ratings.apply_to_copies(
+                library_id=library_id, account_id=account_id, album_key=album_key,
+                title=str(next(iter(copies), {}).get("album") or ""), copies=copies, choice=rating_choice,
+                source="combine")
             result = self._move_and_publish(library_id, album_key, plan, str(sources[keep]["folder_path"]),
-                                            _name(sources[keep]["folder_path"]))
+                                            _name(sources[keep]["folder_path"]),
+                                            nothing_moved=self._putting_back(library_id, account_id, applied))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
             return {"moved": len(plan), "kept_folders": kept_folders, "publication": dict(result or {})}
         finally:
@@ -496,19 +519,9 @@ class AlbumFolderCombineService:
                 library_id=library_id, account_id=account_id, album_key=album_key, title=title,
                 albums=_rated_albums(members), choice=rating_choice)
 
-            def nothing_moved():
-                # Every file is back in its place: the choice goes too. Moved files (a failed publish, a crash)
-                # keep it, so the join that follows still carries the chosen rating.
-                if applied is not None:
-                    try:
-                        self._ratings.put_back(library_id=library_id, account_id=account_id, applied=applied)
-                    except Exception:
-                        # The move's own error is the one the user reads.
-                        logging.getLogger(__name__).exception("Combine moved nothing; its rating choice stayed")
-
             if plan.moves:
                 self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]), title,
-                                       nothing_moved=nothing_moved)
+                                       nothing_moved=self._putting_back(library_id, account_id, applied))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
         finally:
             reservation.release()

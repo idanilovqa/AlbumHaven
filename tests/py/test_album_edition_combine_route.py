@@ -187,3 +187,32 @@ def test_the_owner_combines_on_the_web_and_the_desktop(monkeypatch, surface, bod
     status, _headers, payload = run_asgi_request(app, "POST", _PATH, json_body=body)
     assert status == 200, payload
     assert calls and calls[0][0] in {"combine", "combine_edition"}
+
+
+def test_one_albums_folders_rated_differently_answer_the_choice_and_the_choice_reaches_the_combine(monkeypatch):
+    from music_app.services.rating_choice import RatingChoiceRequired
+    from tests.py.test_musicbrainz_enrichment_asgi import Service, actor_with, app_for
+
+    received = []
+    refusal = RatingChoiceRequired({"error": "rating_choice_required", "ratings_ref": "rc1.1.x",
+                                    "message": "These copies have different ratings. Choose the rating to keep.",
+                                    "copies": [{"ref": "copy-0", "rating": 8}, {"ref": "copy-1", "rating": 6}]})
+
+    class Plain(_Service):
+        def combine(self, **values):
+            received.append(values)
+            if values.get("rating_choice") is None:
+                raise refusal
+            return {"moved": 2, "kept_folders": []}
+
+    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy, _scope: Plain([]))
+    actor = actor_with(*_MOVER)
+    app = app_for(actor, Service())
+    app.state.musicbrainz_corrections_writer = _Writer()
+    status, _headers, body = run_asgi_request(app, "POST", _PATH, json_body=_PLAIN)
+    assert status == 409 and decode_json(body)["error"] == "rating_choice_required"
+
+    choice = {"copy_ref": "copy-1", "ratings_ref": "rc1.1.x"}
+    status, _headers, _body = run_asgi_request(app, "POST", _PATH, json_body={**_PLAIN, "rating_choice": choice})
+    assert status == 200
+    assert received[-1]["rating_choice"] == choice and received[-1]["account_id"] == actor.account_id

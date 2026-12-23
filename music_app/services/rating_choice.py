@@ -25,6 +25,31 @@ class RatingChoiceRequired(Exception):
         self.payload = payload
 
 
+def copies_of_one_album(sources: object) -> tuple[dict[str, object], ...]:
+    """An album's copies or folders as a delete or Combine compares their ratings: each one's position, album,
+    artist, folder name (never its path), track count and its files' album rating, as Problematic Files flags
+    "Different ratings". A guest's stray copy is no copy of the album and is left out."""
+    from pathlib import Path
+
+    from music_app.services.album_local_membership import physical_album_root
+    from music_app.services.library_browse_postgres import duplicate_copy_ratings
+
+    listed = []
+    sources = sources if isinstance(sources, list) else []
+    for index, (source, rating) in enumerate(zip(sources, duplicate_copy_ratings(sources))):
+        tracks = [track for track in source.get("tracks") or () if isinstance(track, Mapping)]
+        if not tracks or any(track.get("stray_copy") for track in tracks):
+            continue
+        first = tracks[0]
+        path = str(first.get("path") or "")
+        listed.append({"ref": f"copy-{index}", "rating": rating, "album": str(first.get("album") or ""),
+                       "artist": str(first.get("album_artist") or first.get("artist") or ""),
+                       # The album folder's own name as the file's path spells it (physical_album_root folds case).
+                       "folder": Path(path).parts[max(len(Path(physical_album_root(path)).parts), 1) - 1] if path else "",
+                       "tracks": len(tracks)})
+    return tuple(listed)
+
+
 def _rating(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10 else None
 
@@ -64,6 +89,8 @@ class RatingChoiceService:
 
 # The user's choice is kept as the account's own rating, apart from a rating seeded from tags.
 CHOSEN_PROVENANCE = "rating_choice"
+# A rating the scan seeded from the files' tags: not a choice of the user's, so a choice may replace it.
+SEEDED_PROVENANCE = "file_tag_scan"
 
 _HELD_RATINGS_SQL = """
     select album_key, rating, provenance, created_at, updated_at, metadata from app.album_ratings
@@ -131,19 +158,27 @@ class AlbumRatingChoice:
             rating = self._rule.decide(library_id=library_id, album_key=album_key, copies=copies, choice=choice)
             if rating is None:
                 return None
-            replaced = [{"album": copy["album"], "rating": copy["rating"]}
-                        for copy in copies if copy["rating"] not in (None, rating)]
-            write = {**parameters, "rating": rating, "provenance": CHOSEN_PROVENANCE}
-            entry = None
-            if replaced:
-                entry = append_params(ratings_replaced_history_entry(title, rating, replaced),
-                                      scope=SimpleNamespace(library_id=int(library_id)))
-                connection.execute(f"with {APPEND_CTE}, written as ({_WRITE_CHOSEN_SQL})"
-                                   " select (select count(*) from logged) as logged", {**write, **entry})
-            else:
-                connection.execute(_WRITE_CHOSEN_SQL, write)
-        return {"rating": rating, "previous": list(held.values()), "added": [key for key in keys if key not in held],
-                "replaced": replaced, "log_event_id": entry and entry["log_event_id"]}
+            return _write_choice(connection, parameters, held, copies, rating, title, source="combine")
+
+    def apply_to_copies(self, *, library_id: int, account_id: int, album_key: str, title: str,
+                        copies: Sequence[Mapping[str, object]], choice: object,
+                        source: str) -> dict[str, object] | None:
+        """For copies of one album (one album_key, one app rating per account): ``copies`` are {ref, rating,
+        album, artist, folder, tracks} each, ``rating`` their files' tag rating. The account's own rating, one not
+        seeded from tags, stays and asks nothing; otherwise as ``apply``, the chosen rating written as the
+        album's."""
+        if len({_rating(copy.get("rating")) for copy in copies} - {None}) < 2:
+            return None  # One rating among the copies: nothing to choose, nothing read.
+        parameters = {"account_id": int(account_id), "library_id": int(library_id), "album_keys": [album_key]}
+        with self._connect(self._url) as connection, connection.transaction():
+            held = {row["album_key"]: dict(row) for row in connection.execute(_HELD_RATINGS_SQL, parameters)}
+            own = held.get(album_key)
+            if own is not None and own["provenance"] != SEEDED_PROVENANCE:
+                return None
+            rating = self._rule.decide(library_id=library_id, album_key=album_key, copies=copies, choice=choice)
+            if rating is None:
+                return None
+            return _write_choice(connection, parameters, held, copies, rating, title, source=source)
 
     def put_back(self, *, library_id: int, account_id: int, applied: Mapping[str, object]) -> None:
         from psycopg.types.json import Jsonb
@@ -160,8 +195,28 @@ class AlbumRatingChoice:
                                    (int(library_id), applied["log_event_id"]))
 
 
-def ratings_replaced_history_entry(album: str, rating: int, replaced: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    """The Log History entry naming the ratings the choice replaced."""
+def _write_choice(connection, parameters, held, copies, rating, title, *, source):
+    """The chosen rating on every album of ``parameters``, with the Log History entry naming the ratings it
+    replaced in the same statement; what ``put_back`` needs."""
+    replaced = [{"album": copy.get("folder") if source == "delete" else copy["album"], "rating": copy["rating"]}
+                for copy in copies if copy["rating"] not in (None, rating)]
+    write = {**parameters, "rating": rating, "provenance": CHOSEN_PROVENANCE}
+    entry = None
+    if replaced:
+        entry = append_params(ratings_replaced_history_entry(title, rating, replaced, source=source),
+                              scope=SimpleNamespace(library_id=int(parameters["library_id"])))
+        connection.execute(f"with {APPEND_CTE}, written as ({_WRITE_CHOSEN_SQL})"
+                           " select (select count(*) from logged) as logged", {**write, **entry})
+    else:
+        connection.execute(_WRITE_CHOSEN_SQL, write)
+    return {"rating": rating, "previous": list(held.values()),
+            "added": [key for key in parameters["album_keys"] if key not in held],
+            "replaced": replaced, "log_event_id": entry and entry["log_event_id"]}
+
+
+def ratings_replaced_history_entry(album: str, rating: int, replaced: Sequence[Mapping[str, object]], *,
+                                   source: str = "combine") -> dict[str, object]:
+    """The Log History entry naming the ratings the choice replaced (by album, or by copy folder for a delete)."""
     listed = "; ".join(f"{entry['album']}: {entry['rating']}" for entry in replaced)
-    return {"action": "Rating chosen", "event_type": "album_rating_chosen", "source": "combine", "level": "info",
+    return {"action": "Rating chosen", "event_type": "album_rating_chosen", "source": source, "level": "info",
             "album": album, "message": f"Kept rating {rating}; replaced {listed}."}

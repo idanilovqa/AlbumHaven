@@ -133,3 +133,41 @@ def test_live_putting_the_choice_back_restores_the_ratings_and_keeps_one_saved_s
     _choice(albums).put_back(library_id=albums.library_id, account_id=albums.account_id, applied=applied)
     assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (3, "explicit_import")}
 
+
+
+# Copies of one album share its rating: the account's own rating stays; one seeded from tags, or none, is chosen.
+
+def _copies(*ratings):
+    return [{"ref": f"copy-{index}", "rating": rating, "album": "North Shore", "artist": "Harbor Field",
+             "folder": f"North Shore ({index})", "tracks": 1} for index, rating in enumerate(ratings)]
+
+
+def _apply_to_copies(albums, choice=None):
+    return _choice(albums).apply_to_copies(library_id=albums.library_id, account_id=albums.account_id,
+                                           album_key=albums.keys[0], title="North Shore", copies=_copies(8, 6),
+                                           choice=choice, source="delete")
+
+
+def _copies_ref(albums):
+    with pytest.raises(RatingChoiceRequired) as raised:
+        _apply_to_copies(albums)
+    return raised.value.payload["ratings_ref"]
+
+
+def test_live_copies_keep_the_rating_the_user_set_and_ask_nothing(albums):
+    _rate(albums, [9], "explicit_import")
+    assert _apply_to_copies(albums) is None
+    assert _ratings(albums) == {albums.keys[0]: (9, "explicit_import")} and _chosen_entries(albums) == []
+
+
+@pytest.mark.parametrize("seeded", [8, None], ids=["seeded-from-tags", "no-rating"])
+def test_live_copies_with_a_seeded_or_no_rating_take_the_chosen_one(albums, seeded):
+    _rate(albums, [seeded])
+    applied = _apply_to_copies(albums, {"copy_ref": "copy-1", "ratings_ref": _copies_ref(albums)})
+
+    assert _ratings(albums) == {albums.keys[0]: (6, CHOSEN_PROVENANCE)}
+    assert _chosen_entries(albums) == ["Kept rating 6; replaced North Shore (0): 8."]
+    _choice(albums).put_back(library_id=albums.library_id, account_id=albums.account_id, applied=applied)
+    assert _ratings(albums) == ({albums.keys[0]: (8, "file_tag_scan")} if seeded else {}), (
+        "putting the choice back did not restore the seeded rating or remove the added one")
+    assert _chosen_entries(albums) == []

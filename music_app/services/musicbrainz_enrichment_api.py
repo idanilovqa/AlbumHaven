@@ -93,8 +93,8 @@ class MusicBrainzEnrichmentApiService:
                                      local_artist_id=local_artist_id, album_key=album_key,
                                      observed_at=self._now())
 
-    def list_lookups(self) -> dict[str, object]:
-        return self._lookups.list_lookups()
+    def list_lookups(self, **page: object) -> dict[str, object]:
+        return self._lookups.list_lookups(**page)
 
     def get_lookup_batch(self, *, batch_id: int) -> dict[str, object] | None:
         return self._lookups.get_batch(batch_id=batch_id)

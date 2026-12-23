@@ -326,7 +326,7 @@ test('a wide item carries a path cut at its start after an uncut lead, a promine
     detail: 'Main Library\\Amber Coast (Disc 2)', detailLead: '7 tracks', rating: 7, artworkHtml: '<span class="album-artbox"></span>' });
   assert.match(html, /navigation-tree-item--detailed/);
   assert.match(html, /<span class="navigation-tree-detail__lead">7 tracks<\/span>/);
-  assert.match(html, /<span class="navigation-tree-detail__path" dir="rtl"><bdi dir="ltr">Main Library\\Amber Coast \(Disc 2\)<\/bdi><\/span>/);
+  assert.match(html, /<span class="navigation-tree-detail__path" dir="ltr" data-navigation-tree-path="Main Library\\Amber Coast \(Disc 2\)">Main Library\\Amber Coast \(Disc 2\)<\/span>/);
   assert.match(html, /aria-label="Rated 7 out of 10"[^>]*><span class="navigation-tree-rating__star" aria-hidden="true">&#9733;<\/span>7\/10<\/span>/);
   assert.match(html, /title="Amber Coast\nLena Sample\n7 tracks · Main Library\\Amber Coast \(Disc 2\)"/);
   assert.match(html, /<span class="navigation-tree-artwork"><span class="album-artbox"><\/span><\/span>/);
@@ -336,4 +336,75 @@ test('a wide item without a path or rating renders as before', () => {
   const tree = harness();
   const html = tree.renderItem({ variant: 'wide', action: true, key: 'a', label: 'Amber Coast', subtitle: 'Lena Sample', rating: 11 });
   assert.doesNotMatch(html, /navigation-tree-item--detailed|navigation-tree-detail|navigation-tree-rating|title=/);
+});
+
+test('a path cut at its start keeps its own order, its brackets and whole characters, led by an ellipsis', () => {
+  const tree = harness();
+  // A line that holds `width` characters.
+  const within = width => candidate => Array.from(candidate).length <= width;
+  const cases = [
+    ['Main Library\\Robin Example\\1993 - Quiet Harbor (Remaster) [FLAC]', 20, '\u2026r (Remaster) [FLAC]'],
+    ['Архив\\Тихая гавань (копия 2)', 12, '\u2026ь (копия 2)'],
+    ['ライブラリ\\静かな港 「初回盤」 (2枚組)', 10, '\u2026回盤」 (2枚組)'],
+    ['Library\\נמל שקט (עותק) [2]', 12, '\u2026 (עותק) [2]'],
+    ['Library\\ميناء هادئ (نسخة)', 9, '\u2026ئ (نسخة)'],
+  ];
+  for (const [path, width, expected] of cases) {
+    const cut = tree.cutPathStart(path, within(width));
+    assert.equal(cut, expected);
+    assert.ok(path.endsWith(cut.slice(1)), 'the cut keeps the end of the path in its own order');
+  }
+  assert.equal(tree.cutPathStart('Short (1)', within(20)), 'Short (1)', 'a path that fits is not cut');
+  // A letter with a combining accent is one character: never split from its mark.
+  // Cut by code points, seven would leave the mark alone at the start ("\u2026\u0301 Noir").
+  assert.equal(tree.cutPathStart('Cafe\u0301 Noir', within(7)), '\u2026 Noir', 'the accent stays with its letter');
+});
+
+test('a path line is rendered left to right as one isolated run, so its ellipsis stays at its left edge', () => {
+  const tree = harness();
+  const html = tree.renderItem({ variant: 'wide', action: true, key: 'a', label: 'A', subtitle: 'B', detail: 'Library\\נמל שקט (עותק)' });
+  assert.match(html, /class="navigation-tree-detail__path" dir="ltr"/);
+});
+
+test("bounded interaction: a resize burst re-cuts a choice list's paths in one frame, a few writes per path at any path length", async () => {
+  const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
+  const resize = async (length) => {
+    const counter = createInteractionCounter();
+    let onResize = null;
+    let frame = null;
+    const context = {
+      window: {}, console,
+      document: { getElementById: () => ({ textContent: fs.readFileSync(path.join(__dirname, '../../../music_app/templates/components/navigation-tree-item.html'), 'utf8') }) },
+      ResizeObserver: class { constructor(callback) { counter.count('observers'); onResize = callback; } observe() {} disconnect() {} },
+      requestAnimationFrame: callback => { counter.count('animationFrames'); frame = callback; return 1; },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/navigation-tree.js'), 'utf8'), context);
+    // Two choices whose paths are `length` characters; a line holds 40 of them.
+    const paths = [0, 1].map(index => {
+      let text = '';
+      return {
+        getAttribute: () => String(index).repeat(length),
+        get textContent() { return text; },
+        set textContent(value) { counter.count('domMutations'); text = value; },
+        get scrollWidth() { return Array.from(text).length * 7; },
+        clientWidth: 40 * 7,
+      };
+    });
+    const root = { isConnected: true, querySelectorAll: () => paths };
+    context.window.NavigationTree.fitPaths(root);
+    assert.equal(paths[0].textContent.length <= 40, true, 'the first cut fits the line');
+    return counter.measure(() => {
+      for (let entry = 0; entry < 5; entry += 1) onResize([]);
+      frame?.();
+    });
+  };
+  await measureScalePair({
+    id: 'js:navigation-tree.js#fitPaths',
+    small: 40,
+    large: 4000,
+    run: resize,
+    budgets: { domMutations: 32, animationFrames: 1, observers: 0 },
+    // A binary search: 2 + log2(length) writes per path, so 4,000 characters cost 12 more each than 40.
+    growth: { metric: 'domMutations', largeMinusSmallMax: 24 },
+  });
 });

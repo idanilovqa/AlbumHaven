@@ -18,9 +18,9 @@
 .navigation-tree-detail { display: flex; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
 .navigation-tree-detail__lead { flex: 0 0 auto; }
 .navigation-tree-detail__lead::after { content: "\00a0·\00a0"; }
-.navigation-tree-detail__path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.navigation-tree-detail__path { flex: 1 1 auto; min-width: 0; overflow: hidden; unicode-bidi: isolate; }
 /* An item's rating, in the app's rating colours: the filled star and its "N/10" at full contrast, never cut. */
-.navigation-tree-rating { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 4px; min-width: 5.4em; margin-left: auto; padding-left: 10px;
+.navigation-tree-rating { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto;
   color: var(--text); font-size: 1.05rem; font-weight: 800; white-space: nowrap; }
 .navigation-tree-rating__star { color: var(--star-on); font-size: 1.15em; line-height: 1; }
 .navigation-tree-empty { margin: 0; padding: 8px 13px; color: var(--muted); text-align: center; }

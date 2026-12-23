@@ -1170,6 +1170,40 @@
       "proof": "static"
     },
     {
+      "id": "js:navigation-tree.js#fitPaths",
+      "action": "re-cut the path lines of one choice list when it is resized: a few layout reads per item, one frame per resize burst",
+      "entrypoints": [
+        "js:music_app/static/js/navigation-tree.js#fitPaths:observer:ResizeObserver",
+        "js:music_app/static/js/navigation-tree.js#fitPaths:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/navigation-tree.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 40,
+        "production": 4000
+      },
+      "budgets": {
+        "domMutations": 32,
+        "animationFrames": 1,
+        "observers": 0
+      },
+      "growth": {
+        "metric": "domMutations",
+        "largeMinusSmallMax": 24
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/navigation-tree.test.js",
+      "testIdentity": "bounded interaction: a resize burst re-cuts a choice list's paths in one frame, a few writes per path at any path length",
+      "performanceTargets": [],
+      "rollback": "Remove the fitPaths call from the choice dialog; the paths then show uncut and this entry goes with the function."
+    },
+    {
       "id": "js:password-recovery.js#<top-level>",
       "action": "submit listeners installed by <top-level>",
       "entrypoints": [

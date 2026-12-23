@@ -10,8 +10,8 @@
     const settings = variant === 'settings';
     const wide = variant === 'wide';
     const panel = variant === 'panel' || wide;
-    // A wide item may carry a third line, a path cut at its start so that its last part stays readable, after a
-    // lead that is never cut ("7 tracks"); every line of such an item is one line cut with an ellipsis.
+    // A wide item may carry a third line, a path after a lead that is never cut ("7 tracks"); fitPaths cuts the
+    // path at its start so that its last part stays readable. Its other lines are cut with an ellipsis.
     const detailed = wide && String(detail || '').trim() !== '';
     const rated = Number.isInteger(rating) && rating >= 1 && rating <= 10;
     const legacy = settings ? 'settings-nav-item' : 'artist-link';
@@ -40,7 +40,7 @@
     const attrs = Object.entries(values).map(([name, value]) => name + '="' + escape(value) + '"').join(' ');
     const identity = wide || (panel && (subtitle || year)) ? '<span class="utility-list-item-title">' + escape(label) + '</span><span class="utility-list-item-meta">' + (subtitle ? '<span class="utility-list-item-subtitle">' + escape(subtitle) + '</span>' : '') + (year ? '<span class="utility-list-item-year">' + escape(year) + '</span>' : '') + '</span>'
       + (detailed ? '<span class="navigation-tree-detail">' + (detailLead ? '<span class="navigation-tree-detail__lead">' + escape(detailLead) + '</span>' : '')
-        + '<span class="navigation-tree-detail__path" dir="rtl"><bdi dir="ltr">' + escape(detail) + '</bdi></span></span>' : '') : escape(label) + (secondaryLabel ? ' <span class="navigation-tree-label-secondary">' + escape(secondaryLabel) + '</span>' : '');
+        + '<span class="navigation-tree-detail__path" dir="ltr" data-navigation-tree-path="' + escape(detail) + '">' + escape(detail) + '</span></span>' : '') : escape(label) + (secondaryLabel ? ' <span class="navigation-tree-label-secondary">' + escape(secondaryLabel) + '</span>' : '');
     const slots = [tag, attrs, wide ? '<span class="navigation-tree-artwork">' + artworkHtml + '</span>' : icon ? '<span class="navigation-tree-icon" aria-hidden="true">' + escape(icon) + '</span>' : '', identity,
       (count === null ? '' : '<span class="navigation-tree-count artist-count"' + (countHidden ? ' hidden' : '') + '>' + escape(count) + '</span>')
         // The app's rating, prominent: its filled star and "N/10", never cut.
@@ -128,5 +128,41 @@
     root.toggleAttribute('data-navigation-tree-pending', Boolean(pending));
     root.setAttribute('aria-busy', pending ? 'true' : 'false');
   }
-  window.NavigationTree = { renderItem, renderItems: items => items.map(renderItem).join(''), renderSeparator, renderEmpty, renderSkeleton, updateItem, setItemSelected, setSelection, setPending };
+  // The end of a path that fits, cut at its start before a whole character (a grapheme) and led by "…" as text:
+  // the path keeps its own order, brackets and direction. `fits` says whether a candidate fits its line.
+  const graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  function cutPathStart(text, fits) {
+    const value = String(text || '');
+    if (fits(value)) return value;
+    const characters = graphemes ? Array.from(graphemes.segment(value), part => part.segment) : Array.from(value);
+    let low = 1;
+    let high = characters.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (fits('\u2026' + characters.slice(middle).join(''))) high = middle;
+      else low = middle + 1;
+    }
+    return '\u2026' + characters.slice(low).join('');
+  }
+  // Cuts the path lines under `root` to their width now and whenever `root` is resized: one measured cut per path,
+  // a few layout reads each, for the handful of items a choice shows.
+  function fitPaths(root) {
+    const paths = Array.from(root?.querySelectorAll?.('[data-navigation-tree-path]') || []);
+    const fit = () => paths.forEach(node => {
+      node.textContent = cutPathStart(node.getAttribute('data-navigation-tree-path'), candidate => {
+        node.textContent = candidate;
+        return node.scrollWidth <= node.clientWidth;
+      });
+    });
+    fit();
+    if (!paths.length || typeof ResizeObserver !== 'function') return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      if (!root.isConnected) return observer.disconnect();
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; fit(); });
+    });
+    observer.observe(root);
+  }
+  window.NavigationTree = { cutPathStart, fitPaths, renderItem, renderItems: items => items.map(renderItem).join(''), renderSeparator, renderEmpty, renderSkeleton, updateItem, setItemSelected, setSelection, setPending };
 })();

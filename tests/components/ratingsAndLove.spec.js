@@ -122,7 +122,7 @@ test('a phone rates an album on ten stars a finger can hit', async ({ page }) =>
   const { errors, saves } = await openAlbum(page, { width: 320, height: 640 });
 
   await page.evaluate(() => openRatingSheet(document.querySelector('[data-rating-album]')));
-  const sheet = page.getByRole('dialog', { name: 'Test Album' });
+  const sheet = page.getByRole('dialog', { name: 'Test Album', exact: true });
   await expect(sheet).toBeVisible();
   await expect(sheet.locator('.stars')).toHaveCSS('outline-style', 'none');
   const stars = await sheet.locator('.star').evaluateAll((nodes) => nodes.map((node) => {
@@ -143,7 +143,7 @@ test('a phone rates an album on ten stars a finger can hit', async ({ page }) =>
 test('Back closes the phone rating panel and keeps the album open', async ({ page }) => {
   const { errors, saves } = await openAlbum(page, { width: 390, height: 700 });
   await page.evaluate(() => window.addEventListener('popstate', () => handleRatingSheetPopState()));
-  const sheet = page.getByRole('dialog', { name: 'Test Album' });
+  const sheet = page.getByRole('dialog', { name: 'Test Album', exact: true });
   const entries = await page.evaluate(() => history.length);
   for (const leave of [() => page.evaluate(() => history.back()), () => sheet.getByRole('button', { name: 'Close' }).click(), () => page.keyboard.press('Escape')]) {
     await page.evaluate(() => openRatingSheet(document.querySelector('[data-rating-album]')));
@@ -176,13 +176,15 @@ for (const mode of ['dark', 'light']) {
       const style = (node, names, pseudo) => { const s = getComputedStyle(node, pseudo); return names.map((name) => s[name]); };
       return {
         edge: style(table, ['borderTopColor', 'borderLeftColor', 'backgroundColor']),
-        kept: [style(row, ['height', 'borderBottomColor']), style(row, ['animationName', 'display', 'content'], '::after'),
+        kept: [style(row, ['height', 'borderBottomColor']), style(row.querySelector('.album-track-table__spectrum'), ['animationName', 'display', 'content'], '::before'),
           style(row.querySelector('.play-track-button'), ['width', 'height', 'borderTopWidth', 'borderTopColor', 'backgroundColor', 'color'])],
       };
     });
     await page.evaluate(() => {
-      document.querySelector('#track-modal-list [data-track-row-path]')
-        .classList.add('album-track-table__row--current', 'album-track-table__row--playing', 'album-track-table__row--animated');
+      const list = document.getElementById('track-modal-list');
+      syncAlbumTrackTablePlayback(list, {
+        trackPath: list.querySelector('[data-track-row-path]').dataset.trackRowPath, playing: true,
+      });
     });
     const outlined = await read();
     await page.evaluate(() => document.documentElement.setAttribute('data-album-track-table-edge', 'disabled'));

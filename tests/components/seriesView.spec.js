@@ -1,7 +1,7 @@
 // MusicBrainz Delivery 2, S6: the approved Series pieces render as the round-2 mockups do.
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const repoRoot = path.resolve(__dirname, '../..');
 const staticRoot = path.join(repoRoot, 'music_app/static');

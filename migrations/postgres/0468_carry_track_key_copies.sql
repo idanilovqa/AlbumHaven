@@ -36,6 +36,8 @@ create or replace function library.carry_track_key_copies()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 declare
   orphan record;
+  -- The song as Log History names it: its title, else its file's name; never the path.
+  song text := coalesce(nullif(btrim(new.title), ''), regexp_replace(new.track_key, '^.*[\\/]', ''));
 begin
   -- Ratings and love tiers, one row per account and key.
   for orphan in
@@ -49,12 +51,26 @@ begin
   loop
     if (orphan.rating, orphan.love_tier) is distinct from (orphan.own_rating, orphan.own_love_tier) then
       perform library.log_superseded_track_copy(new.library_id, format(
-        'An older rating %s of %s was kept aside; the track keeps %s.',
-        coalesce(orphan.rating::text, 'none'), new.track_key, coalesce(orphan.own_rating::text, 'none')));
+        'An older rating %s of "%s" was kept aside; the track keeps %s.',
+        coalesce(orphan.rating::text, 'none'), song, coalesce(orphan.own_rating::text, 'none')));
     end if;
   end loop;
-  update app.track_preferences set track_key = new.track_key, track_id = coalesce(track_id, new.id)
-  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+  -- The key is unique per account across libraries: a row of another library of the account on the new key is
+  -- left as it is, and this library's row keeps its old key, linked to its track by id, and is logged.
+  for orphan in
+    update app.track_preferences stays set track_id = coalesce(stays.track_id, new.id)
+    where stays.track_key = old.track_key and coalesce(stays.library_id, new.library_id) = new.library_id
+      and (select true from app.track_preferences other
+           where other.account_id = stays.account_id and other.track_key = new.track_key limit 1)
+    returning stays.id
+  loop
+    perform library.log_superseded_track_copy(new.library_id, format(
+      'The rating of "%s" stays on its old path: another library of the account has a song at the new one.', song));
+  end loop;
+  update app.track_preferences own set track_key = new.track_key, track_id = coalesce(own.track_id, new.id)
+  where own.track_key = old.track_key and coalesce(own.library_id, new.library_id) = new.library_id
+    and (select true from app.track_preferences other
+         where other.account_id = own.account_id and other.track_key = new.track_key limit 1) is null;
 
   -- Last.fm loves, one row per account and key.
   for orphan in
@@ -69,11 +85,24 @@ begin
   loop
     if orphan.lastfm_loved is distinct from orphan.own_loved then
       perform library.log_superseded_track_copy(new.library_id, format(
-        'An older Last.fm love of %s was kept aside.', new.track_key));
+        'An older Last.fm love of "%s" was kept aside.', song));
     end if;
   end loop;
-  update integration.lastfm_loved_tracks set track_key = new.track_key, track_id = coalesce(track_id, new.id)
-  where track_key = old.track_key and coalesce(library_id, new.library_id) = new.library_id;
+  for orphan in
+    update integration.lastfm_loved_tracks stays set track_id = coalesce(stays.track_id, new.id)
+    where stays.track_key = old.track_key and coalesce(stays.library_id, new.library_id) = new.library_id
+      and (select true from integration.lastfm_loved_tracks other
+           where other.account_id = stays.account_id and other.track_key = new.track_key limit 1)
+    returning stays.id
+  loop
+    perform library.log_superseded_track_copy(new.library_id, format(
+      'The Last.fm love of "%s" stays on its old path: another library of the account has a song at the new one.',
+      song));
+  end loop;
+  update integration.lastfm_loved_tracks own set track_key = new.track_key, track_id = coalesce(own.track_id, new.id)
+  where own.track_key = old.track_key and coalesce(own.library_id, new.library_id) = new.library_id
+    and (select true from integration.lastfm_loved_tracks other
+         where other.account_id = own.account_id and other.track_key = new.track_key limit 1) is null;
 
   -- Plays and scrobbles waiting to be sent: no key is unique, so nothing collides.
   update integration.listen_history set track_key = new.track_key, track_id = coalesce(track_id, new.id)
@@ -92,7 +121,7 @@ begin
   loop
     if orphan.override_payload is distinct from orphan.own_payload then
       perform library.log_superseded_track_copy(new.library_id, format(
-        'An older Rules entry of %s was kept aside.', new.track_key));
+        'An older Rules entry of "%s" was kept aside.', song));
     end if;
   end loop;
   update library.exception_overrides set track_key = new.track_key, track_id = coalesce(track_id, new.id)

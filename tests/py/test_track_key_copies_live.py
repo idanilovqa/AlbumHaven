@@ -33,7 +33,7 @@ def _track(connection, fixture, path):
 def _store_by_key(connection, fixture, account, key):
     """Everything stored by key alone, as older rows are: no track id."""
     connection.execute("""insert into app.track_preferences (account_id, library_id, track_key, rating, love_tier)
-                          values (%s, %s, %s, 8, 'loved')""", (account, fixture.library_id, key))
+                          values (%s, %s, %s, 4, 'loved')""", (account, fixture.library_id, key))
     connection.execute("""insert into integration.lastfm_loved_tracks (account_id, library_id, track_key)
                           values (%s, %s, %s)""", (account, fixture.library_id, key))
     for _ in range(3):
@@ -114,12 +114,55 @@ def test_live_an_older_orphan_row_on_the_new_key_is_kept_aside_and_logged(album_
         logged = connection.execute(
             """select payload from ops.log_history_events where library_id = %s order by revision""",
             (fixture.library_id,)).fetchall()[logged_before:]
-    assert [(row["rating"], row["track_id"]) for row in shown["preference"]] == [(8, track_id)], "the shown row"
+    assert [(row["rating"], row["track_id"]) for row in shown["preference"]] == [(4, track_id)], "the shown row"
     assert aside["rating"] == 3 and aside["track_key"] == f"superseded:{orphan}:{NEW}"
     assert loves_aside == 1
     # One entry: the differing rating; the equal Last.fm love moves aside without one.
     assert [entry["payload"]["event_type"] for entry in logged] == ["track_copy_superseded"]
-    assert "older rating 3" in logged[0]["payload"]["message"]
+    message = logged[0]["payload"]["message"]
+    assert "older rating 3" in message and '"Low Tide"' in message
+    assert "Vellum Harbor" not in message, "the song by its title, never its path"
+
+
+def test_live_a_row_of_another_library_on_the_new_key_is_left_alone_and_the_move_still_commits(
+        album_identity_lineage_inventory):
+    fixture = album_identity_lineage_inventory
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        account = _account(connection)
+        track_id = _track(connection, fixture, OLD)
+        _store_by_key(connection, fixture, account, OLD)
+        other_library = connection.execute(
+            """insert into library.libraries (owner_account_id, name, library_kind)
+               values (%s, 'Second Shelf', 'local') returning id""", (account,)).fetchone()["id"]
+        # The same account's rating and love of a song at the same path in its other library.
+        other = connection.execute("""insert into app.track_preferences (account_id, library_id, track_key, rating)
+                                      values (%s, %s, %s, 2) returning id""",
+                                   (account, other_library, NEW)).fetchone()["id"]
+        connection.execute("""insert into integration.lastfm_loved_tracks (account_id, library_id, track_key)
+                              values (%s, %s, %s)""", (account, other_library, NEW))
+        logged_before = connection.execute("select count(*) as count from ops.log_history_events").fetchone()["count"]
+        connection.execute("update library.local_tracks set track_key = %s where id = %s", (NEW, track_id))
+        connection.commit()
+        others = connection.execute("select id, library_id, rating, track_key from app.track_preferences"
+                                    " where track_key = %s", (NEW,)).fetchall()
+        stays = connection.execute("select rating, track_id from app.track_preferences where track_key = %s",
+                                   (OLD,)).fetchall()
+        loves = connection.execute("select library_id, track_key, track_id from integration.lastfm_loved_tracks"
+                                   " order by library_id").fetchall()
+        moved = _held_by(connection, NEW)
+        logged = connection.execute(
+            """select payload from ops.log_history_events where library_id = %s order by revision""",
+            (fixture.library_id,)).fetchall()[logged_before:]
+    assert [(row["id"], row["library_id"], row["rating"]) for row in others] == [(other, other_library, 2)], \
+        "the other library's row is untouched"
+    assert [(row["rating"], row["track_id"]) for row in stays] == [(4, track_id)], "ours stays, linked by id"
+    assert [(row["library_id"], row["track_key"], row["track_id"]) for row in loves] == [
+        (fixture.library_id, OLD, track_id), (other_library, NEW, None)]
+    assert (moved["plays"], moved["scrobbles"], len(moved["override"])) == (3, 1, 1), "the rest moved"
+    assert [entry["payload"]["message"] for entry in logged] == [
+        'The rating of "Low Tide" stays on its old path: another library of the account has a song at the new one.',
+        'The Last.fm love of "Low Tide" stays on its old path: another library of the account has a song at the'
+        ' new one.']
 
 
 def test_live_a_folder_move_of_1000_tracks_carries_their_keys_in_bounded_work(album_identity_lineage_inventory, capsys):
@@ -133,7 +176,7 @@ def test_live_a_folder_move_of_1000_tracks_carries_their_keys_in_bounded_work(al
             path = f"C:\\Music\\Vellum Harbor\\{index:04d}.flac"
             _track(connection, fixture, path)
             connection.execute("""insert into app.track_preferences (account_id, library_id, track_key, rating)
-                                  values (%s, %s, %s, 7)""", (account, fixture.library_id, path))
+                                  values (%s, %s, %s, 5)""", (account, fixture.library_id, path))
         connection.commit()
         moves = [{"old_path": f"C:\\Music\\Vellum Harbor\\{index:04d}.flac",
                   "new_path": f"C:\\Music\\Vellum Harbor (2019)\\{index:04d}.flac"} for index in range(count)]
@@ -148,7 +191,7 @@ def test_live_a_folder_move_of_1000_tracks_carries_their_keys_in_bounded_work(al
         after = connection.execute(copies).fetchone()
         connection.commit()
         carried = connection.execute(
-            "select count(*) as count from app.track_preferences where track_key like '%%(2019)%%' and rating = 7"
+            "select count(*) as count from app.track_preferences where track_key like '%%(2019)%%' and rating = 5"
         ).fetchone()["count"]
     with capsys.disabled():
         print(f"\n1000-track folder move with key copies: {round(elapsed * 1000)} ms, "

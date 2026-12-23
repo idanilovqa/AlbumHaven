@@ -1392,7 +1392,8 @@ class PostgresScanCacheAdapter:
 
             # A file step's handed-off paths (0468): skipped, or its proven step applied whole.
             handed = library_file_changes.handed_off(connection, file_cache)
-            library_file_changes.apply_ready(connection, handed, config=self._config)
+            expected_inventory_mutation_revision = library_file_changes.apply_ready(
+                connection, handed, expected_inventory_mutation_revision, config=self._config)
             if handed.skip:
                 file_cache = {path: entry for path, entry in file_cache.items() if path not in handed.skip}
                 incoming_track_paths = set(file_cache)
@@ -3774,7 +3775,8 @@ class PostgresScanCacheAdapter:
                 albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows,
                                      track_file_rows) = inventory_rows(snapshot_file_cache)
                 unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
-            library_file_changes.apply_ready(connection, handed_now, config=self._config)
+            prepared_inventory_mutation_revision = library_file_changes.apply_ready(
+                connection, handed_now, prepared_inventory_mutation_revision, config=self._config)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
                 # Covers were saved while this scan ran (the cover lookup runs during
                 # scans). Keep the scan and take those newer covers instead of
@@ -7687,6 +7689,20 @@ def _retire_placeholder_albums_sql() -> str:
     """
 
 
+# The library row's metadata with its inventory revision one higher: every statement that moves the revision.
+NEXT_INVENTORY_REVISION_METADATA_SQL = """coalesce(library.libraries.metadata, '{}'::jsonb)
+                   || jsonb_build_object(
+                        'inventory_mutation_revision',
+                        coalesce(
+                          nullif(
+                            library.libraries.metadata ->> 'inventory_mutation_revision',
+                            ''
+                          )::bigint,
+                          0
+                        ) + 1
+                      )"""
+
+
 def _increment_inventory_mutation_revision_sql() -> str:
     return """
         with bootstrap_context as (
@@ -7704,17 +7720,7 @@ def _increment_inventory_mutation_revision_sql() -> str:
              -- The same transaction publishes relations before it commits, so
              -- it never marks them stale: a loose-track-only change has no
              -- album journal rows to justify a stale status.
-             set metadata = coalesce(library.libraries.metadata, '{}'::jsonb)
-                   || jsonb_build_object(
-                        'inventory_mutation_revision',
-                        coalesce(
-                          nullif(
-                            library.libraries.metadata ->> 'inventory_mutation_revision',
-                            ''
-                          )::bigint,
-                          0
-                        ) + 1
-                      ),
+             set metadata = """ + NEXT_INVENTORY_REVISION_METADATA_SQL + """,
                  updated_at = now()
           from bootstrap_context
           where library.libraries.id = bootstrap_context.library_id

@@ -2905,8 +2905,10 @@ class PostgresScanCacheAdapter:
                         "Targeted inventory tag persistence did not update every selected file."
                     )
                 with persistence_stage("album_metadata_refresh"):
+                    # A blank-Album track its siblings keep gets its artist split like any album track.
                     _refresh_edited_album_metadata(connection, self._build_albums,
-                        [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
+                        [str(entry.get("path") or path) for path, entry in updated_entries.items()],
+                        normalized_changed_fields, credit_tracks=detached_media_edit)
                 committed_relation_state = _patch_structural_relation_projection(
                     connection, config=self._config, previous_entries=previous_entries,
                     updated_entries=updated_entries, source_album_vacated=False,
@@ -5931,17 +5933,24 @@ def _persist_additional_track_tags(connection, build_albums, paths, previous, up
         "resolved_path_count", "track_file_rows_updated",
     )) or int(result.get("track_rows_updated") or 0) != int(result.get("resolved_track_count") or len(paths))):
         raise RuntimeError("Combined tag persistence did not update every selected track.")
-    _refresh_edited_album_metadata(connection, build_albums, paths, changed)
+    # The track keeps or regains an album here (a blank-Album edit its siblings keep, a restore): its artist
+    # and the album's credits are split as the complete build splits them, not stored as the raw tag.
+    _refresh_edited_album_metadata(connection, build_albums, paths, changed, credit_tracks=True)
     return int(result.get("inventory_mutation_revision") or 0)
 
 
-def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fields):
+def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fields, *, credit_tracks=False):
+    """Rewrite what the edited tracks' albums derive from them, from the complete build's own rows
+    (``_inventory_rows_from_albums``) over each album's retained tracks: the changed metadata fields and, with
+    ``credit_tracks`` when the artist changed, the edited tracks' artist and the album's track credits (one
+    splitting rule for every writer)."""
     fields = set()
     if "album_type" in changed_fields:
         fields.add("release_type")
     if "album_rating" in changed_fields:
         fields.update(("tag_album_rating", "tag_album_rating_source"))
-    if not fields:
+    credits = credit_tracks and bool(changed_fields & {"artist", "album_artist"})
+    if not fields and not credits:
         return
     keys = [row["album_key"] for row in connection.execute("""
         select distinct albums.album_key
@@ -5964,17 +5973,49 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
         albums = build_albums(entries, set())
         if not albums:
             raise RuntimeError("Edited album metadata could not be projected from its retained tracks.")
-        _, rows, _, _, _ = _inventory_rows_from_albums(entries, albums, include_track_inventory=False)
-        metadata = _jsonb_compatible(rows[0]["metadata"])
-        connection.execute("""
-            update library.local_albums set metadata = coalesce(metadata, '{}'::jsonb) || %s::jsonb
-            where album_key = %s and library_id = (
-                select libraries.id from library.libraries libraries
-                join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
-                where owners.owner_key = 'local-bootstrap-owner'
-                  and libraries.name = 'Local Library' and libraries.library_kind = 'local'
-            )
-        """, (_jsonb({field: metadata.get(field) for field in fields}), key))
+        artists, rows, featured, tracks, _ = _inventory_rows_from_albums(
+            entries, albums, include_track_inventory=credits)
+        if fields:
+            metadata = _jsonb_compatible(rows[0]["metadata"])
+            connection.execute("""
+                update library.local_albums set metadata = coalesce(metadata, '{}'::jsonb) || %s::jsonb
+                where album_key = %s and library_id = (
+                    select libraries.id from library.libraries libraries
+                    join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+                    where owners.owner_key = 'local-bootstrap-owner'
+                      and libraries.name = 'Local Library' and libraries.library_kind = 'local'
+                )
+            """, (_jsonb({field: metadata.get(field) for field in fields}), key))
+        if credits:
+            _store_edited_track_credits(connection, key, paths, albums, artists, featured, tracks)
+
+
+def _store_edited_track_credits(connection, album_key, paths, albums, artists, featured, tracks):
+    """The edited tracks' artists and their album's credits as the complete build derived them, written as a
+    targeted publication writes them: upserted, then the album's scan credits the build no longer names removed
+    (other sources stay). The stored album keeps its key, so the build must see the retained tracks as one album."""
+    if len(albums) != 1:
+        raise RuntimeError("Edited album credits require the retained tracks to form one album.")
+    edited = {value for path in paths for value in (path, str(Path(path)))}
+    track_artists = {row["track_key"]: row["artist_key"] for row in tracks if row["track_key"] in edited}
+    current = [{**row, "album_key": album_key} for row in featured]
+    for row in artists:
+        connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
+    for row in current:
+        connection.execute(_upsert_local_album_featured_artist_sql(), row)
+    connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
+        "current_featured_rows": _jsonb([{field: row[field] for field in ("album_key", "artist_key", "featured_kind")}
+                                         for row in current]),
+        "synchronized_sources": _SYNCHRONIZED_FEATURED_ARTIST_SOURCES,
+        "affected_album_keys": [album_key],
+    })
+    connection.execute("""
+        update library.local_tracks tracks set artist_id = artists.id
+        from library.local_track_files files, library.local_artists artists,
+          jsonb_each_text(%s::jsonb) as edited(private_path, artist_key)
+        where files.track_id = tracks.id and files.private_path = edited.private_path
+          and artists.library_id = tracks.library_id and artists.artist_key = edited.artist_key
+    """, (_jsonb(track_artists),))
 
 
 def _structural_destination_album_projection(

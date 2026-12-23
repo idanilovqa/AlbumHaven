@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const root = path.resolve(__dirname, '../..');
 const { renderPlaybackControlCluster } = require(path.join(root, 'music_app/static/js/runtime/playback-control-cluster.js'));
 const { renderButton } = require(path.join(root, 'music_app/static/js/button-component.js'));

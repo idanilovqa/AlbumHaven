@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { renderActionButton } = require('../../music_app/static/js/button-component.js');
 const { renderPlaybackControlCluster } = require('../../music_app/static/js/runtime/playback-control-cluster.js');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');

@@ -27,7 +27,9 @@ merge, and stable cannot be promoted before it.
    successful `PR Gates` pull-request run for exactly that head whose
    `Cloud Verification Gate` job succeeded. That gate fails for focused,
    `skip_tests`, draft and fork runs, so it is the complete-pipeline proof.
-   The same run's `Android Build, Lint and Unit Tests` job and every
+   The same run's `Android Build, Lint and Stable Unit Tests` and `Android Sandbox Unit Tests`
+   legs (before the sandbox flavor's unit tests ran apart, the single `Android Build, Lint and Unit Tests`
+   job) and every
    `Android Instrumentation (...)` leg (`tests/ci/android-connected-jobs.json`;
    before the legs were split, the single `Android Instrumentation (API 29)` job) must also
    have succeeded; a run that skipped them (no Android change) cannot be promoted. They build and test that

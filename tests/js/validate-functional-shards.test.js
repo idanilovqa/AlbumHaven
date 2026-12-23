@@ -22,13 +22,14 @@ const {
   contractCases,
   packIncrementally,
   pairShardsIntoJobs,
+  predictShardSeconds,
   rebalanceShards,
   summarize,
 } = require('../../scripts/ci/pack-functional-shards.cjs');
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 165],
-  ['cover-providers', 73],
+  ['cover-providers', 74],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
 ]);
@@ -206,7 +207,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 424 cases', () => {
+test('functional shard contract is the stable packer assignment of all 425 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -226,7 +227,7 @@ test('functional shard contract is the stable packer assignment of all 424 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 424);
+  assert.equal(cases.length, 425);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -251,21 +252,22 @@ test('functional shard contract is the stable packer assignment of all 424 cases
   assert.equal(autoplayInvocation.cases[0].suite, 'playback-utilities');
 });
 
-// Owner questions 40 and 55: 38 shards on 22 runners, 32 shared two to a job and 6 runner-exclusive one to a job.
+// Owner questions 40 and 55, re-packed for 10.5-min jobs (P9 CI follow-up): 56 shards on 33 runners, 46 shared two
+// to a job and 10 runner-exclusive one to a job.
 test('functional jobs pair the longest shard with the shortest, two lanes to a runner', () => {
   const contract = readJson(shardContractPath);
   assert.equal(contract.assignment.lanesPerJob, LANES_PER_JOB);
   assert.equal(LANES_PER_JOB, 2);
-  assert.equal(contract.shards.length, 38);
-  assert.equal(contract.assignment.runnerExclusiveShardCount, 6);
-  assert.equal(contract.jobs.length, 22);
+  assert.equal(contract.shards.length, 56);
+  assert.equal(contract.assignment.runnerExclusiveShardCount, 10);
+  assert.equal(contract.jobs.length, 33);
   // The pairing is the approved assignment: an incremental pack keeps it while shard predictions drift.
-  assert.ok(contract.jobs.slice(0, 16).every((job) => job.lanes.length === LANES_PER_JOB));
-  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-32'] });
-  assert.deepEqual(contract.jobs[15], { name: 'functional-job-16', lanes: ['functional-16', 'functional-17'] });
+  assert.ok(contract.jobs.slice(0, 23).every((job) => job.lanes.length === LANES_PER_JOB));
+  assert.deepEqual(contract.jobs[0], { name: 'functional-job-1', lanes: ['functional-1', 'functional-46'] });
+  assert.deepEqual(contract.jobs[22], { name: 'functional-job-23', lanes: ['functional-23', 'functional-24'] });
   // Question 27: each runner-exclusive pack runs alone on its runner.
-  assert.deepEqual(contract.jobs.slice(16), [33, 34, 35, 36, 37, 38].map((shard, index) => (
-    { name: `functional-job-${17 + index}`, lanes: [`functional-${shard}`] })));
+  assert.deepEqual(contract.jobs.slice(23), [47, 48, 49, 50, 51, 52, 53, 54, 55, 56].map((shard, index) => (
+    { name: `functional-job-${24 + index}`, lanes: [`functional-${shard}`] })));
   assert.deepEqual(loadValidator().validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error)), []);
 
   const odd = pairShardsIntoJobs([
@@ -299,9 +301,9 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
     return validateFunctionalShardContract(contract, null).filter((error) => /job|lane/.test(error));
   };
   assert.match(jobErrors((contract) => { contract.jobs[1].lanes[1] = 'functional-1'; }).join('\n'),
-    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-31 must run in a functional job/);
-  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-41'); }).join('\n'),
-    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-41/);
+    /functional-1 runs in both functional-job-1 and functional-job-2[\s\S]*functional-45 must run in a functional job/);
+  assert.match(jobErrors((contract) => { contract.jobs[0].lanes.push('functional-61'); }).join('\n'),
+    /functional-job-1 must run 1 through 2 lanes[\s\S]*unknown shard functional-61/);
   assert.match(jobErrors((contract) => { contract.jobs[0].name = 'functional-1'; }).join('\n'),
     /named functional-job-1 through functional-job-N/);
   assert.match(jobErrors((contract) => { delete contract.assignment.lanesPerJob; }).join('\n'), /must state lanesPerJob/);
@@ -310,10 +312,10 @@ test('functional job validation rejects a shard run twice, a missing shard, an u
 test('a focused selection runs only the jobs of its shards, each with only its selected lanes', () => {
   const { functionalJobsForShards } = loadValidator();
   const contract = readJson(shardContractPath);
-  assert.deepEqual(functionalJobsForShards(contract, ['functional-32', 'functional-2', 'functional-31', 'functional-35']), [
-    { name: 'functional-job-1', lanes: ['functional-32'] },
-    { name: 'functional-job-2', lanes: ['functional-2', 'functional-31'] },
-    { name: 'functional-job-19', lanes: ['functional-35'] },
+  assert.deepEqual(functionalJobsForShards(contract, ['functional-46', 'functional-2', 'functional-45', 'functional-49']), [
+    { name: 'functional-job-1', lanes: ['functional-46'] },
+    { name: 'functional-job-2', lanes: ['functional-2', 'functional-45'] },
+    { name: 'functional-job-26', lanes: ['functional-49'] },
   ]);
   assert.deepEqual(functionalJobsForShards(contract, []), []);
   assert.deepEqual(functionalJobsForShards(contract, contract.shards.map((shard) => shard.name)), contract.jobs);
@@ -357,7 +359,9 @@ test('removing or adding one functional case moves no other case and keeps every
 
 test('a requested rebalance moves only the cases it reports and lowers the critical path', () => {
   const { contract, matrix, weights } = packingInputs();
-  const before = summarize(contract, matrix, weights).criticalPathMinutes;
+  // Unrounded seconds: criticalPathMinutes rounds to 0.1 min, which hides a move that saves a few seconds.
+  const peakSeconds = (shards) => Math.max(...shards.map((shard) => predictShardSeconds(shard, matrix, weights)));
+  const before = peakSeconds(contract.shards);
   const { shards, moved } = rebalanceShards({
     shards: contract.shards, matrixRows: matrix, weights, maxMoves: 2, suitePrerequisites: contract.suitePrerequisites,
   });
@@ -365,7 +369,7 @@ test('a requested rebalance moves only the cases it reports and lowers the criti
     assert.equal(shards, contract.shards);
     return;
   }
-  assert.ok(summarize({ ...contract, shards }, matrix, weights).criticalPathMinutes < before);
+  assert.ok(peakSeconds(shards) < before);
   const after = shardOfEachCase(shards);
   const changed = [...shardOfEachCase(contract.shards)].filter(([key, shard]) => after.get(key) !== shard);
   assert.deepEqual(changed.map(([key]) => key.split('|').pop()).sort(), [...moved].sort());
@@ -1887,7 +1891,7 @@ test('functional workflow runs every generated job at once on Windows, each shar
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_json\)\s*\}\}/);
+  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_run_json\)\s*\}\}/);
   assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
   assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
   assert.match(jobScript, /run-functional-lane\.ps1/);
@@ -2045,7 +2049,7 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   )?.[0] || '';
   assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
-  assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
+  assert.match(trustedCheckout, /git --no-replace-objects archive --format=zip "--output=\$archive" \$env:TRUSTED_BASE_SHA -- scripts\/ci\s/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);
 
   const fetchStep = job.match(/- name:\s*Fetch functional fixture[\s\S]*?(?=\n\s+- name:)/i)?.[0] || '';
@@ -2169,18 +2173,25 @@ for (const selector of [
     };
     const discoveryCalls = [];
     const spawnCalls = [];
-    const localRequire = (name) => name === 'node:child_process' ? {
-      spawnSync(_executable, args) {
-        if (args.includes('--list')) {
-          discoveryCalls.push(args);
-          const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
-          const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
-          return { status: 0, stdout: cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`).join('\n') };
-        }
-        spawnCalls.push(args);
-        throw new Error('Unexpected fixture or test subprocess');
-      },
-    } : nativeRequire(name);
+    const spawnSync = (_executable, args) => {
+      if (args.includes('--list')) {
+        discoveryCalls.push(args);
+        const config = args.find((arg) => arg.startsWith('--config=')).slice(9);
+        const cases = ownedCases(contract).filter((ownedCase) => ownedCase.config === config);
+        return { status: 0, stdout: [
+          ...cases.map((ownedCase) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify(ownedCase)}`),
+          `ALBUM_HAVEN_FUNCTIONAL_LIST_END=${JSON.stringify({ count: cases.length })}`,
+        ].join('\n') };
+      }
+      spawnCalls.push(args);
+      throw new Error('Unexpected fixture or test subprocess');
+    };
+    // Discovery lists through playwright-list.cjs's file-backed spawn; every other subprocess uses child_process.
+    const localRequire = (name) => {
+      if (name === 'node:child_process') return { spawnSync };
+      if (name === './playwright-list.cjs') return { spawnSyncWithFileStdout: spawnSync };
+      return nativeRequire(name);
+    };
     localRequire.main = moduleObject;
     const output = { write() {} };
     try {
@@ -2198,6 +2209,30 @@ for (const selector of [
     }
   });
 }
+
+validatorTest('discovery refuses a functional listing that was cut off or lost its end-of-list line', () => {
+  const line = (title) => `ALBUM_HAVEN_FUNCTIONAL_CASE=${JSON.stringify({ project: 'functional', test: 'tests/e2e/specs/a.spec.js', case: title })}`;
+  const discover = (stdout) => loadValidator().discoverFunctionalCases({
+    repoRoot,
+    spawnSyncFn: () => ({ status: 0, stdout, stderr: '' }),
+  });
+  assert.throws(() => discover(`${line('FTC-A one')}\n${line('FTC-B two')}\n`), /incomplete: listed 2 cases, without the end-of-list line/);
+  assert.throws(() => discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":2}\n`),
+    /incomplete: listed 1 cases, but the reporter ended at 2/);
+  const complete = discover(`${line('FTC-A one')}\nALBUM_HAVEN_FUNCTIONAL_LIST_END={"count":1}\n`);
+  assert.equal(complete.length, EXPECTED_FUNCTIONAL_CONFIGS.length);
+});
+
+test('the file-backed spawn returns everything a child wrote before it exited', () => {
+  const { spawnSyncWithFileStdout } = require('../../scripts/ci/playwright-list.cjs');
+  const lines = 20000;
+  const result = spawnSyncWithFileStdout(process.execPath, ['-e',
+    `for (let i = 0; i < ${lines}; i += 1) process.stdout.write('line ' + i + '\\n'); process.exit(0);`]);
+  assert.equal(result.status, 0);
+  const written = result.stdout.trimEnd().split('\n');
+  assert.equal(written.length, lines);
+  assert.equal(written.at(-1), `line ${lines - 1}`);
+});
 
 validatorTest('the row guard names writes outside declared ownership and enforces only fully verified invocations', () => {
   const validator = loadValidator();
@@ -2755,4 +2790,35 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
   const chargedAt = output.indexOf(strayPath);
   const rerunGuardAt = output.search(/"invocation":"[^"]*-retry"/u);
   assert.ok(chargedAt >= 0 && rerunGuardAt > chargedAt);
+});
+
+test('every trusted fixture downloader reads the base from its checkout and fetches only a lagging base, authenticated', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
+  assert.equal(steps.length, 3);
+  // A step's body ends before the comment lines that introduce the next step.
+  const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
+  assert.equal(new Set(bodies).size, 1, 'the three trusted downloaders must stay identical');
+  const [body] = bodies;
+  // Run 51074597324: an anonymous fetch from github.com answered 403. The first parent needs no network.
+  assert.doesNotMatch(body, /git init|sparse-checkout|--filter=blob:none/);
+  assert.match(body, /\$parent = git --no-replace-objects rev-parse HEAD\^1\n/);
+  assert.match(body, /git --no-replace-objects archive /);
+  const lagging = body.slice(body.indexOf('if ($parent -ne $env:TRUSTED_BASE_SHA) {'), body.indexOf('$archive = '));
+  assert.match(lagging, /GIT_CONFIG_KEY_0 = 'http\.https:\/\/github\.com\/\.extraheader'/);
+  assert.match(lagging, /git fetch --quiet --no-tags --depth=1 origin \$env:TRUSTED_BASE_SHA\n/);
+  assert.match(lagging, /Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0\n/);
+  assert.equal((body.match(/git fetch /g) || []).length, 1, 'the only fetch is the lagging-base path');
+  for (const step of steps) {
+    assert.match(step, /GITHUB_TOKEN: \$\{\{ github\.token \}\}\n/);
+    assert.doesNotMatch(step, /secrets\./);
+  }
+  for (const job of ['e2e_performance_library_image', 'e2e_performance_ci', 'e2e_functional']) {
+    const start = workflow.indexOf(`\n  ${job}:\n`);
+    const checkout = workflow.slice(start).match(/uses: actions\/checkout@v5\n\s+with:\n[\s\S]*?(?=\n\s+- name:)/)[0];
+    assert.match(checkout, /^\s+fetch-depth: 2$/m, `${job} must check out the trusted base as the first parent`);
+    // Straight after the checkout, before any script of the tested commit could change what .git answers.
+    const names = workflow.slice(start + 1).split(/\n  [a-z_0-9]+:\n/)[0].match(/^      - name: .*$/gm).map((line) => line.slice(14));
+    assert.deepEqual(names.slice(0, 2), ['Checkout pull request', 'Checkout trusted fixture downloader'], job);
+  }
 });

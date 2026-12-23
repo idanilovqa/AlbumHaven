@@ -51,6 +51,10 @@ REOPEN_HOLD_SECONDS = 5
 TRANSPORT_LOST = re.compile(r"device offline|error: closed|device '[^']*' not found|no devices/emulators found")
 ADB_ATTEMPTS = 3
 READY_SECONDS = 180
+# A fresh emulator reports sys.boot_completed before it has a validated network, and its attestation keys
+# come from remote key provisioning over that network; without them every device key fails (run
+# 51083253457: OUT_OF_KEYS_PENDING_INTERNET_CONNECTIVITY, so the first case's check ended device_unsupported).
+ONLINE_SECONDS = 300
 
 PAGE = """<!doctype html><title>Update Target</title><body style="background:#2a6">Update Target
 <script>
@@ -294,6 +298,30 @@ class Device:
         self.shell(f"dumpsys deviceidle whitelist +{PACKAGE}")
 
 
+def online_with_attestation_keys(device: Device) -> float:
+    """Waits, polling the device's own state, until its default network is validated and, where Android
+    provisions attestation keys remotely, a provisioned key is there. Returns the seconds it waited."""
+    started = time.time()
+
+    def validated() -> bool:
+        state = device.shell("dumpsys connectivity", check=False)
+        default = re.search(r"^Active default network: (\d+)", state, re.M)
+        return bool(default) and any(
+            f"NetworkAgentInfo{{network{{{default.group(1)}}}" in line and "IS_VALIDATED" in line
+            for line in state.splitlines()
+        )
+
+    wait("a validated default network on the device", validated, ONLINE_SECONDS)
+    if device.shell("service check remote_provisioning", check=False).strip().endswith(": found"):
+        # Prints the chain of a provisioned key, assigning one to the shell; fails while none is provisioned.
+        wait(
+            "a remotely provisioned attestation key",
+            lambda: "BEGIN CERTIFICATE" in device.shell("cmd remote_provisioning certify default", check=False),
+            max(1.0, ONLINE_SECONDS - (time.time() - started)),
+        )
+    return time.time() - started
+
+
 def wait(what: str, condition, seconds: float = 90):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -529,6 +557,8 @@ def main():
             lambda *args: notifies_without_appear_on_top(*args, broadcast_lost=True),
         ),
     ]
+    device.recover()
+    print(f"device online with attestation keys after {online_with_attestation_keys(device):.1f} s", flush=True)
     failures = 0
     for name, case in cases:
         origin = Origin(manifest, apk)

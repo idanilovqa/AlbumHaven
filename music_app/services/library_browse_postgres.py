@@ -1174,9 +1174,11 @@ class PostgresLibraryBrowseRepository:
                         "totals": _loose_tracks_totals(totals),
                     }
             phase_done("store_read")
+            # Every answer that read the store's state names its revision, a search's included: a search sent
+            # before the first status poll asked with none, and its answer is what the client keys it by.
             revision = (
                 {"loose_tracks_revision": loose_track_store.revision(state, waiting=waiting)}
-                if waiting is not None and not fold_search_accents(query.strip()) else {}
+                if waiting is not None else {}
             )
             failed = bool(state) and state.get("status") == "failed"
             not_ready_flags = (

@@ -1001,6 +1001,7 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
             _raise_backfill_failure(error)
     _DUPLICATES_READY.add(repository._database_url)
     evaluated = outrun = 0
+    started, cpu_started = time.perf_counter(), time.thread_time()
     # Walks by key, each mark tried once per walk. A drain's own writes set no mark; a writer's mark set
     # during a walk is free to take afterwards, so another walk evaluates it; a mark a writer still holds is
     # not, so it never makes the pass wait or spin.
@@ -1050,6 +1051,13 @@ def _bring_up_to_date(repository: Any, connection: Any, library_id: int, *, rebu
              as marks""",
         {"library_id": library_id},
     ).fetchone(), "marks"))
+    if evaluated:
+        # Its own CPU time bounds how long the pass can have kept other threads from the interpreter
+        # (FTC-TAGS-026P: a save stood still for 670 ms, and nothing said whether a pass ran beside it).
+        _LOGGER.info("Problematic Files changes evaluated %s", json.dumps({
+            "changes": evaluated, "waiting": left, "elapsed_ms": round((time.perf_counter() - started) * 1000),
+            "cpu_ms": round((time.thread_time() - cpu_started) * 1000),
+        }))
     return left, free
 
 
@@ -1374,12 +1382,25 @@ def library_scan_running(database_url: str) -> bool:
         return database_url in _SCANNING
 
 
-_WAITING_MARKS_SQL = """
-    select exists (select 1 from library.problematic_index_dirty_albums where library_id = %(library_id)s)
-        or exists (select 1 from library.problematic_loose_groups
-                   where library_id = %(library_id)s and marked_xid is not null)
-        or exists (select 1 from library.problematic_dirty_cue_sources where library_id = %(library_id)s) as marked
-"""
+def _scan_running_anywhere(repository: Any) -> bool:
+    """``library_scan_running``, also for a scan the background worker runs (worker mode): its job row."""
+    if library_scan_running(repository._database_url):
+        return True
+    if not _in_worker(repository):
+        return False
+    from music_app.services.library_scan_job import SCAN_JOB_KIND
+
+    return (_live_job(repository, SCAN_JOB_KIND) or {}).get("state") == "running"
+
+
+# Whether a change waits for the index: at most one row of each kind of mark. Loose groups keep their row once
+# evaluated, so theirs follows 0294's partial index in order: a plain exists read every group while the planner's
+# statistics still counted them as marked.
+_WAITING_MARKS_OF = """exists (select 1 from library.problematic_index_dirty_albums where library_id = ({library}))
+        or (select item_key from library.problematic_loose_groups
+            where library_id = ({library}) and marked_xid is not null order by item_key limit 1) is not null
+        or exists (select 1 from library.problematic_dirty_cue_sources where library_id = ({library}))"""
+_WAITING_MARKS_SQL = f"select {_WAITING_MARKS_OF.format(library='%(library_id)s')} as marked"
 
 
 def _queue_waiting_marks(repository: Any) -> None:
@@ -1455,10 +1476,10 @@ def _in_worker(repository: Any) -> bool:
     return not web_runs_background(repository._config)
 
 
-def _live_job(repository: Any) -> dict[str, object] | None:
+def _live_job(repository: Any, kind: str = MAINTENANCE_JOB_KIND) -> dict[str, object] | None:
     from music_app.worker import job_store
 
-    return job_store(repository._config).live_job(MAINTENANCE_JOB_KIND)
+    return job_store(repository._config).live_job(kind)
 
 
 def in_progress(repository: Any) -> bool:
@@ -1546,7 +1567,12 @@ _REVISION_OF = """
     select (extract(epoch from updated_at) * 1000000)::bigint::text as revision from library.problematic_index_state
     where library_id = ({library}) and status = 'ready'
 """
-_REVISION_SQL = _REVISION_OF.format(library=_LIBRARY_SQL)
+# For /status, in one statement: the revision, and whether a change waits for the index.
+_REVISION_SQL = f"""
+    with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id)
+    select revision, {_WAITING_MARKS_OF.format(library="select library_id from library_scope")} as marked
+    from ({_REVISION_OF.format(library="select library_id from library_scope")}) as ready
+"""
 _READ_PAGE_SQL = f"""
     with library_scope as materialized (select ({_LIBRARY_SQL}) as library_id),
     page as (
@@ -1626,7 +1652,12 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
 def revision(repository: Any) -> str | None:
     """For /status: the index's revision, moved by every evaluation and backfill (one keyed read). An open list
     reads again when it differs from the one its first page was read at (FTC-UTIL-PROBLEMS-014). None when this
-    repository keeps no ready index."""
+    repository keeps no ready index.
+
+    Only an evaluation moves it, and a change can wait with no pass queued for it: a pass that finds another
+    evaluator holding the lock ends without evaluating, and that evaluator may have read its marks before the
+    change. So a poll that sees a change waiting hands it to the background pass, except during a library scan,
+    whose end queues that pass."""
     if not _available(repository):
         return None
     try:
@@ -1636,7 +1667,11 @@ def revision(repository: Any) -> str | None:
         if _is_undefined_table(error):
             return None
         raise
-    return None if row is None else str(_value(row, "revision"))
+    if row is None:
+        return None
+    if _value(row, "marked") and not _scan_running_anywhere(repository):
+        queue_maintenance(repository)
+    return str(_value(row, "revision"))
 
 
 def read_first_page(repository: Any, *, limit: int, phase_ms: dict[str, float] | None = None,

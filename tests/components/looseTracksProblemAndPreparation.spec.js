@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // The Loose Tracks page through its real owners (openNonAlbumModal, the mobile page outlet and the status note
 // owner) at phone width: only a track Problematic Files lists shows "!" with that entry's reasons, and the

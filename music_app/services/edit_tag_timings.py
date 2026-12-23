@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from math import isfinite
 from threading import Lock
-from time import perf_counter
+from time import perf_counter, process_time, thread_time
 
 
 _EDIT_TAG_PHASES = frozenset({
@@ -101,6 +101,11 @@ class EditTagTimingRecorder:
         self._clock = clock
         self._lock = Lock()
         self._phase_timings_ms: dict[str, float] = {}
+        # CPU time beside each measured phase's wall time (FTC-TAGS-032P: one save stretched in every phase at once).
+        # Wall far above both says the process was off CPU; process near wall with thread low says another thread
+        # of this process ran. A phase that hands work to a pool (media writes) shows low thread CPU by design.
+        # Windows counts both clocks in scheduler ticks (about 15.6 ms).
+        self._phase_cpu_ms: dict[str, dict[str, float]] = {}
         self._pool_lease_timings_ms: dict[str, dict[str, float]] = {}
         self._pool_lease_counts: dict[str, dict[str, int]] = {}
         self._pool_available_observed_workloads: set[str] = set()
@@ -112,11 +117,16 @@ class EditTagTimingRecorder:
     @contextmanager
     def measure(self, phase: str) -> Iterator[None]:
         started_at = self._clock()
+        thread_started, process_started = thread_time(), process_time()
         gc_before = gc_pause_totals()
         try:
             yield
         finally:
             self.record(phase, (self._clock() - started_at) * 1000)
+            with self._lock:
+                cpu = self._phase_cpu_ms.setdefault(str(phase).strip(), {"thread": 0.0, "process": 0.0})
+                cpu["thread"] += (thread_time() - thread_started) * 1000
+                cpu["process"] += (process_time() - process_started) * 1000
             if pause := _gc_pause_since(gc_before):
                 with self._lock:
                     self._gc_pause_by_step[phase] = pause
@@ -225,6 +235,10 @@ class EditTagTimingRecorder:
                 "postgres_commit_stages_ms": {
                     stage: round(elapsed_ms, 2)
                     for stage, elapsed_ms in self._postgres_commit_stages_ms.items()
+                },
+                "phase_cpu_ms": {
+                    phase: {clock: round(elapsed_ms, 2) for clock, elapsed_ms in cpu.items()}
+                    for phase, cpu in self._phase_cpu_ms.items()
                 },
                 "pool_lease_timings_ms": {
                     workload: {

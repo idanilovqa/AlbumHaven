@@ -222,6 +222,104 @@ def test_configured_library_root_paths_snapshot_reuses_durable_settings_loaded_f
     assert load_count == 1
 
 
+def _blocking_roots_store(monkeypatch, read_root, saved_root):
+    """A roots store whose reads wait for `release`, counting the reads in progress."""
+    import threading
+
+    state = SimpleNamespace(reading=0, most_reading=0, release=threading.Event(), entered=threading.Condition())
+
+    def settings(root):
+        return {"version": 1, "main_library_roots": [{"id": "main", "path": str(root)}],
+                "hoarding_library_roots": [], "new_arrivals_roots": [], "move_policy": {}}
+
+    class Store:
+        def __init__(self, _config):
+            pass
+
+        def load_settings(self):
+            with state.entered:
+                state.reading += 1
+                state.most_reading = max(state.most_reading, state.reading)
+                state.entered.notify_all()
+            assert state.release.wait(5), "the read was never released"
+            with state.entered:
+                state.reading -= 1
+            return settings(read_root)
+
+        def save_settings(self, _raw_payload):
+            return settings(saved_root)
+
+    monkeypatch.setattr("music_app.services.library_roots.PostgresLibraryRootSettingsStore", Store)
+    return state
+
+
+def _roots_config(tmp_path):
+    return {"MUSIC_DIR": tmp_path / "Music", "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app",
+            "PERSISTENCE_BACKENDS": {"library_roots": "postgres"}}
+
+
+def test_a_roots_snapshot_miss_reads_outside_the_lock_so_readers_never_queue_behind_one_read(tmp_path, monkeypatch):
+    """FTC-GALLERY-NAV-036: several cover workers missed the snapshot together and all waited behind one Postgres
+    read held under the snapshot lock. Each now reads on its own, and all get the roots."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = (tmp_path / "Music").resolve()
+    state = _blocking_roots_store(monkeypatch, root, root)
+    config = _roots_config(tmp_path)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        readers = [executor.submit(library_roots.configured_library_root_paths_snapshot, config) for _ in range(3)]
+        with state.entered:
+            all_reading = state.entered.wait_for(lambda: state.reading == 3, timeout=2)
+        state.release.set()
+        assert all_reading, f"readers queued behind one read: {state.most_reading} of 3 were reading at once"
+        assert [reader.result(timeout=5) for reader in readers] == [(root,)] * 3
+    assert config[library_roots._CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY] == (root,)
+
+
+def test_a_roots_save_during_a_snapshot_read_is_never_overwritten_by_that_read(tmp_path, monkeypatch):
+    """A read that started before a save returns the saved roots and never publishes its older ones over them."""
+    import threading
+
+    read_root = (tmp_path / "Before").resolve()
+    saved_root = (tmp_path / "Saved").resolve()
+    state = _blocking_roots_store(monkeypatch, read_root, saved_root)
+    config = _roots_config(tmp_path)
+    result = []
+    reader = threading.Thread(target=lambda: result.append(library_roots.configured_library_root_paths_snapshot(config)))
+    reader.start()
+    with state.entered:
+        assert state.entered.wait_for(lambda: state.reading == 1, timeout=2)
+    saver = threading.Thread(target=library_roots.save_library_root_settings,
+                             args=(config, {"main_library_roots": [{"id": "main", "path": str(saved_root)}]}))
+    saver.start()
+    saver.join(2)
+    saved_during_the_read = not saver.is_alive()
+    state.release.set()
+    saver.join(5)
+    reader.join(5)
+    assert saved_during_the_read, "the save waited for the read"
+    assert result == [(saved_root,)], "the reader gets the roots the save published"
+    assert library_roots.configured_library_root_paths_snapshot(config) == (saved_root,)
+
+
+def test_a_scoped_roots_save_during_a_snapshot_read_leaves_the_snapshot_for_the_next_reader(tmp_path, monkeypatch):
+    """A scoped save drops the shared snapshot; a read that started before it does not put its result back."""
+    import threading
+
+    root = (tmp_path / "Music").resolve()
+    state = _blocking_roots_store(monkeypatch, root, root)
+    monkeypatch.setattr("music_app.services.scoped_library_roots.save_scoped_roots", lambda *_args, **_kwargs: {})
+    config = _roots_config(tmp_path)
+    reader = threading.Thread(target=library_roots.configured_library_root_paths_snapshot, args=(config,))
+    reader.start()
+    with state.entered:
+        assert state.entered.wait_for(lambda: state.reading == 1, timeout=2)
+    library_roots.save_library_root_settings(config, {"main_library_roots": []}, library_id=7)
+    state.release.set()
+    reader.join(5)
+    assert library_roots._CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY not in config
+
+
 def test_save_library_root_settings_refreshes_authorization_snapshot(tmp_path, monkeypatch):
     original_root = (tmp_path / "Original").resolve()
     saved_root = (tmp_path / "Saved").resolve()

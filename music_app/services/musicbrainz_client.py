@@ -235,6 +235,9 @@ def _transport_classification(metadata: JsonDict, *, discovered_by_search: bool 
         "connection_error",
         "blocked",
         "exhausted",
+        # A loopback mirror that just refused a connection is skipped for a few minutes; that is an
+        # outage to retry, not an answer about the entity.
+        "mirror_unavailable",
     }:
         return "provider_unavailable"
     return "invalid_response"

@@ -32,7 +32,12 @@ param(
     [int]$SourceMaxEdge,
 
     [Parameter(Mandatory = $true)]
-    [string]$PythonPath
+    [string]$PythonPath,
+
+    # A folder the workflow caches on the generator's inputs (P9-CI-056). Holding a derivative this script made from
+    # the same inputs, it is copied in instead of running the generator; every check below still runs on it. Empty,
+    # it receives the derivative once those checks pass, its derivative.json marker last.
+    [string]$Cache = ''
 )
 
 Set-StrictMode -Version Latest
@@ -237,6 +242,9 @@ if (-not [IO.Path]::IsPathRooted($Destination)) {
 if (-not [IO.Path]::IsPathRooted($ProvenancePath)) {
     throw 'ProvenancePath must be an absolute path.'
 }
+if ($Cache -and -not [IO.Path]::IsPathRooted($Cache)) {
+    throw 'Cache must be an absolute path.'
+}
 
 $resolvedBase = Resolve-AbsoluteDirectory -Path $BaseFixtureRoot -Label 'BaseFixtureRoot'
 $resolvedGenerator = Resolve-AbsoluteDirectory -Path $GeneratorCheckout -Label 'GeneratorCheckout'
@@ -301,19 +309,64 @@ if (Test-Path -LiteralPath $resolvedDestination) {
     Remove-Item -LiteralPath $resolvedDestination
 }
 
-Push-Location -LiteralPath $resolvedGenerator
-try {
-    & $PythonPath -B -m generators.artwork_diversity `
-        --source $resolvedBase `
-        --destination $resolvedDestination `
-        --variant-count $VariantCount `
-        --source-max-edge $SourceMaxEdge
-    $generatorExitCode = $LASTEXITCODE
-} finally {
-    Pop-Location
+# The inputs a cached derivative must have been made from; the cache key names the same ones.
+$cacheIdentity = [ordered]@{
+    schemaVersion = 1
+    baseRelease = $ExpectedRelease
+    baseManifestSha256 = $actualBaseManifestSha256
+    generatorCommit = $generatorHead
+    variantCount = $VariantCount
+    sourceMaxEdge = $SourceMaxEdge
 }
-if ($generatorExitCode -ne 0) {
-    throw "Artwork-diversity generator failed with exit code $generatorExitCode."
+$cacheMarkerPath = $null
+$cachedDerivative = $null
+if ($Cache) {
+    $resolvedCache = Get-NormalizedPath -Path $Cache
+    foreach ($root in @($resolvedBase, $resolvedGenerator, $resolvedDestination)) {
+        if ((Test-PathInside -Candidate $resolvedCache -Root $root) -or (Test-PathInside -Candidate $root -Root $resolvedCache)) {
+            throw 'Unsafe cache path: the cache must be apart from the base fixture, generator checkout, and derivative.'
+        }
+    }
+    $cacheMarkerPath = Join-Path $resolvedCache 'derivative.json'
+    if (Test-Path -LiteralPath $cacheMarkerPath -PathType Leaf) {
+        $cachedDerivative = Get-Content -Raw -LiteralPath $cacheMarkerPath | ConvertFrom-Json
+        foreach ($name in $cacheIdentity.Keys) {
+            if ([string]$cachedDerivative.$name -ne [string]$cacheIdentity[$name]) {
+                throw "Cached derivative was made from other inputs: $name is $($cachedDerivative.$name), expected $($cacheIdentity[$name])."
+            }
+        }
+    } elseif (Test-Path -LiteralPath $resolvedCache) {
+        if (@(Get-ChildItem -LiteralPath $resolvedCache -Force).Count -ne 0) {
+            throw 'An artwork-diversity cache without its derivative.json marker must be empty.'
+        }
+    }
+}
+
+if ($null -ne $cachedDerivative) {
+    $cachedArchive = [string]$cachedDerivative.archive
+    if ([string]::IsNullOrWhiteSpace($cachedArchive) -or [IO.Path]::GetFileName($cachedArchive) -ne $cachedArchive) {
+        throw 'Cached derivative archive must be a safe filename.'
+    }
+    New-Item -ItemType Directory -Path $resolvedDestination | Out-Null
+    Copy-Item -Path (Join-Path (Join-Path $resolvedCache 'derived') '*') -Destination $resolvedDestination -Recurse
+    Copy-Item -LiteralPath (Join-Path $resolvedCache $cachedArchive) `
+        -Destination (Join-Path (Split-Path -Parent $resolvedDestination) $cachedArchive)
+    Write-Host "[artwork-diversity] reused the cached derivative of generator $generatorHead"
+} else {
+    Push-Location -LiteralPath $resolvedGenerator
+    try {
+        & $PythonPath -B -m generators.artwork_diversity `
+            --source $resolvedBase `
+            --destination $resolvedDestination `
+            --variant-count $VariantCount `
+            --source-max-edge $SourceMaxEdge
+        $generatorExitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($generatorExitCode -ne 0) {
+        throw "Artwork-diversity generator failed with exit code $generatorExitCode."
+    }
 }
 
 $derivedManifestPath = Join-Path $resolvedDestination 'manifest.json'
@@ -402,6 +455,19 @@ if ($logicalTreeSha256 -ne ([string]$profile.logicalSha256).ToLowerInvariant()) 
 }
 
 $derivedManifestSha256 = Get-FileSha256 -Path $derivedManifestPath
+
+# A generated derivative that passed every check fills the empty cache; the marker goes last, so a cache the job
+# left half-written never counts as one.
+if ($cacheMarkerPath -and $null -eq $cachedDerivative) {
+    $cacheDerived = Join-Path $resolvedCache 'derived'
+    New-Item -ItemType Directory -Path $cacheDerived -Force | Out-Null
+    Copy-Item -Path (Join-Path $resolvedDestination '*') -Destination $cacheDerived -Recurse
+    Copy-Item -LiteralPath $archivePath -Destination (Join-Path $resolvedCache $archiveName)
+    $marker = [ordered]@{}
+    foreach ($name in $cacheIdentity.Keys) { $marker[$name] = $cacheIdentity[$name] }
+    $marker.archive = $archiveName
+    [IO.File]::WriteAllText($cacheMarkerPath, ($marker | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+}
 $provenance = [ordered]@{
     schemaVersion = 1
     profile = $profileName

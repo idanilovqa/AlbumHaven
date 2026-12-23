@@ -161,8 +161,8 @@ function validateFunctionalShards(contract, expectedCases) {
   if (contract?.schemaVersion !== 2) errors.push('functional shard contract must use schemaVersion 2');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length === 0 || contract.shards.length > 40) {
-    errors.push('functional contract must declare one to forty shards');
+  if (!Array.isArray(contract?.shards) || contract.shards.length === 0 || contract.shards.length > 60) {
+    errors.push('functional contract must declare one to sixty shards');
     return errors;
   }
 
@@ -536,7 +536,7 @@ test('functional shard contract owns every browser-functional case exactly once'
   const errors = validateFunctionalShards(contract, expectedCases);
 
   assert.deepEqual(errors, []);
-  assert.equal(contract.shards.length, 38);
+  assert.equal(contract.shards.length, 56);
   assert.equal(contract.shards.every((shard) => shard.invocations.length > 0), true);
   assert.equal(contract.workersPerInvocation, 1);
 });

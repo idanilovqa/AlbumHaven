@@ -431,7 +431,7 @@ def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> No
         held_twice, both, as_long = held_twice + 1, both + (titled and timed), as_long + timed
         if titled or timed:
             pairs.append((track, song))
-    if not both or both < _COPIED_SHARE * held_twice and not as_long == held_twice >= 3:
+    if not pairs or both < _COPIED_SHARE * held_twice and not as_long == held_twice >= 3:
         return
     _pair_copies({**album, "copies": pairs}, result)
     copied = {track["id"] for track, _song in pairs}

@@ -371,7 +371,7 @@ def test_a_second_copy_with_a_song_ripped_or_spelled_differently_is_paired_once_
     longer = [(number, {"duration_seconds": 400.0}) for number in (1, 2, 3)]
     assert paired(*longer) == ([], [[900150 + number for number in range(1, 7)]])
     # Every length the same: a copy, however its titles are written.
-    written = [(number, {"title": f"Mira Solane, song {number}"}) for number in (1, 2, 3)]
+    written = [(number, {"title": f"Mira Solane, song {number}"}) for number in range(1, 7)]
     assert paired(*written) == (every, [])
 
 

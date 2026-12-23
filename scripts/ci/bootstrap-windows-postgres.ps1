@@ -241,7 +241,7 @@ function Invoke-PsqlText([string]$Psql, [string]$Role, [string]$Database, [strin
 function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]]$Migrations, $Seconds) {
     if ($Migrations.Count -eq 0) { return }
     $driver = [Text.StringBuilder]::new()
-    [void]$driver.AppendLine("select '[migration-done] start ' || extract(epoch from clock_timestamp());")
+    [void]$driver.AppendLine("select '[migration-start] ' || extract(epoch from clock_timestamp());")
     foreach ($migration in $Migrations) {
         if ($migration.name -notmatch '^[\w.-]+$') { throw "Invalid migration file name: $($migration.name)" }
         $file = (Join-Path $Root $migration.name).Replace('\', '/')
@@ -250,24 +250,24 @@ function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]
         [void]$driver.AppendLine('commit;').AppendLine('discard all;')
         [void]$driver.AppendLine("select '[migration-done] $($migration.name) ' || extract(epoch from clock_timestamp());")
     }
-    $driverPath = Join-Path ([IO.Path]::GetTempPath()) "album-haven-migrations-$([guid]::NewGuid().ToString('N')).sql"
+    $driverPath = Join-Path $RunnerTemp "album-haven-migrations-$DatabaseSuffix.sql"
     [IO.File]::WriteAllText($driverPath, $driver.ToString(), [Text.UTF8Encoding]::new($false))
-    $done = [ordered]@{}
+    $started = $null
+    $done = @{}
+    $previousErrorActionPreference = $ErrorActionPreference
     try {
-        $previousErrorActionPreference = $ErrorActionPreference
-        try {
-            $ErrorActionPreference = 'Continue'
-            & $Psql -X -w -q -At -v ON_ERROR_STOP=1 -h $HostName -p "$Port" -U $Names.Roles.migrator -d $Names.Database -f $driverPath 2>&1 | ForEach-Object {
-                if ("$_" -match '^\[migration-done\] (\S+) ([\d.]+)$') { $done[$Matches[1]] = [double]$Matches[2] } else { Write-Output $_ }
-            }
-            $exitCode = $LASTEXITCODE
-        } finally {
-            $ErrorActionPreference = $previousErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        & $Psql -X -w -q -At -v ON_ERROR_STOP=1 -h $HostName -p "$Port" -U $Names.Roles.migrator -d $Names.Database -f $driverPath 2>&1 | ForEach-Object {
+            if ("$_" -match '^\[migration-start\] ([\d.]+)$') { $started = [double]$Matches[1] }
+            elseif ("$_" -match '^\[migration-done\] (\S+) ([\d.]+)$') { $done[$Matches[1]] = [double]$Matches[2] }
+            else { Write-Output $_ }
         }
+        $exitCode = $LASTEXITCODE
     } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
         Remove-Item -LiteralPath $driverPath -Force -ErrorAction SilentlyContinue
     }
-    $previous = $done['start']
+    $previous = $started
     foreach ($migration in $Migrations) {
         if (-not $done.Contains($migration.name)) { throw "Migration failed: $($migration.name)" }
         $Seconds[$migration.name] = [math]::Round($done[$migration.name] - $previous, 2)

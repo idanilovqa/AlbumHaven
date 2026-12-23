@@ -26,17 +26,17 @@ const TIMING_HELPERS = Object.freeze([
 const LOAD_HELPERS = Object.freeze(['startCpuLoad']);
 const HELPER_ROOTS = Object.freeze(['tests/e2e/helpers', 'tests/e2e/support']);
 
+// A budget constant by its name. A budget also reaches a comparison through a name: a parameter whose default holds
+// one, a local set from one, or an argument at the call of a function that compares with its own parameter
+// (budgetReasons).
+const BUDGET_CONSTANT = /\b[A-Z][A-Z0-9_]*(?:_MS|BUDGET[A-Z0-9_]*|CEILING[A-Z0-9_]*|WITHIN[A-Z0-9_]*)\b/;
+const comparesWith = (name) => new RegExp(`\\.toBeLessThan(?:OrEqual)?\\(\\s*${name}\\s*\\)`);
 // Hand-written timing checks inside a test or a spec-local function.
 const INLINE_TIMING = Object.freeze([
   /expect\(\s*Date\.now\(\)\s*-\s*[\w.]+\s*\)\s*\.toBeLessThan/,
-  /\.toBeLessThan(?:OrEqual)?\(\s*[A-Z][A-Z0-9_]*(?:_MS|BUDGET[A-Z0-9_]*|CEILING[A-Z0-9_]*|WITHIN[A-Z0-9_]*)\s*\)/,
+  comparesWith(BUDGET_CONSTANT.source.replaceAll('\\b', '')),
 ]);
 const TITLE_TIMING = /\bwithin (?:\d[\d_,.]*\s*(?:ms|s)\b|a second\b)/i;
-// A budget constant by its name, as INLINE_TIMING names one. A budget also reaches a comparison through a name: a
-// parameter whose default holds one, a local set from one, or an argument at the call of a function that compares
-// with its own parameter (budgetReasons).
-const BUDGET_CONSTANT = /\b[A-Z][A-Z0-9_]*(?:_MS|BUDGET[A-Z0-9_]*|CEILING[A-Z0-9_]*|WITHIN[A-Z0-9_]*)\b/;
-const comparesWith = (name) => new RegExp(`\\.toBeLessThan(?:OrEqual)?\\(\\s*${regexEscape(name)}\\s*\\)`);
 
 function regexEscape(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -109,7 +109,7 @@ function localFunctions(source) {
   }).filter(({ body }) => /^[^]*?(?:function[^(]*\(|=>)/.test(body));
 }
 
-function reasonsIn(text, hazardNames, comparators = new Map()) {
+function reasonsIn(text, hazardNames, comparators = new Set()) {
   const reasons = [];
   for (const name of hazardNames) if (callPattern(name).test(text)) reasons.push(name);
   for (const pattern of INLINE_TIMING) if (pattern.test(text)) reasons.push(`inline timing check ${pattern.source}`);
@@ -140,9 +140,9 @@ function budgetReasons(text, comparators) {
   const reasons = [];
   for (const [, local, value] of text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g)) {
     const budget = BUDGET_CONSTANT.exec(value);
-    if (budget && comparesWith(local).test(text)) reasons.push(`budget ${budget[0]} in ${local}`);
+    if (budget && comparesWith(regexEscape(local)).test(text)) reasons.push(`budget ${budget[0]} in ${local}`);
   }
-  for (const name of comparators.keys()) {
+  for (const name of comparators) {
     for (const args of callArguments(text, name)) {
       const budget = BUDGET_CONSTANT.exec(args);
       if (budget) reasons.push(`${name} with budget ${budget[0]}`);
@@ -156,30 +156,26 @@ function budgetReasons(text, comparators) {
 function hazardousLocalFunctions(source) {
   const functions = localFunctions(source).map((fn) => ({ ...fn, parameters: parametersOf(fn.body) }));
   const hazards = new Map([...TIMING_HELPERS, ...LOAD_HELPERS].map((name) => [name, name]));
-  const comparators = new Map();
+  const comparators = new Set();
+  // A parameter that bounds a comparison in this function's own text, or in a comparator's arguments there.
+  const bounds = (parameter, own) => comparesWith(regexEscape(parameter)).test(own)
+    || [...comparators].some((other) => callArguments(own, other)
+      .some((args) => new RegExp(`(?<![\\w$.])${regexEscape(parameter)}(?![\\w$])`).test(args)));
   let changed = true;
   while (changed) {
     changed = false;
     for (const { name, body, parameters } of functions) {
       if (hazards.has(name)) continue;
       const own = body.slice(body.indexOf('(') + 1);
-      const defaulted = parameters.find(({ name: parameter, fallback }) => BUDGET_CONSTANT.test(fallback)
-        && (comparesWith(parameter).test(own) || [...comparators.keys()].some((other) => callArguments(own, other)
-          .some((args) => new RegExp(`(?<![\\w$.])${regexEscape(parameter)}(?![\\w$])`).test(args)))));
+      const defaulted = parameters.find(({ name: parameter, fallback }) => BUDGET_CONSTANT.test(fallback) && bounds(parameter, own));
       const reached = defaulted ? [`budget ${BUDGET_CONSTANT.exec(defaulted.fallback)[0]} in parameter ${defaulted.name}`]
         : reasonsIn(own, [...hazards.keys()], comparators);
       if (reached.length > 0) {
         hazards.set(name, `${name} -> ${hazards.get(reached[0]) || reached[0]}`);
         comparators.delete(name);
         changed = true;
-        continue;
-      }
-      if (comparators.has(name)) continue;
-      const passes = parameters.some(({ name: parameter }) => comparesWith(parameter).test(own)
-        || [...comparators.keys()].some((other) => callArguments(own, other)
-          .some((args) => new RegExp(`(?<![\\w$.])${regexEscape(parameter)}(?![\\w$])`).test(args))));
-      if (passes) {
-        comparators.set(name, name);
+      } else if (!comparators.has(name) && parameters.some(({ name: parameter }) => bounds(parameter, own))) {
+        comparators.add(name);
         changed = true;
       }
     }

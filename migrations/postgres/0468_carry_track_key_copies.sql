@@ -110,3 +110,16 @@ create trigger local_tracks_carry_track_key_copies
   for each row when (old.track_key is distinct from new.track_key and old.track_key is not null
                      and new.track_key is not null)
   execute function library.carry_track_key_copies();
+
+revoke all on function library.log_superseded_track_copy(bigint, text) from public;
+revoke all on function library.carry_track_key_copies() from public;
+
+-- A file change of the app's own (library_file_changes.apply_file_change) removes the row of a file it replaced:
+-- a song given its own file leaves the album's one file behind. Rows keyed by the file's id cascade.
+do $privileges$
+begin
+  if pg_catalog.to_regrole('album_haven_app') is not null then
+    grant delete on table library.local_track_files to album_haven_app;
+  end if;
+end
+$privileges$;

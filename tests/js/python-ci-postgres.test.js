@@ -64,6 +64,26 @@ test('bootstrap reuses a ready PostgreSQL server only after verifying its proces
   assert.match(preflight, /Join-Path\s+\$Pgbin\s+['"]postgres\.exe['"]/i);
 });
 
+// 209 migrations took 32 s as two psql processes each (the file, then its ledger row); in one session about 2 s.
+test('the plain migrations run in order in one psql session, each file in its own transaction with its ledger row', () => {
+  const text = bootstrap.replace(/\r\n/g, '\n');
+  const start = text.indexOf('function Invoke-MigrationSession(');
+  const session = text.slice(start, text.indexOf('\nfunction ', start + 1));
+  assert.ok(start > 0, 'Invoke-MigrationSession exists');
+  // One file: its own transaction, the ledger row inside it, then a clean session for the next file.
+  const perFile = ["'begin;'", "\\i '$file'", 'insert into ops.schema_migrations (migration_name, checksum)', "'commit;'", "'discard all;'",
+    "'[migration-done] $($migration.name) '"].map((part) => session.indexOf(part));
+  assert.ok(perFile.every((index, position) => index > 0 && (position === 0 || index > perFile[position - 1])), `per-file order ${perFile}`);
+  assert.equal(session.match(/& \$Psql /g).length, 1, 'one psql process for the whole batch');
+  assert.match(session, /& \$Psql -X -w -q -At -v ON_ERROR_STOP=1 [^\n]*-f \$driverPath/);
+  assert.match(session, /throw "Migration failed: \$\(\$migration\.name\)"/, 'an error names its file');
+  assert.match(session, /if \(\$migration\.name -notmatch '\^\[\\w\.-\]\+\$'\)/, 'a file name is checked before it reaches SQL');
+  // Only a migration that needs nothing around it joins the session; the others keep their own path, in order.
+  const loop = text.slice(text.indexOf('foreach ($migration in $Contract.migrations)'), text.indexOf('$slowest = [ordered]@{}'));
+  assert.match(loop, /if \(\$migration\.transactional -and -not \$migration\.prerequisite -and \$migration\.requiredValidIndexes\.Count -eq 0\) \{\n\s+\$session\.Add\(\$migration\)\n\s+continue\n\s+\}\n\s+Invoke-MigrationSession \$psql \$names \$migrationRoot \$session\.ToArray\(\) \$migrationSeconds\n\s+\$session\.Clear\(\)/);
+  assert.match(loop, /\n    \}\n    Invoke-MigrationSession \$psql \$names \$migrationRoot \$session\.ToArray\(\) \$migrationSeconds\n\s*$/, 'the batch after the last one');
+});
+
 test('schema-only bootstrap skips only fixture loading and preserves migrations and privilege probes', () => {
   assert.match(bootstrap, /Import-Module\s+Microsoft\.PowerShell\.Utility\s+-ErrorAction\s+Stop/);
   assert.match(bootstrap, /\[switch\]\$SkipFixtureLoad/);

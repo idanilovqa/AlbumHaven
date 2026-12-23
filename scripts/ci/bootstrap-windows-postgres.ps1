@@ -232,6 +232,50 @@ function Invoke-PsqlText([string]$Psql, [string]$Role, [string]$Database, [strin
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL command failed.' }
 }
 
+# Migrations that need nothing around them, applied in order in one psql session instead of two psql processes
+# each (the file, then its ledger row): a psql start costs about 75 ms on a runner, which made 209 migrations take
+# 32 s. Each file keeps its own transaction, with its ledger row inside it, and DISCARD ALL after its commit gives
+# the next file a clean session (a file's SET, temporary table or advisory lock does not reach it). An error stops
+# the session (ON_ERROR_STOP); its message names the file, and so does the exception. Each file's time is the
+# server clock between the end of the file before and its own.
+function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]]$Migrations, $Seconds) {
+    if ($Migrations.Count -eq 0) { return }
+    $driver = [Text.StringBuilder]::new()
+    [void]$driver.AppendLine("select '[migration-done] start ' || extract(epoch from clock_timestamp());")
+    foreach ($migration in $Migrations) {
+        if ($migration.name -notmatch '^[\w.-]+$') { throw "Invalid migration file name: $($migration.name)" }
+        $file = (Join-Path $Root $migration.name).Replace('\', '/')
+        [void]$driver.AppendLine('begin;').AppendLine("\i '$file'")
+        [void]$driver.AppendLine("insert into ops.schema_migrations (migration_name, checksum) values ('$($migration.name)', '$($migration.sha256)') on conflict (migration_name) do update set checksum=excluded.checksum, applied_at=now();")
+        [void]$driver.AppendLine('commit;').AppendLine('discard all;')
+        [void]$driver.AppendLine("select '[migration-done] $($migration.name) ' || extract(epoch from clock_timestamp());")
+    }
+    $driverPath = Join-Path ([IO.Path]::GetTempPath()) "album-haven-migrations-$([guid]::NewGuid().ToString('N')).sql"
+    [IO.File]::WriteAllText($driverPath, $driver.ToString(), [Text.UTF8Encoding]::new($false))
+    $done = [ordered]@{}
+    try {
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $Psql -X -w -q -At -v ON_ERROR_STOP=1 -h $HostName -p "$Port" -U $Names.Roles.migrator -d $Names.Database -f $driverPath 2>&1 | ForEach-Object {
+                if ("$_" -match '^\[migration-done\] (\S+) ([\d.]+)$') { $done[$Matches[1]] = [double]$Matches[2] } else { Write-Output $_ }
+            }
+            $exitCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
+    } finally {
+        Remove-Item -LiteralPath $driverPath -Force -ErrorAction SilentlyContinue
+    }
+    $previous = $done['start']
+    foreach ($migration in $Migrations) {
+        if (-not $done.Contains($migration.name)) { throw "Migration failed: $($migration.name)" }
+        $Seconds[$migration.name] = [math]::Round($done[$migration.name] - $previous, 2)
+        $previous = $done[$migration.name]
+    }
+    if ($exitCode -ne 0) { throw 'Command failed: psql.exe' }
+}
+
 function Get-MigrationIndexState(
     [string]$Psql,
     [string]$Role,
@@ -523,8 +567,15 @@ end `$move_default_privileges`$;
         [Array]::Sort($copiedLedger, [StringComparer]::Ordinal)
         if (($expectedLedger -join "`n") -cne ($copiedLedger -join "`n")) { throw 'The template database does not carry this checkout''s migrations.' }
     }
+    $session = [Collections.Generic.List[object]]::new()
     foreach ($migration in $Contract.migrations) {
         if ($TemplateDatabaseSuffix) { break }
+        if ($migration.transactional -and -not $migration.prerequisite -and $migration.requiredValidIndexes.Count -eq 0) {
+            $session.Add($migration)
+            continue
+        }
+        Invoke-MigrationSession $psql $names $migrationRoot $session.ToArray() $migrationSeconds
+        $session.Clear()
         $migrationStarted = [DateTime]::UtcNow
         $path = Join-Path $migrationRoot $migration.name
         if ($migration.prerequisite) {
@@ -568,6 +619,7 @@ end `$move_default_privileges`$;
         Invoke-PsqlText $psql $names.Roles.migrator $names.Database $ledgerSql
         $migrationSeconds[$migration.name] = [math]::Round(([DateTime]::UtcNow - $migrationStarted).TotalSeconds, 2)
     }
+    Invoke-MigrationSession $psql $names $migrationRoot $session.ToArray() $migrationSeconds
     $slowest = [ordered]@{}
     foreach ($entry in @($migrationSeconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5)) { $slowest[$entry.Key] = $entry.Value }
     Write-ProvisionTiming 'migrations' @{ count = $migrationSeconds.Count; slowestSeconds = $slowest }

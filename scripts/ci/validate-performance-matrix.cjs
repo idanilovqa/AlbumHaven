@@ -8,7 +8,7 @@ const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 const sharedAppBatch = require('../performance-shared-app-batch.cjs');
 
 const EXPECTED_TARGET_COUNT = 35;
-const EXPECTED_CASE_COUNT = 74;
+const EXPECTED_CASE_COUNT = 75;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({

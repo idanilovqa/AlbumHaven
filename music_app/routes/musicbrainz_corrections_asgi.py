@@ -407,7 +407,7 @@ async def save_correction_settings(request: Request):
     if not isinstance(body, Mapping) or set(body) != {"auto_submit_bulks"} \
             or not isinstance(body["auto_submit_bulks"], bool):
         raise HTTPException(400, "Invalid Edits Queue settings.")
-    settings = await _call(request, "save_settings", auto_submit_bulks=body["auto_submit_bulks"],
+    settings = await _call(request, "save_queue_settings", auto_submit_bulks=body["auto_submit_bulks"],
                            actor_account_id=actor.account_id)
     if not isinstance(settings, Mapping):
         raise _unavailable()

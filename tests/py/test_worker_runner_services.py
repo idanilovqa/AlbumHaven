@@ -18,6 +18,7 @@ class _Instances:
     def mark_stopping(self, *args, **kwargs): pass
     def deregister(self, *args, **kwargs): pass
     def prune_stale(self): return 0
+    def mark_unclean_stops(self, *args, **kwargs): return []
     def live_web_versions(self): return []
 
 

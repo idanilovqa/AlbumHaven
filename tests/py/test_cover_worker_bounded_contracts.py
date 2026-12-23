@@ -23,6 +23,7 @@ from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.bounded_interactions import OperationCounts, assert_plateau, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
+from tests.py.in_process_route_proofs import in_process_proof
 
 _DATABASE_URL = "postgresql://album_haven_app@localhost/app"
 
@@ -396,6 +397,7 @@ def test_missing_album_removal_contract_probes_only_the_album_files_at_productio
         run=run,
         budgets={"filesystem_enumerations": 0, "stat_calls": 1 + stale_tracks, "open_calls": 0},
         growth=("stat_calls", 0),
+        registry=in_process_proof("py:routes/api_wave_a_asgi_routes.py#confirm_missing_album_removal")["registry"],
     )
 
 

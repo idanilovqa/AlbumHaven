@@ -268,6 +268,16 @@ export class UtilityProblematicFilesTab extends BasePage {
     });
   }
 
+  // A short search result keeps the list at its end, so behind it the page loads the rest of the unfiltered list and
+  // its artists, one page after another. Read-only: nothing is left to load and no page is on its way.
+  async waitForRemainingPagesLoaded(options = {}) {
+    await this.waitForPageCondition(() => {
+      const utility = typeof state === 'undefined' ? null : state.utility;
+      return utility?.problematicFilesComplete === true && utility.problematicArtistHasMore === false
+        && !utility.problematicPageLoadPromise && !utility.problematicArtistLoadPromise;
+    }, { timeout: options.timeout || 60000 });
+  }
+
   async waitForSearchProjection(term, options = {}) {
     // Read-only: query state can change before the debounced DOM projection commits.
     await this.waitForPageCondition((expected) => {

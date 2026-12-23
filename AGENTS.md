@@ -270,6 +270,13 @@ This rule outranks convenience and applies to every agent, chat, and change.
 - The ASGI test client (`tests/py/asgi_testing.py`) fails any request that
   blocks the event loop for more than 250 ms outside a module's first import,
   and has no opt-out.
+- A measured count must be the same on every run of the same code. A count
+  that changes between runs, or between local and hosted runs, is a
+  measuring bug: find and fix its cause before setting or comparing a
+  limit, and never raise a limit to the latest number. A counting window
+  counts only the request's own work; background work it queues that has its
+  own entry waits until the window closes (`counting_postgres` in
+  `tests/py/live_route_scans.py`, guarded by `tests/py/test_live_route_scans.py`).
 - A functional pass, mocked helper, small fixture, or elapsed time alone does
   not prove bounded work. With the guard result, report the interaction IDs, cardinalities, measured
   operation counts and work class, the command and result, and any browser

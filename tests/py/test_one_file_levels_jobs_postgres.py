@@ -206,7 +206,7 @@ def test_live_a_measured_file_keeps_its_levels_and_is_not_queued_again_until_it_
         # After the levels' commit: another connection reads them.
         handed_on.append((album_key, PostgresOneFileLevels(
             {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
-            connect=lambda _url: isolatedPostgres._connect(setup_url)).status(path)[0]))
+            connect=lambda _url: isolatedPostgres._connect(setup_url)).levels_state(path)[0]))
 
     _jobs_repo, store, processor = _lane(setup_url, on_measured)
 
@@ -214,7 +214,7 @@ def test_live_a_measured_file_keeps_its_levels_and_is_not_queued_again_until_it_
     assert processor.process_next(worker_id=WORKER) == {"processed": False}
     assert handed_on == [("rel-cedar", READY)]
 
-    state, levels = store.status(path)
+    state, levels = store.levels_state(path)
     assert state == READY and levels.frame_count == 12 * 75
     assert starts(find_cuts(levels, [4_000] * 3)) == [0, 4 * 75 - 19, 8 * 75 - 19]
     assert _jobs(setup_url) == [(JOB_KIND, "track_file", "one_file_matched", "succeeded")]
@@ -236,7 +236,7 @@ def test_live_a_file_that_cannot_be_decoded_keeps_its_reason_and_waits_for_a_cha
 
     assert processor.process_next(worker_id=WORKER)["classification"] == "not_decoded"
 
-    state, reason = store.status(path)
+    state, reason = store.levels_state(path)
     assert state == FAILED and reason.startswith("The file could not be decoded")
     with isolatedPostgres._connect(setup_url) as connection:
         job = connection.execute("select state, last_error from ops.metadata_enrichment_jobs"

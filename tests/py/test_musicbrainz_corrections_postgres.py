@@ -491,10 +491,11 @@ def test_every_album_with_a_change_waiting_for_approval_is_labelled_data_correct
     automatic = {key for key, found in rows.items() if found} - waiting
     assert (waiting, automatic) == ({"rel-harbor"}, {"rel-cedar"})
     with isolatedPostgres._connect(setup_url) as connection:
-        # Each album's labels as the Problematic Files index reads them; an album with none has no row.
+        # Each album's labels as the Problematic Files index reads them; an album with none has no row. The listed
+        # albums take an alias of their own, as the index's do: the labels statement names its albums ``albums``.
         found = labels.labels_by_album(connection.execute(
-            "select albums.album_key, " + labels.album_labels_column(library_id="albums.library_id", album_id="albums.id")
-            + " as musicbrainz_labels from library.local_albums albums where albums.album_key = any(%(keys)s)",
+            "select listed.album_key, " + labels.album_labels_column(library_id="listed.library_id", album_id="listed.id")
+            + " as musicbrainz_labels from library.local_albums listed where listed.album_key = any(%(keys)s)",
             {"keys": list(keys), **labels.LABEL_PARAMETERS}).fetchall())
     labelled = {album["album_key"] for album in found.values()
                 if labels.DATA_CORRECTION_LABEL in labels.label_item({"problem_reasons": []}, album)["problem_reasons"]}
@@ -1809,7 +1810,7 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
     assert service.write_count() == 1
     assert repository.album_write(album_key="rel-else") == {
-        "library_id": None, "album_id": None, "rows": [], "tracks": []}
+        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "rows": [], "tracks": []}
 
     with isolatedPostgres._connect(setup_url) as connection:
         owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[

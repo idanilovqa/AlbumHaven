@@ -18,7 +18,7 @@ ENCODERS = {".wv": "wavpack", ".tta": "tta", ".ogg": "libvorbis", ".opus": "libo
 
 
 def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], frequency: int = 440,
-                       encoder: str | None = None, sample_rate: int = 44100) -> Path:
+                       encoder: str | None = None, sample_rate: int = 44100, encoder_args: tuple[str, ...] = ()) -> Path:
     ffmpeg = resolve_ffmpeg_executable()
     assert ffmpeg, "the WavPack and TTA tests need ffmpeg"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -26,7 +26,7 @@ def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], freque
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
          "-i", f"sine=frequency={frequency}:duration={seconds}:sample_rate={sample_rate}", "-ac", "2",
-         "-c:a", encoder or ENCODERS[path.suffix], *metadata, str(path)],
+         "-c:a", encoder or ENCODERS[path.suffix], *encoder_args, *metadata, str(path)],
         check=True, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     return path

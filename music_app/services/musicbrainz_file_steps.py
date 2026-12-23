@@ -386,16 +386,23 @@ def record_moved_paths(connection, library_id: int, tracks_by_old_path: Mapping[
 
 
 def finish_relocations(connection, step_id: int, moves: list[Mapping[str, object]], *, library_id: int,
-                       config: Mapping[str, object] | None = None) -> None:
+                       config: Mapping[str, object] | None = None, publish: bool = True) -> None:
     """Relocated files' track and file rows take their new paths, roots and relative paths, published in this
     transaction (library_file_changes); a track's old path keeps naming it for a while; the step is done. The
     caller holds the publication lock. Rows are matched by old path, so publishing the same moves again changes
-    nothing."""
+    nothing. Without ``publish`` the caller's own publication follows; until it commits, the rows' triggers keep
+    their albums in the relation journal."""
     from music_app.services.library_file_changes import FileChange, apply_file_change
+    from music_app.services.moved_track_files import repoint_track_files
 
-    apply_file_change(connection, library_id, FileChange(action="Moved", moves=tuple(
-        {"old_path": move["source"], "new_path": move["target"], "relative_path": move["relative_path"],
-         "root_id": move["root_id"], "track_id": move.get("track_id")} for move in moves)), config=config)
+    changed = tuple({"old_path": move["source"], "new_path": move["target"], "relative_path": move["relative_path"],
+                     "root_id": move["root_id"], "track_id": move.get("track_id")} for move in moves)
+    if publish:
+        apply_file_change(connection, library_id, FileChange(action="Moved", moves=changed), config=config)
+    else:
+        repoint_track_files(connection, changed)
+        record_moved_paths(connection, library_id, {
+            str(move["old_path"]): int(move["track_id"]) for move in changed if move["track_id"] is not None})
     finish_step(connection, step_id, "done")
 
 
@@ -530,11 +537,12 @@ class FileStepsPostgres:
         return None
 
     def relocate_many(self, *, library_id: int, album_key: str, moves: list[Mapping[str, object]],
-                      reserved: bool = False, files=relocate_file) -> None:
+                      reserved: bool = False, files=relocate_file, publish: bool = True) -> None:
         """Move a list of files ({source, target, track_id or None}) as one recorded step, each into a configured
         library root, and publish their rows once: file and track rows repointed by old path, the old paths of
         tracks kept, both folders' counts followed, and the keyed relation drain queued. ``reserved`` says the caller
-        already holds the structural reservation on the album and these paths; otherwise it is taken here.
+        already holds the structural reservation on the album and these paths; otherwise it is taken here. Without
+        ``publish`` the rows are only repointed: the caller publishes the albums and queues the drain.
 
         Raises FileStepFailed with the readable reason when the list cannot move: files already moved are put
         back and nothing is published. Should putting one back fail, or the process stop part-way, the step stays
@@ -581,12 +589,14 @@ class FileStepsPostgres:
                     raise
                 with self._connect(self._database_url) as connection:
                     connection.execute(inventory_publication_advisory_lock_sql())
-                    finish_relocations(connection, step, planned, library_id=library_id, config=self._config)
+                    finish_relocations(connection, step, planned, library_id=library_id, config=self._config,
+                                       **({} if publish else {"publish": False}))
         finally:
             if reservation is not None:
                 reservation.release()
         self._count_moved([(str(move["source"]), str(move["target"])) for move in planned])
-        queue_journaled_relation_drain(self._config)
+        if publish:
+            queue_journaled_relation_drain(self._config)
 
     def _recover_relocation(self, step: Mapping[str, object]) -> str | None:
         """A relocation a crash interrupted: each file whose move finished (found at its new name, or a checked copy

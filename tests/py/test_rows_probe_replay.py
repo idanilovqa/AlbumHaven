@@ -28,15 +28,17 @@ from tests.py.test_edits_always_save_postgres import library  # noqa: F401
 from tests.py.rows_probe_support import Report, believes, set_autovacuum, spent_minutes
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
+# The main question first (old against new read, without statistics, small against large), so a cancelled run answers it.
 CASES = [tuple(case.split(":")) for case in """
-as-test:1000:before stale:1000:before stale-all:1000:before none:1000:before fresh:1000:before
-as-test:1000:now stale:1000:now stale-all:1000:now none:1000:now as-test:1000:now:notrigger
-as-test:4000:before stale:4000:before stale-all:4000:before none:4000:before fresh:4000:before
-as-test:4000:now stale:4000:now stale-all:4000:now none:4000:now as-test:4000:now:notrigger
-untouched:4000:before:steps untouched:4000:now:steps
-untouched:14000:now:steps untouched:14000:before:steps as-test:14000:now as-test:14000:before
+none:1000:before none:1000:now none:4000:before none:4000:now
+as-test:1000:before as-test:1000:now as-test:4000:before as-test:4000:now
+untouched:14000:before:steps untouched:14000:now:steps
+stale:1000:before stale:1000:now stale:4000:before stale:4000:now
+stale-all:1000:before stale-all:1000:now stale-all:4000:before stale-all:4000:now
+as-test:1000:now:notrigger as-test:4000:now:notrigger fresh:1000:before fresh:4000:before
+untouched:4000:before:steps untouched:4000:now:steps as-test:14000:before as-test:14000:now
 """.split()]
-LIMIT_MINUTES = 120
+LIMIT_MINUTES = 110
 RELATIONS = ("local_relation_album_facts", "local_relation_projection_entries", "local_relation_compatibility_entries",
              "local_relation_dirty_albums", "local_artist_search_projection",
              "local_artist_search_projection_current_entries", "local_album_featured_artists")
@@ -68,11 +70,10 @@ def explain(connection, sql, params):
     return [re.sub(r"'(\{|\[).{80,}?(\}|\])'", "'...'", line)[:210] for line in lines]
 
 
-@pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
-def test_replay(library, monkeypatch, capfd, case):
+def replay_case(library, monkeypatch, capfd, case, limit_minutes):
     out = Report("rows-replay", capfd)
     out(f"\n######## {':'.join(case)} after {spent_minutes():.1f} min")
-    if spent_minutes() > LIMIT_MINUTES:
+    if spent_minutes() > limit_minutes:
         out("  NOT MEASURED: no time left")
         return
     state, albums, read, option = case[0], int(case[1]), case[2], (case[3] if len(case) > 3 else "")
@@ -235,3 +236,8 @@ def test_replay(library, monkeypatch, capfd, case):
         out(f"  PLAN batch {batch}: {flat[:60]} ... {flat[-90:]}")
         for line in lines[:16]:
             out("      " + line)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
+def test_replay(library, monkeypatch, capfd, case):
+    replay_case(library, monkeypatch, capfd, case, LIMIT_MINUTES)

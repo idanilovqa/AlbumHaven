@@ -17,9 +17,9 @@ from tests.py.rows_probe_support import Report, believes, set_autovacuum, spent_
 from tests.py.test_library_route_scanned_rows_postgres import published_library  # noqa: F401
 
 CASES = [tuple(case.split(":")) for case in """
-none:10000 analyzed:10000 untouched:10000 none:40000 analyzed:40000 untouched:40000 untouched:160000
+none:10000 none:40000 analyzed:10000 analyzed:40000 untouched:160000 untouched:10000 untouched:40000
 """.split()]
-LIMIT_MINUTES = 240  # of the job's 300, the other probe's share included
+LIMIT_MINUTES = 110
 INVENTORY = ("local_artists", "local_albums", "local_tracks", "local_track_files", "local_album_featured_artists")
 EXECUTE = psycopg.Cursor.execute
 READS = """select relname, coalesce(seq_tup_read,0) + coalesce(idx_tup_fetch,0) from pg_stat_xact_user_tables
@@ -32,11 +32,10 @@ def reads(connection):
     return dict(EXECUTE(connection.cursor(row_factory=tuple_row), READS).fetchall())
 
 
-@pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
-def test_publication(published_library, monkeypatch, capfd, case):
+def publication_case(published_library, monkeypatch, capfd, case, limit_minutes):
     out = Report("rows-publication", capfd)
     out(f"\n######## {':'.join(case)} after {spent_minutes():.1f} min")
-    if spent_minutes() > LIMIT_MINUTES:
+    if spent_minutes() > limit_minutes:
         out("  NOT MEASURED: no time left")
         return
     setup_url = isolatedPostgres.resolve_isolated_database_urls()[0]
@@ -120,3 +119,8 @@ def test_publication(published_library, monkeypatch, capfd, case):
                 out(f"    {sum(read.values()):>10} rows read, {returned} returned, {calls} calls ({blind} uncounted), {took:.2f} s, "
                     f"{key[1]}: {key[2][:80]} ... {key[2][-90:]}")
                 out(f"               {dict(read.most_common(4))}")
+
+
+@pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
+def test_publication(published_library, monkeypatch, capfd, case):
+    publication_case(published_library, monkeypatch, capfd, case, LIMIT_MINUTES)

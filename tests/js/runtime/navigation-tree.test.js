@@ -408,3 +408,32 @@ test("bounded interaction: a resize burst re-cuts a choice list's paths in one f
     growth: { metric: 'domMutations', largeMinusSmallMax: 24 },
   });
 });
+
+test('after its list leaves the page, the next resize callback releases the observer and cuts nothing again', () => {
+  let onResize = null;
+  let disconnected = 0;
+  let frames = 0;
+  const context = {
+    window: {}, console,
+    document: { getElementById: () => ({ textContent: '' }) },
+    ResizeObserver: class { constructor(callback) { onResize = callback; } observe() {} disconnect() { disconnected += 1; } },
+    requestAnimationFrame: () => { frames += 1; return 1; },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/navigation-tree.js'), 'utf8'), context);
+  let writes = 0;
+  const node = {
+    getAttribute: () => 'Main Library\\Amber Coast (Disc 2)',
+    get textContent() { return ''; },
+    set textContent(_value) { writes += 1; },
+    scrollWidth: 0, clientWidth: 100,
+  };
+  const root = { isConnected: true, querySelectorAll: () => [node] };
+  context.window.NavigationTree.fitPaths(root);
+  const writesWhileShown = writes;
+  root.isConnected = false;
+  onResize([]);
+  onResize([]);
+  assert.ok(disconnected >= 1, 'the observer is released');
+  assert.equal(frames, 0, 'no frame is asked for after the list left');
+  assert.equal(writes, writesWhileShown, 'nothing is cut again');
+});

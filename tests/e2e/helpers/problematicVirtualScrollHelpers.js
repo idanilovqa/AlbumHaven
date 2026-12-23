@@ -101,6 +101,49 @@ function mergeProblematicPages(...pages) {
   ));
 }
 
+// Every Problematic Files row the server pages out. The first page is the unbounded read and carries the first
+// page of the owner's Artist rows; the album rows continue by cursor, and the Artist rows by their own pages only
+// when that first Artist page is full (the route's default page size).
+const PROBLEMATIC_DEFAULT_PAGE_SIZE = 50;
+
+async function readEveryProblematicPage(page) {
+  const readPages = async (query) => {
+    const items = [];
+    let first = null;
+    let last = null;
+    let cursor = '';
+    do {
+      const params = new URLSearchParams(query);
+      if (cursor) params.set('cursor', cursor);
+      const suffix = String(params);
+      const response = await authenticatedPageGet(page, `/utilities/problematic-files${suffix ? `?${suffix}` : ''}`);
+      assert.equal(response.ok(), true, 'Fallback problematic summary request must succeed');
+      last = await response.json();
+      first ??= last;
+      items.push(...(Array.isArray(last.items) ? last.items : []));
+      cursor = last.has_more ? String(last.next_cursor || '') : '';
+    } while (cursor);
+    // A page says it is complete only when no page follows it.
+    assert.notEqual(last.complete, false, 'Fallback problematic summary must be complete');
+    return { first, items };
+  };
+  const isArtist = item => item?.entity_kind === 'artist';
+  const albums = await readPages({});
+  const firstArtists = (albums.first.items || []).filter(isArtist);
+  const artists = firstArtists.length >= PROBLEMATIC_DEFAULT_PAGE_SIZE
+    ? (await readPages({ artists: 'true' })).items.filter(isArtist)
+    : firstArtists;
+  const albumItems = albums.items.filter(item => !isArtist(item));
+  const items = artists.length
+    ? [...albumItems, ...artists].sort((left, right) => {
+      // Code-point order of the lowercased name, as the server's stable merge sorted them.
+      const [a, b] = [left, right].map(item => String(item?.name || '').toLowerCase());
+      return a < b ? -1 : a > b ? 1 : 0;
+    })
+    : albumItems;
+  return { ...albums.first, items };
+}
+
 export function observeProblematicDetails(page) {
   const details = new Map();
   const pending = new Set();
@@ -185,10 +228,7 @@ export function observeProblematicDetails(page) {
         await settle();
       }
       if (!summary) {
-        const response = await authenticatedPageGet(page, '/utilities/problematic-files');
-        assert.equal(response.ok(), true, 'Fallback problematic summary request must succeed');
-        const payload = await response.json();
-        assert.notEqual(payload.complete, false, 'Fallback problematic summary must be complete');
+        const payload = await readEveryProblematicPage(page);
         assert.ok(Array.isArray(payload.items), 'Fallback problematic summary must expose items');
         const keys = payload.items.map(item => String(item?.key || ''));
         assert.ok(keys.every(Boolean), 'Fallback problematic summary identities must be nonempty');

@@ -17,7 +17,7 @@ import pytest
 from music_app.services import library_roots as library_roots_module
 from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file, run_asgi_request
-from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+from tests.py.bounded_interactions import OperationCounts, measure_in_process_proof, measure_scale_pair
 from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
 _ALBUM_TRACKS = 12
@@ -95,7 +95,9 @@ def test_track_route_contract_probes_only_the_requested_file_at_production_libra
             asgi_app, "GET", "/track", query={"path": str(track)},
         )[0])
 
-    measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
         interaction_id="py:routes/web_asgi.py#track",
         small=20,
         large=1_000,
@@ -158,7 +160,9 @@ def test_loop_create_route_contract_resolves_only_the_posted_source_at_productio
         assert read_paths and all(paths == {str(track)} for paths in read_paths), "only the posted source is read"
         return counts
 
-    measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
         interaction_id="py:routes/api_wave_b_asgi_routes.py#create_saved_loop",
         small=20,
         large=1_000,
@@ -184,7 +188,9 @@ def test_waveform_route_contract_probes_only_the_requested_file_at_production_li
             asgi_app, "GET", "/playback/waveform", query={"path": str(track), "cachedOnly": "1"},
         )[0])
 
-    measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
         interaction_id="py:routes/playback_stream_asgi.py#playback_waveform",
         small=20,
         large=1_000,
@@ -232,7 +238,10 @@ def test_cover_route_contract_probes_only_the_requested_cover_previews_at_produc
 
         return _measure_request(monkeypatch, request_previews)
 
-    measure_scale_pair(
+    # BI-20 (audit 2026-12-09): GET /cover's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure = measure_in_process_proof if interaction_id == "py:routes/web_asgi.py#cover" else measure_scale_pair
+    measure(
         interaction_id=interaction_id,
         small=20,
         large=1_000,
@@ -464,7 +473,9 @@ def test_private_boundary_contract_resolves_restricted_artwork_from_the_root_sna
 
         return _measure_request(monkeypatch, request_artwork)
 
-    measure_scale_pair(
+    # BI-20 (audit 2026-12-09): the route's registered contract is the real-Postgres one
+    # (test_route_library_sql_scans_postgres); this proof on doubles keeps its own budgets.
+    measure_in_process_proof(
         interaction_id="py:services/private_route_boundary.py#install_private_route_boundary.<locals>.require_private_authentication",
         small=20,
         large=1_000,

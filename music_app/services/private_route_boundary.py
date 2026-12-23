@@ -73,6 +73,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/series-tree"): "library.browse.read",
     ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
+    ("GET", "/library/artist-tree"): "library.browse.read",
     ("GET", "/library/custom-collections"): "library.browse.read",
     ("POST", "/search/highlights"): "library.browse.read",
     ("GET", "/api/custom-collections/artwork"): "library.browse.read",
@@ -90,12 +91,12 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/utilities/problematic-files/{album_key:path}"): "library.problems.read",
     ("GET", "/api/musicbrainz/artists/review"): "library.problems.read",
     ("GET", "/api/musicbrainz/artists/status"): "library.problems.read",
-    ("GET", "/api/musicbrainz/artists/romanized-names"): "library.browse.read",
     ("GET", "/api/musicbrainz/artists/{local_artist_id}"): "library.problems.read",
     (
         "POST",
         "/api/musicbrainz/artists/sync",
     ): "catalogue.enrichment.request",
+    ("GET", "/api/musicbrainz/artists/sync"): "catalogue.enrichment.request",
     (
         "POST",
         "/api/musicbrainz/artists/{local_artist_id}/retry",
@@ -221,6 +222,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/task/{task_id}/clear"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/task/{task_id}/mark-action-taken"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/gallery"): "library.covers.lookup",
+    ("POST", "/utilities/cover-lookup/gallery/listing-version"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/gallery/mark-seen"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/start"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/task/{task_id}/cancel"): "library.covers.lookup.cancel",
@@ -336,21 +338,28 @@ def install_private_route_boundary(app: FastAPI) -> None:
 
     @app.get("/health")
     async def health(request: Request):
+        # Every problem names the process that has it, web's first; `reason` is the first one. The external
+        # watchdog restarts the server only for a web problem (owner, 2026-12-04 and 2026-12-22): the worker
+        # supervisor restarts the worker itself.
+        problems = []
         supervisor = getattr(request.app.state, "library_watch_supervisor", None)
         if supervisor is not None and supervisor.requires_server_restart:
-            # The watcher cannot be restarted and automatic recovery is on: the external
-            # health watchdog restarts the server (owner, 2026-12-04).
-            return JSONResponse({"status": "unhealthy", "reason": "library_watcher"}, status_code=503)
+            # Web's own watcher cannot be restarted and automatic recovery is on.
+            problems.append({"reason": "library_watcher", "process": "web"})
         config = getattr(request.app.state, "config", None)
         if config is not None:
             from starlette.concurrency import run_in_threadpool
 
-            from music_app.worker.status import worker_problem
+            from music_app.worker import status as worker_status
 
-            # In worker mode a missing or stale background worker is unhealthy (design slice 1).
-            problem = await run_in_threadpool(worker_problem, config)
+            # In worker mode a missing or stale background worker, or its stuck watcher, is unhealthy.
+            problem = await run_in_threadpool(worker_status.worker_problem, config)
             if problem:
-                return JSONResponse({"status": "unhealthy", "reason": problem}, status_code=503)
+                problems.append({"reason": problem, "process": "worker"})
+        if problems:
+            return JSONResponse(
+                {"status": "unhealthy", "reason": problems[0]["reason"], "problems": problems}, status_code=503,
+            )
         return {"status": "ok"}
 
     @app.middleware("http")

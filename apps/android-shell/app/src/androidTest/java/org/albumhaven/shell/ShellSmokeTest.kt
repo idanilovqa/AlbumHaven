@@ -17,11 +17,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.PrintWriter
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-private const val PORT = 18765
 private const val HANDSHAKE_PAGE = """<!doctype html><title>Smoke</title>
 <a id="external" href="https://example.com/">external</a>
 <script>
@@ -45,28 +45,20 @@ if (window.AlbumHavenBridge) {
 /** Runs against the debug dev origin: -PalbumHavenDevOrigin=http://127.0.0.1:18765. */
 @RunWith(AndroidJUnit4::class)
 class ShellSmokeTest {
-    private var server: PortListener? = null
+    private var server: DeviceOrigin? = null
 
-    /** The test's one page server on the debug build's port; it is free again once [stopServer] returns. */
+    /**
+     * The test's one page server on the debug build's port; it is free again once [stopServer] returns.
+     * It answers each connection by itself: the WebView also opens connections it sends nothing on, and
+     * a server reading them in turn never reached the page's request, or never stopped (CI, runs
+     * 51138201776 and 51135583709).
+     */
     private fun serve(protocolMin: Int = 1, protocolMax: Int = 1) {
-        check(server == null) { "A second server would leave the first holding $PORT" }
+        check(server == null) { "A second server would leave the first holding ${DeviceOrigin.DEV_PORT}" }
         val body = HANDSHAKE_PAGE
             .replace("PROTOCOL_MIN", protocolMin.toString())
             .replace("PROTOCOL_MAX", protocolMax.toString())
-        server = PortListener("ShellSmokeTest page").apply {
-            start(PORT) { client ->
-                runCatching {
-                    client.use {
-                        val reader = it.getInputStream().bufferedReader()
-                        while (!reader.readLine().isNullOrEmpty()) { /* Drain request headers. */ }
-                        PrintWriter(it.getOutputStream()).apply {
-                            print("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n$body")
-                            flush()
-                        }
-                    }
-                }
-            }
-        }
+        server = DeviceOrigin { DeviceOrigin.html(body) }.start(DeviceOrigin.DEV_PORT)
     }
 
     private fun stopServer() {
@@ -155,6 +147,20 @@ class ShellSmokeTest {
             assertEquals(BuildConfig.CHANNEL, payload.getString("variant"))
             assertEquals(BuildConfig.DEV_ORIGIN, payload.getString("origin"))
             assertEquals("idle", payload.getJSONObject("playback").getString("state"))
+        }
+    }
+
+    @Test
+    @ShellJob
+    fun aConnectionThatSendsNothingHoldsUpNeitherThePageNorTheStop() {
+        requireBridgeSupport()
+        serve()
+        Socket().use { silent ->
+            silent.connect(InetSocketAddress("127.0.0.1", DeviceOrigin.DEV_PORT), 2_000)
+            ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+                waitUntil("page beside a silent connection") { webTitle(scenario) == "replied" }
+            }
+            stopServer()
         }
     }
 

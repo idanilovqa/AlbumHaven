@@ -1006,7 +1006,8 @@ async function performDuplicateCopyRemoval(album, copy) {
     if (removedEntry?.selected) state.utility.selectedProblematicKey = '';
     state.utility.duplicateCopyRemovalPending = { albumKey };
     if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
-    const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
+    // Copies rated differently ask which rating to keep first; Cancel there deletes nothing.
+    const sent = await sendWithRatingChoice(extra => fetch('/utilities/problematic-files/duplicate-copy-remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -1015,9 +1016,11 @@ async function performDuplicateCopyRemoval(album, copy) {
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
         ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
+        ...extra,
       }),
-    });
-    const payload = await response.json().catch(() => ({}));
+    }), { album });
+    if (!sent) throw Object.assign(new Error(''), { ratingChoiceCancelled: true });
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) {
       throw new Error(payload.error || 'Unable to delete the duplicate copy.');
     }
@@ -1033,8 +1036,10 @@ async function performDuplicateCopyRemoval(album, copy) {
     void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
     return true;
   } catch (error) {
-    console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
-    showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    if (!error?.ratingChoiceCancelled) {
+      console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
+      showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    }
     if (state.utility.duplicateCopyRemovalPending) {
       // Nothing changed on the server: the entry returns to its place from memory, selected again unless
       // another entry was opened meanwhile, with its loaded detail. No list or detail request is sent.
@@ -1138,8 +1143,16 @@ async function performAlbumFolderCombine(album, keptFolder) {
   state.utility.albumCombinePending = { albumKey };
   if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
   try {
-    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true });
-    const payload = await response.json().catch(() => ({}));
+    // Folders or albums rated differently ask which rating to keep first; Cancel there moves nothing.
+    const sent = await sendWithRatingChoice(
+      extra => postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true, ...extra }),
+      { album });
+    if (!sent) {
+      state.utility.albumCombinePending = null;
+      if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+      return false;
+    }
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
     state.utility.albumCombine = null;
     // The files moved; an edition's tags are written next, one album after another, and followed to their end.
@@ -1712,6 +1725,78 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
   })();
   owner.loadPromise = loadPromise;
   return loadPromise;
+}
+
+// Listens of one replay are confirmed one after another: the page reads once after the last of them.
+const LISTEN_STATISTICS_SETTLE_MS = 500;
+let listenStatisticsTimer = 0;
+let listenStatisticsRead = null;
+
+function isIntegrationsPageOpen() {
+  return isUtilityModalOpen() && state.utility.activeTab === 'integrations';
+}
+
+/** The server confirmed a listen of this device: an open Integrations page reads its numbers once more. */
+function refreshListenStatisticsAfterSave() {
+  if (!isIntegrationsPageOpen()) return;
+  clearBrowserTimeout(listenStatisticsTimer);
+  listenStatisticsTimer = scheduleBrowserTimeout(() => {
+    // A read not sent yet will see this listen; one already sent may not, so one more follows it.
+    if (listenStatisticsRead && !listenStatisticsRead.sent) return;
+    listenStatisticsRead = { sent: false, done: null, previous: listenStatisticsRead?.done };
+    listenStatisticsRead.done = readListenStatistics(listenStatisticsRead);
+  }, LISTEN_STATISTICS_SETTLE_MS);
+}
+
+async function readListenStatistics(read) {
+  try {
+    // Reads already on their way, which may have been answered from before the listen was saved. A failed one holds
+    // up neither this read nor a later listen's.
+    await Promise.allSettled([read.previous]);
+    const utility = state.utility;
+    await Promise.allSettled([utility.integrationsLoadPromise]);
+    const owner = ensureLastfmScrobbleState();
+    await Promise.allSettled([owner.loadPromise]);
+    read.sent = true;
+    read.previous = null;
+    if (!isIntegrationsPageOpen()) return;
+    const { requestGeneration } = owner;
+    // The progress read answers from the server's own counts and never asks Last.fm.
+    const response = await fetch('/utilities/integrations/lastfm/scrobbles?progress=1', { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to read the playback statistics');
+    // A whole-page read begun meanwhile brings newer numbers.
+    if (utility.integrationsLoading || owner.requestGeneration !== requestGeneration) return;
+    showListenStatistics(utility, owner, data);
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to refresh the playback statistics.', error);
+  } finally {
+    read.sent = true;
+  }
+}
+
+function showListenStatistics(utility, owner, data) {
+  const lastfm = utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
+  if (!lastfm) return;
+  const { playback_statistics } = data;
+  Object.assign(lastfm, { playback_statistics });
+  // A running Submit owns Scrobbled and Pending; its rollback keeps the new plays too.
+  if (owner.preSubmitSummary) Object.assign(owner.preSubmitSummary, { playback_statistics });
+  if (owner.summary) {
+    owner.summary = owner.submitting
+      ? { ...owner.summary, playback_statistics } : normalizeLastfmScrobbleSummary(data, owner.summary);
+  }
+  const detail = getUtilityModalElements().detail;
+  const numbers = describeLastfmNumbers(lastfm);
+  const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  show(fullPlays, numbers.fullPlays);
+  show(partialPlays, numbers.partialPlays);
+  show(listeningTime, numbers.listeningTime);
+  show(detail?.querySelector('[data-lastfm-scrobbled]'), numbers.scrobbled);
+  show(detail?.querySelector('[data-lastfm-pending]'), numbers.pending);
+  const submit = detail?.querySelector('[data-submit-lastfm-scrobbles]');
+  if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
 
 async function loadUtilityIntegrations(force = false) {
@@ -2946,6 +3031,7 @@ function installCommittedTagValues(album, committedValues) {
     void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
   }
   delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_search_probe_answered_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;
   if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
     delete state.view.non_album_track_count_scope;

@@ -26,8 +26,6 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
-# The release matcher keeps the best-fit release, but the files both lack some of its tracks and hold others.
-NO_MATCHING_EDITION_LABEL = "MBID: No matching edition"
 # The exact edition's tracks no file holds, on a disc that holds files; and an edition the matcher found the files to
 # hold only part of, in order (its partial-copy flag).
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
@@ -42,14 +40,18 @@ TRACKS_NEED_COMBINING_LABEL = "MBID: Tracks need combining"
 RARE_EDITION_LABEL = "MBID: Rare edition"
 # The album's one file holds the whole decided release by length (the matcher's signal): split it into its tracks.
 ONE_FILE_LABEL = "File split suggested"
-# The album's Discogs lookup found an edition MusicBrainz lacks: Discogs lists it, or only the files hold it (0452).
+# MusicBrainz has no edition the files match, a problem of the local copy's (red), for either reason or both, listed
+# once: the release matcher's best fit both lacks some of the files' tracks and holds others (its closest edition,
+# with the tracks the files add up to), or the album's Discogs lookup found an edition MusicBrainz lacks (Discogs lists
+# it, or only the files hold it, 0452). It replaced "MBID: No matching edition", which a filter still names it by.
 EDITION_MISSING_LABEL = "MBID: Edition missing on MusicBrainz"
+RETIRED_EDITION_LABEL = "MBID: No matching edition"
 # The album holds a disc (or part) of an edition another album holds the rest of, and no album holds it whole (the
 # matcher's 'release_part_elsewhere' signal on both decisions). Nothing combines them; Combine may.
 EDITION_PART_LABEL = "MBID: Edition split across albums"
 EDITION_PART_SIGNAL = "release_part_elsewhere"
 LABELS = frozenset({MUSICBRAINZ_HAS_NO_INFO_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
-                    NO_MATCHING_EDITION_LABEL, MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
+                    MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL})
@@ -448,7 +450,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            array(
              select found.label from (
                select case flags.reason when 'missing_from_musicbrainz' then %(no_info)s::text
-                        when 'musicbrainz_no_matching_edition' then %(edition)s::text
+                        when 'musicbrainz_no_matching_edition' then %(edition_missing)s::text
                         when 'musicbrainz_incomplete' then %(missing_tracks)s::text
                         else %(remote)s::text end as label,
                       case flags.reason when 'missing_from_musicbrainz' then 0
@@ -471,7 +473,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(bonus_disc)s::text, 1 where bonus.main is not null
                union
-               select %(edition)s::text, 1 where mapping.tracks is not null
+               select %(edition_missing)s::text, 1 where mapping.tracks is not null
                union
                select %(combine)s::text, 1 where combined.tracks is not null
                union
@@ -479,7 +481,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(one_file)s::text, 1 where one_file.release_mbid is not null
                union
-               select %(edition_missing)s::text, 2 where edition_missing.source is not null
+               select %(edition_missing)s::text, 1 where edition_missing.source is not null
                union
                select %(edition_part)s::text, 1 where edition_parts.others is not null
                union
@@ -488,7 +490,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
                select %(undecided)s::text, 4 where undecided.evidence is not null
-             ) found order by found.position) as labels,
+             ) found group by found.label order by min(found.position)) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
@@ -561,7 +563,7 @@ PAGE_OWNER_FILTER = f"""
 
 # The parameters ``album_labels_column`` reads with.
 LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL,
-                    "remote": REMOTE_INFO_LABEL, "edition": NO_MATCHING_EDITION_LABEL,
+                    "remote": REMOTE_INFO_LABEL,
                     "undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, "correction": DATA_CORRECTION_LABEL,
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
@@ -571,7 +573,8 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
     """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
-    The batch adds no statement for them (the bounded maintenance contract)."""
+    The batch adds no statement for them (the bounded maintenance contract). The caller's row must not be named
+    ``albums``: the statement names its own albums so, and would then compare each album with itself."""
     return f"""(
       select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
         where albums.library_id = {library_id} and albums.id = {album_id}) labelled

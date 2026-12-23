@@ -191,6 +191,7 @@ def test_album_details_link_the_discogs_page_of_a_fallback_release(monkeypatch):
 _PAIRED = {"disc_position": 2, "signals": ["track_count", "track_list"], "match_quality": "order_exact",
            "track_pairing": [{"disc_number": 1, "track_number": 1, "release_disc": 2, "release_position": 1,
                               "position": "2-1"}],
+           "file_runs": [{"local_track_id": 1, "release_disc": 1, "release_position": 1, "count": 2}],
            "extraartists": [{"id": 77, "name": "Ann Writer", "anv": None, "role": "Written-By", "tracks": None}],
            "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}], "released": "2010-03"}
 
@@ -204,7 +205,7 @@ def _found_paired(context):
 def _stored(setup_url):
     with isolatedPostgres._connect(setup_url) as connection:
         return connection.execute(
-            "select stored.disc_position, stored.signals, stored.match_quality, stored.track_pairing,"
+            "select stored.disc_position, stored.signals, stored.match_quality, stored.track_pairing, stored.file_runs,"
             " releases.details_version, releases.labels from library.local_album_discogs_releases stored"
             " join integration.discogs_releases releases on releases.id = stored.discogs_release_id").fetchone()
 
@@ -216,6 +217,7 @@ def test_a_fallback_album_keeps_its_whole_release_and_how_its_tracks_pair(monkey
     assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
         2, ["track_count", "track_list"], "order_exact")
     assert stored["track_pairing"] == _PAIRED["track_pairing"]
+    assert stored["file_runs"] == _PAIRED["file_runs"]
     assert (stored["details_version"], stored["labels"]) == (2, _PAIRED["labels"])
 
 

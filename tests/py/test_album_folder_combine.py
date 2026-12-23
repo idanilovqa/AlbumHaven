@@ -103,6 +103,26 @@ def test_the_other_folders_files_move_into_the_kept_folder_named_like_its_files(
     assert calls["reservation"].released
 
 
+@pytest.mark.parametrize("failing", [None, "refresh_entries", "publish"])
+def test_one_drain_is_queued_after_the_publication_and_also_when_it_fails(tmp_path, failing):
+    """The moved rows are committed by then: a failed reread or publication leaves them to the drain."""
+    _kept, _other, sources = _library(tmp_path)
+    calls = {}
+
+    def fails(*_args, **_values):
+        raise RuntimeError("the reread or publication failed")
+
+    service = _service(sources, calls, queue_drain=lambda: calls.setdefault("drains", []).append(len(calls.get("published", []))),
+                       **({failing: fails} if failing else {}))
+    if failing:
+        with pytest.raises(RuntimeError):
+            service.combine(library_id=1, album_key="band::album", keep_ref=_ref(sources[0]))
+    else:
+        service.combine(library_id=1, album_key="band::album", keep_ref=_ref(sources[0]))
+    assert calls["drains"] == [0 if failing else 1]
+    assert calls["reservation"].released
+
+
 def test_a_folder_left_holding_other_files_stays_and_is_named(tmp_path):
     kept, other, sources = _library(tmp_path, other_extra=("cover.jpg",))
     result = _service(sources, {}).combine(library_id=1, album_key="band::album", keep_ref=_ref(sources[0]))

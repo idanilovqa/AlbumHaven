@@ -67,6 +67,40 @@ test('large artist inventories render a bounded selection-aware window', () => {
   assert.match(html, />6000<\/span>/);
 });
 
+test('a window of the root tree renders the rows it holds at their ranks, spacers for the rest of the tree', () => {
+  const context = loadHelpers();
+  const held = artists(6000).slice(4221, 4421);
+  const view = {
+    surface: { active: 'albums' },
+    artist_count: 6000,
+    artists_sidebar: held,
+    artists_sidebar_start: 4221,
+    selected_artist: 'Artist 4321',
+    show_all_artists_sidebar_link: true,
+  };
+  const list = context.resolveSidebarArtistList(view, held);
+  const windowRange = context.resolveSidebarVirtualWindow(list, { selectedArtist: 'Artist 4321', forceSelected: true });
+  const html = context.buildSidebarHtml(view, list, { virtualWindow: windowRange });
+  const ranks = [...html.matchAll(/data-sidebar-virtual-index="(\d+)"/g)].map(match => Number(match[1]));
+  const spacer = side => Number(html.match(new RegExp(`data-sidebar-virtual-spacer="${side}"[^>]*height:(\\d+)px`))[1]);
+
+  assert.equal(list.length, 6000);
+  assert.ok(windowRange.start <= 4321 && windowRange.end > 4321);
+  assert.equal(ranks.length, 160);
+  assert.equal(ranks[0], windowRange.start);
+  assert.match(html, /data-sidebar-artist="Artist 4321"[^>]*data-sidebar-virtual-index="4321"|data-sidebar-virtual-index="4321"[^>]*data-sidebar-artist="Artist 4321"/);
+  assert.equal(spacer('before'), windowRange.start * 47 - 6);
+  assert.equal(spacer('after'), (6000 - windowRange.end) * 47 - 6);
+  assert.match(html, />6000<\/span>/, 'All artists counts the whole tree');
+
+  // Scrolled past the held rows: only spacers, sized for the whole tree, until their window arrives.
+  const away = context.resolveSidebarVirtualWindow(list, { scrollTop: 100 * 47, viewportHeight: 720 });
+  const awayHtml = context.buildSidebarHtml(view, list, { virtualWindow: away });
+  assert.equal(list.holds(away.start, away.end), false);
+  assert.equal((awayHtml.match(/data-sidebar-artist=/g) || []).length, 0);
+  assert.match(awayHtml, /data-sidebar-virtual-spacer="after"/);
+});
+
 test('a library page on screen overrides the default All Artists fallback', () => {
   const coreSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
@@ -227,6 +261,7 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
   vm.runInContext(sources.at(-1), context);
   vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
   context.resolveSidebarArtists = () => source;
+  context.resolveSidebarArtistList = (_view, artists) => artists;
   context.resolveViewSurface = () => 'albums';
   context.isAllArtistsViewShown = (view) => !view.query && !view.selected_artist && !view.selected_series;
   context.buildSidebarHtml = (_view, _artists, options) => {
@@ -253,6 +288,73 @@ test('sidebar scrolling advances the mounted window without changing scroll posi
   scrollContainer.listeners.get('scroll')();
   assert.equal(ranges.length, renderCount, 'retained windows must not rebuild or rescan the sidebar');
   assert.equal(signatureCalls, signatureCount, 'retained windows must not recompute the full structure signature');
+});
+
+test('a root tree short enough to render whole reads the rows past the page window once (FTC-OPS-016)', () => {
+  const coreSource = fs.readFileSync(
+    path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'core-state-and-helpers.js'),
+    'utf8',
+  );
+  const renderWith = (artistCount, held) => {
+    class FakeElement {
+      constructor() {
+        this.dataset = {};
+        this.scrollTop = 0;
+        this.scrollHeight = 4659;
+        this.clientHeight = 766;
+      }
+      addEventListener() {}
+      getBoundingClientRect() { return { top: 0, bottom: 766, width: 240, height: 766 }; }
+      querySelector() { return null; }
+    }
+    const sidebarList = new FakeElement();
+    sidebarList.closest = () => null;
+    const reads = [];
+    const context = {
+      appBootstrap: { getInitialView: () => ({}) },
+      document: {
+        getElementById: id => {
+          if (id === 'sidebar-list') return sidebarList;
+          return id === 'navigation-tree-item-template' ? { textContent: template } : null;
+        },
+        querySelector: () => null,
+        activeElement: null,
+      },
+      window: { location: { href: 'http://localhost:5000/', origin: 'http://localhost:5000' } },
+      HTMLElement: FakeElement,
+      URL,
+      URLSearchParams,
+      Intl,
+      Map,
+      Set,
+      console,
+    };
+    vm.createContext(context);
+    sources.forEach(source => vm.runInContext(source, context));
+    vm.runInContext(`${coreSource}\n;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar;`, context);
+    context.resolveViewSurface = () => 'albums';
+    context.scheduleBrowserAnimationFrame = callback => { callback(); return 1; };
+    context.loadSidebarArtistWindow = (from, to, options) => {
+      reads.push({ from, to, ...(options || {}) });
+      return Promise.resolve();
+    };
+    context.__state.view = {
+      surface: { active: 'albums' },
+      artist_count: artistCount,
+      artists_sidebar: held,
+      artists_sidebar_start: 0,
+      show_all_artists_sidebar_link: true,
+    };
+    context.__renderSidebar();
+    return { reads, mounted: sidebarList.innerHTML.match(/data-sidebar-artist=/g)?.length || 0 };
+  };
+
+  // The page carries the tree's first 100 artists: one more is read by rank, never the whole tree.
+  const partial = renderWith(101, artists(101).slice(0, 100));
+  assert.equal(partial.mounted, 100);
+  assert.deepEqual(partial.reads, [{ from: 0, to: 101 }]);
+  // A tree the page holds whole reads nothing.
+  assert.deepEqual(renderWith(100, artists(100)).reads, []);
 });
 
 test('window replacement restores keyboard focus to the same artist link', () => {
@@ -296,7 +398,7 @@ test('original-script artists show their romanized name in parentheses and re-re
   const context = loadHelpers();
   const source = [{ artist: '星門', artist_display: '星門', count: 5 }, { artist: 'Avlen', artist_display: 'Avlen', count: 16 }];
   const before = context.buildSidebarStructureSignature(source);
-  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  context.applyArtistLabels({ names: { '星門': 'Seimon' } });
   const html = context.buildSidebarHtml({ surface: { active: 'albums' } }, source, {});
   assert.match(html, /星門 <span class="navigation-tree-label-secondary">\(Seimon\)<\/span>/);
   assert.equal((html.match(/navigation-tree-label-secondary/g) || []).length, 1);
@@ -307,7 +409,7 @@ test('original-script artists show their romanized name in parentheses and re-re
 
 test('the romanized name lookup gives the bare Latin form for hover text (J3)', () => {
   const context = loadHelpers();
-  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  context.applyArtistLabels({ names: { '星門': 'Seimon' } });
   assert.equal(context.romanizedArtistName('星門'), 'Seimon');
   assert.equal(context.romanizedArtistName('Кипелов'), '');
 });
@@ -481,6 +583,103 @@ test('bounded interaction: the side bar frame a view render schedules follows th
     large: 14000,
     run: cardinality => sidebarWindowScroll(cardinality, { scheduledRender: true }),
     budgets: { itemsVisited: 0, renderCommits: 0, domMutations: 0, markupBytes: 0, domQueries: 7, animationFrames: 2, listeners: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
+});
+
+// A navigation whose answer brings no artist tree (an artist page, Home asked without its tree) applies its view
+// and renders the artist tree already shown. The tree it keeps is the same list, so its rows are not read again.
+async function navigationWithoutTree(cardinality) {
+  const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const runtimeSource = name => fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', name), 'utf8');
+  const counter = createInteractionCounter();
+  class FakeElement {
+    constructor() {
+      this.dataset = {};
+      this.listeners = new Map();
+      this.scrollTop = 0;
+      this.scrollHeight = cardinality * 47;
+      this.clientHeight = 720;
+      this.hidden = false;
+      this.markup = '';
+    }
+    set innerHTML(value) { counter.count('renderCommits'); this.markup = value; }
+    get innerHTML() { return this.markup; }
+    addEventListener(type, listener) { this.listeners.set(type, listener); }
+    getBoundingClientRect() { return { top: 0, bottom: 720, width: 240, height: 720 }; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+  }
+  const sidebarList = new FakeElement();
+  const sidebar = new FakeElement();
+  sidebarList.closest = selector => (selector === '.sidebar' ? sidebar : null);
+  const frames = [];
+  const tree = countedCollection(artists(cardinality), counter);
+  const context = {
+    appBootstrap: { getInitialView: () => ({ surface: { active: 'albums' }, artists_sidebar: [] }) },
+    document: {
+      getElementById(id) {
+        if (id === 'sidebar-list') return sidebarList;
+        return id === 'navigation-tree-item-template' ? { textContent: template } : null;
+      },
+      querySelector() { return null; },
+      activeElement: null,
+    },
+    window: {
+      location: { href: 'http://localhost:5000/', origin: 'http://localhost:5000' },
+      requestAnimationFrame(callback) { frames.push(callback); return frames.length; },
+    },
+    HTMLElement: FakeElement,
+    URL,
+    URLSearchParams,
+    Intl,
+    Map,
+    Set,
+    WeakMap,
+    console,
+  };
+  vm.createContext(context);
+  sources.forEach(item => vm.runInContext(item, context));
+  vm.runInContext(runtimeSource('browser-scheduling-helpers.js'), context);
+  vm.runInContext(`${runtimeSource('core-state-and-helpers.js')}\n${runtimeSource('response-state-helpers.js')}
+;globalThis.__state = state; globalThis.__renderSidebar = renderSidebar; globalThis.__applyViewPayload = applyViewPayload;`, context);
+  const flushFrames = () => { while (frames.length) frames.shift()(); };
+  const root = { surface: { active: 'albums' }, query: '', selected_artist: '', artists_sidebar: tree, artist_count: cardinality };
+  context.__applyViewPayload(root, { trackSidebarReveal: false });
+  // Counts every read of the tree the view holds, whether that is the list it was given or a copy of it.
+  if (context.__state.view.artists_sidebar !== tree) {
+    context.__state.view.artists_sidebar = countedCollection(context.__state.view.artists_sidebar, counter);
+  }
+  const heldTree = context.__state.view.artists_sidebar;
+  context.__renderSidebar();
+  flushFrames();
+  const shown = Array.from({ length: 3 }, (_, index) => `Artist ${String(index).padStart(4, '0')}`);
+  const artistPage = {
+    surface: { active: 'albums' }, query: '', selected_artist: shown[2],
+    primary_artist_groups: [{ artist: shown[2], albums: [{ key: 'album-2' }] }],
+    artist_groups: [{ artist: shown[2], albums: [{ key: 'album-2' }] }],
+  };
+  const work = await counter.measure(() => {
+    context.__applyViewPayload(artistPage, { trackSidebarReveal: false });
+    context.__renderSidebar();
+    flushFrames();
+  });
+  assert.equal(context.__state.view.artists_sidebar, heldTree, 'the view keeps the tree it showed');
+  assert.equal(context.__state.view.selected_artist, shown[2]);
+  const rows = [...sidebarList.markup.matchAll(/data-sidebar-artist="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(rows.slice(0, 3), shown, 'the tree still lists the library from its first artist');
+  assert.equal(context.resolveSidebarSelectedArtist(context.__state.view), shown[2], 'with the artist page selected');
+  return work;
+}
+
+test('bounded interaction: a navigation without an artist tree renders the tree it shows without reading every artist', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  await measureScalePair({
+    id: 'js:runtime/core-state-and-helpers.js#renderSidebar',
+    small: 400,
+    large: 14000,
+    run: navigationWithoutTree,
+    budgets: { itemsVisited: 0, renderCommits: 1 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
 });

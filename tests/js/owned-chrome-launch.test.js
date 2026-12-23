@@ -2,11 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
+const { spawn } = require('node:child_process');
 const path = require('node:path');
 
 const { closeOwnedChrome, launchOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
 
-const HANDLER = { pid: 41, started: '1', parentPid: 40, parentStarted: '0' };
+const HANDLER = { pid: 41, type: 'crashpad-handler', started: '1', parentPid: 40, parentStarted: '0' };
 
 function fakeBrowser(closeAfter) {
   const browser = { closeCalls: 0 };
@@ -24,6 +25,28 @@ function pendingClose() {
 }
 
 const tick = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A process that was killed closes its pipes before it is gone: until its parent, or init for an orphan, collects
+// it, Linux still answers for its id (state Z). It has ended either way.
+function hasEnded(pid) {
+  try {
+    process.kill(pid, 0);
+    if (process.platform !== 'linux') return false;
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z');
+  } catch (error) {
+    if (error.code === 'ESRCH' || error.code === 'ENOENT') return true;
+    throw error;
+  }
+}
+
+async function waitForEnd(pid, limitMs = 5000) {
+  const deadline = Date.now() + limitMs;
+  while (!hasEnded(pid)) {
+    if (Date.now() >= deadline) throw new Error(`process ${pid} is still running after ${limitMs} ms`);
+    await tick(10);
+  }
+}
 
 test('a close that finishes within the grace period releases and reports nothing', async () => {
   const warnings = [];
@@ -45,8 +68,8 @@ test('a slow close releases its own launch handlers, reports it, then still wait
     warnFn: (line) => warnings.push(line),
   }).then(() => { settled = true; });
   await tick(30);
-  assert.deepEqual(released, [HANDLER]);
-  assert.deepEqual(warnings, ['[owned-chrome-close] {"graceMs":5,"found":1,"browserAlive":false,"released":[41]}']);
+  assert.deepEqual(released[0], HANDLER);
+  assert.deepEqual(warnings.slice(0, 1), ['[owned-chrome-close] {"graceMs":5,"found":1,"browserAlive":false,"released":["crashpad-handler 41 (parent 40)"]}']);
   assert.equal(settled, false, 'close is still awaited after the release');
   finish();
   await result;
@@ -57,13 +80,13 @@ test('a release that times out is reported and does not fail the close', async (
   const { closing, finish } = pendingClose();
   const warnings = [];
   const result = closeOwnedChrome(fakeBrowser(closing), Promise.resolve({ found: [HANDLER] }), {
-    graceMs: 1,
+    graceMs: 200,
     releaseFn: async () => {
       throw Object.assign(new Error('spawn powershell.exe ETIMEDOUT'), { code: 'ETIMEDOUT' });
     },
     warnFn: (line) => warnings.push(line),
   });
-  await tick(20);
+  await tick(300);
   finish('closed');
   assert.equal(await result, 'closed');
   assert.equal(warnings.length, 1);
@@ -79,13 +102,13 @@ test('a failed handler lookup skips the release, is reported, and does not fail 
     code: null, killed: true, signal: 'SIGTERM',
   });
   const result = closeOwnedChrome(fakeBrowser(closing), Promise.resolve({ error: lookupError }), {
-    graceMs: 1, releaseFn: () => assert.fail('nothing was found'), warnFn: (line) => warnings.push(line),
+    graceMs: 200, releaseFn: () => assert.fail('nothing was found'), warnFn: (line) => warnings.push(line),
   });
-  await tick(20);
+  await tick(300);
   finish();
   await result;
   assert.deepEqual(JSON.parse(warnings[0].replace('[owned-chrome-close] ', '')), {
-    graceMs: 1,
+    graceMs: 200,
     found: null,
     released: [],
     error: { name: 'Error', code: 'ETIMEDOUT', message: 'Command failed: powershell.exe -Command $markers' },
@@ -96,12 +119,12 @@ test('a slow close with no handler found releases nothing', async () => {
   const { closing, finish } = pendingClose();
   const warnings = [];
   const result = closeOwnedChrome(fakeBrowser(closing), Promise.resolve({ found: [] }), {
-    graceMs: 1, releaseFn: () => assert.fail('nothing was found'), warnFn: (line) => warnings.push(line),
+    graceMs: 200, releaseFn: () => assert.fail('nothing was found'), warnFn: (line) => warnings.push(line),
   });
-  await tick(20);
+  await tick(300);
   finish();
   await result;
-  assert.deepEqual(warnings, ['[owned-chrome-close] {"graceMs":1,"found":0,"released":[]}']);
+  assert.deepEqual(warnings, ['[owned-chrome-close] {"graceMs":200,"found":0,"released":[]}']);
 });
 
 test('a close that fails is reported, not swallowed', async () => {
@@ -141,4 +164,98 @@ test('launch looks up handlers only on Windows for the profile folders its own l
     await owned.close();
     assert.equal(browser.closeCalls, 1);
   }
+});
+
+test('a slow close looks again when its first round could not end the survivor', async () => {
+  const { closing, finish } = pendingClose();
+  const warnings = [];
+  const asked = [];
+  let browserAlive = true;
+  await closeOwnedChrome(fakeBrowser(closing), Promise.resolve({ found: [HANDLER] }), {
+    graceMs: 5,
+    lookUp: async (browserPids) => { asked.push(browserPids); browserAlive = false; return { found: [HANDLER] }; },
+    releaseFn: async () => {
+      if (browserAlive) return { browserAlive: true, stopped: [] };
+      finish();
+      return { browserAlive: false, stopped: [HANDLER.pid] };
+    },
+    warnFn: (line) => warnings.push(JSON.parse(line.replace('[owned-chrome-close] ', ''))),
+  });
+  assert.deepEqual(asked[0], [HANDLER.parentPid]);
+  assert.deepEqual(warnings.map(({ browserAlive: alive, released }) => [alive, released]), [
+    [true, []], [false, ['crashpad-handler 41 (parent 40)']],
+  ]);
+});
+
+test('a close that never finishes fails at its limit and names what is still running', async () => {
+  await assert.rejects(
+    closeOwnedChrome(fakeBrowser(new Promise(() => {})), Promise.resolve({ found: [HANDLER] }), {
+      graceMs: 5, limitMs: 30, releaseFn: async () => ({ browserAlive: true, stopped: [] }), warnFn() {},
+    }),
+    /did not close within 30 ms; still running: crashpad-handler 41 \(parent 40\)/,
+  );
+});
+
+// The real fault, with real processes: the browser exits, its crash reporter keeps the browser's output pipes
+// open, and the close waits for those pipes. On Windows the real process queries find and end the survivor.
+test('a grandchild that keeps the pipes open is named and ended within the limit', async (t) => {
+  const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'owned-chrome-pipes-'));
+  t.after(() => fs.rmSync(tmpdir, { recursive: true, force: true }));
+  const originalTmpdir = os.tmpdir;
+  os.tmpdir = () => tmpdir;
+  t.after(() => { os.tmpdir = originalTmpdir; });
+  const profile = path.join(tmpdir, `playwright_chromiumdev_profile-${path.basename(tmpdir).slice(-6)}`);
+  const survivor = ['-e', 'setTimeout(() => {}, 120000)', '--', '--type=crashpad-handler', `--database=${path.join(profile, 'Crashpad')}`];
+  // Starts the survivor on its own pipes, reports its id, and exits when told to close.
+  const parent = `const child = require('node:child_process').spawn(process.execPath, ${JSON.stringify(survivor)}, { stdio: 'inherit', detached: true });
+    console.log(child.pid); process.stdin.on('data', () => process.exit(0));`;
+  let survivorPid;
+  let browserPid;
+  let exited = false;
+  const browserType = {
+    async launch() {
+      fs.mkdirSync(profile);
+      const child = spawn(process.execPath, ['-e', parent], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      browserPid = child.pid;
+      child.on('exit', () => { exited = true; });
+      survivorPid = Number(await new Promise((resolve) => child.stdout.once('data', resolve)));
+      return { close: () => new Promise((resolve) => { child.on('close', resolve); child.stdin.write('close'); }) };
+    },
+  };
+  t.after(() => { try { process.kill(survivorPid); } catch (_gone) { /* the close ended it */ } });
+  const processes = process.platform === 'win32' ? {} : {
+    platform: 'win32',
+    findHandlersFn: async () => [{ pid: survivorPid, type: 'crashpad-handler', parentPid: browserPid }],
+    releaseFn: async (found) => {
+      if (!exited) return { browserAlive: true, stopped: [] };
+      for (const { pid } of found) process.kill(pid);
+      return { browserAlive: false, stopped: found.map(({ pid }) => pid) };
+    },
+  };
+  const lines = [];
+  const owned = await launchOwnedChrome(browserType, {}, { graceMs: 500, warnFn: (line) => lines.push(line), ...processes });
+  await owned.close();
+  assert.equal(exited, true);
+  assert.match(lines.join('\n'), new RegExp(`crashpad-handler ${survivorPid} \\(parent ${browserPid}\\)`));
+  await waitForEnd(survivorPid);
+});
+
+test('the wait for a process to end fails at its limit while the process runs', async (t) => {
+  const running = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => running.kill());
+  await new Promise((resolve) => { running.once('spawn', resolve); });
+  await assert.rejects(waitForEnd(running.pid, 100), /is still running after 100 ms/);
+  running.kill();
+  await waitForEnd(running.pid);
+});
+
+test('every component and phone spec takes its browser from the shared base', () => {
+  const root = path.join(__dirname, '..');
+  const files = ['components', 'e2e/mobile-layout', 'e2e/mobile-feedback', 'e2e/fixtures', 'e2e/support']
+    .flatMap((folder) => fs.readdirSync(path.join(root, folder), { recursive: true }).map((name) => path.join(root, folder, name)))
+    .filter((file) => /\.(c|m)?js$/.test(file) && /components|mobile/i.test(path.relative(root, file)));
+  const direct = files.filter((file) => /\btest\b[^;\n]*(from|require\()\s*['"]@playwright\/test['"]/.test(fs.readFileSync(file, 'utf8')))
+    .map((file) => path.relative(root, file));
+  assert.ok(files.length > 100);
+  assert.deepEqual(direct, []);
 });

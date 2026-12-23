@@ -92,11 +92,14 @@ def start_library_watch_supervisor(
     catch_up_library_roots,
     persist_library_watch_problem,
     request_root_recovery=lambda _root_ids: None,
+    retry_failed_root_recovery=lambda _skipped_root_ids: None,
     scan_in_progress=None,
     warmup_complete=None,
 ):
     """Keep the watcher running and catch up on changes it missed (owner, 2026-12-04).
-    ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems.
+    ``request_root_recovery`` queues a whole-root catch-up for roots with recorded watcher problems, and for roots
+    the watcher could not read at start once it can (owner Q57, 2026-12-21); ``retry_failed_root_recovery`` queues
+    again the failed root catch-ups except those still-unreadable roots.
     ``scan_in_progress`` and ``warmup_complete`` default to the flags in ``runtime.library_state``; the worker,
     whose scans run in its own scan lane, passes its own.
 
@@ -222,6 +225,8 @@ def start_library_watch_supervisor(
         report_missed_changes=report_missed_changes,
         logger=runtime.logger,
         ready=ready,
+        request_root_recovery=request_root_recovery,
+        retry_failed_root_recovery=retry_failed_root_recovery,
     )
     supervisor.start()
     # Resumes a check a restart interrupted, then waits for the catch-up's requests.
@@ -398,9 +403,22 @@ class LibraryWatchHost:
                 catch_up_library_roots=self.catch_up_library_roots,
                 persist_library_watch_problem=self.persist_problem,
                 request_root_recovery=self.targeted_executor.request_catch_up,
+                retry_failed_root_recovery=lambda skipped: self.targeted_executor.retry_failed_catch_ups(
+                    exclude=skipped, readable=self._library_root_is_readable,
+                ),
                 scan_in_progress=self._scan_in_progress,
                 warmup_complete=self._warmup_complete,
             )
+
+    def _library_root_is_readable(self, root_id: str) -> bool:
+        """One directory check of a configured root; False when it is no longer configured."""
+        from music_app.services.library_reachability import folder_is_readable
+        from music_app.services.library_roots import get_library_roots
+
+        for root in get_library_roots(self.runtime.config):
+            if str(root.get("id") or "") == root_id:
+                return folder_is_readable(Path(str(root.get("path") or "")))
+        return False
 
     def catch_up_persisted_problems(self) -> None:
         """Queues a whole-root catch-up for every configured root with a recorded watcher problem."""

@@ -61,7 +61,7 @@ def _normalized(sql: str) -> str:
 @pytest.mark.parametrize(
     "query_factory",
     [
-        pytest.param("_root_album_browse_sql", id="gallery"),
+        pytest.param("_root_gallery_page_rows_sql", id="gallery"),
         pytest.param("_selected_artist_sql", id="selected-artist"),
         pytest.param("_album_detail_sql", id="album-detail"),
     ],
@@ -189,7 +189,7 @@ def test_artist_projection_links_discogs_only_when_musicbrainz_lists_it():
 
 
 @pytest.mark.parametrize(
-    "query_factory", ["_root_album_browse_sql", "_selected_artist_sql"],
+    "query_factory", ["_root_gallery_page_rows_sql", "_selected_artist_sql"],
 )
 def test_browse_queries_carry_only_the_stored_discogs_artist_id(query_factory):
     from music_app.services import library_browse_postgres as browse
@@ -237,7 +237,7 @@ def test_a_matched_artist_projects_no_other_musicbrainz_artist():
 
 
 @pytest.mark.parametrize("query_factory", [
-    "_root_album_browse_sql", "_selected_artist_sql", "_root_gallery_page_rows_sql",
+    "_selected_artist_sql", "_root_gallery_page_rows_sql",
     "_artist_preview_rows_sql", "_search_preview_sql", "_selected_artist_preview_sql", "_album_detail_sql",
 ])
 def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory):
@@ -276,7 +276,7 @@ def test_gallery_queries_select_the_card_genres_once_per_album_row(query_factory
 def test_root_startup_preview_rows_carry_the_card_genre():
     from music_app.services import library_browse_postgres as browse
 
-    assert _normalized(browse._selected_artist_preview_sql(10, balance_across_artists=True)).count("as album_genres") == 1
+    assert _normalized(browse._selected_artist_preview_sql()).count("as album_genres") == 1
 
 
 def test_album_payloads_carry_the_card_genres_only_when_there_are_some():

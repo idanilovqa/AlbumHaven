@@ -708,6 +708,7 @@ def _handle_edit_tags_request_after_reservation(
     mark_tag_edit_files_verified: TagEditIntentCheckpoint | None = None,
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
+    check_rating_choice: Callable[[JsonDict], object] | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
 ) -> JsonDict | tuple[JsonDict, int]:
@@ -849,6 +850,18 @@ def _handle_edit_tags_request_after_reservation(
         path: dict(repairs)
         for path, _entry, repairs in repair_jobs
     }
+    # Right before anything is journaled or written: a save that joins albums rated differently asks which
+    # rating to keep (409), and a choice made on ratings that have changed since asks again.
+    from music_app.services.edit_tags_rating_choice import without_unsaved
+
+    rating_choice = None
+    if check_rating_choice is not None:
+        from music_app.services.rating_choice import RatingChoiceRequired
+
+        try:
+            rating_choice = check_rating_choice(updates)
+        except RatingChoiceRequired as exc:
+            return {"ok": False, **exc.payload}, 409
     tag_edit_intent_id = ""
     intent_prepare_ms = 0.0
     if prepare_tag_edit_intent is not None:
@@ -1132,6 +1145,10 @@ def _handle_edit_tags_request_after_reservation(
             timing_recorder=timing_recorder,
             tag_edit_intent_id=tag_edit_intent_id,
             exception_updates=dict(normalized_exception_updates),
+            # A join one of whose moved files was not saved leaves its album a track: it is not made, so it
+            # carries no choice.
+            **({"rating_choice": kept_choice} if (kept_choice := without_unsaved(rating_choice, unsaved_paths))
+               else {}),
             # The finalizer drops the unsaved files from the record in the statement that finishes it.
             **({"tag_edit_unsaved_paths": unsaved_paths} if unsaved_paths else {}),
             log_entry={

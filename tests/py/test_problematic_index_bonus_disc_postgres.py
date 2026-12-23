@@ -156,3 +156,32 @@ def test_live_an_exception_on_another_field_marks_nothing_and_keeps_the_label(la
                   " where album_key = %(album_key)s", dict(quiet))
     assert not _marked(fixture, quiet), "nor does changing one"
     assert BONUS_DISC in _reasons(fixture, "Quiet Album")
+
+
+MIGRATION_0463 = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                  / "0463_restore_musicbrainz_label_inputs.sql")
+
+
+def test_live_0463_marks_once_an_album_whose_stored_item_kept_the_label_after_its_diagnostic_went(labelled_library):
+    """Since 0450 a diagnostic that went away marked nothing, so the album's stored item kept the label. 0463's
+    one-time pass marks it by key (its stored item still lists the label); the next index read drops the label.
+    An album whose item lists no such label is not marked."""
+    fixture = labelled_library
+    plain, quiet = _bonus_pair(fixture)
+    assert BONUS_DISC in _reasons(fixture, "Quiet Album")
+    # The state 0450 left: the diagnostic went, and nothing marked the album (no read drained a mark since).
+    _sql(fixture, "update library.local_album_musicbrainz_releases set diagnostic = null"
+                  " where album_key = %(album_key)s", dict(quiet))
+    _clear_marks(fixture)
+    assert _sql(fixture, "select 1 from library.problematic_index_items where album_id = %(id)s"
+                         " and item -> 'problem_reasons' ? 'MBID: Bonus disc of another album'", dict(quiet)), (
+        "the stored item no longer holds the stale label")
+
+    from tests.e2e.support import isolatedPostgres
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(MIGRATION_0463.read_text(encoding="utf-8"))  # several statements: no parameters
+
+    assert _marked(fixture, quiet), "the album whose stored item kept the label is marked"
+    assert not _marked(fixture, plain), "an album with no such item, decision diagnostic or exception is not"
+    assert BONUS_DISC not in _reasons(fixture, "Quiet Album")

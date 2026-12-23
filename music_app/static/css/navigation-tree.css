@@ -12,6 +12,17 @@
 /* A dialog that asks the user to pick one album lists them as wide items in this scrolling column. */
 .navigation-tree--choice { display: grid; gap: 4px; max-height: min(60vh, 420px); margin-top: 12px; overflow-y: auto; }
 .navigation-tree-item { min-width: 0; position: relative; }
+/* A wide item with a third line: album, artist and path, each one line cut with an ellipsis; the path is cut at its
+   start (its last part tells copies apart) after a lead that is never cut. The full text is the item's tooltip. */
+.navigation-tree-item--detailed :is(.utility-list-item-title, .utility-list-item-meta) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.navigation-tree-detail { display: flex; min-width: 0; margin-top: 2px; color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.navigation-tree-detail__lead { flex: 0 0 auto; }
+.navigation-tree-detail__lead::after { content: "\00a0·\00a0"; }
+.navigation-tree-detail__path { flex: 1 1 auto; min-width: 0; overflow: hidden; unicode-bidi: isolate; }
+/* An item's rating, in the app's rating colours: the filled star and its "N/10" at full contrast, never cut. */
+.navigation-tree-rating { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; margin-left: auto;
+  color: var(--text); font-size: 1.05rem; font-weight: 800; white-space: nowrap; }
+.navigation-tree-rating__star { color: var(--star-on); font-size: 1.15em; line-height: 1; }
 .navigation-tree-empty { margin: 0; padding: 8px 13px; color: var(--muted); text-align: center; }
 .navigation-tree-item:disabled, .navigation-tree-item[aria-disabled="true"] { opacity: .45; cursor: default; pointer-events: none; }
 /* Loading placeholders occupy the same row height as items, then are replaced in place. */

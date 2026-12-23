@@ -514,11 +514,12 @@ def test_only_the_started_image_may_freeze_with_playback_caches(variant, refused
 @pytest.mark.parametrize(
     ("row", "complete"),
     [
-        (("completed", True, True, 0), True),
-        (("running", True, True, 0), False),
-        ((None, True, True, 0), False),  # not started yet: no state row, so not done
-        (("completed", False, True, 0), False),
-        (("completed", True, False, 0), False),
+        (("completed", True, True, True, 0), True),
+        (("running", True, True, True, 0), False),
+        ((None, True, True, True, 0), False),  # not started yet: no state row, so not done
+        (("completed", False, True, True, 0), False),
+        (("completed", True, False, True, 0), False),
+        (("completed", True, True, False, 0), False),  # a grouping pass not ready yet
     ],
 )
 def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_done(row, complete):
@@ -527,13 +528,15 @@ def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_d
             assert "library.file_identity_backfill_state" in query
             assert "library.local_folder_file_count_backfills" in query
             assert "library.empty_album_retirement_backfill" in query
+            assert "library.one_time_grouping_passes" in query
             assert "scan_cache_stale" in query
             return type("Result", (), {"fetchone": lambda _self: row})()
 
     report = image.backfills(Connection())
     assert report == {
         "golden_image": "backfills", "complete": complete, "file_identity": row[0],
-        "folder_file_counts": row[1], "empty_album_retirement": row[2], "missing_track_files": row[3],
+        "folder_file_counts": row[1], "empty_album_retirement": row[2], "grouping_passes": row[3],
+        "missing_track_files": row[4],
     }
 
 
@@ -666,6 +669,9 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
     # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
     stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
     monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
+    # The live advance is proven on a real server (test_functional_golden_image_xids_postgres.py).
+    monkeypatch.setattr(image, "advance_server_past_image_xids", lambda connection, variant: (
+        calls.setdefault("advanced", []).append(variant) or {"xid_gap": 7, "xids_used": 8, "advance_ms": 1}))
 
     def run_tool(arguments):
         calls["tools"].append(arguments)
@@ -694,6 +700,10 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
 def test_a_shard_restores_the_library_image_and_freezes_it_as_its_ready_image(monkeypatch, tmp_path):
     server, calls, result, error = _library_image_restore(monkeypatch, tmp_path)
     assert error is None
+    # The restore moves this server past the image's stamped transaction ids and says by how much.
+    assert calls["advanced"] == ["ready"]
+    assert {key: result["variants"]["ready"][key] for key in ("xid_gap", "xids_used", "advance_ms")} == {
+        "xid_gap": 7, "xids_used": 8, "advance_ms": 1}
     cloner = [text for url, text in server.statements if url == CLONER_URL]
     assert 'drop database "album_haven_ci_f_1"' in cloner
     assert 'create database "album_haven_ci_f_1" owner "album_haven_migrator_f_1" template template0' in cloner

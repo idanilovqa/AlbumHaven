@@ -252,7 +252,7 @@ def test_an_exact_order_edition_is_preferred_over_the_reordered_one_first_chosen
         {EXACT: _release(EXACT)})
     assert (result["release_mbid"], result["edition"]) == (
         EXACT, {"match_quality": "order_exact", "track_pairing": _in_place(12), "track_order_differs": False,
-                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False})
+                "unpaired_release_positions": [], "track_order_cause": None, "no_matching_edition": False, "file_runs": []})
     assert EXACT in releases
     # One browse, then only the chosen edition's whole release.
     assert [call[0] for call in calls] == ["lookup_release_group", "release_group_editions", "lookup_release_tracklist"]
@@ -675,13 +675,13 @@ def test_a_closer_credit_never_outranks_the_local_order_or_a_better_fit():
                    names=("Vela Fraternity",))[0]["release_mbid"] == CHOSEN
 
 
-def test_an_edition_titled_as_the_album_then_of_its_tag_year_wins():
+def test_an_edition_titled_as_the_album_wins_then_the_earliest_whatever_the_tags_year():
     result, _calls, _releases = _decide(
         _local(), _release(CHOSEN, title="Univers Book"),
         [_edition(CHOSEN, title="Univers Book", date="1977"), _edition(OTHER, title="1313", date="1984"),
          _edition(EXACT, title="1313", date="1989"), _edition(SECOND, title="Univers Book", date="1989")],
-        {EXACT: _release(EXACT, title="1313")}, title="1313", year=1989)
-    assert result["release_mbid"] == EXACT
+        {OTHER: _release(OTHER, title="1313")}, title="1313", year=1989)
+    assert result["release_mbid"] == OTHER
 
 
 def test_the_exactly_written_title_wins_over_one_equal_once_folded():
@@ -904,7 +904,7 @@ def test_among_equally_fitting_editions_the_earliest_is_chosen():
     assert result["release_mbid"] == EXACT
 
 
-def test_an_edition_of_the_groups_original_year_comes_before_the_albums_title_and_tag_year():
+def test_an_edition_of_the_groups_original_year_comes_before_the_albums_title():
     result, _calls, _releases = _decide(
         _local(), _release(CHOSEN), [_edition(CHOSEN, date="2007"), _edition(SECOND, date="2004"),
                                      _edition(EXACT, date="1998-03", title="Tin Lantern Book")],

@@ -491,10 +491,11 @@ def test_every_album_with_a_change_waiting_for_approval_is_labelled_data_correct
     automatic = {key for key, found in rows.items() if found} - waiting
     assert (waiting, automatic) == ({"rel-harbor"}, {"rel-cedar"})
     with isolatedPostgres._connect(setup_url) as connection:
-        # Each album's labels as the Problematic Files index reads them; an album with none has no row.
+        # Each album's labels as the Problematic Files index reads them; an album with none has no row. The listed
+        # albums take an alias of their own, as the index's do: the labels statement names its albums ``albums``.
         found = labels.labels_by_album(connection.execute(
-            "select albums.album_key, " + labels.album_labels_column(library_id="albums.library_id", album_id="albums.id")
-            + " as musicbrainz_labels from library.local_albums albums where albums.album_key = any(%(keys)s)",
+            "select listed.album_key, " + labels.album_labels_column(library_id="listed.library_id", album_id="listed.id")
+            + " as musicbrainz_labels from library.local_albums listed where listed.album_key = any(%(keys)s)",
             {"keys": list(keys), **labels.LABEL_PARAMETERS}).fetchall())
     labelled = {album["album_key"] for album in found.values()
                 if labels.DATA_CORRECTION_LABEL in labels.label_item({"problem_reasons": []}, album)["problem_reasons"]}
@@ -1809,12 +1810,12 @@ def test_write_to_files_reads_each_albums_applied_and_approved_rows_with_their_f
     assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
     assert service.write_count() == 1
     assert repository.album_write(album_key="rel-else") == {
-        "library_id": None, "album_id": None, "rows": [], "tracks": []}
+        "library_id": None, "album_id": None, "album_title": None, "artist_name": None, "rows": [], "tracks": []}
 
     with isolatedPostgres._connect(setup_url) as connection:
         owner_id = connection.execute("select owner_account_id from library.libraries limit 1").fetchone()[
             "owner_account_id"]
-    service.save_settings(auto_submit_bulks=True, actor_account_id=owner_id)
+    service.save_queue_settings(auto_submit_bulks=True, actor_account_id=owner_id)
     settings = repository.auto_submit()
     assert (settings["auto_submit_bulks"], settings["changed_by_account_id"], settings["changed_by_owner"]) == (
         True, owner_id, True)
@@ -2302,3 +2303,123 @@ def test_g10_matching_the_album_artist_later_marks_its_albums_and_compares_them_
         connection.execute("update library.local_album_artist_identities set artist_mbid = artist_mbid"
                            " where album_key = 'rel-harbor'")
         assert _marked(connection) == set()
+
+
+def _harbor_album(monkeypatch):
+    """The decided album 'rel-cedar' on a root of its own: its first file in the folder 'Shared Album', the others in
+    'Amber Cedar', each folder with a stored count."""
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.title, tracks.library_id, tracks.album_id, tracks.artist_id,"
+            " albums.title as album from library.local_tracks tracks"
+            " join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        _store_release(connection, RELEASE, tracks[0]["album"], _credit("Robin Example"),
+                       [_medium(1, *((track["title"], "Robin Example") for track in tracks))])
+        _decide(connection, "rel-cedar")
+        library_id = tracks[0]["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, 'C:\\fixture\\Harbor', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        for index, track in enumerate(tracks, start=1):
+            folder = "Shared Album" if index == 1 else "Amber Cedar"
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+                " values (%s, %s, %s, '{}'::jsonb)", (track["id"], root_id, f"C:\\fixture\\Harbor\\{folder}\\{index:02}.mp3"))
+        for folder, count in (("c:/fixture/harbor/shared album", 11), ("c:/fixture/harbor/amber cedar", len(tracks) - 1)):
+            connection.execute(
+                "insert into library.local_folder_file_counts (library_id, folder_key, audio_file_count,"
+                " other_file_count, counted_at) values (%s, %s, %s, 0, %s)", (library_id, folder, count, NOW))
+    return setup_url, tracks, root_id
+
+
+def _marked_albums(connection):
+    return {row["album_key"] for row in connection.execute(
+        "select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+        " join library.local_albums albums on albums.id = marks.album_id").fetchall()}
+
+
+def test_a_stale_files_folder_count_marks_nothing_until_the_file_is_back(monkeypatch):
+    # 0470: a stale file is a missing one, so its folder's count means nothing to its album; the file's return
+    # (its stale flag cleared) marks the album, and the next refresh reads the folder again.
+    setup_url, tracks, _root_id = _harbor_album(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_track_files set metadata = '{\"scan_cache\": {\"stale\": true}}'"
+                           " where track_id = %s", (tracks[0]["id"],))
+        assert "rel-cedar" not in _marked_albums(connection), "a file going stale marked its album"
+        connection.execute("update library.local_folder_file_counts set audio_file_count = 12"
+                           " where folder_key = 'c:/fixture/harbor/shared album'")
+        assert "rel-cedar" not in _marked_albums(connection), "a stale file's folder count marked its album"
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_track_files set metadata = '{\"scan_cache\": {\"stale\": false}}'"
+                           " where track_id = %s", (tracks[0]["id"],))
+        assert "rel-cedar" in _marked_albums(connection), "the file's return did not mark its album"
+
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_track_files set metadata = '{\"scan_cache\": {\"stale\": false},"
+                           " \"other\": 1}' where track_id = %s", (tracks[0]["id"],))
+        assert "rel-cedar" not in _marked_albums(connection), "a metadata write that changes no flag marked the album"
+
+
+@pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
+def test_a_folder_count_change_reads_its_folders_files_through_the_physical_parent_index(monkeypatch, analysed):
+    # 0470: the count trigger reads the library's roots, then each root's files of the folder by 0088's
+    # physical-parent index, beside a dense folder of 3,000 other files: no scan of the library's files.
+    setup_url, tracks, root_id = _harbor_album(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        other = connection.execute(
+            "select id, artist_id from library.local_albums where album_key <> 'rel-cedar' order by id limit 1").fetchone()
+        connection.execute("""
+            with added as (
+              insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number)
+              select %(library_id)s, %(album_id)s, %(artist_id)s, 'dense-' || n, 'Dense ' || n, 1, n
+              from generate_series(1, 3000) n returning id, track_number)
+            insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+            select id, %(root_id)s, 'C:\\fixture\\Harbor\\Dense\\' || track_number || '.mp3', '{}'::jsonb from added""",
+            {"library_id": tracks[0]["library_id"], "album_id": other["id"], "artist_id": other["artist_id"],
+             "root_id": root_id})
+        if analysed:
+            connection.execute("analyze library.local_track_files, library.local_tracks, library.library_roots")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_folder_file_counts set audio_file_count = 12"
+                           " where folder_key = 'c:/fixture/harbor/shared album'")
+        scans = connection.execute(
+            "select coalesce(sum(seq_scan), 0) as seq_scans from pg_stat_xact_user_tables"
+            " where schemaname = 'library' and relname = 'local_track_files'").fetchone()
+        index_scans = connection.execute(
+            "select pg_stat_get_xact_numscans('library.local_track_files_active_physical_parent_idx'::regclass)"
+            " as scans").fetchone()
+        assert "rel-cedar" in _marked_albums(connection), "the count change did not mark the album with a file there"
+    assert scans["seq_scans"] == 0, "the count trigger scanned the library's files"
+    assert index_scans["scans"] >= 1, "the count trigger did not read through 0088's physical-parent index"
+
+
+def test_a_change_on_an_untagged_copy_shows_on_that_copy_and_undo_clears_that_copy_alone(monkeypatch):
+    # rel-cedar's first song is held twice: disc 1, and an untagged copy whose title differs in its own way.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, 'rel-cedar-copy', 'DON''T WANDER', null, 1,"
+            " '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1'")
+        ids = {row["track_key"]: row["id"] for row in connection.execute(
+            "select track_key, id from library.local_tracks where track_key like 'rel-cedar-%'").fetchall()}
+        # The pairing as the matcher stores it: each file at its own place.
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set track_pairing = %s where album_key = 'rel-cedar'",
+            (json.dumps([{"disc_number": disc, "track_number": number, "release_disc": 1, "release_position": number,
+                          "joined": False, "length_delta_s": None, "local_track_id": ids[key]}
+                         for disc, number, key in ((1, 1, "rel-cedar-1"), (1, 2, "rel-cedar-2"), (0, 1, "rel-cedar-copy"))]),))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    titles = lambda: {key: shown[0] for key, shown in _shown_on_tracks(setup_url, "rel-cedar-1", "rel-cedar-copy").items()}
+    assert titles() == {"rel-cedar-1": "Don’t Wander", "rel-cedar-copy": "Don’t Wander"}
+
+    copy = {"album_key": "rel-cedar", "field": "title", "disc_number": 0, "track_number": 1,
+            "current_value": "DON'T WANDER", "proposed_value": "Don’t Wander"}
+    assert service.decide_rows(action="undo", section="applied", rows=[copy], actor_account_id=None) == 1
+    assert titles() == {"rel-cedar-1": "Don’t Wander", "rel-cedar-copy": None}

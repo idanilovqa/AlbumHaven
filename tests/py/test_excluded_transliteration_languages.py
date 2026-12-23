@@ -75,21 +75,18 @@ def test_cards_name_the_language_of_an_album_titles_latin_form():
 
 
 def test_romanized_artist_names_name_their_language_by_the_artists_countries():
-    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+    from music_app.services.artist_labels import attach_artist_labels
 
-    rows = [{"local_artist_name": "早見 航", "canonical_name": "Jon Hayami", "sort_name": "Hayami, Jon",
+    rows = [{"artist_key": "早見 航", "canonical_name": "Jon Hayami", "sort_name": "Hayami, Jon",
              "aliases": [], "countries": "JP"},
-            {"local_artist_name": "唐朝", "canonical_name": "Tang Dynasty", "sort_name": "Tang Dynasty",
+            {"artist_key": "唐朝", "canonical_name": "Tang Dynasty", "sort_name": "Tang Dynasty",
              "aliases": [], "countries": "CN"},
-            {"local_artist_name": "아이유", "canonical_name": "IU", "sort_name": "IU", "aliases": [], "countries": None}]
-    class Connection(_PayloadConnection):
-        def execute(self, sql, params=None):
-            return super().execute(sql, params)
-
-    connection = Connection(rows)
-    repository = MusicBrainzEnrichmentPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"},
-                                                         connect=lambda _url: connection)
-    assert repository.list_romanized_artist_forms() == {
+            {"artist_key": "아이유", "canonical_name": "IU", "sort_name": "IU", "aliases": [], "countries": None}]
+    connection = _PayloadConnection(rows)
+    payload = attach_artist_labels(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"},
+        {"artists": [{"artist": row["artist_key"]} for row in rows]}, connect=lambda _url: connection)
+    assert payload["artist_labels"] == {
         "names": {"早見 航": "Jon Hayami", "唐朝": "Tang Dynasty", "아이유": "IU"},
         "languages": {"早見 航": "jpn", "唐朝": "zho", "아이유": "kor"}}
     [(sql, _params)] = connection.queries

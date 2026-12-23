@@ -47,6 +47,9 @@
     let spacerGeometry = '';
     let footerText = '';
     const mountedRows = new Map();
+    // An item may render lines attached under its row (an Edits Queue row's "Move to" line): they mount, move and
+    // unmount with it.
+    const attachedLines = new Map();
     // A status line after the last row (more results loading), kept after the trailing spacer.
     const footer = list.ownerDocument.createElement('div');
     footer.className = 'utility-empty-state compact';
@@ -122,7 +125,9 @@
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
         row.remove();
+        attachedLines.get(key)?.forEach((line) => line.remove());
         mountedRows.delete(key);
+        attachedLines.delete(key);
       }
       let previous = before;
       for (const item of visibleItems) {
@@ -132,11 +137,16 @@
           const template = list.ownerDocument.createElement('template');
           template.innerHTML = renderRow(item, key === selectedKey);
           row = template.content.firstElementChild;
+          const lines = [];
+          for (let line = row?.nextElementSibling; line; line = line.nextElementSibling) lines.push(line);
           mountedRows.set(key, row);
+          if (lines.length) attachedLines.set(key, lines);
           onRowMounted?.(row, item, key === selectedKey);
         }
-        if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
-        previous = row;
+        for (const node of [row, ...(attachedLines.get(key) || [])]) {
+          if (previous.nextElementSibling !== node) list.insertBefore(node, previous.nextElementSibling);
+          previous = node;
+        }
       }
       if (scrollsItself) {
         if (horizontal) list.scrollLeft = offset;

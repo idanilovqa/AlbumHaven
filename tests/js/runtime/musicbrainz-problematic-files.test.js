@@ -672,13 +672,13 @@ test('an opened album shows its MusicBrainz label with its other problems, never
 
 test('an album without a matching MusicBrainz edition shows its label in the standard row', () => {
   const item = { key: 'musicbrainz-album:e', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'e',
-    name: 'Example', album_artist: 'Example Artist', problem_reasons: ['MBID: No matching edition'] };
+    name: 'Example', album_artist: 'Example Artist', problem_reasons: ['MBID: Edition missing on MusicBrainz'] };
   const { context } = loadContext({ item });
   context.buildUtilityAlbumArtbox = () => '<span class="artbox"></span>';
 
   const html = context.buildMusicBrainzAlbumProblemDetail(item);
 
-  const label = html.indexOf('>MBID: No matching edition<');
+  const label = html.indexOf('>MBID: Edition missing on MusicBrainz<');
   assert.ok(label > 0 && label < html.indexOf('Detected problems</h4>'));
 });
 
@@ -690,10 +690,10 @@ test('a partial album is listed as missing tracks: the partial-copy label is gon
 
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
-  const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks', 'MBID: No matching edition',
-    'MBID: Album not found', 'File may be cut off'];
+  const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
+    'MBID: Edition missing on MusicBrainz', 'MBID: Album not found', 'File may be cut off'];
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MusicBrainz has no info',
-    'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz', 'File split suggested',
+    'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
@@ -785,4 +785,10 @@ test('two halves of one disc say the album holds part of it and name the rest', 
     disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'B', disc_number: 1 },
                                              { album_key: 'a::c', title: 'C', disc_number: 1 }] } });
   assert.match(three, /the rest of it is your albums &quot;B&quot; and &quot;C&quot;\. No album/);
+});
+
+test('the old "MBID: No matching edition" filters as "MBID: Edition missing on MusicBrainz", and is no label', () => {
+  const { context } = loadContext();
+  assert.equal(context.normalizeProblemFilterReason('MBID: No matching edition'), 'MBID: Edition missing on MusicBrainz');
+  assert.equal(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['MBID: No matching edition'] }), '');
 });

@@ -1184,7 +1184,7 @@ function renderGalleryMainContext(bar, context) {
   const inlineTotal = bar.querySelector('[data-gallery-context-inline-total]');
   const mobileHome = typeof shouldShowMobileHome === 'function' && shouldShowMobileHome();
   const series = state.view.series || null;
-  // One series owns its header while scrolling; All series follows the artist gallery.
+  // The series owns its header while scrolling.
   const seriesHeader = !mobileHome && Boolean(String(state.view.selected_series || '').trim())
     && Boolean(series || context.kind === 'gallery');
   if (bar.dataset) bar.dataset.galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);
@@ -1865,8 +1865,6 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
-  // Romanized names and split qualifiers load once here; a changed artist status reloads them.
-  if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
   openSeriesViewFromLocation();
 }
 

@@ -335,7 +335,8 @@ class WaveformDecoderPool:
 
     async def _fill(self) -> None:
         while not self._closed and len(self._idle) < self._size:
-            executable = resolve_ffmpeg_executable()
+            # Finding ffmpeg can start `ffmpeg -version` and wait for it: never on the event loop.
+            executable = await asyncio.to_thread(resolve_ffmpeg_executable)
             if not executable:
                 return
             try:
@@ -780,7 +781,7 @@ async def build_waveform_peaks(
         raise ValueError("waveform bin count must be positive")
     source_segment = _source_segment(start_frame, end_frame, sample_rate)
 
-    executable = resolve_ffmpeg_executable()
+    executable = await asyncio.to_thread(resolve_ffmpeg_executable)
     if not executable:
         raise RuntimeError("ffmpeg executable is unavailable")
     # A started decoder learns the file from a one-line script, which a line break would

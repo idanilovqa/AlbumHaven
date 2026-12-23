@@ -13,13 +13,13 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 12
-PINNED_FINGERPRINT = "9f5fd6be0ba16724204f9aea385bb3992bd7a8c5b1a80cc0f81eabe2b285f6de"
+PINNED_VERSION = 13
+PINNED_FINGERPRINT = "6a43c585972437b0cf7717b3597a09fdc6d0537c60dc3c30f29e8e70e6ce0a36"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
                     "musicbrainz_track_order", "musicbrainz_album_credit_match", "musicbrainz_leftovers",
-                    "tracklist_sections", "musicbrainz_musical_keys")
+                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy")
 _SERVICES = Path(__file__).resolve().parents[2] / "music_app" / "services"
 
 
@@ -65,3 +65,5 @@ def test_every_matcher_version_declares_what_its_sweep_re_checks():
     assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
     assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain"}
     assert RELEASE_MATCHER_SCOPES[first] == "all"
+    # The edition rules of 12 (closest lengths, then the earliest) reach releases paired in order too.
+    assert RELEASE_MATCHER_SCOPES[12] == "all"

@@ -283,6 +283,9 @@ class WatchdogLibraryEventSource:
         self._observer: object | None = None
         self._emitters: tuple[object, ...] = ()
         self._stopping = Event()
+        # Roots that could not be read at start, probed again by `attach_recovered_roots` (owner Q57, 2026-12-21).
+        self._skipped_roots: dict[str, Path] = {}
+        self._attach: Callable[[str, Path], None] | None = None
 
     @property
     def supports_live_events(self) -> bool:
@@ -296,6 +299,35 @@ class WatchdogLibraryEventSource:
             and self._observer.is_alive()
             and all(emitter.is_alive() for emitter in self._emitters)
         )
+
+    @property
+    def skipped_root_ids(self) -> frozenset[str]:
+        return frozenset(self._skipped_roots)
+
+    def attach_recovered_roots(self) -> frozenset[str]:
+        """Adds each skipped root that can be read again to the running observer; returns their ids. One
+        directory check per skipped root, never a walk."""
+        attach = self._attach
+        if attach is None or self._observer is None or self._stopping.is_set():
+            return frozenset()
+        recovered = set()
+        for root_id, root_path in tuple(self._skipped_roots.items()):
+            try:
+                readable = root_path.is_dir()
+            except OSError:
+                readable = False
+            if not readable:
+                continue
+            try:
+                attach(root_id, root_path)
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "A library root that is readable again could not be watched yet.", exc_info=True,
+                )
+                continue
+            self._skipped_roots.pop(root_id, None)
+            recovered.add(root_id)
+        return frozenset(recovered)
 
     def _instrument_emitter(self, emitter, *, publish, clock) -> None:
         """Bridge failures before Watchdog discards their native evidence."""
@@ -402,6 +434,18 @@ class WatchdogLibraryEventSource:
 
         handler = Handler()
         self._observer = observer
+        self._skipped_roots = {}
+
+        def attach(root_id: str, root_path: Path) -> None:
+            known = set(getattr(observer, "emitters", ()))
+            observer.schedule(handler, str(root_path), recursive=True)
+            added = tuple(emitter for emitter in getattr(observer, "emitters", ()) if emitter not in known)
+            for emitter in added:
+                # Watchdog starts an emitter scheduled on a running observer at once, so its run() cannot be
+                # wrapped any more; its overflow bridge still is, and its death still fails `is_alive`.
+                self._instrument_emitter(emitter, publish=publish, clock=clock)
+            self._emitters = (*self._emitters, *added)
+
         try:
             resolved_roots = _resolved_roots(roots)
             for root_id, root_path in resolved_roots:
@@ -411,6 +455,7 @@ class WatchdogLibraryEventSource:
                     # A device error (a failing disk) makes only this root unavailable.
                     readable = False
                 if not readable:
+                    self._skipped_roots[root_id] = root_path
                     publish(
                         LibraryEvent(
                             LibraryEventKind.ROOT_UNAVAILABLE,
@@ -425,6 +470,7 @@ class WatchdogLibraryEventSource:
             for emitter in self._emitters:
                 self._instrument_emitter(emitter, publish=publish, clock=clock)
             observer.start()
+            self._attach = attach
         except Exception:
             # on_thread_start runs before run(), so its failures cannot reach
             # the producer's finally bridge. The whole aborted source is lost.
@@ -478,6 +524,7 @@ class WatchdogLibraryEventSource:
                 observer.join(max(0.0, deadline - monotonic()))
         if observer.is_alive() or any(emitter.is_alive() for emitter in self._emitters):
             raise RuntimeError("Library event source did not stop before the deadline")
+        self._attach = None
         self._observer = None
         self._emitters = ()
 
@@ -513,6 +560,18 @@ class LibraryWatchService:
     @property
     def supports_live_events(self) -> bool:
         return bool(getattr(self._event_source, "supports_live_events", True))
+
+    @property
+    def skipped_root_ids(self) -> frozenset[str]:
+        return frozenset(getattr(self._event_source, "skipped_root_ids", ()))
+
+    def attach_recovered_roots(self) -> frozenset[str]:
+        """Watch the roots that could not be read at start and can be now; their ids (empty while stopped)."""
+        attach = getattr(self._event_source, "attach_recovered_roots", None)
+        with self._lock:
+            if not self._started or not callable(attach):
+                return frozenset()
+            return frozenset(attach())
 
     def restart(self) -> bool:
         """Stop a dead or stalled source and start it again; False when stopped on purpose."""

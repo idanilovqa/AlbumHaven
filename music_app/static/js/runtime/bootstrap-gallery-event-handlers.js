@@ -498,8 +498,11 @@ function handleGalleryBootstrapClick(event) {
       const reusableHomeBrowseView = typeof getReusableRootBrowseView === 'function'
         ? getReusableRootBrowseView({ ...nextView, surface: { active: 'albums' }, surface_request: 'albums' })
         : null;
-      if (Array.isArray(reusableHomeBrowseView?.artists_sidebar)) {
+      const holdsLibraryTree = Array.isArray(reusableHomeBrowseView?.artists_sidebar);
+      if (holdsLibraryTree) {
         nextView.artists_sidebar = reusableHomeBrowseView.artists_sidebar;
+        nextView.artists_sidebar_start = reusableHomeBrowseView.artists_sidebar_start ?? null;
+        if (reusableHomeBrowseView.artist_count !== undefined) nextView.artist_count = reusableHomeBrowseView.artist_count;
         nextView.show_all_artists_sidebar_link = reusableHomeBrowseView.show_all_artists_sidebar_link;
       }
       applyViewPayload(nextView, { trackSidebarReveal: false });
@@ -507,7 +510,8 @@ function handleGalleryBootstrapClick(event) {
       renderSidebar();
       renderRelated();
       renderLibraryLoader(state.status);
-      Promise.resolve(fetchAndRender('/home-data', false, {
+      // Home then asks only for what it lacks: the server builds no tree for a tree already shown.
+      Promise.resolve(fetchAndRender(holdsLibraryTree ? '/home-data?omit_sidebar=1' : '/home-data', false, {
         preserveScroll: true,
         skipPendingViewTransition: true,
       })).then(resumeCoverLoads, () => resumeCoverLoads(true, true));
@@ -827,7 +831,9 @@ function handleSidebarArtistSelectionClick(event) {
   };
   const usingSidebarOverride = Array.isArray(state.gallery.sidebarArtistsOverride)
     && state.gallery.sidebarArtistsOverride.length > 0;
-  if (!usingSidebarOverride) {
+  // A window of the root tree (0374) stays the view's own: every later view keeps or replaces it as the root tree,
+  // and a pinned copy would lose its place in the tree.
+  if (!usingSidebarOverride && !Number.isSafeInteger(state.view.artists_sidebar_start)) {
     state.gallery.sidebarArtistsOverride = Array.isArray(state.view.artists_sidebar)
       ? state.view.artists_sidebar
       : [];
@@ -2042,7 +2048,12 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       related_filter_artists: [...(Array.isArray(state.view.related_filter_artists) ? state.view.related_filter_artists : [])],
       primary_filter_active: Boolean(state.view.primary_filter_active),
       ...(preSearchSidebar && preSearchSidebar.length
-        ? { artists_sidebar: preSearchSidebar }
+        ? {
+          artists_sidebar: preSearchSidebar,
+          ...(Number.isSafeInteger(state.view.artists_sidebar_start)
+            ? { artists_sidebar_start: state.view.artists_sidebar_start }
+            : {}),
+        }
         : {}),
       ...(Number.isFinite(Number(state.view?.artist_count))
         ? { artist_count: Number(state.view.artist_count) }
@@ -2074,8 +2085,10 @@ function commitGallerySearchQuery(nextQuery, options = {}) {
       clearSourceView.non_album_library_categories || clearSourceView.loaded_library_categories
         || clearSourceView.visible_library_categories || ['main_library', 'new_arrivals', 'hoard'],
     );
+    // A gallery kept on screen, whole or by request, shows the held library tree: the tree is requested
+    // only when none is held.
     const canRestoreCachedClear = Boolean(clearScopeMatches && (
-      !retainsSelectedArtist || mountedSelectedGalleryComplete
+      !retainsSelectedArtist || mountedSelectedGalleryComplete || preserveSelectedGallery
     ));
     const currentRootGallery = !retainsSelectedArtist && clearScopeMatches
       ? readCurrentRememberedRootGallery(reusableRootBrowseView)
@@ -2317,10 +2330,12 @@ function buildClearedSearchView() {
 }
 
 // Returns the saved tree itself, or a new list with the selected artist on top; never changes the saved tree.
-function buildRestoredSearchSidebar(cachedSidebar, selectedArtist) {
+// A window of the root tree (0374) is restored as it is: a selection outside it is revealed by reading the
+// window around it.
+function buildRestoredSearchSidebar(cachedSidebar, selectedArtist, { windowed = false } = {}) {
   const restoredSidebar = Array.isArray(cachedSidebar) ? cachedSidebar : [];
   const normalizedSelectedArtist = String(selectedArtist || '').trim();
-  if (!normalizedSelectedArtist) {
+  if (!normalizedSelectedArtist || windowed) {
     return restoredSidebar;
   }
   if (restoredSidebar.some((item) => String(item?.artist || '').trim() === normalizedSelectedArtist)) {
@@ -2846,6 +2861,7 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ? buildRestoredSearchSidebar(
       sidebarRestoreSource.artists_sidebar,
       nextView.selected_artist,
+      { windowed: Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start) },
     )
     : null;
   if (!cachedSidebar || !cachedSidebar.length) {
@@ -2873,25 +2889,26 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     && Array.isArray(state.view?.family_artist_groups)
     ? state.view.family_artist_groups
     : null;
+  // The browse cache hands out its own copy of the loaded groups, so they are shown as they are.
   const cachedRootGalleryGroups = (
     !preserveRetainedSelectedArtistSidebar
     && Array.isArray(reusableRootBrowseView?.artist_groups)
     && reusableRootBrowseView.artist_groups.length
   )
-    ? deepCloneJson(reusableRootBrowseView.artist_groups)
+    ? reusableRootBrowseView.artist_groups
     : null;
   const cachedRootPrimaryGroups = cachedRootGalleryGroups
     ? (
       Array.isArray(reusableRootBrowseView?.primary_artist_groups)
       && reusableRootBrowseView.primary_artist_groups.length
-        ? deepCloneJson(reusableRootBrowseView.primary_artist_groups)
+        ? reusableRootBrowseView.primary_artist_groups
         : cachedRootGalleryGroups
     )
     : null;
   const cachedRootFamilyGroups = cachedRootGalleryGroups
     ? (
       Array.isArray(reusableRootBrowseView?.family_artist_groups)
-        ? deepCloneJson(reusableRootBrowseView.family_artist_groups)
+        ? reusableRootBrowseView.family_artist_groups
         : []
     )
     : null;
@@ -2901,6 +2918,9 @@ function tryRestoreClearedSearchView(nextView, options = {}) {
     ...state.view,
     ...nextView,
     artists_sidebar: cachedSidebar,
+    ...(Number.isSafeInteger(sidebarRestoreSource.artists_sidebar_start)
+      ? { artists_sidebar_start: sidebarRestoreSource.artists_sidebar_start }
+      : {}),
     ...(cachedRootGalleryGroups
       ? {
         artist_groups: cachedRootGalleryGroups,

@@ -603,7 +603,6 @@ test('artist info stays open and follows its header while the gallery scrolls', 
   // A scroll updates only the bar's context (c343b0786); the virtual header is replaced by then.
   context.updateGalleryMainScrollContext = () => { if (anchor) anchor.isConnected = false; };
   context.focusGalleryMainSurface = () => {};
-  context.refreshRomanizedArtistNames = () => Promise.resolve(false);
   context.initGalleryMain();
   anchor = {
     isConnected: true,

@@ -1,3 +1,5 @@
+import { NavigationPanel } from './navigationPanel.js';
+
 export function keepWheelActiveUntilResponseBoundary(
   ui,
   page,
@@ -429,12 +431,8 @@ export class GalleryRegressions {
   }
 
   async sidebarArtistSourceIndex(artist) {
-    // parity-check: allow-read-only-measurement-evaluate -- read canonical sidebar source index
-    return this.sidebarList.evaluate((list, targetArtist) => (
-      Array.isArray(list.albumHavenSidebarArtistsSource)
-        ? list.albumHavenSidebarArtistsSource.findIndex(item => String(item?.artist || '') === targetArtist)
-        : -1
-    ), artist);
+    // The tree's rank: a whole list's position or, for the root tree held a window at a time (0374), the route's.
+    return new NavigationPanel(this.page).readArtistTreeRank(artist);
   }
   async revealArtistWithWheel(artist) {
     const normalizedArtist = String(artist || '').trim();
@@ -466,7 +464,22 @@ export class GalleryRegressions {
         if (!position) throw new Error('Artist Tree scroll viewport is not visible');
         await this.page.mouse.move(position.x, position.y);
         await this.page.mouse.wheel(0, position.delta);
-        await this.page.waitForTimeout(1000);
+        // The wheel's rows mount within a frame or two: wait until the row is in the tree, for at most 1 s, before
+        // aiming again. The loop runs only while the row is absent, so this cannot pass on the tree as it was.
+        // parity-check: allow-read-only-measurement-evaluate -- observe the tree until the wheel mounts the row
+        await this.sidebarList.evaluate((list, selector) => new Promise((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (list.ownerDocument.querySelector(selector)) done();
+          });
+          const timer = setTimeout(() => done(), 1000);
+          function done() {
+            observer.disconnect();
+            clearTimeout(timer);
+            resolve();
+          }
+          observer.observe(list, { childList: true, subtree: true });
+          if (list.ownerDocument.querySelector(selector)) done();
+        }), `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(normalizedArtist)}]`);
       }
       await row.waitFor({ state: 'attached', timeout: 1000 });
     }
@@ -915,7 +928,7 @@ export class GalleryRegressions {
 
   async readPrecedingRenderedGroupCompleteness() {
     // parity-check: allow-read-only-measurement-evaluate -- compare rendered preceding groups to authoritative totals
-    return this.page.evaluate(() => {
+    const groups = await this.page.evaluate(() => {
       const chromeArtist = document.querySelector(
         '[data-gallery-bar-instance="gallery"] [data-gallery-context-name]',
       )?.textContent?.trim();
@@ -931,10 +944,18 @@ export class GalleryRegressions {
           artist,
           renderedAlbums: heading?.closest('.artist-section')?.querySelectorAll('.album-card').length || 0,
           loadedAlbums: Array.isArray(group.albums) ? group.albums.length : 0,
-          authoritativeAlbums: Number(sidebar?.count || 0),
+          authoritativeAlbums: sidebar ? Number(sidebar.count || 0) : null,
         };
       });
     });
+    // The root tree is held a window at a time (0374): an artist outside it is counted by the tree route.
+    const tree = new NavigationPanel(this.page);
+    for (const group of groups) {
+      if (group.authoritativeAlbums !== null) continue;
+      const row = (await tree.readArtistTreeWindow({ artist: group.artist, size: 1 })).artists[0];
+      group.authoritativeAlbums = String(row?.artist || '') === group.artist ? Number(row.count || 0) : 0;
+    }
+    return groups;
   }
 
   async readRenderedArtistAlbumCount(artist) {

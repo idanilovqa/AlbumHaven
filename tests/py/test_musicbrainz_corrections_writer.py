@@ -231,6 +231,16 @@ class Repository:
     def kinds(self, *, section):
         return [], self.total
 
+    # The CUE sheets' catch-up (test_musicbrainz_one_file_sheets): none here.
+    def sheet_catch_up(self):
+        return None
+
+    def one_file_sheet_albums(self, *, after, limit):
+        return []
+
+    def save_sheet_catch_up(self, *, after, observed_at):
+        pass
+
 
 def _app(*, enabled, scanning=False):
     return SimpleNamespace(state=SimpleNamespace(
@@ -975,3 +985,89 @@ def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatc
     assert [event[1]["source"] for event in steps.events if event[0] == "relocate"] == [
         "X:/Inbox/Ember extra/04 - Song 4.flac", "X:/Inbox/Ember extra/CD2/05 - Song 5.flac"]
     assert writer.progress()["failed"] == 0
+
+
+@pytest.mark.parametrize(("field", "kind", "step", "when"), [("split", "one_file_split", "split", "before"),
+                                                       ("cue", "one_file_cue", "cue", "before"),
+                                                       ("split", "one_file_split", "split", "during")])
+def test_an_approval_whose_file_changed_writes_nothing_and_its_row_waits_for_approval_again(monkeypatch, field, kind,
+                                                                                            step, when):
+    from music_app.services import musicbrainz_one_file_steps
+    from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
+
+    changed = ApprovalOutdated("Harbor Lights.iso.wv changed after it was approved, so nothing was written. "
+                               "Approve it again.")
+
+    class Repository:
+        decided = []
+
+        def one_file_plan(self, *, library_id, album_key, part=0):
+            return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
+
+        def decide(self, **kwargs):
+            self.decided.append(kwargs)
+            return 1
+
+    checked = []
+
+    class ChangedFileSteps:
+        def __init__(self, _config):
+            pass
+
+        def outdated(self, plan, kind):
+            checked.append(kind)
+            return changed if when == "before" else None
+
+        def split(self, plan):
+            # The file changed while it was being converted: the step wrote nothing and says so.
+            assert when == "during", "nothing is split"
+            return changed
+
+        def write_cue(self, plan, **_kwargs):
+            raise AssertionError("no CUE sheet is written")
+
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", ChangedFileSteps)
+    row = {"kind": kind, "field": field, "disc_number": 0, "track_number": 0, "current_value": "Harbor Lights.iso.wv",
+           "proposed_value": "3"}
+
+    reason = writer._write_one_file({"library_id": 7}, "harbor", [row])
+
+    assert reason.endswith("Approve it again.") and checked == [step]
+    [decided] = repository.decided
+    assert (decided["decision"], decided["from_states"]) == (None, ("approved",)), "its approval is cleared"
+    assert decided["rows"] == [{"album_key": "harbor", "field": field, "disc_number": 0, "track_number": 0,
+                                "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}]
+
+
+def test_a_split_that_fails_for_another_reason_keeps_its_approval(monkeypatch):
+    from music_app.services import musicbrainz_one_file_steps
+
+    class Repository:
+        decided = []
+
+        def one_file_plan(self, *, library_id, album_key, part=0):
+            return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
+
+        def decide(self, **kwargs):
+            self.decided.append(kwargs)
+            return 1
+
+    class FailingSteps:
+        def __init__(self, _config):
+            pass
+
+        def outdated(self, plan, kind):
+            return None
+
+        def split(self, plan):
+            return "There is not enough free disk space to convert this album."
+
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", FailingSteps)
+    row = {"kind": "one_file_split", "field": "split", "disc_number": 0, "track_number": 0,
+           "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}
+    assert writer._write_one_file({"library_id": 7}, "harbor", [row]).startswith("There is not enough")
+    assert repository.decided == [], "it stays approved and is tried again"

@@ -624,6 +624,7 @@ async function fetchTrackModalAlbumDetails(albumKey, options = {}) {
     }
   }
   if (options.etag && response.status === 304) return { notModified: true };
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(payload?.artist_labels);
   if (response.ok && payload?.ok && payload?.album && isDeviceCopyAnswer(response)) {
     return { ...payload.album, fromDeviceCopy: true };
   }

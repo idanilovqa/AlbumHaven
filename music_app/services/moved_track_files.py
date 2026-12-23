@@ -36,28 +36,38 @@ _MOVE_SOURCES_SQL = """
      and files.file_object_id = incoming.file_object_id
      and library.local_path_key(files.private_path) <> library.local_path_key(incoming.private_path)
     left join library.library_roots roots on roots.id = files.library_root_id
-    where not exists (
-      select 1 from library.local_track_files own where own.private_path = incoming.private_path
-    )
+    where (select true from library.local_track_files own where own.private_path = incoming.private_path limit 1) is null
 """
 
 # A file row moves only with its path-keyed track, and only to a path no row or track holds yet. The relative path
-# and root are given by a caller that knows them; a publication writes both in its own upsert.
+# and root are given by a caller that knows them; a publication writes both in its own upsert. Each path is checked by
+# key, as a value (is null): the planner answers a not exists() by reading every path of the library.
 _REPOINT_SQL = """
     with moved as (
       select old_path, new_path, relative_path, root_id
       from jsonb_to_recordset(%(moves)s::jsonb)
         as m(old_path text, new_path text, relative_path text, root_id text)
-      where not exists (select 1 from library.local_track_files existing where existing.private_path = m.new_path)
+      where (select true from library.local_track_files existing where existing.private_path = m.new_path limit 1) is null
+    ),
+    -- Per library, as the track key's index leads with it; offset 0 keeps the lookup per moved file.
+    keyed as (
+      select track.id, moved.new_path
+      from moved
+      cross join library.libraries libraries
+      cross join lateral (
+        select tracks.id from library.local_tracks tracks
+        where tracks.library_id = libraries.id and tracks.track_key = moved.old_path offset 0
+      ) as track
+      where (
+        select true from library.local_tracks existing
+        where existing.library_id = libraries.id and existing.track_key = moved.new_path limit 1) is null
     ),
     tracks as (
       update library.local_tracks
-         set track_key = moved.new_path
-        from moved
-       where library.local_tracks.track_key = moved.old_path
-         and not exists (
-           select 1 from library.local_tracks existing
-           where existing.library_id = library.local_tracks.library_id and existing.track_key = moved.new_path)
+         set track_key = keyed.new_path
+        from keyed
+       where library.local_tracks.id = any(array(select id from keyed))
+         and library.local_tracks.id = keyed.id
       returning library.local_tracks.id
     )
     update library.local_track_files files

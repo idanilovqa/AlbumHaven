@@ -38,6 +38,10 @@ METADATA_CORRECTIONS_KEY = "metadata_corrections"
 METADATA_CORRECTIONS_DISPLAY_ONLY = "display_only"
 METADATA_CORRECTIONS_WRITE_TAGS = "write_tags"
 _METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRECTIONS_WRITE_TAGS)
+# "Convert rare lossless formats to": the format the files a split makes of a disc image (".iso.wv") are written in,
+# "flac" (default, no quality loss) or "mp3" (320 kbps).
+RARE_LOSSLESS_FORMAT_KEY = "rare_lossless_format"
+RARE_LOSSLESS_FORMATS = ("flac", "mp3")
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
 # Moves with every roots save, so a read that started before one never publishes over it.
 _CONFIGURED_ROOT_PATHS_GENERATION_KEY = "_library_root_paths_snapshot_generation"
@@ -283,6 +287,7 @@ def empty_library_root_settings() -> dict[str, object]:
         _NEW_ARRIVALS_ROOTS_KEY: [],
         "move_policy": {},
         METADATA_CORRECTIONS_KEY: METADATA_CORRECTIONS_DISPLAY_ONLY,
+        RARE_LOSSLESS_FORMAT_KEY: RARE_LOSSLESS_FORMATS[0],
     }
 
 
@@ -319,6 +324,7 @@ def _normalize_library_root_settings_payload(
         _NEW_ARRIVALS_ROOTS_KEY: new_arrivals_roots,
         "move_policy": move_policy,
         METADATA_CORRECTIONS_KEY: _normalize_metadata_corrections(payload.get(METADATA_CORRECTIONS_KEY)),
+        RARE_LOSSLESS_FORMAT_KEY: _normalize_rare_lossless_format(payload.get(RARE_LOSSLESS_FORMAT_KEY)),
     }
 
 
@@ -327,6 +333,13 @@ def _normalize_metadata_corrections(value: object) -> str:
     if mode not in _METADATA_CORRECTIONS_MODES:
         raise ValueError(f"Library Data Corrections must be one of: {', '.join(_METADATA_CORRECTIONS_MODES)}.")
     return mode
+
+
+def _normalize_rare_lossless_format(value: object) -> str:
+    chosen = str(value or RARE_LOSSLESS_FORMATS[0]).strip()
+    if chosen not in RARE_LOSSLESS_FORMATS:
+        raise ValueError(f"Convert rare lossless formats to must be one of: {', '.join(RARE_LOSSLESS_FORMATS)}.")
+    return chosen
 
 
 def get_primary_music_root(config: dict[str, object]) -> Path:
@@ -447,6 +460,7 @@ def library_root_cache_identity(config: dict[str, object]) -> str:
 def library_root_settings_identity(settings: dict[str, object]) -> str:
     payload = dict(settings)
     payload.pop(METADATA_CORRECTIONS_KEY, None)
+    payload.pop(RARE_LOSSLESS_FORMAT_KEY, None)
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -640,6 +654,27 @@ class RootRelativeParts:
             if parts and all(part not in {"", ".", ".."} for part in parts):
                 return tuple(parts)
         return None
+
+
+def library_folder_line(folder: object, roots: Iterable[dict[str, object]]) -> str:
+    """A folder as a dialog names it without its disk path: its library root's name and the path below that root
+    ("Main Library\\Artist\\Album"), the root being the longest of ``roots`` ({path, category}) that holds it.
+    Outside every root, or at a root itself, the folder's own name. Lexical: nothing is read."""
+    text = str(folder or "").strip()
+    if not text:
+        return ""
+    windows = bool(re.match(r"^[A-Za-z]:[\\/]", text)) or "\\" in text
+    best: tuple[str, ...] | None = None
+    category: object = None
+    for root in roots:
+        root_path = str(root.get("path") or "").strip() if isinstance(root, dict) else ""
+        # The root as configured, parsed in the folder's own flavour (a Path would turn "/srv" into "\\srv").
+        parts = RootRelativeParts((root_path,))(text) if root_path else None
+        if parts and (best is None or len(parts) < len(best)):
+            best, category = parts, root.get("category")
+    if best is None:
+        return (PureWindowsPath if windows else PurePosixPath)(text).name
+    return ("\\" if windows else "/").join((library_category_label(category), *best))
 
 
 def _normcase(path_type: type, text: str) -> str:

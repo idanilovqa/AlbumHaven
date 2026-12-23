@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -25,6 +25,7 @@ async function mountPagedGallery(page) {
     window.getAlbumRequestKey = album => album.key;
     window.resolveGalleryRendererMode = () => state.gallery.mainState.view;
     window.buildFamilyArtistHeaderHtml = ({ artist }) => `<div class="artist-name" style="height:42px">${artist}</div>`;
+    window.galleryGroupCardArtistNames = () => '';
     window.getGalleryArtistMusicBrainzStatus = () => ({});
     window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
     window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);
@@ -108,6 +109,13 @@ for (const settled of [true, false]) {
       });
     });
     await frames(page);
+    // The grid's own scroll and wheel handlers mark a scroll unsettled; a listener added after them records that it
+    // was seen. Polling for the unsettled state could miss it: under load it can be over in one 96 ms settle.
+    await page.evaluate(() => {
+      window.sawUnsettledScroll = false;
+      const record = () => { if (!window.galleryGrid.isScrollSettled) window.sawUnsettledScroll = true; };
+      for (const type of ['wheel', 'scroll']) document.getElementById('albums-scroll').addEventListener(type, record, { passive: true });
+    });
     const scroll = page.locator('#albums-scroll');
     // Traverse with wheel steps, measuring every row on the way, loading pages near the loaded end.
     for (let step = 0; step < 60; step += 1) {
@@ -120,8 +128,9 @@ for (const settled of [true, false]) {
         await frames(page);
       }
       await scroll.hover();
+      await page.evaluate(() => { window.sawUnsettledScroll = false; });
       await page.mouse.wheel(0, 566);
-      await page.waitForFunction(() => window.galleryGrid.isScrollSettled === false);
+      await page.waitForFunction(() => window.sawUnsettledScroll);
       await page.waitForFunction(() => window.galleryGrid.isScrollSettled);
       await frames(page);
     }

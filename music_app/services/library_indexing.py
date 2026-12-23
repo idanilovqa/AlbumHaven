@@ -189,7 +189,13 @@ def discover_cue_sources(
                     if len(matching_paths) != 1:
                         continue
                     media_entry = metadata.get(str(matching_paths[0])) or {}
-                    duration = media_entry.get("duration_seconds") if isinstance(media_entry, Mapping) else None
+                    if not isinstance(media_entry, Mapping):
+                        continue
+                    # A CD image knows its length to the frame (its sectors); any other file, to the second.
+                    if isinstance(frames := media_entry.get("cd_image_frames"), int) and not isinstance(frames, bool):
+                        media_frames[source_ref] = max(0, frames)
+                        continue
+                    duration = media_entry.get("duration_seconds")
                     if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration):
                         media_frames[source_ref] = max(0, round(float(duration) * 75))
                 if media_frames:

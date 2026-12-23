@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
@@ -16,7 +16,7 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
       await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
     }
     await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");} function usesMobilePageLayout(){return true;}' });
-    for (const file of ['alert-components.js', 'gallery-main-components.js', 'album-details-components.js', 'mobile-navigation.js']) {
+    for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js', 'album-details-components.js', 'mobile-navigation.js']) {
       await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
     }
     await page.evaluate((layout) => {

@@ -157,6 +157,9 @@
     "integration.discogs_artists": {
       "kind": "global"
     },
+    "integration.discogs_release_musicbrainz_releases": {
+      "kind": "global"
+    },
     "integration.discogs_releases": {
       "kind": "global"
     },
@@ -278,6 +281,18 @@
     "library.album_duplicate_results_state": {
       "kind": "aggregate"
     },
+    "library.album_keep_together": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ],
+      "account": "account_id"
+    },
+    "library.album_regroup_backfill_state": {
+      "kind": "aggregate"
+    },
     "library.album_separation_parts": {
       "owner": [
         [
@@ -363,6 +378,9 @@
     "library.custom_collection_artwork": {
       "kind": "global"
     },
+    "library.empty_album_retirement_backfill": {
+      "kind": "aggregate"
+    },
     "library.exception_override_intents": {
       "kind": "ephemeral"
     },
@@ -375,6 +393,15 @@
       ]
     },
     "library.file_identity_backfill_state": {
+      "kind": "aggregate"
+    },
+    "library.gallery_artist_tree_blocks": {
+      "kind": "aggregate"
+    },
+    "library.gallery_artist_tree_upper_blocks": {
+      "kind": "aggregate"
+    },
+    "library.gallery_header_generations": {
       "kind": "aggregate"
     },
     "library.gallery_membership_artists": {
@@ -552,6 +579,27 @@
         ]
       ]
     },
+    "library.local_album_musicbrainz_artist_renames": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ],
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_album_musicbrainz_correction_clears": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ],
+      "account": "cleared_by_account_id"
+    },
     "library.local_album_musicbrainz_correction_decisions": {
       "owner": [
         [
@@ -592,6 +640,19 @@
           "album_key"
         ]
       ]
+    },
+    "library.local_album_musicbrainz_move_targets": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ],
+        [
+          "local_track_id",
+          "track"
+        ]
+      ],
+      "account": "saved_by_account_id"
     },
     "library.local_album_musicbrainz_proposals": {
       "owner": [
@@ -716,6 +777,17 @@
       ],
       "account": "decided_by_account_id"
     },
+    "library.local_artist_musicbrainz_renames": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.local_artist_retirement_marks": {
+      "kind": "ephemeral"
+    },
     "library.local_artist_search_projection": {
       "kind": "aggregate"
     },
@@ -827,6 +899,22 @@
         ]
       ]
     },
+    "library.local_track_file_levels": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
+    "library.local_track_file_moves": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
     "library.local_track_file_text_correction_writes": {
       "owner": [
         [
@@ -913,6 +1001,20 @@
         ]
       ]
     },
+    "library.musicbrainz_artist_attention": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "library.musicbrainz_artist_attention_backfills": {
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_artist_syncs": {
+      "kind": "ephemeral"
+    },
     "library.musicbrainz_contribution_flags": {
       "owner": [
         [
@@ -931,6 +1033,25 @@
     "library.musicbrainz_correction_refresh_marks": {
       "kind": "ephemeral"
     },
+    "library.musicbrainz_correction_refresh_runs": {
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_cue_sheet_writes": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.musicbrainz_file_steps": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.musicbrainz_original_year_repair": {
       "kind": "aggregate"
     },
@@ -940,8 +1061,44 @@
     "library.musicbrainz_release_group_tags_backfill": {
       "kind": "aggregate"
     },
+    "library.musicbrainz_tag_write_fields": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.musicbrainz_tag_writes": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.musicbrainz_track_order_backfill": {
       "kind": "aggregate"
+    },
+    "library.musicbrainz_undone_writes": {
+      "account": "undone_by_account_id",
+      "kind": "append"
+    },
+    "library.musicbrainz_write_rows": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.musicbrainz_written_cue_sheets": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
     },
     "library.non_album_track_marks": {
       "owner": [
@@ -968,6 +1125,22 @@
     "library.non_album_track_tallies": {
       "kind": "aggregate"
     },
+    "library.ordered_cover_source_waits": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.ordered_cover_sources": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
     "library.prevented_file_aliases": {
       "owner": [
         [
@@ -978,6 +1151,9 @@
     },
     "library.problematic_dirty_cue_sources": {
       "kind": "ephemeral"
+    },
+    "library.problematic_duplicate_item_repair": {
+      "kind": "aggregate"
     },
     "library.problematic_files_snapshots": {
       "kind": "aggregate"
@@ -997,6 +1173,12 @@
           "album"
         ]
       ]
+    },
+    "library.problematic_index_reason_counts": {
+      "kind": "aggregate"
+    },
+    "library.problematic_index_reason_counts_state": {
+      "kind": "aggregate"
     },
     "library.problematic_index_state": {
       "kind": "aggregate"

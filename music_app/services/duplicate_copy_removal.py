@@ -1,6 +1,7 @@
 """Confirmed whole-folder removal for one exact duplicate album copy."""
 
 import hmac
+import logging
 from pathlib import Path
 import shutil
 from time import perf_counter
@@ -16,6 +17,7 @@ from music_app.services.duplicate_copy_retirement import (
     PhysicalFileGeneration,
 )
 from music_app.services.library_watch_health import WATCH_HEALTH_MESSAGE, LibraryRootUnhealthyError
+from music_app.services.rating_choice import AlbumRatingChoice
 from music_app.services.save_tasks import (
     acquire_structural_tag_edit_reservation,
     structural_tag_edit_resource_keys,
@@ -67,6 +69,7 @@ class DuplicateCopyRemovalService:
         reservation_acquirer=None,
         remove_tree=None,
         load_duplicate_sources=None,
+        ratings=None,
     ):
         self._preview = DuplicateCopyPreviewService(
             config, connect=connect, load_duplicate_sources=load_duplicate_sources,
@@ -76,6 +79,7 @@ class DuplicateCopyRemovalService:
             reservation_acquirer or acquire_structural_tag_edit_reservation
         )
         self._remove_tree = remove_tree or shutil.rmtree
+        self._ratings = ratings if ratings is not None else AlbumRatingChoice(config, connect=connect)
 
     @staticmethod
     def _matches_confirmation(prepared, confirmation_ref):
@@ -125,7 +129,8 @@ class DuplicateCopyRemovalService:
             moves.append((Path(path).relative_to(prepared.album_root), destination))
         return moves
 
-    def remove(self, *, library_id, album_key, copy_ref, confirmation_ref, copy_extra_files=False):
+    def remove(self, *, library_id, album_key, copy_ref, confirmation_ref, copy_extra_files=False,
+               account_id=None, rating_choice=None):
         preview_values = dict(
             library_id=library_id,
             album_key=album_key,
@@ -167,9 +172,31 @@ class DuplicateCopyRemovalService:
             staged = source.with_name(f".albumhaven-delete-{uuid4().hex}")
             if staged.exists() or not source.is_dir():
                 _conflict()
+            # The rating to keep, before the folder goes (RatingChoiceRequired refuses with nothing changed);
+            # its Log History entry commits with it. The remaining files' rating tags stay as they are; a tag
+            # write would go beside the extra-file copies below.
+            applied = None if account_id is None else self._ratings.apply_to_copies(
+                library_id=library_id, account_id=account_id, album_key=album_key,
+                title=str(next(iter(prepared.rated_copies), {}).get("album") or ""),
+                copies=prepared.rated_copies, choice=rating_choice, source="delete",
+                deleted_ref=prepared.deleted_copy_ref)
+
+            def put_back():
+                # The folder is back where it was: nothing changed, so the choice goes too.
+                if applied is not None:
+                    try:
+                        self._ratings.put_back(library_id=library_id, account_id=account_id, applied=applied)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Delete changed nothing; its rating choice stayed")
+
+            def restore(error):
+                self._restore(source, staged, error)
+                put_back()
+
             try:
                 source.replace(staged)
             except OSError:
+                put_back()
                 _conflict()
             lap("stage_folder")
             confirmation = ConfirmedDuplicateCopyRemoval(
@@ -186,23 +213,23 @@ class DuplicateCopyRemovalService:
             try:
                 result = self._publisher.persist_targeted_inventory_mutation(**publication)
             except DuplicateCopyRetirementConflict as publication_error:
-                self._restore(source, staged, publication_error)
+                restore(publication_error)
                 _conflict()
             except LibraryRootUnhealthyError as publication_error:
                 # A refusal, not an unknown outcome: replaying it only refuses again.
-                self._restore(source, staged, publication_error)
+                restore(publication_error)
                 raise DuplicateCopyRemovalConflict(_UNHEALTHY_ROOT_MESSAGE) from publication_error
             except Exception as publication_error:
                 try:
                     result = self._publisher.persist_targeted_inventory_mutation(**publication)
                 except DuplicateCopyRetirementConflict as retry_error:
-                    self._restore(source, staged, retry_error)
+                    restore(retry_error)
                     _conflict()
                 except BaseException as retry_error:
-                    self._restore(source, staged, retry_error)
+                    restore(retry_error)
                     raise retry_error from publication_error
             except BaseException as publication_error:
-                self._restore(source, staged, publication_error)
+                restore(publication_error)
                 raise
             lap("retire_rows")
             try:

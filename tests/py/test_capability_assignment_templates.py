@@ -6,12 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, select_autoescape
+from jinja2 import ChoiceLoader, DictLoader
 
 from music_app.services.admin_account_creation import MANAGED_CAPABILITY_KEYS
 from music_app.services.admin_members_postgres import AdminMemberSummary, AdminMembersRoster
 from music_app.services.allowed_actions import AllowedActions
 from music_app.services.capability_assignments import assignment_editor, build_assignment, member_role_label
+from music_app.template_environment import create_template_environment
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -48,8 +49,8 @@ def render(target, *, administrator_is_bootstrap=True, allowed=None, template='a
     stubs = {name: '' for name in ['partials/navigation-tree-assets.html',
         'partials/admin-settings-nav.html', 'partials/appearance-bootstrap.html']}
     stubs['partials/app-bar.html'] = '{% macro app_bar() %}{% endmacro %}'
-    env = Environment(loader=ChoiceLoader([DictLoader(stubs), FileSystemLoader(ROOT / 'music_app/templates')]),
-        autoescape=select_autoescape())
+    env = create_template_environment()
+    env.loader = ChoiceLoader([DictLoader(stubs), env.loader])
     defaults = constant('_LISTENER_DEFAULTS')
     return env.get_template(template).render(member=target,
         roster=AdminMembersRoster(9, 'Library', (target,) if target else ()),

@@ -6,6 +6,10 @@ task, History under the run's actor, undo). It waits while a scan runs. An album
 as they were (approved stays approved) and is tried again, once, at the next run. Once an album's save completes its stored corrections are compared again,
 so its written rows leave the queue.
 
+An album held as one file gets its CUE sheet without a click, written as Write to files writes it, once its songs
+can be placed: handed over when its file is measured or the album is decided again (one_file_sheet_requests), and at
+start a catch-up walks the CUE sheet rows for any measured while nobody listened.
+
 Nothing is written unless the operator turned on ALBUM_HAVEN_MB_FILE_WRITES_ENABLED: the routes refuse, the
 hourly run logs why and does nothing. Only the library's writer process (not a browse-only one) writes.
 """
@@ -15,8 +19,9 @@ import asyncio
 import logging
 import ntpath
 import os
+import threading
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
@@ -37,6 +42,9 @@ _SCAN_WAIT_SECONDS = 5.0
 _SAVE_POLL_SECONDS = 0.25
 _SAVE_TIMEOUT_SECONDS = 600.0
 _PAGE = 50
+_SHEET_PAGE = 20
+# A catch-up page that failed is tried again from the kept place an hour later, once each hour.
+_SHEET_RETRY = timedelta(hours=1)
 WRITES_OFF = "Writing to files is turned off on this server."
 
 
@@ -98,15 +106,32 @@ class MusicBrainzCorrectionsWriter:
         # An edition Combine's tag saves (one job at a time), run by this task like a run's saves.
         self._tag_job: dict[str, object] | None = None
         self._tag_requested: tuple | None = None
+        # One-file albums whose CUE sheet may be written now, handed over by the background lanes (in order, once
+        # each), and whether the start's catch-up still has rows to walk.
+        self._sheets: dict[str, None] = {}
+        self._sheets_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._catching_up = True
+        self._catch_up_retry_at: datetime | None = None
+        # What each album's sheet was last tried for (its row and file): a refresh after a failed try hands the
+        # album over again, and it is not tried again until one of them changes.
+        self._sheet_tried: dict[tuple[str, int], tuple] = {}
 
     @property
     def _config(self):
         return self._app.state.config
 
     def start(self) -> None:
+        from music_app.services.one_file_sheet_requests import listen
+
+        self._loop = asyncio.get_running_loop()
+        listen(self.request_sheets)
         self._task = asyncio.create_task(self._run_writer(), name="albumhaven-musicbrainz-corrections-writer")
 
     async def stop(self) -> None:
+        from music_app.services.one_file_sheet_requests import listen
+
+        listen(None)
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -152,6 +177,14 @@ class MusicBrainzCorrectionsWriter:
         self._wake.set()
         return dict(self._tag_job)
 
+    def request_sheets(self, album_keys: list[str]) -> None:
+        """Hand one-file albums to the writer's task (from any thread): each is written once, in order."""
+        with self._sheets_lock:
+            self._sheets.update(dict.fromkeys(str(key) for key in album_keys))
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._wake.set)
+
     def tag_job_running(self) -> bool:
         return self._tag_job is not None and bool(self._tag_job["running"])
 
@@ -168,6 +201,94 @@ class MusicBrainzCorrectionsWriter:
         tag_requested, self._tag_requested = self._tag_requested, None
         if tag_requested is not None:
             await self._write_tag_job(*tag_requested)
+        await self._write_sheets()
+
+    async def _write_sheets(self) -> None:
+        """The CUE sheets handed over, then one page of the catch-up; while it has more, the task comes back for it
+        after anything else asked for meanwhile."""
+        if not file_writes_enabled(self._config):
+            with self._sheets_lock:
+                self._sheets.clear()  # The catch-up of the next start with writing on finds them.
+            return
+        while True:
+            with self._sheets_lock:
+                if not self._sheets:
+                    break
+                album_key = next(iter(self._sheets))
+                del self._sheets[album_key]
+            await self._write_sheet(album_key)
+        if not self._catching_up and self._catch_up_retry_at is not None and self._now() >= self._catch_up_retry_at:
+            self._catching_up, self._catch_up_retry_at = True, None
+        if self._catching_up:
+            self._catching_up = await self._catch_up_page()
+            if self._catching_up:
+                self._wake.set()
+
+    async def _catch_up_page(self) -> bool:
+        """Write the CUE sheets of the next page of albums with a sheet row, after where the pass stopped (kept in
+        Postgres, 0473); False once it reached the end, or after an error until the hour's retry."""
+        repository = _repository(self._config)
+        try:
+            after = await run_in_threadpool(repository.sheet_catch_up) or ""
+            page = await run_in_threadpool(repository.one_file_sheet_albums, after=after, limit=_SHEET_PAGE)
+            for album_key in page:
+                await self._write_sheet(album_key)
+            done = len(page) < _SHEET_PAGE
+            await run_in_threadpool(repository.save_sheet_catch_up, after=None if done else page[-1],
+                                    observed_at=self._now())
+            return not done
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            # No traceback is formatted on the event loop (BI-08).
+            _LOGGER.warning("The CUE sheets of albums in one file could not be caught up: %s.", type(error).__name__)
+            self._catch_up_retry_at = self._now() + _SHEET_RETRY
+            return False
+
+    async def _write_sheet(self, album_key: str) -> None:
+        """Write the album's CUE sheet as Write to files writes it, with no actor: only while its sheet row waits or
+        is applied (never one the user undid) and its songs can be placed. One album's failure goes to its row and
+        Log History, and never stops the writer."""
+        try:
+            while self._scan_in_progress():
+                await asyncio.sleep(_SCAN_WAIT_SECONDS)
+            rows = await run_in_threadpool(self._sheet_rows, album_key)
+            if rows:
+                await self._write_album(album_key, rows, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            _LOGGER.warning("A CUE sheet of an album in one file was not written: %s.", type(error).__name__)
+
+    def _sheet_rows(self, album_key: str) -> list[Mapping[str, object]]:
+        """The album's CUE sheet rows to write now, one per file (an album held as several files has one each): none
+        for a file whose songs cannot be placed yet (not measured, or the release's lengths do not fit the file),
+        which leaves it waiting without a failure, or that was tried as it is now."""
+        from pathlib import Path
+
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+        from music_app.services.one_file_levels_postgres import file_identity
+
+        repository = _repository(self._config)
+        album = repository.album_write(album_key=album_key, picked=True)
+        rows = []
+        for row in album["rows"]:
+            if row.get("kind") != CUE_KIND:
+                continue
+            part = int(row.get("track_number") or 0)
+            plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key, part=part)
+            if plan is None or not OneFileSteps(self._config).song_starts(plan, list(plan["tracks"])).starts:
+                continue
+            try:
+                identity = tuple(file_identity(Path(str(plan["path"]))).values())
+            except OSError:
+                continue
+            tried = (row_identity(row), identity)
+            if self._sheet_tried.get((album_key, part)) == tried:
+                continue
+            self._sheet_tried[(album_key, part)] = tried
+            rows.append(row)
+        return rows
 
     async def _write_tag_job(self, job, actor_account_id: int, library_id: int, albums) -> None:
         """Each album's save under the key its files hold just before it runs (an earlier save can change it);
@@ -360,15 +481,17 @@ class MusicBrainzCorrectionsWriter:
                 rows=[row for row in album["rows"] if row["field"] == "folder"
                       and (wanted is None or row_identity(row) in wanted)])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
-        if one_file:
+        # Of several files, each file on its own (its rows' track number), one Log History entry each.
+        for part in sorted({int(row.get("track_number") or 0) for row in one_file}):
+            file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
             written_sheets: list[int] = []
-            reason = await run_in_threadpool(self._write_one_file, album, album_key, one_file, written_sheets)
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
                 refused.append(reason)
             else:
-                removed += len(one_file)
-                row = one_file[0]
+                removed += len(file_rows)
+                row = file_rows[0]
                 event = ("file_split" if row["kind"] == SPLIT_KIND
                          else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
                 # A split's original is gone: it has no Undo.
@@ -396,15 +519,29 @@ class MusicBrainzCorrectionsWriter:
         return None
 
     def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
-        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+        from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
+        from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated, OneFileSteps
 
-        plan = _repository(self._config).one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
+        repository = _repository(self._config)
+        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
+                                        part=int(rows[0].get("track_number") or 0))
         if plan is None:
             return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)
-        if any(row["kind"] == SPLIT_KIND for row in rows):
-            return steps.split(plan)
-        return steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows), recorded=recorded)
+        splitting = any(row["kind"] == SPLIT_KIND for row in rows)
+        reason = (steps.outdated(plan, SPLIT_STEP if splitting else CUE_STEP)
+                  or (steps.split(plan) if splitting
+                      else steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows),
+                                           recorded=recorded)))
+        if isinstance(reason, ApprovalOutdated):
+            # The file differs from the one the dialog showed, before the step or during it: its approval goes, and
+            # the row waits again.
+            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
+                              observed_at=datetime.now(timezone.utc),
+                              rows=[{"album_key": album_key, **{key: row[key] for key in (
+                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
+                                    for row in rows])
+        return reason
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
         """Apply one approved bonus-disc item: the main album's disc tags, then the bonus album's tags with the moves

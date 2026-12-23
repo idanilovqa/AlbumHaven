@@ -1,4 +1,5 @@
-"""An album held as one file that is its whole decided release (the matcher's 'whole_release_in_one_file').
+"""An album held as one file that is its whole decided release (the matcher's 'whole_release_in_one_file'), or as
+several long files each holding a run of its tracks ('release_in_several_files', the decision's ``file_runs``).
 
 Two Edits Queue rows follow from it. The CUE sheet row (kind 'one_file_cue') applies on its own: Write to files writes
 a new external CUE sheet beside the file from the release's titles and lengths, never touching the audio, so the album
@@ -6,18 +7,45 @@ shows as its tracks. The app records what it wrote (0459), so Undo removes exact
 and the album is one file again. The split row (kind 'one_file_split') waits for approval, only for the formats in
 SPLIT_FORMATS: Write to files cuts the file into the release's tracks.
 
+Several files are each handled as one file of their own run of the release's tracks: each gets its own rows, its
+part number (1, 2, ... in file order; 0 is the album's only file) as the rows' track number, and its own sheet.
+
 Nothing here touches a file: this builds the rows, the CUE text and the part names.
 """
 from __future__ import annotations
 
 import hashlib
 import posixpath
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from music_app.services.cue_program import parse_cue_program
 
 # The matcher's signal on an album decided as one file holding its whole release, under the release's exact title.
 WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
+# The matcher's signal on an album decided as several files, each holding a run of the release's tracks, its
+# lengths adding up; the decision's ``file_runs`` names each file's run.
+SEVERAL_FILES_SIGNAL = "release_in_several_files"
+
+
+
+def shown_file_name_sql(path: str, album_id: str) -> str:
+    """SQL: the name the rows of the file at ``path`` (an SQL expression) show, and their removal, Undo and undone
+    marks use: its name, or when another file of the album ``album_id`` has the same name ("CD1/CDImage.flac" and
+    "CD2/CDImage.flac"), its folder and name, so one never takes the other's away (``path_ends_with_sql``)."""
+    name = f"regexp_replace({path}, '^.*[\\\\/]', '')"
+    return f"""(case when exists (select 1 from library.local_tracks other_track
+                               join library.local_track_files other_file on other_file.track_id = other_track.id
+                               where other_track.album_id = {album_id} and other_file.private_path <> {path}
+                                 and regexp_replace(other_file.private_path, '^.*[\\\\/]', '') = {name})
+                 then replace(regexp_replace({path}, '^(.*[\\\\/])?([^\\\\/]+[\\\\/][^\\\\/]*)$', '\\2'), '\\', '/')
+                 else {name} end)"""
+
+
+def path_ends_with_sql(path: str, shown: str) -> str:
+    """SQL: whether the file at ``path`` is the one a row shows as ``shown`` (``shown_file_name_sql``): its name, or
+    its folder and name."""
+    return f"right('/' || replace({path}, '\\', '/'), length({shown}) + 1) = '/' || replace({shown}, '\\', '/')"
 CUE_KIND = "one_file_cue"
 SPLIT_KIND = "one_file_split"
 CUE_FIELD = "cue"
@@ -27,9 +55,16 @@ CUE_REPLACE_FIELD = "cue_replace"
 SPLIT_FIELD = "split"
 FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
-# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a PCM WavPack stream
-# (".iso.wv") is re-encoded losslessly, each part a plain WavPack file. FLAC, WAV, other WavPack, TTA and APE stay whole.
-SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "wavpack"}
+# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a WavPack stream
+# (".iso.wv", PCM or DSD) is converted, its parts written in the library's "Convert rare lossless formats to" choice
+# (FLAC or MP3). FLAC, WAV, other WavPack, TTA and APE stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert"}
+
+
+def part_format(how: str, chosen: str | None) -> str:
+    """The format of a split's parts, "flac" or "mp3": an MP3 cut as it is stays MP3; a converted file takes the
+    format its approval kept (or the setting's, ``chosen``), FLAC when none is given."""
+    return "mp3" if how == "copy" else "mp3" if chosen == "mp3" else "flac"
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
@@ -58,29 +93,93 @@ def splits(path: str) -> bool:
 
 def one_file_rows(album: Mapping[str, object], *, source: str,
                   exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
-    """The album's CUE sheet and split rows. ``one_file`` ({file_name, track_count, fits, cue_present}) is set while the
-    album is one file holding its whole decided release; ``written_cue`` ({file_name, track_count, replaced}) while a
-    CUE sheet the app wrote for it is recorded, so its row stays (written) with its Undo, and the file can still be
-    split. Each is one row waiting for approval (its Split): a file the app can cut is split, any other gets a CUE
-    sheet, written over a sheet the app does not play already there (``cue_present``; written: ``replaced``). There is
-    no CUE sheet row when the release's lengths do not fit the file (``fits`` false). A row the user removed from the
-    queue stays removed. A written sheet is always listed, so its Undo stays reachable."""
-    written = album.get("written_cue")
-    found = written or album.get("one_file")
-    if not isinstance(found, Mapping) or (not written and int(found.get("track_count") or 0) < 2):
-        return []
-    name, count = str(found["file_name"]), str(int(found["track_count"]))
+    """The album's CUE sheet and split rows, one of either per file. ``one_file`` ({file_name, track_count, fits,
+    cue_present}) is set while the album is one file holding its whole decided release, and ``several_files`` (the
+    same, each with its ``part``) while it is several files each holding a run of it (``file_parts``);
+    ``written_cues`` ({part, file_part, file_name, track_count, replaced}) for each CUE sheet the app wrote for it
+    that is recorded, so its row stays (written) with its Undo, and the file can still be split: the row of the file
+    it plays (``file_part``, its place now), or, when that file is no longer one to write, a row of its own under the
+    part it was written as. Each is one row waiting for
+    approval (its Split): a file the app can cut is split, any other gets a CUE sheet, written over a sheet the app
+    does not play already there (``cue_present``; written: ``replaced``). There is no CUE sheet row when the
+    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue (or undid) stays so, by the
+    name it shows (``shown_name``: with its folder when another file of the album has its name), whatever its file's
+    place in the runs. A written sheet is always listed, so its Undo stays
+    reachable."""
+    found: dict[int, Mapping[str, object]] = {}
+    if isinstance(album.get("one_file"), Mapping):
+        found[0] = album["one_file"]  # type: ignore[assignment]
+    for entry in album.get("several_files") or ():
+        found[int(entry["part"])] = entry
+    written: dict[int, Mapping[str, object]] = {}
+    apart: list[Mapping[str, object]] = []
+    for entry in album.get("written_cues") or ():
+        if not isinstance(entry, Mapping):
+            continue
+        now = entry.get("file_part")
+        if now is not None and int(now) in found and int(now) not in written:
+            written[int(now)] = entry
+        else:
+            apart.append(entry)
+    decided = {(key[0], key[3], key[4]) for key in exceptions if len(key) == 5 and key[1] == 0}
+    rows = [_file_row(written.get(part) or found[part], written=part in written, part=part, source=source,
+                      decided=decided) for part in sorted(found)]
+    rows += [_file_row(entry, written=True, part=int(entry.get("part") or 0), source=source, decided=decided)
+             for entry in apart]
+    return [row for row in rows if row is not None]
+
+
+def _file_row(found: Mapping[str, object], *, written: bool, part: int, source: str,
+              decided: set[tuple[str, str, str]]) -> dict[str, object] | None:
+    if not written and int(found.get("track_count") or 0) < 2:
+        return None
+    # Shown by its folder and name when another file of the album has its name (shown_file_name_sql).
+    name, count = str(found.get("shown_name") or found["file_name"]), str(int(found["track_count"]))
     if written or not splits(name):
         if found.get("fits") is False:
-            return []
+            return None
         field = CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD
         kind = CUE_KIND
     else:
         field, kind = SPLIT_FIELD, SPLIT_KIND
-    if (field, 0, 0, name, count) in exceptions:
-        return []
-    return [{"field": field, "disc_number": 0, "track_number": 0, "current_value": name, "proposed_value": count,
-             "kind": kind, "source": source, "extra": False, "mode": "review"}]
+    if (field, name, count) in decided:
+        return None
+    return {"field": field, "disc_number": 0, "track_number": part, "current_value": name, "proposed_value": count,
+            "kind": kind, "source": source, "extra": False, "mode": "review"}
+
+
+def run_tracks(tracks: list[Mapping[str, object]], run: Mapping[str, object]) -> list[dict[str, object]]:
+    """The release's tracks (``release_tracks``) one file plays: ``count`` of them from ``release_position`` (from 1,
+    counted within ``release_disc``'s tracks, as the decision's pairing counts). Empty when the release has no such
+    run."""
+    disc = [dict(track) for track in tracks if int(track["disc_number"]) == int(run.get("release_disc") or 1)]
+    first, count = int(run.get("release_position") or 0) - 1, int(run.get("count") or 0)
+    return disc[first:first + count] if first >= 0 and count > 0 and first + count <= len(disc) else []
+
+
+def fits_file(tracks: list[Mapping[str, object]], duration_seconds: float) -> bool:
+    """Whether the release's lengths fit the file: every length known, the last track starting inside it."""
+    lengths = [int(track.get("length_ms") or 0) for track in tracks]
+    return bool(lengths) and all(lengths) and \
+        sum(round(length * _FRAMES / 1000) for length in lengths[:-1]) < float(duration_seconds or 0) * _FRAMES
+
+
+def file_parts(runs: object, media: object) -> list[dict[str, object]]:
+    """Each file of an album held as several files, as ``one_file_rows`` takes it: its part (1, 2, ... in the
+    decision's order), file name, track count and whether its run fits it. ``runs`` are the decision's
+    ``file_runs``, each with its file's ``file_name``, ``duration_seconds`` and ``cue_present``; ``media`` the
+    release's (a Discogs release as ``discogs_remote`` reads it). Empty unless every run names tracks."""
+    tracks = release_tracks(media)
+    parts = []
+    for part, run in enumerate(runs if isinstance(runs, list) else (), start=1):
+        played = run_tracks(tracks, run) if isinstance(run, Mapping) and run.get("file_name") else []
+        if not played:
+            return []
+        parts.append({"part": part, "local_track_id": run.get("local_track_id"), "file_name": str(run["file_name"]),
+                      "shown_name": str(run.get("shown_name") or run["file_name"]),
+                      "track_count": len(played), "fits": fits_file(played, float(run.get("duration_seconds") or 0)),
+                      "cue_present": bool(run.get("cue_present"))})
+    return parts
 
 
 def release_tracks(media: object) -> list[dict[str, object]]:
@@ -98,17 +197,87 @@ def release_tracks(media: object) -> list[dict[str, object]]:
     return tracks
 
 
-def track_starts(tracks: list[Mapping[str, object]], duration_seconds: float) -> list[int]:
-    """Each track's start in CUE frames: the release lengths summed, every start kept inside the file. None when a
-    length is unknown or the starts do not fit the file."""
-    starts, at = [], 0
-    limit = int(float(duration_seconds or 0) * _FRAMES)
-    for track in tracks:
-        if int(track["length_ms"]) <= 0:
-            return []
-        starts.append(at)
-        at += round(int(track["length_ms"]) * _FRAMES / 1000)
-    return starts if starts and starts[-1] < limit else []
+def valid_starts(starts: object, count: int) -> bool:
+    """Whether ``starts`` are a start in CUE frames for each of ``count`` songs: from 0, rising (0467 checks the
+    first; this checks the order, which SQL does not express simply)."""
+    return (isinstance(starts, (list, tuple)) and len(starts) == count > 0 and starts[0] == 0
+            and all(isinstance(start, int) for start in starts)
+            and all(earlier < later for earlier, later in zip(starts, starts[1:])))
+
+
+@dataclass(frozen=True)
+class SongStarts:
+    """Each song's start in CUE frames (empty when none fits) and, per song, whether it is a best guess: a cut where
+    no gap was found. ``refusal`` is HIDDEN_TRACK or NOT_MEASURED when that is why there are none."""
+
+    starts: list[int]
+    best_guess: list[bool]
+    refusal: str | None = None
+
+
+def song_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]], *,
+                sheet: Callable[[], list[int] | None], levels: Callable[[], object | None]) -> SongStarts:
+    """Where the album's songs start, for its CUE sheet, its split and its Split dialog alike, the first that fits:
+    the starts its approval kept (as its dialog showed them); those of the sheet the app wrote; the INDEX 01 starts
+    of a sheet already beside the file (``sheet``), the audio before the first song joining it (``first_song_starts``);
+    the release's songs fitted to the file's measured loudness (``levels``, one_file_gaps.find_cuts), whose cuts where
+    no gap was found are best guesses. ``levels`` is asked at most once."""
+    from music_app.services.one_file_gaps import find_cuts
+
+    count = len(tracks)
+    kept = (plan.get("approved") or {}).get("approved_starts")
+    if kept is not None and valid_starts(list(kept), count):
+        return SongStarts(list(kept), [False] * count)
+    written = list((plan.get("written") or {}).get("tracks") or [])
+    if len(written) == count and valid_starts([track.get("start") for track in written], count):
+        return SongStarts([int(track["start"]) for track in written], [bool(track.get("best_guess")) for track in written])
+    measured: list[object] = []
+
+    def measured_once():
+        if not measured:
+            measured.append(levels())
+        return measured[0]
+
+    found = sheet()
+    if found is not None and len(found) == count:
+        joined = first_song_starts(found, measured_once)
+        if joined == HIDDEN_TRACK:
+            return SongStarts([], [], HIDDEN_TRACK)
+        if not isinstance(joined, str) and valid_starts(joined, count):
+            return SongStarts(joined, [False] * count)
+    if (fitted := measured_once()) is None:
+        return SongStarts([], [], NOT_MEASURED)
+    cuts = find_cuts(fitted, [int(track.get("length_ms") or 0) for track in tracks])
+    starts = [cut.start_frame for cut in cuts.cuts]
+    if not cuts.fits or not valid_starts(starts, count):
+        return SongStarts([], [])
+    return SongStarts(starts, [cut.uncertain for cut in cuts.cuts])
+
+
+# Audio this short before the first song's INDEX 01 is no song of its own (CUE frames: 2 s).
+_LEAD_IN_FRAMES = 2 * _FRAMES
+
+
+HIDDEN_TRACK = "hidden_track"
+NOT_MEASURED = "not_measured"
+
+
+def first_song_starts(starts: list[int], levels: Callable[[], object | None]) -> list[int] | str:
+    """The songs' starts for a split, with the audio before the first one's INDEX 01 given to the first song (start 0)
+    when it is shorter than 2 s or silent, so they start from 0 as ``valid_starts`` requires; HIDDEN_TRACK when it
+    holds music no song plays, NOT_MEASURED when the file cannot be measured. ``levels`` gives the file's measured
+    loudness (``one_file_gaps.Levels``), asked only for a longer lead-in. Starts from 0 are as they are. Sheet starts
+    pass through here before anything checks or keeps them."""
+    from music_app.services.one_file_gaps import sounds_before
+
+    if not starts or starts[0] == 0:
+        return list(starts)
+    if starts[0] < _LEAD_IN_FRAMES:
+        return [0, *starts[1:]]
+    measured = levels()
+    if measured is None:
+        return NOT_MEASURED
+    return HIDDEN_TRACK if sounds_before(measured, starts[0]) else [0, *starts[1:]]
 
 
 def _quoted(value: object) -> str:
@@ -152,12 +321,12 @@ def cue_path_for(audio_path: str) -> str:
     return path.replace("/", "\\") if "\\" in str(audio_path) else path
 
 
-def part_names(audio_path: str, tracks: list[Mapping[str, object]]) -> list[str]:
+def part_names(tracks: list[Mapping[str, object]], suffix: str) -> list[str]:
     """Each part's file name, as Combine names a moved file ("07 - Title.mp3"; "2-07 - Title.mp3" on a multi-disc
-    release), made safe for the file system."""
+    release), made safe for the file system. ``suffix`` is the parts' format (".mp3", ".flac"), whatever the split
+    file is."""
     from music_app.services.album_folder_combine import combined_file_name
 
-    suffix = posixpath.splitext(file_name(audio_path))[1]
     multi_disc = len({int(track["disc_number"]) for track in tracks}) > 1
     return [combined_file_name({"path": f"part{suffix}", "title": track["title"],
                                 "track_number": track["track_number"], "disc_number": track["disc_number"]},

@@ -63,10 +63,14 @@ def _rating(fixture, album_key):
 
 
 def _gallery(fixture):
+    """The published gallery's first page and tree, after its owners publish the last change, as the app reads them
+    (the whole-library root read is deleted, audit 2026-12-09 S9)."""
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
+    ensure_gallery_projection_ready(fixture.config)
     repository = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
-    payload = repository.build_root_album_browse_payload()
+    payload = repository.build_root_startup_preview_payload(query_params={"gallery_page_size": 50})
     tree = [item["artist"] for item in repository.build_root_sidebar_payload()["artists_sidebar"]]
     cards = [
         (group.get("artist"), album.get("name"), album.get("inventory_status") or "present")

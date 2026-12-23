@@ -1,10 +1,12 @@
 """Album separation, the folder rule: which folders of one tag album become separate albums.
 
 Folders whose files carry the same album artist and album tags stay one album unless the same disc and track
-number holds different songs in them and they share no song title (generic titles such as "Intro" ignored).
-They always stay together when one folder is inside the other, or when their names differ only by a CD, Disc,
-Part, Volume or Bonus marker under the same parent, or both start with a different CD / Disc number there,
-whatever subtitle follows (the parts of one album folder). Interleaving numbers and
+number holds different songs in them and they share no song title (generic titles such as "Intro" and a
+leading track number ignored). Two tracks at one position whose lengths agree within 2 seconds are the same
+song, whatever their titles. They always stay together when one folder is inside the other, or when their
+names differ only by a CD, Disc, Part, Volume or Bonus marker under the same parent, or both start with a
+different CD / Disc / Vol / Part number there, or one is the other's Bonus folder, whatever subtitle follows
+(the parts of one album folder). Interleaving numbers and
 different discs stay one album; the same songs twice stay one album, which the duplicate check then reads. Two
 folders of one parent whose names each name an edition ("Original Edition", "Extended Edition") separate when a
 position holds different songs, even when they share song titles: each edition is matched by its own tracks.
@@ -30,8 +32,16 @@ _FOLDER_MARKER = re.compile(
     r"[\s\-_.,:]*[\(\[\{]?\s*(?:(?:cd|disc|disk|part|pt|vol|volume)\s*\.?\s*(?:\d+|[ivx]+)"
     r"|bonus(?:\s+(?:cd|disc|disk|tracks?))?)\s*[\)\]\}]?\s*$",
     re.IGNORECASE)
-# A folder name starting with a CD / Disc / Disk number, whatever follows: "CD2 - Nine Nights After", "Disc 1".
-_LEADING_DISC = re.compile(r"^(?:cd|disc|disk)[\s_.\-]*(\d{1,2})(?!\d)", re.IGNORECASE)
+# A folder name starting with a CD / Disc / Disk / Vol / Part number, whatever follows: "CD2 - Nine Nights After",
+# "Disc 1", "vol.2 1836 - 1850".
+_LEADING_DISC = re.compile(r"^(?:cd|disc|disk|volume|vol|part|pt)[\s_.\-]*(\d{1,2})(?!\d)", re.IGNORECASE)
+# A Bonus folder, its marker anywhere in the name and any subtitle after it: "bonus disk (live at Tidal Hall)",
+# "Harbor Lights - Bonus CD (Demos)". The text before the marker names the album it belongs to, or nothing.
+_BONUS_FOLDER = re.compile(r"^(.*?)[\s\-_.,:]*[\(\[\{]?\s*\bbonus\b", re.IGNORECASE)
+# A track number leading a title: "01.Prologue", "02 - Epsilon".
+_LEADING_NUMBER = re.compile(r"^\s*\d{1,3}\s*[.\-_)]\s*")
+# Two lengths within this many seconds at one position are the same song.
+_SAME_LENGTH_SECONDS = 2.0
 # A folder name that names an edition: "1996 - Original Edition", "Extended Version", "2011 Remaster".
 _EDITION_FOLDER = re.compile(
     r"\b(?:edition|version|remaster(?:ed)?|deluxe|expanded|extended|original|reissue|anniversary)\b", re.IGNORECASE)
@@ -41,7 +51,15 @@ _RELEASE_NOTE = re.compile(r"\s*[\(\[]\s*(?:19|20)\d{2}\s*,\s*[^)\]]+[)\]]\s*$")
 
 
 def _title(value: object) -> str:
-    return " ".join(_WORD.sub(" ", str(value or "").casefold()).split())
+    return " ".join(_WORD.sub(" ", _LEADING_NUMBER.sub("", str(value or "")).casefold()).split())
+
+
+def _seconds(track: Mapping[str, object]) -> float | None:
+    try:
+        seconds = float(track.get("duration_seconds") or 0)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 def _position(track: Mapping[str, object]) -> tuple[int, int] | None:
@@ -78,17 +96,22 @@ def _parts_of_one_folder(left: str, right: str) -> bool:
     left_disc, right_disc = _LEADING_DISC.match(left_name), _LEADING_DISC.match(right_name)
     if left_disc and right_disc:
         return int(left_disc.group(1)) != int(right_disc.group(1))
+    for bonus, other in ((left_name, right_name), (right_name, left_name)):
+        if (marked := _BONUS_FOLDER.match(bonus)) and (
+                not (album := _unmarked_name(marked.group(1))) or album == _unmarked_name(other)):
+            return True
     marked = _FOLDER_MARKER.search(left_name) or _FOLDER_MARKER.search(right_name)
     return bool(marked) and _unmarked_name(left_name) == _unmarked_name(right_name)
 
 
 class _Folder:
-    __slots__ = ("path", "songs", "titles")
+    __slots__ = ("path", "songs", "titles", "lengths")
 
     def __init__(self, path: str) -> None:
         self.path = path
         self.songs: dict[tuple[int, int], set[str]] = defaultdict(set)
         self.titles: set[str] = set()
+        self.lengths: dict[tuple[int, int], list[float]] = defaultdict(list)
 
 
 def _edition_siblings(left: str, right: str) -> bool:
@@ -108,17 +131,26 @@ def _release_namesakes(left: str, right: str) -> bool:
 
 def _clash(left: list[_Folder], right: list[_Folder]) -> bool:
     """True when a position holds different songs and no specific song title is shared; for two edition folders
-    of one parent, or two folders named for two releases, a shared song title doesn't keep them together."""
+    of one parent, or two folders named for two releases, a shared song title doesn't keep them together. Other
+    folders' tracks at one position whose lengths agree are the same song under other titles."""
     left_titles = set().union(*(folder.titles for folder in left))
     editions = any(_edition_siblings(a.path, b.path) or _release_namesakes(a.path, b.path)
                    for a in left for b in right)
     if not editions and any(left_titles & folder.titles for folder in right):
         return False
     left_songs: dict[tuple[int, int], set[str]] = defaultdict(set)
+    left_lengths: dict[tuple[int, int], list[float]] = defaultdict(list)
     for folder in left:
         for position, titles in folder.songs.items():
             left_songs[position] |= titles
+            left_lengths[position] += folder.lengths[position]
+
+    def same_length(position, lengths):
+        return not editions and any(abs(a - b) <= _SAME_LENGTH_SECONDS
+                                    for a in left_lengths.get(position, ()) for b in lengths)
+
     return any(position in left_songs and titles != left_songs[position]
+               and not same_length(position, folder.lengths[position])
                for folder in right for position, titles in folder.songs.items())
 
 
@@ -170,37 +202,6 @@ def album_in_multiple_folders(tracks: Iterable[Mapping[str, object]]) -> bool:
     return len(album_folder_groups(tracks)) > 1
 
 
-def release_separation_parts(tracks: Iterable[Mapping[str, object]], folder_releases: Mapping[str, str]) -> list[list[str]]:
-    """The folder rule with MusicBrainz on top. ``folder_releases`` maps a folder to the release its tracks are
-    matched to (stored decisions only; a folder without one is undecided). Folders of one release are one album
-    wherever they are; folders of different releases are separate albums. Undecided folders are grouped by the
-    folder rule among themselves, and such a part joins a release only when it fits exactly one release's part
-    (kept together with it, or no clash), else it stays its own album."""
-    by_folder: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for track in tracks:
-        path = str(track.get("folder") or "").strip()
-        if path:
-            by_folder[path].append(track)
-    releases: dict[str, list[str]] = defaultdict(list)
-    undecided: list[Mapping[str, object]] = []
-    for path in sorted(by_folder):
-        release = str(folder_releases.get(path) or "").strip()
-        if release:
-            releases[release].append(path)
-        else:
-            undecided.extend(by_folder[path])
-    decided = [_folders_of(paths, by_folder) for paths in releases.values()]
-    parts = [sorted(folder.path for folder in part) for part in decided]
-    for paths in folder_separation_parts(undecided):
-        candidate = _folders_of(paths, by_folder)
-        fits = [index for index, part in enumerate(decided) if _kept_together(part, candidate) or not _clash(part, candidate)]
-        if len(fits) == 1:
-            parts[fits[0]] = sorted(parts[fits[0]] + paths)
-        else:
-            parts.append(sorted(paths))
-    return sorted(parts, key=lambda part: part[0])
-
-
 def _folders_of(paths: Iterable[str], by_folder: Mapping[str, list[Mapping[str, object]]]) -> list[_Folder]:
     folders = []
     for path in paths:
@@ -211,5 +212,7 @@ def _folders_of(paths: Iterable[str], by_folder: Mapping[str, list[Mapping[str, 
                 folder.titles.add(title)
             if (position := _position(track)) is not None:
                 folder.songs[position].add(title)
+                if (seconds := _seconds(track)) is not None:
+                    folder.lengths[position].append(seconds)
         folders.append(folder)
     return folders

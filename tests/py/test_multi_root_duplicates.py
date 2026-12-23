@@ -1026,6 +1026,66 @@ def test_loose_partial_copy_in_the_artist_folder_is_flagged_not_a_copy_of_the_al
     assert get_album_duplicate_sources(album) == []
 
 
+def _copy_beside_a_two_disc_album(copy_folder, copy_numbers, *, root="root-1", extra=()):
+    """Vesper Quay's "Lantern Coast" 2014: disc 1 (tracks 1-8) and a bonus disc 2 (tracks 9-11) in its folder,
+    and a copy of some of its songs in ``copy_folder``."""
+    tags = {"artist": "Vesper Quay", "album_artist": "Vesper Quay", "album": "Lantern Coast", "year": 2014}
+    main = [_track(f"music/Vesper Quay/2014 - Lantern Coast/Disc {1 if number <= 8 else 2}", number,
+                   title=f"Coast song {number}", duration_seconds=200 + number, **tags) for number in range(1, 12)]
+    copy = [_track(copy_folder, number, title=f"Coast song {number}", duration_seconds=200 + number, **tags)
+            for number in copy_numbers]
+    file_cache = {str(track.path): {**asdict(track), "path": str(track.path), "library_root_id": root}
+                  for track in (*main, *copy, *extra)}
+    return file_cache, main, copy
+
+
+@pytest.mark.parametrize("copy_folder,copy_numbers", [
+    ("music/Vesper Quay/Lantern Coast (copy)", range(1, 9)),
+    ("hoard/Vesper Quay - Lantern Coast", range(1, 11)),
+    ("hoard/Vesper Quay - Lantern Coast/CD1", range(1, 9)),
+])
+def test_a_folder_holding_only_part_of_one_albums_songs_is_its_duplicate_copy_not_loose_tracks(
+        copy_folder, copy_numbers):
+    """A folder whose tracks all belong to one album is a copy of that album, complete or not, like a whole
+    copy: a single-disc copy beside a two-disc album, or a copy short of the bonus tracks, is no loose track."""
+    file_cache, main, copy = _copy_beside_a_two_disc_album(copy_folder, copy_numbers)
+
+    assert rejected_local_album_paths(file_cache.values()) == {}
+    [album] = build_albums_from_file_cache(file_cache, set())
+    assert sorted(str(track.path) for track in album.tracks) == sorted(str(track.path) for track in (*main, *copy))
+
+
+def test_an_ep_folder_of_three_of_an_albums_songs_numbered_on_its_own_loses_the_loose_label():
+    """Three of the album's songs (its 1, 7 and 8) numbered 1 to 3 in a folder of their own: no loose track."""
+    file_cache, main, _copy = _copy_beside_a_two_disc_album("hoard/EPs/2014 - Lantern Coast [EP]", ())
+    ep = []
+    for number, song in enumerate((1, 7, 8), start=1):
+        track = _track("hoard/EPs/2014 - Lantern Coast [EP]", number, title=f"Coast song {song}",
+                       duration_seconds=200 + song, artist="Vesper Quay", album_artist="Vesper Quay",
+                       album="Lantern Coast", year=2014)
+        ep.append(track)
+        file_cache[str(track.path)] = {**asdict(track), "path": str(track.path), "library_root_id": "root-1"}
+
+    assert rejected_local_album_paths(file_cache.values()) == {}
+
+
+def test_part_of_an_albums_songs_in_a_folder_of_other_albums_songs_stays_a_duplicate_track_outside_its_folder():
+    other = [_track("hoard/Mixtape", number, album=f"Other {number}", artist=f"Band {number}",
+                    album_artist=f"Band {number}", title=f"Other song {number}", path=Path("hoard/Mixtape") /
+                    f"other-{number}.flac") for number in (1, 2)]
+    file_cache, _main, copy = _copy_beside_a_two_disc_album("hoard/Mixtape", (3, 4), extra=other)
+
+    assert rejected_local_album_paths(file_cache.values()) == {
+        str(track.path): "Duplicate track outside album folder" for track in copy}
+
+
+def test_one_of_an_albums_songs_alone_in_a_folder_stays_a_duplicate_track_outside_its_folder():
+    file_cache, _main, copy = _copy_beside_a_two_disc_album("hoard/Lantern single", (5,))
+
+    assert rejected_local_album_paths(file_cache.values()) == {
+        str(copy[0].path): "Duplicate track outside album folder"}
+
+
 @pytest.mark.parametrize("same_file", [True, False])
 def test_two_paths_of_one_stored_file_are_one_copy_not_a_duplicate(same_file):
     """Design 2026-12-08, section 6: duplicate grouping keys on the stored file identity first."""
@@ -1052,3 +1112,26 @@ def test_folders_with_completely_different_tracklists_are_never_duplicates():
     # One shared song makes them copies of one album again.
     right[2] = _track("hoard/other", 3, title="First song 3")
     assert len(_sources(*left, *right)) == 2
+
+
+def test_a_stray_copy_linked_to_its_album_is_its_duplicate_whatever_label_its_file_carries():
+    # A one-file copy among unrelated files is labelled a loose track, yet its link (stray_duplicate_of) names the
+    # album whose song it copies: that album lists the copy as a duplicate file.
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    album = [_track("main/Kale Ensemble - Fen Ash", number, title=title) for number, title in
+             enumerate(("Saltwind", "Amberline", "Murmel"), start=1)]
+    stray = _track("hoard/Kale Ensemble (loose)", 1, title="Saltwind", disc_number=1)
+    stray_entry = {**asdict(stray), "edition": "Saltwind",
+                   "local_album_membership_problem": "Single track in a folder of unrelated tracks"}
+    rows = [
+        *({"album_id": 1, "album_key": "album", "file_private_path": str(track.path), "file_entry": asdict(track),
+           "duration_seconds": track.duration_seconds} for track in album),
+        {"album_id": 2, "album_key": "album::saltwind", "file_private_path": str(stray.path),
+         "file_entry": stray_entry, "duration_seconds": stray.duration_seconds,
+         "stray_duplicate_of": {"album_id": 1, "album_key": "album"}},
+    ]
+
+    projection = _duplicate_sources_from_rows(rows)["album"]
+
+    assert projection["has_duplicate_files"] is True

@@ -90,14 +90,14 @@ test('a listed album keeps its edition labels when its problem detail arrives', 
 
 test('a best-fit edition lists the longer tracks your tracks add up to, past an hour too', () => {
   const item = { ...gapsItem({}), musicbrainz_edition_gaps: undefined,
-    problem_reasons: ['MBID: No matching edition'],
+    problem_reasons: ['MBID: Edition missing on MusicBrainz'],
     musicbrainz_edition_mapping: { album_key: 'harbor', release_mbid: RELEASE,
       musicbrainz_url: `https://musicbrainz.org/release/${RELEASE}`, tracks: [
         { disc: 1, position: 1, title: 'First Act', length_s: 2365, local_tracks: [1, 2, 3], local_s: 2363.5 },
         { disc: 2, position: 1, title: 'Fourth Act', length_s: 4132, local_tracks: [7, 8, 9, 11], local_s: 4131 }] } };
   const html = loadContext().buildMusicBrainzAlbumProblemDetail(item);
 
-  assert.match(html, /MBID: No matching edition/);
+  assert.match(html, /MBID: Edition missing on MusicBrainz/);
   assert.match(text(html), /No MusicBrainz edition has your tracklist\. On the closest edition, your tracks add up to these longer tracks:/);
   assert.match(text(html), /First Act 39:25 1, 2, 3 39:24/);
   assert.match(text(html), /Fourth Act 1:08:52 7, 8, 9, 11 1:08:51/);

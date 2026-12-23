@@ -244,15 +244,18 @@ _TRACK_PATHS_SQL = """
     order by files.track_id, files.id
 """
 _CUE_SHEET_SQL = _active_library_cte() + f"""
-    select written.id, written.library_id, written.album_key, written.cue_path, written.audio_path, written.content,
-           written.previous_content as previous, written.tracks, {_album_sql("written")}
+    select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
+           written.content, written.previous_content as previous, written.inactive_path, written.tracks,
+           (select albums.id from library.local_albums albums
+             where albums.library_id = written.library_id and albums.album_key = written.album_key) as album_id,
+           {_album_sql("written")}
     from library.musicbrainz_written_cue_sheets written
     join active_library on active_library.library_id = written.library_id
     where written.id = %(ids)s[1]
 """
 _CUE_TAGS_SQL = _active_library_cte() + f"""
     select sheet.id, sheet.library_id, sheet.album_key, sheet.cue_path, sheet.previous_content as previous,
-           sheet.content, sheet.images, sheet.album_fields, {_album_sql("sheet")}
+           sheet.content, sheet.inactive_path, sheet.images, sheet.album_fields, {_album_sql("sheet")}
     from library.musicbrainz_cue_sheet_writes sheet
     join active_library on active_library.library_id = sheet.library_id
     where sheet.id = any(%(ids)s::bigint[])

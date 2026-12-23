@@ -1193,10 +1193,10 @@ def test_live_duplicate_results_backfill_runs_once_across_restarts(watcher_repai
     assert problematic_index.duplicate_results_readable(repository)
 
     reruns = []
-    for backfill in ("_backfill", "_backfill_duplicate_results"):
+    for backfill in ("_backfill", "_backfill_duplicate_results", "_backfill_reason_counts"):
         monkeypatch.setattr(problematic_index, backfill, lambda *_args, name=backfill: reruns.append(name))
     # A restarted process has seen nothing.
-    for seen in ("_READY", "_DUPLICATES_READY", "_WARMED"):
+    for seen in ("_READY", "_DUPLICATES_READY", "_REASON_COUNTS_READY", "_WARMED"):
         monkeypatch.setattr(problematic_index, seen, set())
     problematic_index._maintain(repository)
     assert problematic_index.duplicate_results_readable(repository)

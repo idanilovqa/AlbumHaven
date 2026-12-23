@@ -8,7 +8,7 @@ const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 const sharedAppBatch = require('../performance-shared-app-batch.cjs');
 
 const EXPECTED_TARGET_COUNT = 35;
-const EXPECTED_CASE_COUNT = 74;
+const EXPECTED_CASE_COUNT = 75;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
@@ -69,7 +69,7 @@ function performanceJobSource(workflow) {
 
 function parseStaticPerformanceMatrixRaw(workflow) {
   const job = performanceJobSource(workflow);
-  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/.test(job)) {
+  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/.test(job)) {
     throw new Error('performance matrix must use the classified checked-in shard names');
   }
   if (!/resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/.test(job)) {

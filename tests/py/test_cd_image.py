@@ -170,7 +170,8 @@ def test_an_images_length_is_its_sectors_to_the_frame_so_its_last_track_ends_whe
 
     entry, [candidate] = _programs(image, tmp_path)
 
-    assert entry["duration_seconds"] == 237 / 75
+    # Its length in whole seconds, as every file's (the stored track's length), and its exact frames.
+    assert (entry["duration_seconds"], entry["cd_image_frames"]) == (3, 237)
     assert [(track.start_frame, track.end_frame) for track in candidate.program.tracks] == [(0, 100), (100, 237)]
 
 

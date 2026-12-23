@@ -65,19 +65,23 @@ async def get_album_correction(album_key: str, request: Request):
 
 
 @router.get("/albums")
-async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100):
+async def list_correction_albums(request: Request, offset: int = 0, limit: int = 100, after: str = ""):
     """A page of Problematic Files rows for albums needing a correction, in title order,
-    for the "Data Correction Needed" filter."""
+    for the "Data Correction Needed" filter: read by key after the previous page's ``next_after``; ``offset``
+    counts the rows before it."""
     await _require_current_library_owner(request)
-    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT:
+    cursor = _page_cursor(after) if after else None
+    if offset < 0 or not 1 <= limit <= _PAGE_LIMIT or (after and cursor is None):
         raise HTTPException(400, "Invalid page.")
-    result = await _call(request, "list_correction_summaries", offset=offset, limit=limit)
+    result = await _call(request, "list_correction_summaries", offset=offset, limit=limit,
+                         **({"after": cursor} if cursor else {}))
     if not isinstance(result, Mapping):
         raise _unavailable()
     items = [_problematic_correction_item(row) for row in result.get("items") or () if isinstance(row, Mapping)]
     total = int(result.get("total") or 0)
-    return {"items": items, "total": total,
-            "next_offset": offset + len(items) if items and offset + len(items) < total else None}
+    more = bool(items) and offset + len(items) < total
+    return {"items": items, "total": total, "next_offset": offset + len(items) if more else None,
+            **({"next_after": _cursor_text(result["last"])} if more and result.get("last") else {})}
 
 
 @router.get("/edits")
@@ -206,8 +210,12 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
                                                                   "discogs_release_id", "track_count",
                                                                   "folder_name")},
                         "rows": _rows(album.get("rows"), _QUEUE_ROW_FIELDS)} for album in albums],
-            "next_after": json.dumps([albums[-1]["sort_title"], albums[-1]["album_key"]], ensure_ascii=False)
+            "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}
+
+
+def _cursor_text(place: tuple[object, object]) -> str:
+    return json.dumps(list(place), ensure_ascii=False)
 
 
 def _page_cursor(after: str) -> tuple[str, str] | None:
@@ -227,7 +235,11 @@ async def decide_rows(action: str, request: Request):
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
     section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
-    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"section", "rows"} else None
+    # An album in one file approved from its dialog also names the format the dialog showed ("split_format"); the
+    # service keeps it only for a file that is converted, and only as one of the allowed formats.
+    picking = isinstance(body, Mapping) and set(body) in ({"section", "rows"}, {"section", "rows", "split_format"})
+    rows = _picked_rows(body.get("rows")) if picking else None
+    chosen = body.get("split_format") if picking and isinstance(body.get("split_format"), str) else None
     everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
     if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
@@ -239,17 +251,17 @@ async def decide_rows(action: str, request: Request):
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
-                                   actor_account_id=actor.account_id)}
+                                   actor_account_id=actor.account_id, split_format=chosen)}
 
 
 @router.get("/split-plan")
-async def get_split_plan(album_key: str, request: Request):
+async def get_split_plan(album_key: str, request: Request, part: int = 0):
     """The files a split of the album's one file makes ({file_name, parts: [{name, length_seconds}]}), for its Split
-    dialog."""
+    dialog; of an album held as several files, the file of ``part`` (its row's track number)."""
     await _require_current_library_owner(request)
-    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key:
+    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key or not 0 <= part <= 500:
         raise HTTPException(400, "Invalid data correction request.")
-    plan = await _call(request, "split_plan", album_key=album_key)
+    plan = await _call(request, "split_plan", album_key=album_key, part=part)
     if not isinstance(plan, Mapping):
         raise HTTPException(404, "This album has no file to split.")
     return plan
@@ -265,17 +277,22 @@ async def clear_applied(request: Request):
 
 @router.post("/written-cue/undo")
 async def undo_written_cue(request: Request):
-    """Undo of a CUE sheet the app wrote ({album_key}): the sheet is removed while it is still as written, and the
-    album is one file again. 409 with the reason it stayed."""
+    """Undo of a CUE sheet the app wrote ({album_key}; of an album held as several files the row's ``part``, its
+    track number, and ``file``, the name of the file it shows): the sheet is removed while it is still as written,
+    and the file is whole again. 409 with the reason it stayed."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
-    if not isinstance(body, Mapping) or set(body) != {"album_key"} or not isinstance(body["album_key"], str) \
-            or not 0 < len(body["album_key"].strip()) <= 1024 or "\x00" in body["album_key"]:
+    part = body.get("part", 0) if isinstance(body, Mapping) else None
+    file = body.get("file") if isinstance(body, Mapping) else None
+    if not isinstance(body, Mapping) or not {"album_key"} <= set(body) <= {"album_key", "part", "file"} \
+            or not isinstance(body["album_key"], str) or not 0 < len(body["album_key"].strip()) <= 1024 \
+            or "\x00" in body["album_key"] or type(part) is not int or not 0 <= part <= 500 \
+            or not (file is None or isinstance(file, str) and 0 < len(file) <= 1024 and "\x00" not in file):
         raise HTTPException(400, "Invalid data correction request.")
     config = request.app.state.config
     if not file_writes_enabled(config):
         raise HTTPException(409, WRITES_OFF)
-    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id)
+    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id, part, file)
     if reason:
         raise HTTPException(409, reason)
     return {"undone": True}
@@ -334,10 +351,12 @@ async def undo_history_write(request: Request):
     return result
 
 
-def _undo_written_cue(config, album_key: str, actor_account_id: int) -> str | None:
+def _undo_written_cue(config, album_key: str, actor_account_id: int, part: int = 0,
+                      file: str | None = None) -> str | None:
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id)
+    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id, part=part,
+                                         file=file)
 
 
 def _picked_rows(value: object) -> list[dict[str, object]] | None:
@@ -403,7 +422,7 @@ async def save_correction_settings(request: Request):
     if not isinstance(body, Mapping) or set(body) != {"auto_submit_bulks"} \
             or not isinstance(body["auto_submit_bulks"], bool):
         raise HTTPException(400, "Invalid Edits Queue settings.")
-    settings = await _call(request, "save_settings", auto_submit_bulks=body["auto_submit_bulks"],
+    settings = await _call(request, "save_queue_settings", auto_submit_bulks=body["auto_submit_bulks"],
                            actor_account_id=actor.account_id)
     if not isinstance(settings, Mapping):
         raise _unavailable()

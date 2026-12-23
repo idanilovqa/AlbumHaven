@@ -172,11 +172,12 @@ class DiscogsMetadataClient:
             for item in found["payload"].get("results") or [] if isinstance(item, dict) and item.get("id")]}
 
     def search_releases(self, *, barcode: str | None = None, artist: str | None = None,
-                        title: str | None = None, query: str | None = None, limit: int = 5) -> JsonDict:
-        """Releases by barcode, by artist and title (S8 sub-sections), or by free text (``query``).
+                        title: str | None = None, query: str | None = None, track: str | None = None,
+                        limit: int = 5) -> JsonDict:
+        """Releases by barcode, by artist and title (S8 sub-sections) or song (``track``), or by free text (``query``).
         Candidates only: a release counts once its title, track titles and track count agree."""
         found = self._get("/database/search", type="release", barcode=barcode or None, artist=artist or None,
-                          release_title=title or None, q=query or None, per_page=limit)
+                          release_title=title or None, track=track or None, q=query or None, per_page=limit)
         if found["classification"] != "complete":
             return found
         return {"classification": "complete", "releases": [
@@ -220,13 +221,14 @@ class DiscogsMetadataClient:
         return {"classification": "complete", "releases": items}
 
     def master_versions(self, master_id: int, *, per_page: int = 100) -> JsonDict:
-        """The master's versions, one page: each release's id and format, for comparing their
-        track order."""
+        """The master's versions, one page: each release's id, format and year, for comparing their
+        tracks."""
         found = self._get(f"/masters/{int(master_id)}/versions", per_page=per_page)
         if found["classification"] != "complete":
             return found
         return {"classification": "complete", "versions": [
-            {"id": int(item["id"]), "format": str(item.get("format") or "")}
+            {"id": int(item["id"]), "format": str(item.get("format") or ""),
+             "year": str(item.get("released") or "")[:4] or None}
             for item in found["payload"].get("versions") or [] if isinstance(item, dict)
             and str(item.get("id") or "").isdigit()]}
 

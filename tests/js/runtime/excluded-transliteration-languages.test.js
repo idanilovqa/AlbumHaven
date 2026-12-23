@@ -93,7 +93,7 @@ test('an excluded language hides its Latin forms where they are drawn', () => {
   const context = { document: { documentElement: { getAttribute: (name) => (name === 'data-excluded-latin-languages' ? 'jpn kor' : null) } } };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(repo, 'music_app/static/js/runtime/render-markup-helpers.js'), 'utf8'), context);
-  vm.runInContext(`setRomanizedArtistNames({ '早見 航': 'Jon Hayami', '唐朝': 'Tang Dynasty' }, { '早見 航': 'jpn', '唐朝': 'zho' });`, context);
+  vm.runInContext(`applyArtistLabels({ names: { '早見 航': 'Jon Hayami', '唐朝': 'Tang Dynasty' }, languages: { '早見 航': 'jpn', '唐朝': 'zho' } });`, context);
   assert.equal(vm.runInContext(`romanizedArtistName('早見 航')`, context), '');
   assert.equal(vm.runInContext(`romanizedArtistLabel('唐朝')`, context), '(Tang Dynasty)');
   assert.equal(vm.runInContext(`latinFormShown('jpn')`, context), false);
@@ -106,7 +106,6 @@ test('the tracklist and cards carry each Latin form\'s language and drop an excl
   assert.match(read('album-track-table.js'), /data-latin-language="\$\{escapeHtml\(track\.titleTransliterationLanguage \|\| ''\)\}"/);
   assert.match(read('tag-editor-and-optimistic-updates.js'), /latinFormShown\(trackRow\?\.title_transliteration_language\)/);
   assert.match(read('virtual-artist-grid.js'), /titleLatin: galleryLatinFormShown\(album\?\.title_latin_language\) \? album\?\.title_latin : ''/);
-  assert.match(read('gallery-main-components.js'), /setRomanizedArtistNames\(names, payload\?\.languages\)/);
   const css = fs.readFileSync(path.join(repo, 'music_app/static/css/runtime/album-track-table.css'), 'utf8');
   for (const code of ['jpn', 'zho', 'kor', 'ell', 'ara', 'heb', 'tha', 'other']) {
     assert.match(css, new RegExp(`:root\\[data-excluded-latin-languages~="${code}"\\] \\.album-track-table__transliteration\\[data-latin-language="${code}"\\]`));

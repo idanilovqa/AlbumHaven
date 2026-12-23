@@ -127,13 +127,13 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return target["album_key"] == "lumor" and target["local_track_id"] == 41
 
-    def split_plan(self, *, album_key):
-        self.calls.append(("split_plan", {"album_key": album_key}))
+    def split_plan(self, *, album_key, part=0):
+        self.calls.append(("split_plan", {"album_key": album_key, "part": part}))
         return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
             if album_key == "harbor" else None
 
-    def save_settings(self, *, auto_submit_bulks, actor_account_id):
-        self.calls.append(("save_settings", {"auto_submit_bulks": auto_submit_bulks,
+    def save_queue_settings(self, *, auto_submit_bulks, actor_account_id):
+        self.calls.append(("save_queue_settings", {"auto_submit_bulks": auto_submit_bulks,
                                              "actor_account_id": actor_account_id}))
         return {"auto_submit_bulks": auto_submit_bulks, "next_run_at": NOW.isoformat() if auto_submit_bulks else None}
 
@@ -201,6 +201,9 @@ PICKED = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "trac
     ("undo", {"section": "review", "rows": [PICKED, {**PICKED, "field": "album"}]}),
     ("approve", {"section": "review", "rows": [PICKED]}),
     ("unapprove", {"section": "review", "rows": [PICKED]}),
+    # A split approved from its dialog names the format the dialog showed; anything but text is no format.
+    ("approve", {"section": "review", "rows": [PICKED], "split_format": "mp3"}),
+    ("approve", {"section": "review", "rows": [PICKED], "split_format": 5}),
 ])
 def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_session(action, body):
     corrections = Corrections()
@@ -209,8 +212,9 @@ def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_sess
                               json_body=body)
 
     assert (status, payload) == (200, {"decided": 2})
+    chosen = body.get("split_format") if isinstance(body.get("split_format"), str) else None
     assert corrections.calls == [("decide_rows", {"action": action, "section": body["section"], "rows": body["rows"],
-                                                  "actor_account_id": 7})]
+                                                  "actor_account_id": 7, "split_format": chosen})]
 
 
 @pytest.mark.parametrize("action,section", [("approve", "review"), ("unapprove", "review"), ("undo", "review"),
@@ -223,7 +227,7 @@ def test_all_decides_every_row_of_the_section(action, section):
 
     assert (status, payload) == (200, {"decided": 2})
     assert corrections.calls == [("decide_rows", {"action": action, "section": section, "rows": None,
-                                                  "actor_account_id": 7})]
+                                                  "actor_account_id": 7, "split_format": None})]
 
 
 @pytest.mark.parametrize("action,body", [
@@ -352,7 +356,7 @@ def test_auto_submit_bulks_is_saved_by_the_session_actor():
                               json_body={"auto_submit_bulks": True})
 
     assert (status, payload["settings"]["auto_submit_bulks"]) == (200, True)
-    assert corrections.calls == [("save_settings", {"auto_submit_bulks": True, "actor_account_id": 7})]
+    assert corrections.calls == [("save_queue_settings", {"auto_submit_bulks": True, "actor_account_id": 7})]
 
 
 def test_a_failing_store_is_unavailable_not_an_error_page():
@@ -478,7 +482,23 @@ def test_correction_only_albums_come_in_pages():
     }
 
 
-@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201"])
+def test_the_next_correction_page_is_read_after_the_previous_pages_last_album():
+    class Paged(Corrections):
+        def list_correction_summaries(self, *, after=None, **page):
+            found = super().list_correction_summaries(**page)
+            self.calls[-1][1]["after"] = after
+            return {**found, "last": ("lumor", "lumor")}
+
+    corrections = Paged([ALBUM, SAMPLE])
+    path = "/api/musicbrainz/corrections/albums?offset={}&limit=1"
+    _status, first = request(app(corrections=corrections), "GET", path.format(0))
+    _status, second = request(app(corrections=corrections), "GET", path.format(1) + "&after=" + quote(first["next_after"]))
+
+    assert json.loads(first["next_after"]) == ["lumor", "lumor"] and "next_after" not in second
+    assert [call[1]["after"] for call in corrections.calls] == [None, ("lumor", "lumor")]
+
+
+@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x"])
 def test_pages_are_bounded(query):
     assert request(app(), "GET", f"/api/musicbrainz/corrections/albums?{query}")[0] == 400
 
@@ -704,15 +724,23 @@ def test_the_split_dialog_reads_the_new_files_of_that_album_alone():
                               "/api/musicbrainz/corrections/split-plan?album_key=harbor")
     assert status == 200
     assert payload == {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]}
-    assert corrections.calls == [("split_plan", {"album_key": "harbor"})]
+    assert corrections.calls == [("split_plan", {"album_key": "harbor", "part": 0})]
     status, _payload = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/split-plan?album_key=lumor")
     assert status == 404
+    # Of an album held as several files, the one file its row names.
+    request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor&part=2")
+    assert corrections.calls[-1] == ("split_plan", {"album_key": "harbor", "part": 2})
+    for part in ("-1", "501", "x"):
+        status, _payload = request(app(corrections=corrections), "GET",
+                                   f"/api/musicbrainz/corrections/split-plan?album_key=harbor&part={part}")
+        assert status in (400, 422)
 
 
 def _undo_app(monkeypatch, *, enabled=True, reason=None):
     undone = []
     monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi._undo_written_cue",
-                        lambda config, album_key, actor: undone.append((album_key, actor)) or reason)
+                        lambda config, album_key, actor, part=0, file=None: undone.append((album_key, actor, part, file))
+                        or reason)
     # On the web, writing files takes the administrator capability besides Edit tags (capability presets).
     built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
                            "capability.admin"))
@@ -811,7 +839,11 @@ def test_undo_of_a_written_cue_sheet_removes_it_for_the_session_actor(monkeypatc
     status, payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
                               json_body={"album_key": "harbor"})
     assert (status, payload) == (200, {"undone": True})
-    assert undone == [("harbor", 7)]
+    assert undone == [("harbor", 7, 0, None)]
+    # Of an album held as several files, the sheet of the file its row names.
+    request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
+            json_body={"album_key": "harbor", "part": 2, "file": "Side B.mp3"})
+    assert undone[-1] == ("harbor", 7, 2, "Side B.mp3")
 
 
 def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returned(monkeypatch):
@@ -822,7 +854,11 @@ def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returne
     assert payload["detail"] == "The CUE sheet was changed since it was written, so it was kept."
 
 
-@pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"}])
+@pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"},
+                                  {"album_key": "harbor", "part": "2"}, {"album_key": "harbor", "part": -1},
+                                  {"album_key": "harbor", "part": True}, {"album_key": "harbor", "part": 501},
+                                  {"album_key": "harbor", "file": ""}, {"album_key": "harbor", "file": 3},
+                                  {"album_key": "harbor", "file": "a\x00b"}])
 def test_undo_names_one_album_and_nothing_else(monkeypatch, body):
     built, undone = _undo_app(monkeypatch)
     status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body=body)

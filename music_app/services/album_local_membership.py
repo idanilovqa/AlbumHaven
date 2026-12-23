@@ -40,9 +40,10 @@ def physical_album_folder(path: object) -> str:
 
 
 def rejected_local_album_paths(
-    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False, own_folder_copies: bool = True,
 ) -> dict[str, str]:
-    """Exclude redundant subset copies while preserving distinct tagged releases."""
+    """Exclude redundant subset copies while preserving distinct tagged releases. ``own_folder_copies=False`` is
+    the rule before a folder of one album's songs counted as its copy, for the one-time copy label pass."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
 
@@ -95,13 +96,16 @@ def rejected_local_album_paths(
             placed.append((entry, folder_identity or ("", "path", path)))
     rejected: dict[str, str] = {}
     sources: dict[tuple[str, str, str, str], list[list[Mapping[str, object]]]] = defaultdict(list)
+    # The physical folder of each group, and whether it also holds files of another album.
+    placement: dict[int, tuple[tuple[str, str], bool]] = {}
 
-    for files in physical_sources.values():
+    for physical_key, files in physical_sources.items():
         groups: dict[tuple[str, str, str, str], list[Mapping[str, object]]] = defaultdict(list)
         for entry in files:
             groups[_identity(entry)].append(entry)
         for identity, group in groups.items():
             sources[identity].append(group)
+            placement[id(group)] = (physical_key, len(groups) > 1)
     for source_groups in sources.values():
         # Strict subsets require competing physical sources. Ordinary albums do
         # not need per-track signatures during a browse projection.
@@ -118,13 +122,27 @@ def rejected_local_album_paths(
         # A proven copy stays a duplicate wherever it sits: a folder of copied songs holds several
         # album names, and that never turns a copy into a mixed-folder problem (owner, 2026-11-24).
         for files, signatures in copies:
-            if signatures and any(signatures < other for _files, other in copies):
+            fuller = [other_files for other_files, other in copies if signatures and signatures < other]
+            if fuller and (not own_folder_copies or _outside_its_album(files, fuller, placement)):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
     rejected.update(_lone_tracks_in_mixed_folders(
         [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],
         {identity: sum(len(group) for group in groups) for identity, groups in sources.items()}))
     rejected.update(untagged)
     return rejected
+
+
+def _outside_its_album(files: list[Mapping[str, object]], fuller: list[list[Mapping[str, object]]],
+                       placement: Mapping[int, tuple[tuple[str, str], bool]]) -> bool:
+    """A part of an album's songs is a duplicate track outside its album folder when it is one file, when its
+    folder holds other albums' files, or when its folder holds a fuller copy's folder (loose in the artist
+    folder). A folder of that album's songs alone is the album's copy, complete or not, like a whole copy."""
+    (root, folder), mixed = placement[id(files)]
+    if len(files) == 1 or mixed:
+        return True
+    prefix = folder.replace("\\", "/").rstrip("/") + "/"
+    return any(other_root == root and other_folder.replace("\\", "/").startswith(prefix)
+               for other_files in fuller for (other_root, other_folder), _mixed in [placement[id(other_files)]])
 
 
 LONE_TRACK_LABEL = "Single track in a folder of unrelated tracks"
@@ -226,27 +244,34 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
     if not scope_album_key:
         # Scan publication owns full physical classification. Browse reads its
         # durable projection instead of rebuilding every source on each request.
-        return """
-        local_album_membership as materialized (
-          select files.id as file_id, files.track_id, files.private_path, files.problem
-          from (
-            -- Planned alone so the sparse partial index from 0112 drives it; joined
-            -- to the roots first, it read every file's metadata root by root.
+        problem_files = """
             select id, track_id, private_path, library_root_id,
               metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' as problem
             from library.local_track_files
-            where scan_cache_stale is false
+            where __FILE_KEY__ scan_cache_stale is false
               and nullif(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}', '') is not null
               -- current_membership_label: the obsolete stored mixed-folder label is no label.
               and metadata #>> '{scan_cache,file_entry,local_album_membership_problem}'
                 <> 'Mixed album metadata in one folder'
             offset 0
-          ) files
-          __FILE_SCOPE__
+        """
+        if scope_file_ids:
+            # Each scoped file by its key: the sparse partial index read every membership-problem file of the
+            # library before the scope kept one folder's (audit 2026-12-09, BI-20).
+            source = "physical_scope_file_ids cross join lateral (" + problem_files.replace(
+                "__FILE_KEY__", "id = physical_scope_file_ids.id and") + ") files"
+        else:
+            # Planned alone so the sparse partial index from 0112 drives it; joined
+            # to the roots first, it read every file's metadata root by root.
+            source = "(" + problem_files.replace("__FILE_KEY__", "") + ") files"
+        return """
+        local_album_membership as materialized (
+          select files.id as file_id, files.track_id, files.private_path, files.problem
+          from __SOURCE__
           join library.library_roots roots on roots.id = files.library_root_id and roots.is_active is true
           join bootstrap_context on bootstrap_context.library_id = roots.library_id
         )
-        """.replace("__FILE_SCOPE__", "join physical_scope_file_ids on physical_scope_file_ids.id = files.id" if scope_file_ids else "")
+        """.replace("__SOURCE__", source)
     seeds = ""
     scope_join = ""
     if scope_album_key:
@@ -345,7 +370,8 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
         local_membership_sources as materialized (
           select files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year,
-            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures
+            coalesce(array_agg(distinct files.track_signature) filter (where files.track_signature is not null), array[]::text[]) as signatures,
+            count(*) as file_count
           from local_membership_files files
           group by files.library_id, files.library_root_id, files.physical_root,
             files.album_name, files.album_artist, files.edition, files.release_year
@@ -360,6 +386,17 @@ def local_album_membership_ctes_sql(*, scope_album_key: bool = False, scope_file
            and cardinality(source.signatures) < cardinality(other.signatures)
            and cardinality(source.signatures) > 0
            and source.signatures <@ other.signatures
+          -- As _outside_its_album: one file, a folder holding other albums' files, or a folder holding the fuller
+          -- copy's folder. A folder of that album's songs alone is its copy, complete or not.
+          where source.file_count = 1
+            or starts_with(replace(other.physical_root, chr(92), '/'), replace(source.physical_root, chr(92), '/') || '/')
+              and other.library_root_id = source.library_root_id
+            or exists (
+              select 1 from local_membership_sources neighbour
+              where neighbour.library_id = source.library_id and neighbour.library_root_id = source.library_root_id
+                and neighbour.physical_root = source.physical_root
+                and (neighbour.album_name, neighbour.album_artist, neighbour.edition, neighbour.release_year)
+                  is distinct from (source.album_name, source.album_artist, source.edition, source.release_year))
         ),
         local_album_membership as materialized (
           select files.file_id, files.track_id, files.private_path,

@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 
 from music_app.routes.appearance_asgi import load_appearance_context
+from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -75,7 +76,7 @@ from music_app.services.startup_bootstrap import (
 )
 from music_app.services.system_open import open_in_system_file_explorer
 from music_app.services import state as state_service
-from music_app.services.view_payloads import apply_news_surface, build_news_payload
+from music_app.services.view_payloads import apply_news_surface
 from version import RELEASE_VERSION
 
 _IMMUTABLE_COVER_MAX_AGE = 31536000
@@ -600,6 +601,7 @@ def _build_startup_preview_view(
         return initial_view
     startup_preview_view = dict(initial_view)
     startup_preview_view["artists_sidebar"] = sidebar
+    startup_preview_view["artists_sidebar_start"] = embedded_view_patch.get("artists_sidebar_start")
     startup_preview_view["artist_count"] = int(
         embedded_view_patch.get("artist_count") or initial_view.get("artist_count") or len(sidebar)
     )
@@ -610,6 +612,26 @@ def _build_startup_preview_view(
         embedded_view_patch.get("payload_tier") or initial_view.get("payload_tier") or ""
     ).strip()
     return startup_preview_view
+
+
+def _pending_root_view(config: dict[str, object], query_args: Any, *, active_surface: str = "albums") -> dict[str, object]:
+    """The root's empty view while its gallery is not published yet (gallery_projection_pending)."""
+    gallery_scope = str(query_args.get("gallery_scope") or "all").strip() or "all"
+    view = _build_empty_initial_view(
+        config=config,
+        query_raw="",
+        selected_artist="",
+        active_surface=active_surface,
+        gallery_scope=gallery_scope,
+        gallery_display_mode=str(query_args.get("gallery_display") or DEFAULT_GALLERY_DISPLAY_MODE).strip()
+        or DEFAULT_GALLERY_DISPLAY_MODE,
+        gallery_scale_percent=normalize_gallery_scale_percent(query_args.get("gallery_scale_percent")),
+        visible_library_categories=[
+            str(value).strip() for value in query_args.getlist("category") if str(value).strip()
+        ],
+    )
+    view["gallery_projection_pending"] = True
+    return view
 
 
 def _build_postgres_root_startup_view(
@@ -624,22 +646,26 @@ def _build_postgres_root_startup_view(
         (key, value) for key, value in QueryParams(query_args).multi_items()
         if key not in {"gallery_cursor", "gallery_page_size"}
     ])
-    startup_query_params = QueryParams([
-        *preview_query_params.multi_items(),
-        *([] if str(query_args.get("surface") or "").strip().casefold() == "home"
-          else [("gallery_page_size", "8")]),
-    ])
+    # Home pages through the published gallery too: unpaged, it counted the whole library (audit 2026-12-09 H4).
+    startup_query_params = QueryParams([*preview_query_params.multi_items(), ("gallery_page_size", "8")])
     try:
         payload = repository.build_root_startup_preview_payload(
             query_params=startup_query_params,
             library_state=library_state,
         )
     except GalleryProjectionPending:
-        payload = repository.build_root_startup_preview_payload(
-            query_params=preview_query_params,
-            library_state=library_state,
-            bounded_gallery_only=True,
-        )
+        # Before the owners first publish the gallery, the albums page shows the first artists, read through their
+        # index (FTC-GALLERY-STARTUP-008P); with none, the pending shell. Either asks /view-data, which answers
+        # pending until the gallery is published; neither reads the whole library (audit 2026-12-09 H4, H6).
+        home = str(query_args.get("surface") or "").strip().casefold() == "home"
+        payload = None if home else repository.build_first_start_preview_payload(query_params=preview_query_params)
+        if payload is None:
+            view = _pending_root_view(config, query_args)
+            if not home:
+                # No artist has a visible album: the library is empty, not waiting on its gallery, so the root's
+                # cold-scan handoff starts its first scan.
+                view.pop("gallery_projection_pending")
+            return view, None, round((time.perf_counter() - payload_started_at) * 1000, 2)
     initial_view = build_initial_view_preview(payload)
     preview_sidebar = [
         dict(item)
@@ -650,6 +676,7 @@ def _build_postgres_root_startup_view(
     if preview_sidebar:
         embedded_view_patch = {
             "artists_sidebar": preview_sidebar,
+            "artists_sidebar_start": initial_view.get("artists_sidebar_start"),
             "artist_count": int(payload.get("artist_count") or len(preview_sidebar)),
             "album_count": int(payload.get("album_count") or 0),
             "payload_tier": "sidebar",
@@ -691,6 +718,7 @@ def _build_postgres_selected_artist_startup_view(
             field: root_sidebar_payload[field]
             for field in (
                 "artists_sidebar",
+                "artists_sidebar_start",
                 "artist_count",
                 "show_all_artists_sidebar_link",
             )
@@ -864,6 +892,7 @@ def _build_bootstrap_payload(
         all_artists_active=str(query_args.get("all_artists", "")).strip().casefold()
         in {"1", "true", "yes", "on"},
     )
+    attach_artist_labels(config, initial_view)
     bootstrap_payload = {
         "initial_view": initial_view,
         "bootstrap": {
@@ -1197,28 +1226,18 @@ async def loose_tracks_page(request: Request) -> Response:
 
 
 def _build_news_page_payload(request: Request) -> dict[str, object]:
-    """The News page over Home's Postgres payload, also while a scan runs; the in-memory Home only without Postgres."""
+    """The News page over Home's Postgres payload, also while a scan runs; it is never
+    built from the in-memory library (audit 2026-12-09 L20)."""
     query_args = request.query_params
     config = _app_config(request)
-    library_state = _library_state(request)
-    if library_browse_postgres_is_effective(config):
-        repository = PostgresLibraryBrowseRepository(config)
-        try:
-            home_payload = repository.build_home_payload(query_params=query_args, library_state=library_state)
-        except GalleryProjectionPending:
-            # A page cannot answer "retry": read the root without the unpublished projection.
-            home_payload = repository.build_home_payload(
-                query_params=query_args, library_state=library_state, projected=False,
-            )
-        return apply_news_surface(home_payload, tab=query_args.get("tab"), source=query_args.get("source"))
-    return build_news_payload(
-        query_args=query_args,
-        tab=query_args.get("tab"),
-        source=query_args.get("source"),
-        config=config,
-        logger=_app_logger(request),
-        library_state=library_state,
-    )
+    repository = PostgresLibraryBrowseRepository(config)
+    try:
+        home_payload = repository.build_home_payload(query_params=query_args, library_state=_library_state(request))
+    except GalleryProjectionPending:
+        # A page cannot answer "retry": it renders the pending shell, never a read of the whole library
+        # (audit 2026-12-09 H4).
+        home_payload = _pending_root_view(config, query_args, active_surface="home")
+    return apply_news_surface(home_payload, tab=query_args.get("tab"), source=query_args.get("source"))
 
 
 @router.get("/news", response_class=HTMLResponse)

@@ -108,7 +108,9 @@ test('FTC-IAR-W11 a slow connection that is still online never shows the Offline
   try {
     await page.reload();
     await galleryActions.waitForGalleryReady();
-    // Long enough for any account check started by the load to have answered through the delay.
+    // Watches 5 s past the ready gallery for a notice the load's late answers could show. A page the server
+    // loaded runs no account check (only a page started from the copy does), and a slow server shows the
+    // notice only after 10 s without an answer (OFFLINE_NOTICE_GRACE_MS), which this window does not reach.
     await page.waitForTimeout(5000);
   } finally {
     loading = false;

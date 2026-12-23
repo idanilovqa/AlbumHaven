@@ -54,7 +54,7 @@ def _letters_of(value: str, script: str) -> bool:
     return bool(letters) and all(script in unicodedata.name(character, "") for character in letters)
 
 
-def _needs_romanized_name(name: str) -> bool:
+def needs_romanized_name(name: str) -> bool:
     """Japanese, Korean, Hebrew and every other script but Latin and Cyrillic (approved J3:
     Cyrillic names get only the hover form)."""
     return any(
@@ -70,7 +70,7 @@ def romanized_name(local_name: object, artist: JsonDict | None) -> str | None:
     name, else another Latin alias with a locale, else the Latin sort name read first name
     first ("Hayase, Kenji" is "Kenji Hayase"). Search hints never count."""
     name = str(local_name or "").strip()
-    if not artist or not _needs_romanized_name(name):
+    if not artist or not needs_romanized_name(name):
         return None
     aliases = [
         alias for alias in _values(artist.get("aliases"))

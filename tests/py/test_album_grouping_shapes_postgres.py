@@ -72,7 +72,7 @@ def test_live_cd_image_folders_whose_titles_end_in_their_cd_marker_are_one_album
                      year=1892, duration_seconds=2668)
         Path(image["path"]).with_name("image.cue").write_text(
             f'PERFORMER "{artist}"\nTITLE "Composer: The Ballet (CD{disc})"\nFILE "image.flac" WAVE\n' + "".join(
-                f'  TRACK {index:02d} AUDIO\n    TITLE "{title}"\n    INDEX 01 {index * 2:02d}:00:00\n'
+                f'  TRACK {index:02d} AUDIO\n    TITLE "{title}"\n    INDEX 01 {(index - 1) * 2:02d}:00:00\n'
                 for index, title in enumerate(titles, start=1)), encoding="utf-8")
         images.append(image)
     _publish_scan(fixture, images, monkeypatch)

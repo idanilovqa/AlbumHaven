@@ -162,10 +162,11 @@ LOOSE_TRACK = "Single track in a folder of unrelated tracks"
 @pytest.mark.parametrize("case, linked", [("labelled", True), ("unlabelled", False), ("other_artist", False)])
 def test_live_a_loose_single_track_beside_unrelated_files_links_to_its_album(watcher_repair_inventory, case, linked):
     """A folder of unrelated tracks is no container; a lone copy the scan labels a loose track still links to its
-    album of the same artist, holding its song at its place."""
+    album of the same artist, holding its song at its place. The scan labels it in a folder of three album titles
+    or more; beside one other title it is no loose track and links to nothing."""
     fixture = watcher_repair_inventory
     artist = "Other Writer" if case == "other_artist" else "Score Writer"
-    unrelated = [entry for n in range(3)
+    unrelated = [entry for n in range(1 if case == "unlabelled" else 3)
                  for entry in _album(fixture, "Soundtracks", f"Score {n}", artist=f"Composer {n}",
                                      songs=((f"Theme {n}", 180 + n),))]
     fixture.seed(*_album(fixture, "Treasures", "Treasures Collection", artist="Score Writer", year=2007,
@@ -173,14 +174,22 @@ def test_live_a_loose_single_track_beside_unrelated_files_links_to_its_album(wat
                  *_album(fixture, "Soundtracks", "Suites Only", artist=artist, year=2007, songs=SONGS[1:2],
                          numbers=[2]),
                  *unrelated)
-    if case != "unlabelled":
-        assert _label_loose(fixture, r"Soundtracks[\\/]02-") == 1
+    assert _labelled_loose(fixture, r"Soundtracks[\\/]02-") == (case != "unlabelled"), "the scan's own label"
 
     albums, folders = _refresh(fixture)
 
     assert folders["soundtracks"]["is_copy_container"] is False
     assert albums["Suites Only"]["copy_of"] == (albums["Treasures Collection"]["id"] if linked else None)
     assert albums["Suites Only"]["stray_of"] is None
+
+
+def _labelled_loose(fixture, path_pattern):
+    """Whether the scan labelled as a loose track the live file whose path, after a separator, matches it."""
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        return connection.execute(
+            r"""select bool_or(metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' = %s) as loose
+               from library.local_track_files where private_path ~ %s""",
+            (LOOSE_TRACK, r"[\\/]" + path_pattern)).fetchone()["loose"] is True
 
 
 def _label_loose(fixture, path_pattern):

@@ -60,8 +60,13 @@ for (const { name, width } of [{ name: 'desktop', width: 1280 }, { name: 'mobile
       .map((selector) => page.locator(selector).boundingBox()));
     expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(cellBox.x + cellBox.width + 0.5);
     expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(actionsBox.x);
-    const lineHeight = await pill.evaluate((node) => parseFloat(getComputedStyle(node).lineHeight));
-    expect(pillBox.height).toBeLessThanOrEqual(2 * lineHeight + 8);
+    // Two lines at most: two line heights inside the pill's own padding and border (the padding centres one line).
+    const twoLines = await pill.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+        .reduce((total, name) => total + parseFloat(style[name]), 2 * parseFloat(style.lineHeight));
+    });
+    expect(pillBox.height).toBeLessThanOrEqual(twoLines + 0.5);
   });
 }
 
@@ -107,7 +112,8 @@ for (const { name, width, cell } of [{ name: 'desktop', width: 1280, cell: 120 }
 
 // A pill's text sits on its center line: as much space above its capital letters as below their baseline, inside
 // the border, in a change (where the pill wraps to two lines at most) and on its own, at the desktop and the mobile
-// size. The font's ascent box is not the measure: its ascent and descent differ by font.
+// size. The font's ascent box is not the measure: its ascent and descent differ by font. The baseline is read from
+// the text's own line box and the font's ascent, without adding an element: one inside a pill is a flex item.
 for (const { name, width, fontSize } of [{ name: 'desktop', width: 1280, fontSize: 14 }, { name: 'mobile', width: 390, fontSize: 13 }]) {
   test(`AlertLabel: the text has equal space above and below it, in a change and alone (${name})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 400 });
@@ -127,14 +133,13 @@ for (const { name, width, fontSize } of [{ name: 'desktop', width: 1280, fontSiz
       const insets = await page.locator(selector).evaluate((pill) => {
         const style = getComputedStyle(pill);
         const box = pill.getBoundingClientRect();
-        const probe = document.createElement('span');
-        probe.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
-        pill.prepend(probe);
-        const baseline = probe.getBoundingClientRect().top;
-        probe.remove();
         const context = document.createElement('canvas').getContext('2d');
         context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        const cap = context.measureText('H').actualBoundingBoxAscent;
+        const metrics = context.measureText('H');
+        const range = document.createRange();
+        range.selectNodeContents(pill);
+        const baseline = range.getClientRects()[0].top + metrics.fontBoundingBoxAscent;
+        const cap = metrics.actualBoundingBoxAscent;
         return { above: baseline - cap - (box.top + parseFloat(style.borderTopWidth)),
                  below: box.bottom - parseFloat(style.borderBottomWidth) - baseline };
       });

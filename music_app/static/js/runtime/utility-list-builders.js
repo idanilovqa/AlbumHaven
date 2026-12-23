@@ -186,6 +186,26 @@ function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
 }
 
+// The numbers of the Scrobbling page as it shows them, for its render and for a read that replaces only them.
+function describeLastfmNumbers(item) {
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
+  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
+  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  return {
+    fullPlays: count('full_plays'),
+    partialPlays: count('partial_plays'),
+    listeningTime: Number.isFinite(seconds) && seconds >= 0
+      ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable',
+    scrobbled: `Scrobbled: ${summary?.scrobbled ?? item.listen_history_count ?? 0}`,
+    pending: `Pending: ${pending}`,
+    submitDisabled: Boolean(scrobbleState.submitting) || Number(pending) <= 0 || summary?.can_submit !== true,
+  };
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -208,25 +228,18 @@ function buildUtilityIntegrationDetail(item) {
   const enabled = item.api_configured && !item.connected;
   const scrobbleState = state.utility.lastfmScrobbles || {};
   const summary = scrobbleState.summary;
-  const statistics = summary?.playback_statistics ?? item.playback_statistics;
-  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
-  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
-  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
-  const duration = Number.isFinite(seconds) && seconds >= 0
-    ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
-  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const numbers = describeLastfmNumbers(item);
   const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
-      <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
+      <p data-lastfm-scrobbled>${escapeHtml(numbers.scrobbled)}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
-      <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      <p data-lastfm-pending>${escapeHtml(numbers.pending)}</p>
       ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
-    disabled: scrobbleState.submitting || Number(pending) <= 0 || summary?.can_submit !== true,
+    disabled: numbers.submitDisabled,
     attributes: { 'data-submit-lastfm-scrobbles': '1' },
   })}</div>` : '';
   return `<div class="utility-rule-detail">
@@ -240,7 +253,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -1059,6 +1072,7 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
     if (response.ok && payload?.ok && payload.album) {
       // A track that changed meanwhile opens nothing rather than the previous album.
       if (String(state.player.current?.path || '') !== path) return false;
+      if (typeof applyArtistLabels === 'function') applyArtistLabels(payload.artist_labels);
       openTrackModal(payload.album, modalOptions);
       return true;
     }
@@ -2599,20 +2613,31 @@ async function reconcileCommittedTagEditDestination(terminalPayload, context = {
     ));
     const albumCount = Number(destinationGroup?.album_count || destinationGroup?.count || 0)
       || Math.max(1, Array.isArray(destinationGroup?.albums) ? destinationGroup.albums.length : 0);
-    state.view.artists_sidebar = [
-      ...sidebarArtists,
-      { artist: destinationArtist, count: albumCount },
-    ].sort((left, right) => String(left?.artist || '').localeCompare(
-      String(right?.artist || ''),
-      undefined,
-      { sensitivity: 'base' },
-    ));
+    if (Number.isSafeInteger(state.view.artists_sidebar_start)) {
+      // A window of the tree (0374) adds it only where it sorts among the held rows.
+      applyArtistTreeDeltasToView(state.view, [[destinationSidebarKey, { artist: destinationArtist, delta: albumCount }]]);
+    } else {
+      state.view.artists_sidebar = [
+        ...sidebarArtists,
+        { artist: destinationArtist, count: albumCount },
+      ].sort((left, right) => String(left?.artist || '').localeCompare(
+        String(right?.artist || ''),
+        undefined,
+        { sensitivity: 'base' },
+      ));
+    }
   }
 
   if (orphanedArtists.size) {
-    state.view.artists_sidebar = (state.view.artists_sidebar || []).filter((item) => (
+    const heldArtists = state.view.artists_sidebar || [];
+    state.view.artists_sidebar = heldArtists.filter((item) => (
       !orphanedArtists.has(String(item?.artist || '').trim().toLocaleLowerCase())
     ));
+    if (Number.isSafeInteger(state.view.artists_sidebar_start)) {
+      // A window of the tree (0374) counts the whole tree: it loses the held artists it dropped.
+      state.view.artist_count = Math.max(0, Number(state.view.artist_count || 0)
+        - (heldArtists.length - state.view.artists_sidebar.length));
+    }
     for (const key of ['artist_groups', 'primary_artist_groups', 'family_artist_groups']) {
       state.view[key] = (state.view[key] || []).filter((group) => (
         !orphanedArtists.has(
@@ -3615,6 +3640,8 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
 function normalizeProblemFilterReason(reason) {
   const normalized = String(reason || '').trim();
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
+  // The retired name of the one edition label (a filter saved under it still finds the label).
+  if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
   return normalized.startsWith('Incomplete track order:')
     ? 'Incomplete track order'
     : normalized;
@@ -4543,11 +4570,11 @@ const MUSICBRAINZ_EDITION_WORDING = {
 // them beneath its detected problems; an album listed only for this has this detail.
 // MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
-const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: No matching edition',
+const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', 'MBID: Edition missing on MusicBrainz',
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, 'MBID: Album not found', 'File may be cut off'];
 const MUSICBRAINZ_SUGGESTION_LABELS = [MUSICBRAINZ_HAS_NO_INFO_LABEL, 'MBID: Remote info update needed',
-  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition', 'MBID: Edition missing on MusicBrainz',
+  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];

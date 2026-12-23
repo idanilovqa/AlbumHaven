@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from music_app.services.media_host_roots import root_request_scope, bounded_directories
 
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.log_history import HistoryScope, history_scope_for_request
 
 import inspect
@@ -21,10 +22,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from config import PERSISTENCE_BACKEND_POSTGRES
-from music_app.routes.api_read_asgi_routes import (
-    _build_status_payload_from_state,
-    library_hydration_pending_response,
-)
+from music_app.routes.api_read_asgi_routes import _build_status_payload_from_state
 from music_app.routes.api_edit_helpers import (
     _apply_repairs_worker,
     _build_affected_album_dicts,
@@ -52,8 +50,8 @@ from music_app.services.exception_overrides import (
 )
 from music_app.services.ignored_repairs import load_ignored_repair_keys, save_ignored_repair_keys
 from music_app.services.ignored_versions import load_ignored_version_keys, save_ignored_version_keys
-from music_app.services.library import _album_key, album_detail_to_dict, album_to_dict
-from music_app.services.library_album_index import library_album_index, publish_library_albums
+from music_app.services.library import _album_key, album_detail_to_dict, album_sort_key, album_to_dict
+from music_app.services.library_album_index import library_album_index, replace_library_albums
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services.missing_album_removal_postgres import (
     MissingAlbumNotFound,
@@ -80,6 +78,8 @@ from music_app.services.stray_fold_decision import decide_committed_folds, decid
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
 from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
+from music_app.services.move_source_postgres import load_move_source_album
+from music_app.services.rating_choice import RatingChoiceRequired
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -117,6 +117,7 @@ from music_app.services.state import (
 )
 from music_app.services.persistence_selection import select_runtime_persistence_adapter
 from music_app.services.postgres_connections import user_save_connections
+from music_app.services.version_link_albums_postgres import load_version_link_albums
 from music_app.services.utility_rule_mutations import (
     create_version_exception,
     clear_version_exceptions,
@@ -184,16 +185,10 @@ async def confirm_missing_album_removal(request: Request, album_key: str) -> JSO
     library_state = _library_state(request)
 
     def remove_from_runtime_albums():
-        albums = library_state.get("albums")
-        if isinstance(albums, list):
-            publish_library_albums(library_state, [
-                album
-                for album in albums
-                if str(
-                    album.get("key") if isinstance(album, Mapping) else getattr(album, "key", "")
-                ).strip()
-                != normalized_key
-            ])
+        # By key through the album index (H25): only the removed album's entries change.
+        index = library_album_index(library_state)
+        if removed := index.albums_with_keys((normalized_key,)):
+            replace_library_albums(library_state, removed, (), sort_key=album_sort_key)
 
     def update_runtime_after_removal():
         run_runtime_state_mutation_for_state(remove_from_runtime_albums)
@@ -483,34 +478,10 @@ def _authoritative_tag_editor_track_paths(
     source_path: str,
 ) -> set[str]:
     album_key = str(album.get("key") or album.get("album_key") or "").strip()
-    if _is_selected_postgres_library_browse_request(request):
-        if not album_key:
-            raise ValueError("The selected album has no authoritative identity.")
-        authoritative_album = PostgresLibraryBrowseRepository(
-            _app_config(request)
-        ).build_album_detail_payload(album_key)
-    else:
-        source_key = _normalized_track_path_key(source_path)
-        authoritative_albums = [
-            dict(candidate)
-            if isinstance(candidate, Mapping)
-            else album_detail_to_dict(candidate, config=_app_config(request))
-            for candidate in list(_library_state(request).get("albums", []) or [])
-        ]
-        candidates = []
-        for candidate in authoritative_albums:
-            candidate_key = str(
-                candidate.get("key") or candidate.get("album_key") or ""
-            ).strip()
-            candidate_paths = {
-                _normalized_track_path_key(path)
-                for path in _album_track_paths(candidate)
-            }
-            if (album_key and candidate_key == album_key) or (
-                not album_key and source_key in candidate_paths
-            ):
-                candidates.append(candidate)
-        authoritative_album = candidates[0] if len(candidates) == 1 else None
+    if not album_key:
+        raise ValueError("The selected album has no authoritative identity.")
+    # Persistence is Postgres-only: the album by key, never a walk of the in-memory library (audit L20).
+    authoritative_album = PostgresLibraryBrowseRepository(_app_config(request)).build_album_detail_payload(album_key)
     if not isinstance(authoritative_album, Mapping):
         raise ValueError("The selected album is not in the authoritative inventory.")
 
@@ -726,14 +697,23 @@ class _TagEditIntentFinalizer:
     never lists them even when the save's own narrowing write failed. Without an intent the commit and failure
     steps do nothing, and there is no step that completes it on its own."""
 
-    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str]) -> None:
+    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str],
+                 rating_choice: object = None) -> None:
         self._config = config
+        self._rating_choice = rating_choice
         self._intent_id = intent_id
         self._exception_updates = exception_updates
         self._narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
         self._repository = PostgresTagEditIntentRepository(config) if intent_id else None
         self.complete = self._complete if self._repository is not None else None
         self.catch_up = _verified_save_catch_up(config, intent_id)
+        # Marked for a future tag write: a rating choice stays in the app, the files' rating tags as they are.
+        self.before_commit = self._before_commit
+        if rating_choice:
+            from music_app.services.scan_cache_persistence import SaveTransactionHook
+
+            self._rating_written: list = []
+            self.before_commit = SaveTransactionHook(self._hold_rating_choice, self._before_commit)
 
     @classmethod
     def from_save_options(cls, config, options: dict) -> "_TagEditIntentFinalizer":
@@ -743,9 +723,19 @@ class _TagEditIntentFinalizer:
             intent_id if isinstance(config, Mapping) else "",
             dict(options.pop("exception_updates", {}) or {}),
             list(options.pop("tag_edit_unsaved_paths", ()) or ()),
+            options.pop("rating_choice", None),
         )
 
-    def before_commit(self, connection) -> object:
+    def _hold_rating_choice(self, connection) -> None:
+        from music_app.services.edit_tags_rating_choice import hold_in_transaction
+
+        self._rating_written = hold_in_transaction(connection, self._rating_choice)
+
+    def _before_commit(self, connection) -> object:
+        if self._rating_choice:
+            from music_app.services.edit_tags_rating_choice import confirm_in_transaction
+
+            confirm_in_transaction(connection, self._rating_choice, self._rating_written)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(
@@ -764,6 +754,31 @@ class _TagEditIntentFinalizer:
             )
         else:
             self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
+
+
+def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object):
+    """The rating question of a save that joins albums: read once, by the edited files, right before the save
+    writes anything (edit_tags_rating_choice)."""
+    def check(updates):
+        from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
+        from music_app.services.library_roots import get_library_roots
+        from music_app.services.stray_fold_decision import save_entries
+
+        from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
+
+        # A save that moves no track to another album joins nothing: it reads nothing.
+        if not any(set(values) - _TARGETED_INVENTORY_EDIT_FIELDS for values in updates.values()
+                   if isinstance(values, Mapping)):
+            return None
+        entries = save_entries(config, {str(path): values for path, values in updates.items()})
+        if entries is None or not entries[2] - _TARGETED_INVENTORY_EDIT_FIELDS:
+            return None
+        previous, updated, changed_fields = entries
+        return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
+            account_id=account_id, previous_entries=previous, updated_entries=updated,
+            changed_fields=changed_fields, choice=choice)
+
+    return check
 
 
 def _verified_save_catch_up(config, tag_edit_intent_id: str):
@@ -1186,9 +1201,10 @@ async def _with_problematic_files_origin_album(
             PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_album_payload_by_track_paths,
             (origin_paths - edited_paths) or edited_paths,
         )
-    except Exception:
+    except Exception as error:
         # The save stands; without its entry the client keeps the list until it reconciles.
-        _asgi_logger(request).warning("Problematic Files entry of a saved album could not be read.", exc_info=True)
+        await log_caught_off_event_loop(
+            _asgi_logger(request).warning, "Problematic Files entry of a saved album could not be read.", error=error)
         response.pop("updated_problematic_album", None)
     return response
 
@@ -1211,8 +1227,9 @@ async def _with_committed_folds(
         return value
     try:
         folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
-    except Exception:
-        _asgi_logger(request).warning("The folds of a saved album could not be read.", exc_info=True)
+    except Exception as error:
+        await log_caught_off_event_loop(
+            _asgi_logger(request).warning, "The folds of a saved album could not be read.", error=error)
         return value
     if not folds.get("ok") or not folds.get("albums"):
         return value
@@ -1427,7 +1444,11 @@ def _asgi_selected_postgres_structural_tag_edit_queue_finalize_save_task_builder
 def _repair_album_embedded_response_matchers(request: Request, payload: Mapping[str, object]):
     if not _is_postgres_repair_album_embedded_response_request(request, payload):
         return _asgi_problematic_album_by_track_paths_finder(request), _asgi_albums_by_track_paths_finder(request)
+    return _postgres_track_path_album_finders(request)
 
+
+def _postgres_track_path_album_finders(request: Request):
+    """The problematic album and the albums holding given track paths, read by those paths from Postgres."""
     repository: PostgresLibraryBrowseRepository | None = None
 
     def repo() -> PostgresLibraryBrowseRepository:
@@ -1940,16 +1961,12 @@ def _mark_album_version_response(request: Request, payload: JsonDict, history_sc
     if mutation_error:
         return _json_response(({"ok": False, "error": mutation_error}, 400))
 
-    if (pending := library_hydration_pending_response(library_state, config, logger)) is not None:
-        return pending
-    index = library_album_index(library_state)
-    album = index.album(album_key)
-    parent_album = index.album(parent_album_key)
+    # By key from Postgres: the two albums and their artists' aliases, never the in-memory library (H7).
+    albums, alias_to_canonical = load_version_link_albums(config, (album_key, parent_album_key))
+    album, parent_album = albums.get(album_key), albums.get(parent_album_key)
     if album is None or parent_album is None:
         return _json_response(({"ok": False, "error": "Album could not be found"}, 404))
 
-    relation_views = library_state.get("relation_views", {})
-    alias_to_canonical = relation_views.get("alias_to_canonical", {}) if isinstance(relation_views, dict) else {}
     if not albums_share_any_artist(album, parent_album, alias_to_canonical):
         return _json_response(({"ok": False, "error": "Versions must share at least one artist"}, 400))
 
@@ -2047,6 +2064,8 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
         if track_error is not None:
             return _json_response(track_error)
 
+    # The moved album as Postgres holds it after the publication, read by its new track paths.
+    find_problematic_album, find_albums = _postgres_track_path_album_finders(request)
     try:
         return _json_response(
             execute_album_move(
@@ -2057,8 +2076,12 @@ def _utilities_move_album_response(request: Request, payload: JsonDict) -> JSONR
                 logger=_asgi_logger(request),
                 get_state=lambda: _library_state(request),
                 rebuild_affected_albums_in_state=_rebuild_affected_albums_in_state,
-                find_albums_by_track_paths=_asgi_albums_by_track_paths_finder(request),
-                find_problematic_album_by_track_paths=_asgi_problematic_album_by_track_paths_finder(request),
+                find_albums_by_track_paths=find_albums,
+                find_problematic_album_by_track_paths=find_problematic_album,
+                load_source_album=lambda _st, key, paths, separate_release_keys: load_move_source_album(
+                    _app_config(request), album_key=key, requested_track_paths=paths,
+                    separate_release_keys=separate_release_keys,
+                ),
             )
         )
     except AlbumMoveError as exc:
@@ -2088,6 +2111,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
     # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
     values["copy_extra_files"] = payload.get("copy_extra_files", False)
+    # The rating to keep when the copies' ratings differ ({copy_ref, ratings_ref}); checked by the removal.
+    values["rating_choice"] = payload.get("rating_choice")
+    values["account_id"] = request.state.current_actor.account_id
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2100,6 +2126,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         )
     except DuplicateCopyRemovalConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The copies' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     except DuplicateCopyRemovalCleanupPending as exc:
         return JSONResponse(
             {"ok": True, "cleanup_pending": True, "message": str(exc)},
@@ -2146,15 +2175,19 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
     if edition:
         return await _combine_edition_response(request, config, library_id, album_key, keep_ref,
                                                preview=payload.get("confirmed") is not True,
-                                               history_scope=history_scope)
+                                               history_scope=history_scope,
+                                               rating_choice=payload.get("rating_choice"))
     try:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref,
+                account_id=request.state.current_actor.account_id, rating_choice=payload.get("rating_choice")),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     await run_in_threadpool(
         log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
         album_key=album_key, moved_file_count=int(result.get("moved") or 0),
@@ -2167,7 +2200,8 @@ _TAGS_STILL_WRITING = "Another Combine is still writing its tags. Try again when
 
 
 async def _combine_edition_response(request: Request, config, library_id: int, album_key: str, keep_ref: str, *,
-                                    preview: bool, history_scope: HistoryScope | None) -> JSONResponse:
+                                    preview: bool, history_scope: HistoryScope | None,
+                                    rating_choice: object = None) -> JSONResponse:
     """The edition's Combine: the preview, or the moves, then the Edits Queue writer's task saving each album's
     tags with Edit Tags, one after another; the client follows that job. When a save fails the files stay moved,
     the edition's label stays on, and Combine again writes the tags that are left."""
@@ -2183,10 +2217,14 @@ async def _combine_edition_response(request: Request, config, library_id: int, a
     try:
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine_edition(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview,
+                account_id=request.state.current_actor.account_id, rating_choice=rating_choice),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The albums' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers=headers)
     if preview:
         return JSONResponse({"ok": True, "preview": result}, headers=headers)
     job = writer.start_tag_job(actor_account_id=request.state.current_actor.account_id, library_id=library_id,
@@ -2352,8 +2390,8 @@ async def tag_editor_fold_decision(request: Request) -> JSONResponse:
         return _json_response(({"ok": False, "code": "unavailable"}, 409))
     try:
         decision = await run_in_threadpool(decide_stray_folds_for_save, _app_config(request), updates)
-    except Exception:
-        _asgi_logger(request).exception("The stray fold decision failed.")
+    except Exception as error:
+        await log_caught_off_event_loop(_asgi_logger(request).exception, "The stray fold decision failed.", error=error)
         return _json_response(({"ok": False, "code": "failed"}, 503))
     if not decision["ok"]:
         _asgi_logger(request).warning(
@@ -2716,6 +2754,10 @@ async def _run_edit_tags_payload(
             return verified
 
         handler_options["validate_proposals"] = validate_proposals
+    account_id = getattr(getattr(request.state, "current_actor", None), "account_id", None)
+    if account_id is not None:
+        handler_options["check_rating_choice"] = _edit_tags_rating_check(
+            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"))
     handler_options["reservation_wait_ms"] = reservation_wait_ms
     handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(

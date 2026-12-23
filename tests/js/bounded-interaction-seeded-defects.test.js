@@ -692,7 +692,32 @@ const DEFECTS = [
     replacement: '    library_state = request.app.state.library_state\n'
       + '    [album for album in library_state.get("albums", []) if getattr(album, "loops", None)]\n'
       + '    return JSONResponse({"ok": True, "loops": [project_loop_for_client(item)',
-    expected: /^py:routes\/api_read_asgi_routes\.py#utilities_loops: \d+ reachable hazard\(s\) need a runtime contract \(.*library-state-scan:albums at music_app\/routes\/api_read_asgi_routes\.py:\d+/,
+    // A route never walks the whole in-memory library (audit 2026-12-09, H24/H25): rejected, not contracted.
+    expected: /^rejected BI-04 library-state-scan:albums at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#utilities_loops:route:GET \/utilities\/loops/,
+  },
+  {
+    // Audit 2026-12-09 H25: confirming one missing album's removal rebuilt the list of every in-memory album.
+    id: 'BI-04 a route dropping one album by copying every in-memory album',
+    language: 'py',
+    file: 'music_app/routes/api_wave_a_asgi_routes.py',
+    anchor: '    from music_app.services.policy_asgi import can_browse_server_folders\n    await root_request_scope(request)\n',
+    replacement: '    from music_app.services.policy_asgi import can_browse_server_folders\n    await root_request_scope(request)\n'
+      + '    _seeded_state = request.app.state.library_state\n'
+      + '    _seeded_state["albums"] = [album for album in _seeded_state.get("albums", []) if album is not path]\n',
+    expected: /^rejected BI-04 library-state-scan:albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_a_asgi_routes\.py#library_settings_browse:route:GET \/library-settings\/browse$/,
+  },
+  {
+    // Audit 2026-12-09 (H3, H13, H14): a statement that aggregates every album returns one row, so a contract that
+    // counts returned rows passes it. A request that reads library tables must budget the table rows Postgres read.
+    id: 'BI-20 a contracted route reading library tables without a scanned-rows budget',
+    language: 'py',
+    file: 'music_app/routes/api_wave_a_asgi_routes.py',
+    anchor: '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})\n',
+    replacement: '    _seeded_album_count(config)\n'
+      + '    return JSONResponse({"ok": True, **await run_in_threadpool(bounded_directories, config, path)})\n',
+    prelude: 'def _seeded_album_count(config):\n'
+      + '    return "select count(*) from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"\n',
+    expected: /^py:routes\/api_wave_a_asgi_routes\.py#library_settings_browse: reads library tables \(library-sql:local_albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+.*\); its contract must budget scanned_rows$/,
   },
   {
     id: 'BI-07 thread target that escapes name-based background discovery',
@@ -722,6 +747,8 @@ const DEFECTS = [
     replacement: '    scope = await history_scope_for_request(request)\n'
       + '    build_home_payload(query_args=_AsgiQueryArgs(request.query_params), config=_app_config(request), logger=_app_logger(request), library_state=_library_state(request), client_surface_class="desktop")\n'
       + '    try:\n        fields = ',
+    // The routes no longer import the in-memory Home builder; the defect brings it back.
+    prelude: 'from music_app.services.view_payloads import build_home_payload\n',
     expected: /^rejected BI-08 event-loop-blocking:\w+:\S+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#utilities_log_history:route:GET \/utilities\/log-history via build_home_payload > /,
   },
   {
@@ -767,6 +794,41 @@ const DEFECTS = [
     replacement: 'async def companies_read_reserved(request: Request, company_ref: str) -> JSONResponse:\n    _seeded_shutil.rmtree(company_ref)\n',
     prelude: 'import shutil as _seeded_shutil\n',
     expected: /^rejected BI-08 event-loop-blocking:filesystem:shutil\.rmtree@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#companies_read_reserved:route:GET \/companies\/\{company_ref\}$/,
+  },
+  {
+    // Run 51058187926: an async route logged a failed read with `exc_info=True`; formatting that traceback read
+    // every frame's source file (linecache) on the event loop, 256 ms on a cold runner with 16 ms of CPU.
+    id: 'BI-08 async route logging a caught exception with its traceback on the event loop',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def works_read_reserved(work_ref: str) -> JSONResponse:\n',
+    replacement: 'async def works_read_reserved(work_ref: str) -> JSONResponse:\n'
+      + '    try:\n        _seeded_work_count(work_ref)\n    except Exception:\n'
+      + '        logging.getLogger(__name__).warning("The work could not be read.", exc_info=True)\n',
+    prelude: '\n\ndef _seeded_work_count(work_ref):\n    return int(work_ref)\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:logging\.exc_info@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#works_read_reserved:route:GET \/works\/\{work_ref\}$/,
+  },
+  {
+    // `.exception()` logs the caught traceback too.
+    id: 'BI-08 async route logging with exception() on the event loop',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def album_note_replies_mutate_reserved(reply_ref: str) -> JSONResponse:\n',
+    replacement: 'async def album_note_replies_mutate_reserved(reply_ref: str) -> JSONResponse:\n'
+      + '    try:\n        int(reply_ref)\n    except ValueError:\n'
+      + '        _app_logger_seeded.exception("The reply could not be read.")\n',
+    prelude: '\n_app_logger_seeded = logging.getLogger("seeded")\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:logging\.exception@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#album_note_replies_mutate_reserved:route:\w+ \/album-note-replies\/\{reply_ref\}$/,
+  },
+  {
+    // A sync helper the route calls formats the traceback itself.
+    id: 'BI-08 async route formatting a traceback through a sync helper',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def album_opinions_crowd_read_reserved(album_ref: str) -> JSONResponse:\n',
+    replacement: 'async def album_opinions_crowd_read_reserved(album_ref: str) -> JSONResponse:\n    _seeded_failure_text()\n',
+    prelude: 'import traceback as _seeded_traceback\n\n\ndef _seeded_failure_text():\n    return _seeded_traceback.format_exc()\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:traceback\.format_exc@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#album_opinions_crowd_read_reserved:route:GET \/album-opinions\/[^ ]+ via _seeded_failure_text$/,
   },
   {
     id: 'BI-08 async route deleting a file through os on the event loop',
@@ -858,7 +920,8 @@ const DEFECTS = [
       + '    _seeded_album_count(get_state=lambda: _seeded_state(request))\n',
     prelude: 'def _seeded_state(request):\n    return request.app.state.library_state\n\n\n'
       + 'def _seeded_album_count(*, get_state):\n    st = get_state()\n    return sum(1 for album in st["albums"] if album)\n',
-    expected: /^py:routes\/api_wave_c_asgi_routes\.py#recent_discovery_lookups: \d+ reachable hazard\(s\) need a runtime contract \(.*library-state-scan:albums at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+/,
+    // A route's whole in-memory library scan is rejected outright, not left to a contract.
+    expected: /^rejected BI-04 library-state-scan:albums at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_c_asgi_routes\.py#recent_discovery_lookups:route:GET \/discovery-lookups\/recent via _seeded_album_count$/,
   },
   {
     // The cover pass snapshot copied the whole file cache through
@@ -873,7 +936,8 @@ const DEFECTS = [
     prelude: 'def _seeded_cover_snapshot(library_state, selected):\n'
       + '    source = library_state.get("file_cache") or {} if selected is None else selected\n'
       + '    return {path: dict(entry) for path, entry in source.items()}\n',
-    expected: /^py:routes\/api_wave_c_asgi_routes\.py#discovery_lookup_detail: \d+ reachable hazard\(s\) need a runtime contract \(.*library-state-scan:file_cache at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+/,
+    // A route's whole in-memory library scan is rejected outright, not left to a contract.
+    expected: /^rejected BI-04 library-state-scan:file_cache at music_app\/routes\/api_wave_c_asgi_routes\.py:\d+ from py:music_app\/routes\/api_wave_c_asgi_routes\.py#discovery_lookup_detail:route:GET \/discovery-lookups\/\{lookup_ref\} via _seeded_cover_snapshot$/,
   },
   {
     // A structural tag save's finalizer that resolves the cover path of every

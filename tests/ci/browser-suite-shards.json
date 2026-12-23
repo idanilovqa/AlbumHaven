@@ -16,7 +16,9 @@
           "tests/components/artistInfoScrollAnchor.spec.js",
           "tests/components/artistTreeAllArtistsRow.spec.js",
           "tests/components/artistTreeFoldCardSharpness.spec.js",
+          "tests/components/artistTreeReplaceKeepsPlace.spec.js",
           "tests/components/bottomSheetSlide.spec.js",
+          "tests/components/coverChosenDuringSearch.spec.js",
           "tests/components/coverLookupArtboxSamePicture.spec.js",
           "tests/components/coverLookupMutationBusy.spec.js",
           "tests/components/coverLookupPastedDelete.spec.js",
@@ -42,6 +44,7 @@
           "tests/components/playerViews.spec.js",
           "tests/components/problematicFilesVirtualFocus.spec.js",
           "tests/components/problematicListSelectionLeaves.spec.js",
+          "tests/components/searchSettlesAcrossPolls.spec.js",
           "tests/components/searchInput.spec.js",
           "tests/components/selectableText.spec.js",
           "tests/components/settingsHeaderSurface.spec.js",
@@ -60,6 +63,7 @@
           "tests/components/anchorJoinGeometry.spec.js",
           "tests/components/appCopy.spec.js",
           "tests/components/artistHeaderTwoLines.spec.js",
+          "tests/components/artistsDrawerMidSlideTap.spec.js",
           "tests/components/buttonBusySpinner.spec.js",
           "tests/components/clientLayoutPrepaint.spec.js",
           "tests/components/compactPlayerFocus.spec.js",
@@ -143,8 +147,10 @@
           "tests/components/seriesView.spec.js",
           "tests/components/settingsResponsivePrimitives.spec.js",
           "tests/components/sidebarPlayer.spec.js",
+          "tests/components/statisticsAfterListen.spec.js",
           "tests/components/tagEditorMusicBrainzHints.spec.js",
           "tests/components/tagEditorNewAlbumWarning.spec.js",
+          "tests/components/virtualGalleryPrependRequestAnchor.spec.js",
           "tests/components/virtualGalleryResizeAnchor.spec.js"
         ]
       ]

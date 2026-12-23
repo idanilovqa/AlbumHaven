@@ -153,7 +153,10 @@ const pendingTagEdits = (() => {
     if (result.code === 'duplicate_request') return 'waiting';
     if (typeof result.ok !== 'boolean') throw new Error(`Save answered ${resent.status}`);
     if (!resent.ok || !result.ok) {
-      entry.last_error = String(result.error || 'The server refused this save.');
+      // A resend has no page to ask which rating to keep: nothing was written, and saving again asks.
+      entry.last_error = result.error === 'rating_choice_required'
+        ? 'These albums have different ratings, so nothing was saved. Edit the tags again to choose the rating to keep.'
+        : String(result.error || 'The server refused this save.');
       return 'failed';
     }
     // A save without a file write keeps no journal entry, so its accepted answer is final.

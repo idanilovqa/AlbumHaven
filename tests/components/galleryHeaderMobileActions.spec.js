@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-08): on mobile the gallery buttons (Artist Family, View, Album types) sit on the name row when the
 // whole name fits there; a longer name is printed in full and the buttons move under it.

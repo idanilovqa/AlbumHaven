@@ -127,6 +127,76 @@ def _album_titles(fixture):
         where files.scan_cache_stale is false""")}
 
 
+# (a2) A save that leaves an artist with nothing retires it in the save's own transaction (0431): the artist is
+# gone and its album shows the new artist at the commit. Like every save, it leaves its albums, and the marker
+# the deletion journals (0316), to the drain it queues (R4).
+
+def _reattribute(fixture, artist):
+    """A structural Edit Tags save giving every track of the album another artist and album artist."""
+    previous = {entry["path"]: dict(entry) for entry in fixture.tracks}
+    updated = {path: {**entry, "artist": artist, "album_artist": artist, "artists": [artist]}
+               for path, entry in previous.items()}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"artist", "album_artist"})
+    fixture.adapter.validate_structural_tag_edit(**options)
+    result = fixture.adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = list(updated.values())
+    return result
+
+
+def _artist_named(fixture, name):
+    return _rows(fixture, "select id from library.local_artists where name = %s", (name,))
+
+
+def _album_artist(fixture, title):
+    return {row["name"] for row in _rows(fixture, """select artists.name from library.local_albums albums
+        join library.local_artists artists on artists.id = albums.artist_id where albums.title = %s""", (title,))}
+
+
+def test_live_a_save_that_empties_an_artist_retires_it_at_its_commit(library, monkeypatch):
+    queued = _hold_background_owners(monkeypatch)
+    assert _artist_named(library, "Owner"), "The fixture's album has no artist of its own to empty."
+
+    result = _reattribute(library, "Guest")
+
+    # Before any drain: the commit alone retired the artist and shows the album under its new one.
+    assert not result.get("relation_publication_deferred"), "The save's publication deferred to the journal owner."
+    assert not _artist_named(library, "Owner"), "The emptied artist was not retired at the save's commit."
+    assert _album_artist(library, ALBUM) == {"Guest"}, "The album did not show its new artist at the commit."
+    assert any(kwargs.get("incremental_membership") for kwargs in queued), "The save queued no journaled drain."
+    queued.run_owners()
+    assert _journal_rows(library) == 0, "The drain the save queued left the journal."
+
+
+def test_live_a_save_that_empties_an_artist_keeps_it_when_another_writer_credits_it_meanwhile(library, monkeypatch):
+    """Two writers at once: the save empties the artist while another transaction gives it an album credit. The
+    retirement waits for that writer's commit, sees the credit and keeps the artist; neither writer fails. The
+    credit is on another album, which the save leaves as it is."""
+    import threading
+
+    other = library.entry("Other/Second/01.flac", artist="Other", album="Second")
+    library.seed(*library.tracks, {**other, "album_artist": "Other"})
+    queued = _hold_background_owners(monkeypatch)
+    artist_id = _artist_named(library, "Owner")[0]["id"]
+    album = _rows(library, "select id, library_id from library.local_albums where title = 'Second'")[0]
+    with isolatedPostgres._connect(library.setup_url) as writer:
+        writer.execute("""insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
+            values (%s, %s, %s, 'featured_member')""", (album["library_id"], album["id"], artist_id))
+        outcome = {}
+        save = threading.Thread(target=lambda: outcome.update(result=_reattribute(library, "Guest")))
+        save.start()
+        save.join(timeout=2)
+        assert save.is_alive(), "The retirement did not wait for the writer holding the artist."
+        writer.commit()
+    save.join(timeout=60)
+
+    assert not save.is_alive() and "result" in outcome, "The save did not finish after the other writer committed."
+    assert _artist_named(library, "Owner"), "The artist another writer credited meanwhile was retired."
+    assert _album_artist(library, ALBUM) == {"Guest"}, "The album did not show its new artist at the commit."
+    queued.run_owners()
+    assert _journal_rows(library) == 0, "The drain the save queued left the journal."
+
+
 # (a) A structural tag save while another transaction holds the library-wide marker.
 
 def test_live_a_structural_save_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
@@ -645,9 +715,14 @@ def _journal_rows(fixture, *, connection=None):
 
 
 def _lower_one_header(fixture):
+    from music_app.services import library_browse_postgres as browse
+    from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
+
     _publish_custom_scopes(fixture)
-    headers = _headers(fixture)
-    behind = sorted(headers)[0]
+    # The root scope, named: a scope key hashes the builder version, so the first key in order may be a scope
+    # that holds none of the fixture's albums (New Arrivals).
+    behind = gallery_projection_scope_key(browse._root_sidebar_view_state({}))
+    assert behind in _scopes_showing(fixture, ALBUM), "The root header does not hold the album before the save."
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("""update library.gallery_membership_headers set source_generation = source_generation - 1
             where scope_key = %s""", (behind,))
@@ -758,8 +833,11 @@ def test_live_no_save_request_or_watcher_event_starts_the_one_time_build(library
                         lambda *_a, **_k: started.append("gallery build"))
 
     _rename(library, "Saved Once")
-    PostgresLibraryBrowseRepository(library.config).build_root_startup_preview_payload(
-        query_params={}, sidebar_only=True)
+    from music_app.services.library_browse_postgres import GalleryProjectionPending
+    try:  # An ordinary read: the root's tree, from the published gallery or pending.
+        PostgresLibraryBrowseRepository(library.config).build_root_sidebar_payload(query_params={})
+    except GalleryProjectionPending:
+        pass
     _watcher_pass(library, active=[{**library.tracks[0], "title": "Watcher Title"}])
     for _ in range(3):
         _CACHE_WRITE_EXECUTOR.submit(lambda: None).result(timeout=60)

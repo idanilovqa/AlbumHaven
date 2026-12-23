@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from music_app.services.musicbrainz_enrichment_postgres import (
+    PLACEHOLDER_ARTIST_NAMES,
     _active_library_cte,
     _aware_utc,
     _bounded_text,
@@ -26,6 +27,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.album_local_extras import write_album_leftovers
+from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
@@ -50,6 +52,19 @@ _STALE_AFTER = "30 days"
 # A settled collaboration (no single artist MBID) keeps its albums compared the same way.
 _CREDITED_ONLY_SQL = ("(matches.decision_source = 'automatic'"
                       " and matches.state in ('manual_review', 'ambiguous', 'not_found', 'collaboration'))")
+
+
+# An album a job of its artist compares, and so the only one that makes the artist due (an album left out of the
+# job would stay due, and queue its artist again on every sweep): one with an accepted match, a per-album identity
+# or its credits. A display name ("VA", "Unknown Artist") is never matched: its albums are compared by their tracks.
+_COMPARED_ALBUM_SQL = ("""(coalesce(identities.artist_mbid,
+                 case when matches.state = 'matched' then matches.artist_mbid end) is not null
+                 or """ + _CREDITED_ONLY_SQL + """
+                 -- A split name's albums no identity files yet are decided by their own releases (matcher 11).
+                 or matches.state = 'per_album'
+                 or (coalesce(matches.decision_source, 'automatic') = 'automatic'
+                     and lower(btrim(artists.name)) in ("""
+                       + ", ".join(f"'{name}'" for name in PLACEHOLDER_ARTIST_NAMES) + ")))")
 
 
 def _job_albums_sql(job: str) -> str:
@@ -95,10 +110,7 @@ _ARTIST_WITH_IDENTITY_SQL = """
       left join library.local_album_artist_identities identities
         on identities.library_id = albums.library_id and identities.album_key = albums.album_key
       where albums.library_id = artists.library_id and albums.artist_id = artists.id
-        and (identities.artist_mbid is not null or (matches.state = 'matched' and matches.artist_mbid is not null)
-             or """ + _CREDITED_ONLY_SQL + """
-             -- A split name's albums no identity files yet are decided by their own releases (matcher 11).
-             or matches.state = 'per_album')
+        and """ + _COMPARED_ALBUM_SQL + """
         and exists (select 1 from library.local_tracks tracks
                     where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
     )
@@ -111,6 +123,7 @@ class EnrichmentJobQueue:
     job_kind = ""
 
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
+        self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz enrichment.")
@@ -123,7 +136,7 @@ class EnrichmentJobQueue:
         claimed_at = _aware_utc(now)
         params = {"worker_id": _bounded_text(worker_id, 128, required=True), "now": claimed_at,
                   "lease_expires_at": claimed_at + lease_duration, "job_kind": self.job_kind,
-                  "min_priority": min_priority}
+                  "min_priority": min_priority, "in_work": jobs_in_work()}
         sql = _active_library_cte() + """
             , due_job as (
               select jobs.id from ops.metadata_enrichment_jobs jobs
@@ -131,7 +144,8 @@ class EnrichmentJobQueue:
               where jobs.job_kind = %(job_kind)s
                 and (%(min_priority)s::integer is null or jobs.priority >= %(min_priority)s::integer)
                 and ((jobs.state in ('queued', 'retry_wait') and jobs.next_attempt_at <= %(now)s)
-                     or (jobs.state = 'leased' and jobs.lease_expires_at <= %(now)s))
+                     or (jobs.state = 'leased' and jobs.lease_expires_at <= %(now)s
+                         and not (jobs.id = any(%(in_work)s::bigint[]))))
               order by jobs.priority desc, jobs.next_attempt_at, jobs.id
               for update skip locked
               limit 1
@@ -142,20 +156,24 @@ class EnrichmentJobQueue:
             from due_job where jobs.id = due_job.id
             returning jobs.*;
         """
-        return self._one(sql, params) or None
+        job = self._one(sql, params) or None
+        job_claimed(job)
+        return job
 
     def finish(self, *, job_id: int, worker_id: str, state: str, classification: str, observed_at: datetime,
-               retry_at: datetime | None = None, safe_error: str | None = None) -> bool:
+               retry_at: datetime | None = None, safe_error: str | None = None, attempted: bool = True) -> bool:
+        """``attempted`` False: the job only waited (``wait_for_copies``), which is no attempt."""
         if state not in {"succeeded", "retry_wait", "exhausted"}:
             raise ValueError("Enrichment job state is invalid.")
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": self.job_kind, "state": state,
                   "classification": _bounded_text(classification, 64, required=True),
                   "observed_at": _aware_utc(observed_at), "retry_at": _aware_utc(retry_at) if retry_at else None,
-                  "safe_error": _bounded_text(safe_error, 1024) or None}
+                  "safe_error": _bounded_text(safe_error, 1024) or None, "attempted": attempted}
         sql = """
             update ops.metadata_enrichment_jobs
             set state = %(state)s, lease_owner = null, lease_expires_at = null,
+                attempt_count = case when %(attempted)s then attempt_count else greatest(attempt_count - 1, 0) end,
                 next_attempt_at = coalesce(%(retry_at)s, next_attempt_at),
                 provider_classification = %(classification)s, provider_observed_at = %(observed_at)s,
                 last_error = %(safe_error)s, updated_at = %(observed_at)s,
@@ -192,7 +210,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         belongs to (none for albums found by their credits): one resolver context per group. An
         album job (an album with no local artist) is one context, named by its album artist.
         Placeholder tags are read through the albums' file-name evidence (0285), refreshed first for
-        this artist's albums only (an album job's own album); each filled field is flagged derived."""
+        this artist's albums only (an album job's own album); each filled field is flagged derived. Each track
+        names the stored copy of its album it is of (``mark_copies``); ``CopiesOutOfDate`` while that is not known."""
+        # Here, not above: that module reads this one's COMPARED_TRACK_SQL.
+        from music_app.services.album_one_copy_postgres import mark_copies
+
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
         sql = _active_library_cte() + """
@@ -226,7 +248,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                        'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'artist', track_artists.name, 'folder', track_files.folder,
-                       'image', coalesce(track_files.image, false))
+                       'image', coalesce(track_files.image, false), 'cue_disc', played.disc_number)
                        order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               left join library.local_artists track_artists
@@ -246,6 +268,17 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 order by files.id
                 limit 1
               ) track_files on true
+              -- A CUE sheet's song carries no disc number of its own: its image file's (matchable_tracks).
+              left join lateral (
+                select min(nullif(images.disc_number, 0)) as disc_number
+                from library.cue_track_segments segments
+                join library.cue_media_sources media on media.id = segments.media_source_id
+                join library.local_track_files image_files on image_files.private_path = media.private_path
+                join library.local_tracks images
+                  on images.id = image_files.track_id and images.library_id = tracks.library_id
+                 and images.album_id = tracks.album_id
+                where segments.track_id = tracks.id and tracks.evidence_source = 'cue_program'
+              ) played on true
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
                 and """ + COMPARED_TRACK_SQL + """
               having count(*) > 0
@@ -295,10 +328,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
-            where coalesce(identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
-                  is not null or """ + _CREDITED_ONLY_SQL + """ or jobs.target_kind = 'album'
-                  -- A split name's album no identity files yet: decided by its own release (matcher 11).
-                  or matches.state = 'per_album'
+            where jobs.target_kind = 'album' or """ + _COMPARED_ALBUM_SQL + """
             group by artists.id, 2, 3, remote.canonical_name
             order by 3;
         """
@@ -312,9 +342,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             elif job.get("local_album_id") is not None:
                 refresh_filename_evidence(connection, job["library_id"], [job["local_album_id"]])
             rows = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for row in rows:
-            row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
-                             for album in row.get("albums") or []]
+            for row in rows:
+                row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
+                                 for album in row.get("albums") or []]
+            mark_copies(connection, params["job_id"], [album for row in rows for album in row["albums"]], self._config)
         return rows
 
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:
@@ -360,6 +391,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+                    # An album decided as one file holding its whole release: its file is measured in the
+                    # background to find the gaps between its songs (one_file_levels_jobs).
+                    from music_app.services.one_file_levels_jobs import queue_one_file_levels
+
+                    queue_one_file_levels(connection, album_ids=album_ids, now=observed)
                 _store_leftovers(connection, albums, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
@@ -838,6 +874,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "unpaired_release_positions": (edition or {}).get("unpaired_release_positions") or [],
             "track_order_cause": (edition or {}).get("track_order_cause"),
+            "file_runs": (edition or {}).get("file_runs") or [],
             "no_matching_edition": bool((edition or {}).get("no_matching_edition")),
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
             "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
@@ -1234,9 +1271,13 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
           select 1 from library.local_albums albums
           left join library.local_album_musicbrainz_releases releases
             on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+          left join library.local_album_artist_identities identities
+            on identities.library_id = albums.library_id and identities.album_key = albums.album_key
           where albums.library_id = artists.library_id and albums.artist_id = artists.id
+            and """ + _COMPARED_ALBUM_SQL + """
             and exists (select 1 from library.local_tracks tracks
-                        where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+                        where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                          and """ + COMPARED_TRACK_SQL + """)
             and (releases.album_key is null
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
@@ -1262,6 +1303,9 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
         on releases.library_id = albums.library_id and releases.album_key = albums.album_key
       where %(local_artist_ids)s::bigint[] is null
         and """ + _TWO_SONGS_SQL + """
+        and exists (select 1 from library.local_tracks tracks
+                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                      and """ + COMPARED_TRACK_SQL + """)
         and (%(force)s or releases.album_key is null
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """
@@ -1741,7 +1785,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, artist_names jsonb,
         signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
-        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text,
+        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text, file_runs jsonb,
         no_matching_edition boolean, track_order_differs boolean,
         original_year smallint, edition_year smallint, edition_kind text, certainty_tier text,
         uncertain_evidence text[])
@@ -1755,7 +1799,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, disc_names,
         artist_names, signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
-        match_quality, track_pairing, unpaired_release_positions, track_order_cause, no_matching_edition,
+        match_quality, track_pairing, unpaired_release_positions, track_order_cause, file_runs, no_matching_edition,
         track_order_differs, original_year,
         edition_year, edition_kind, certainty_tier, uncertain_evidence, decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
@@ -1769,7 +1813,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
              coalesce(incoming.unpaired_release_positions, '[]'::jsonb), incoming.track_order_cause,
-             coalesce(incoming.no_matching_edition, false),
+             coalesce(incoming.file_runs, '[]'::jsonb), coalesce(incoming.no_matching_edition, false),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
              incoming.edition_kind, incoming.certainty_tier, incoming.uncertain_evidence, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
@@ -1791,7 +1835,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
           unpaired_release_positions = excluded.unpaired_release_positions,
-          track_order_cause = excluded.track_order_cause, no_matching_edition = excluded.no_matching_edition,
+          track_order_cause = excluded.track_order_cause, file_runs = excluded.file_runs, no_matching_edition = excluded.no_matching_edition,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
           certainty_tier = excluded.certainty_tier, uncertain_evidence = excluded.uncertain_evidence,

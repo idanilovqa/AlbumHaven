@@ -22,6 +22,8 @@ _MIN_REQUEST_INTERVAL_SECONDS = 1.05
 _MAX_ATTEMPTS = 3
 _SUCCESS_CACHE_TTL_SECONDS = 60 * 60 * 6
 _MISS_CACHE_TTL_SECONDS = 60 * 15
+# The answers kept, the latest used, by the bytes MusicBrainz sent; parsed they take about four times as much.
+_MAX_CACHED_BYTES = 4 * 1024 * 1024
 _BLOCK_COOLDOWN_SECONDS = 60 * 15
 _MIRROR_DOWN_SECONDS = 60 * 5
 
@@ -40,6 +42,10 @@ def _cache_key(url: str, accept: str) -> str:
     return f"{accept}::{str(url or '').strip()}"
 
 
+def _ttl(entry: dict[str, object]) -> int:
+    return _SUCCESS_CACHE_TTL_SECONDS if entry["ok"] else _MISS_CACHE_TTL_SECONDS
+
+
 def _get_cached_value(url: str, accept: str) -> object | None:
     cache_key = _cache_key(url, accept)
     now = time.time()
@@ -47,26 +53,34 @@ def _get_cached_value(url: str, accept: str) -> object | None:
         entry = _URL_CACHE.get(cache_key)
         if not isinstance(entry, dict):
             return None
-        updated_at = float(entry.get("updated_at") or 0.0)
-        ok = bool(entry.get("ok"))
-        ttl = _SUCCESS_CACHE_TTL_SECONDS if ok else _MISS_CACHE_TTL_SECONDS
-        if not updated_at or now - updated_at > ttl:
+        ok = bool(entry["ok"])
+        if now - entry["updated_at"] > _ttl(entry):
             _URL_CACHE.pop(cache_key, None)
             return None
+        _URL_CACHE[cache_key] = _URL_CACHE.pop(cache_key)  # the latest used, dropped last
         payload = entry.get("payload")
         if ok and isinstance(payload, dict):
             return dict(payload)
         return _CACHE_MISS
 
 
-def _set_cached_value(url: str, accept: str, payload: dict | None) -> None:
+def _set_cached_value(url: str, accept: str, payload: dict | None, *, size: int = 0) -> None:
     cache_key = _cache_key(url, accept)
     with _CACHE_LOCK:
+        now = time.time()
+        for key in [key for key, entry in _URL_CACHE.items() if key == cache_key or now - entry["updated_at"] > _ttl(entry)]:
+            del _URL_CACHE[key]
+        if size > _MAX_CACHED_BYTES:
+            return
         _URL_CACHE[cache_key] = {
-            "updated_at": time.time(),
+            "size": size,
+            "updated_at": now,
             "ok": isinstance(payload, dict),
             "payload": dict(payload) if isinstance(payload, dict) else None,
         }
+        held = sum(entry["size"] for entry in _URL_CACHE.values())
+        while held > _MAX_CACHED_BYTES:
+            held -= _URL_CACHE.pop(next(iter(_URL_CACHE)))["size"]
 
 
 def _set_block(reason: str, *, cooldown_seconds: float = _BLOCK_COOLDOWN_SECONDS) -> None:
@@ -245,12 +259,13 @@ def get_json(
             request_timeout = remaining_automatic_cover_seconds(float(timeout or 15.0))
             try:
                 with urllib.request.urlopen(request, timeout=request_timeout) as response:
-                    payload = json.loads(response.read().decode("utf-8"))
+                    body = response.read()
+                payload = json.loads(body.decode("utf-8"))
                 mark_complete()
                 if callable(should_cancel) and should_cancel():
                     return None, {"status": "canceled", "cache_hit": False, "attempt": attempt}
                 if isinstance(payload, dict):
-                    _set_cached_value(url, accept, payload)
+                    _set_cached_value(url, accept, payload, size=len(body))
                     return payload, {"status": "network", "http_status": 200, "cache_hit": False, "attempt": attempt}
                 return failed({"status": "invalid_response", "cache_hit": False, "attempt": attempt})
             except urllib.error.HTTPError as exc:

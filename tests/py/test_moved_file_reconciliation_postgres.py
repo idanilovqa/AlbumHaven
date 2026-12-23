@@ -8,6 +8,7 @@ for good still stays listed until the user removes it.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 
 from music_app.services import storage_devices
 from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import scanned_table_rows
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_missing_album_reachability_postgres import _files, _gallery, _rate, _rating, _reconcile, _scan
 from tests.py.test_problematic_albums import _ready_problematic_index
@@ -123,7 +125,9 @@ def test_live_a_single_file_the_watcher_sees_moved_keeps_its_track(library, dele
 
     fixture = library
     first = _read(_entry(fixture, "Two Songs/01.flac", album="Two Songs"))
-    second = _read(_entry(fixture, "Two Songs/02.flac", album="Two Songs"))
+    # Its own track number, as the file's tags give it: two folders holding different songs at one position are
+    # two albums (the folder rule, album_separation), so with both at 1 the move would rightly split the album.
+    second = _read({**_entry(fixture, "Two Songs/02.flac", album="Two Songs"), "track_number": 2})
     fixture.seed(first, second)
     fixture.ready_index()
     stored = _files(fixture)
@@ -270,3 +274,62 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
     assert files[deleted["path"]] == (True, "deleted", stored[2], stored[3])
     assert files[added["path"]][:2] == (False, None) and files[added["path"]][3] != stored[3]
     assert _not_found(fixture) == ["Deleted Demo"]
+
+
+@pytest.mark.parametrize("statistics", [False, True], ids=["no-statistics", "analyzed"])
+def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_repair_inventory, statistics):
+    """Each statement of a one-file move finds its rows by key among 1,000 other albums, also right after a bulk add,
+    when the tables have no statistics and the planner would rather read them whole. In a library of a few hundred
+    albums it still may: its default guess finds the whole library as cheap as the album's key."""
+    from music_app.services import moved_track_files, scan_cache_persistence
+
+    fixture = watcher_repair_inventory
+    tables = ("local_albums", "local_artists", "local_tracks", "local_track_files")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for table in tables:  # this disposable database only: no ANALYZE may run behind the test
+            connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
+    moved = _entry(fixture, "Moved Album/01.flac", album="Moved Album")
+    others = [{**fixture.entry(f"Artist {number:04d}/Album/01.flac", artist=f"Artist {number:04d}", album="Album"),
+               "album_artist": f"Artist {number:04d}"} for number in range(1000)]
+    fixture.seed(moved, *others, startup_baseline=False)
+    old_path, new_path = moved["path"], moved["path"].replace("01.flac", "02.flac")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_track_files set file_volume_id = 7, file_object_id = 7"
+                           " where private_path = %s", (old_path,))
+        if statistics:
+            connection.execute("analyze " + ", ".join(f"library.{table}" for table in tables))
+        counts = {row["relname"]: row["reltuples"] for row in connection.execute(
+            "select relname, reltuples from pg_class where relnamespace = 'library'::regnamespace"
+            " and relname = any(%s)", (list(tables),)).fetchall()}
+        assert all((count >= 0) is statistics for count in counts.values()), counts
+        album = connection.execute(
+            "select albums.album_key, albums.title, albums.release_year, artists.artist_key from library.local_albums albums"
+            " join library.local_artists artists on artists.id = albums.artist_id where albums.title = 'Moved Album'"
+        ).fetchone()
+
+    incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7}])}
+    cases = {
+        "move sources": (moved_track_files._MOVE_SOURCES_SQL, incoming),
+        "alias conflicts": (scan_cache_persistence._FILE_ALIAS_CONFLICTS_SQL, incoming),
+        "identity conflicts": (scan_cache_persistence._semantic_identity_conflicts_with_ordered_membership_sql(), {
+            "incoming_albums": json.dumps([{**album, "album_key": "another key", "edition": None}]),
+            "input_row_count": 1, "album_keys": ["another key"],
+            "incoming_memberships": json.dumps([
+                {"private_path": old_path, "track_key": new_path, "album_key": album["album_key"]}])}),
+        "repoint": (moved_track_files._REPOINT_SQL, {"moves": json.dumps([
+            {"old_path": old_path, "new_path": new_path, "relative_path": None, "root_id": None}])}),
+    }
+    read, answers = {}, {}
+    for name, (sql, params) in cases.items():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            with connection.transaction(force_rollback=True):
+                plan = next(iter(connection.execute("explain (analyze, format json) " + sql, params).fetchone().values()))
+                read[name] = scanned_table_rows(plan[0]["Plan"])
+            with connection.transaction(force_rollback=True):
+                cursor = connection.execute(sql, params)
+                answers[name] = cursor.rowcount if name == "repoint" else cursor.fetchall()
+    assert [row["old_path"] for row in answers["move sources"]] == [old_path]
+    assert [row["existing_path"] for row in answers["alias conflicts"]] == [old_path]
+    assert [row["existing_album_key"] for row in answers["identity conflicts"]] == [album["album_key"]]
+    assert answers["repoint"] == 1
+    assert {name: rows for name, rows in read.items() if rows > 20} == {}, read

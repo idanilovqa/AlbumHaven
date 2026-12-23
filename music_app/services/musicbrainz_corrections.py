@@ -11,6 +11,8 @@ here writes tags.
 from __future__ import annotations
 
 import math
+import os
+from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
@@ -28,7 +30,8 @@ ROW_ACTIONS = {
 }
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
-                 "year": "Year", "disc_subtitle": "disc name"}
+                 "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
+                 "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "bonus_disc": "bonus disc"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -40,7 +43,8 @@ def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
         if row.get("kind") == "track_order":
             row["label"] = str(row.get("track_title") or "")
         elif not row.get("track_number"):
-            row["label"] = _FIELD_LABELS[row["field"]]
+            label = _FIELD_LABELS[row["field"]]
+            row["label"] = label[:1].upper() + label[1:]
         else:
             place = f"Disc {row['disc_number']}, track" if several_discs else "Track"
             row["label"] = f"{place} {row['track_number']} {_FIELD_LABELS[row['field']]}"
@@ -57,18 +61,32 @@ def next_auto_submit_at(settings: Mapping[str, object], now: datetime) -> dateti
     return changed_at + hours * AUTO_SUBMIT_INTERVAL
 
 
+def holds_dsd(path: str) -> bool:
+    """Whether a file the app converts is DSD, by one read of its header (a .dsf always is)."""
+    if path.casefold().endswith(".dsf"):
+        return True
+    from music_app.services.playback_own_lossless import wavpack_holds_dsd
+
+    try:
+        return wavpack_holds_dsd(Path(path))
+    except (OSError, ValueError):
+        return False
+
+
 class MusicBrainzCorrectionService:
     """Owner operations behind ``/api/musicbrainz/corrections``; routes own authorization."""
 
-    def __init__(self, repository, *, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(self, repository, *, now: Callable[[], datetime] | None = None, song_starts=None) -> None:
         self._repository = repository
         self._now = now or (lambda: datetime.now(timezone.utc))
+        # Where a one-file album's songs start (OneFileSteps.song_starts): the sheet write's own.
+        self._song_starts = song_starts
 
-    def list_correction_summaries(self, *, album_keys=None, offset: int = 0,
-                                  limit: int | None = None) -> dict[str, object]:
+    def list_correction_summaries(self, *, album_keys=None, offset: int = 0, limit: int | None = None,
+                                  after: tuple[str, str] | None = None) -> dict[str, object]:
         """Stored counts for Problematic Files (no comparison): the listed albums' labels, or
         a page of the albums needing a correction, with the total."""
-        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit)
+        return self._repository.list_summaries(album_keys=album_keys, offset=offset, limit=limit, after=after)
 
     def get_correction(self, *, album_key: str) -> dict[str, object] | None:
         """One album's stored rows with their kind, mode and state (album detail)."""
@@ -90,6 +108,7 @@ class MusicBrainzCorrectionService:
         settings = self._repository.settings()
         return {"section": section, "kinds": kinds, "write_count": write_count,
                 "settings": self._settings_payload(settings), "refreshing": _queue_progress(settings),
+                "measuring": _measuring_progress(settings),
                 "pages": self._pages(section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS)
                 if shown else {}}
 
@@ -104,7 +123,7 @@ class MusicBrainzCorrectionService:
                 section=section, kinds=shown, after=None, limit=EDITS_QUEUE_PAGE_ALBUMS) if shown else {}}
         settings = self._repository.settings()
         return {"sections": sections, "write_count": write_count, "settings": self._settings_payload(settings),
-                "refreshing": _queue_progress(settings)}
+                "refreshing": _queue_progress(settings), "measuring": _measuring_progress(settings)}
 
     def write_count(self) -> int:
         """How many rows Write to files writes: approved, and with "Write in tags" applied automatically."""
@@ -127,16 +146,45 @@ class MusicBrainzCorrectionService:
                 for kind, page in pages.items()}
 
     def decide_rows(self, *, action: str, section: str, rows: list[Mapping[str, object]] | None,
-                    actor_account_id: int | None) -> int:
+                    actor_account_id: int | None, split_format: str | None = None) -> int:
         """Approve, unapprove or undo the picked ``rows`` of one Edits Queue section, or with None every
-        row of it; remembered. Only the albums of the decided rows are read and written."""
+        row of it; remembered. Only the albums of the decided rows are read and written. An album in one file,
+        approved alone from its dialog, keeps the plan the dialog showed (``approved_plan``); ``split_format`` is
+        the format that dialog named."""
         _section(section)
         decision, states = ROW_ACTIONS[action]
         if section not in states:
             raise ValueError("This section has no such action.")
+        plan = self.approved_plan(rows, chosen=split_format) if decision == "approved" and rows else None
         return self._repository.decide(
             decision=decision, from_states=states[section], rows=rows, section=section if rows is None else None,
-            actor_account_id=actor_account_id, observed_at=self._now())
+            actor_account_id=actor_account_id, observed_at=self._now(), plan=plan)
+
+    def approved_plan(self, rows: list[Mapping[str, object]], *, chosen: str | None) -> dict[str, object] | None:
+        """What an approval of one album in one file keeps (0467), or None for any other approval: the format of a
+        file that is converted (``chosen``, the dialog's, when it is one of the two; else the library's choice, as
+        an older client sends none), the starts (none yet: worked out from the track lengths when written), and the
+        file's size and modification time, read once, so a file changed before it is written is not written."""
+        from music_app.services.library_roots import RARE_LOSSLESS_FORMATS
+        from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD, split_format
+
+        if len(rows) != 1 or rows[0].get("field") not in (SPLIT_FIELD, CUE_FIELD, CUE_REPLACE_FIELD):
+            return None
+        plan = self._repository.one_file_plan(library_id=None, album_key=str(rows[0]["album_key"]),
+                                              part=int(rows[0].get("track_number") or 0))
+        if plan is None:
+            return None
+        path = str(plan["path"])
+        converted = rows[0]["field"] == SPLIT_FIELD and split_format(path) == "convert"
+        try:
+            stat = os.stat(path)
+            file = {"file_size_bytes": stat.st_size, "file_mtime_ns": stat.st_mtime_ns}
+        except OSError:
+            # Unreadable now: the write finds out, as it does for any approval.
+            file = {"file_size_bytes": None, "file_mtime_ns": None}
+        return {"split_format": (chosen if chosen in RARE_LOSSLESS_FORMATS
+                                 else plan.get("format") or RARE_LOSSLESS_FORMATS[0]) if converted else None,
+                "approved_starts": None, **file}
 
     def clear_applied(self, *, actor_account_id: int | None) -> int:
         """Clear applied: how many applied, written or undone rows left the Edits Queue."""
@@ -150,24 +198,37 @@ class MusicBrainzCorrectionService:
             album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
             folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
 
-    def split_plan(self, *, album_key: str) -> dict[str, object] | None:
-        """What the album's one file becomes (its Split dialog), read by the album's key: the files a split makes, or
-        for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name and length. None
-        when the album is not one file."""
-        from music_app.services.musicbrainz_one_file import file_name, part_names, split_format
+    def split_plan(self, *, album_key: str, part: int = 0) -> dict[str, object] | None:
+        """What the album's one file becomes (its Split dialog; of several files, the file of ``part``), read by the
+        album's key: the files a split makes, or
+        for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name, length, start (CUE
+        frames, as its CUE sheet and split place them; None when they cannot be placed) and note ("best_guess": a cut
+        where no gap was found), and
+        ``format``, how they are made: "copy" (an MP3 cut as it is), "flac" or "mp3" (a converted file: its
+        approval's format, else the library's choice), and ``dsd``, whether a converted file is DSD, whose FLAC parts
+        are 24-bit PCM rather than its exact audio. None when the album is not one file."""
+        from music_app.services.musicbrainz_one_file import file_name, part_format, part_names, split_format
 
-        plan = self._repository.one_file_plan(library_id=None, album_key=album_key)
+        plan = self._repository.one_file_plan(library_id=None, album_key=album_key, part=part)
         if plan is None:
             return None
         how = split_format(str(plan["path"]))
         tracks = (plan.get("written") or {}).get("tracks") or plan["tracks"]
-        names = part_names(str(plan["path"]), tracks) if how else [str(track.get("title") or "") for track in tracks]
-        return {"file_name": file_name(str(plan["path"])), "cue": how is None, "reencoded": how not in (None, "copy"),
-                "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000)}
-                          for name, track in zip(names, tracks)]}
+        made = part_format(how, plan.get("format")) if how else None
+        names = part_names(tracks, f".{made}") if how else [str(track.get("title") or "") for track in tracks]
+        found = self._song_starts(plan, list(tracks)) if self._song_starts is not None else None
+        starts = (found.starts if found else None) or [None] * len(tracks)
+        notes = [("best_guess" if guess else None) for guess in found.best_guess] if found and found.starts \
+            else [None] * len(tracks)
+        return {"file_name": file_name(str(plan["path"])), "cue": how is None,
+                "format": None if how is None else "copy" if how == "copy" else made,
+                "dsd": how == "convert" and holds_dsd(str(plan["path"])),
+                "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000),
+                           "start": start, "note": note}
+                          for name, track, start, note in zip(names, tracks, starts, notes)]}
 
-    def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
-        return self._settings_payload(self._repository.save_settings(
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
+        return self._settings_payload(self._repository.save_queue_settings(
             auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))
 
     def submit_due_bulk_corrections(self) -> int:
@@ -199,10 +260,23 @@ def _queue_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
     return {"checked": min(total, int(settings.get("refresh_checked") or 0)), "total": total} if total else None
 
 
+def _measuring_progress(settings: Mapping[str, object]) -> dict[str, int] | None:
+    """How far the measuring of one-file albums' files is (0466, read with the settings), or None: also while no lane
+    in this process can measure (no FFmpeg, or the worker off), so nothing shows a count that never moves."""
+    from music_app.services.one_file_levels_jobs import measuring_available
+
+    if not measuring_available():
+        return None
+    total = int(settings.get("measuring_total") or 0)
+    return {"checked": min(total, int(settings.get("measuring_checked") or 0)), "total": total} if total else None
+
+
 def build_musicbrainz_correction_service(config: Mapping[str, object]) -> MusicBrainzCorrectionService:
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config))
+    return MusicBrainzCorrectionService(MusicBrainzCorrectionsPostgresRepository(config),
+                                        song_starts=OneFileSteps(config).song_starts)
 
 
 def _section(section: str) -> None:

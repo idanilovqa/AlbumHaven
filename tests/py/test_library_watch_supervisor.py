@@ -222,6 +222,39 @@ def test_the_app_skips_the_catch_up_only_when_it_is_turned_off(monkeypatch, enab
     assert calls == runs
 
 
+def test_the_app_hands_the_supervisor_its_root_recovery_lanes(monkeypatch):
+    """Owner Q57, 2026-12-21: roots readable again and failed root catch-ups reach the serial recovery lane."""
+    from music_app.services import library_watch_host
+    from music_app.services import library_watch_recovery_postgres, library_watch_supervisor
+
+    captured = {}
+
+    class Supervisor:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor", Supervisor)
+    monkeypatch.setattr(
+        library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
+            load_checkpoints=dict, save_checkpoint=lambda *_args: None,
+        ),
+    )
+    _no_folder_check_thread(monkeypatch)
+    recovered, retried = [], []
+    library_watch_host.start_library_watch_supervisor(
+        SimpleNamespace(config={}, library_state={}, logger=None, library_watch_service=None),
+        targeted_reconciler=None, catch_up_library_roots=None, persist_library_watch_problem=None,
+        request_root_recovery=recovered.append, retry_failed_root_recovery=retried.append,
+    )
+
+    captured["request_root_recovery"](frozenset({"late"}))
+    captured["retry_failed_root_recovery"](frozenset({"offline"}))
+    assert recovered == [frozenset({"late"})] and retried == [frozenset({"offline"})]
+
+
 def _no_folder_check_thread(monkeypatch):
     from music_app.services import library_folder_check
 

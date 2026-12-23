@@ -72,7 +72,8 @@ def test_live_an_unbound_sheet_beside_one_image_is_reread_into_its_tracks_and_ne
 
     script = _script()
     assert script.main([], config=fixture.config, connect=lambda: isolatedPostgres._connect(fixture.runtime_url)) == 0
-    assert "never bound to the image, bound twice or keeps a short hidden track: 2\n" in capsys.readouterr().out
+    assert ("never bound to the image, bound twice or keeps a short hidden track, or whose lone WavPack image has no"
+            " length: 2\n") in capsys.readouterr().out
 
     from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
 
@@ -142,14 +143,24 @@ def test_live_an_image_its_folders_sheet_and_its_tagged_sheet_both_played_keeps_
         connection.execute("""create table public.kept_external_segments as select segment.*
             from library.cue_track_segments segment
             join library.cue_programs program on program.id = segment.program_id and program.source_kind = 'external'""")
+        # Publishing the tagged sheet retires the folder sheet's tracks, which then name nothing: keep them too.
+        connection.execute("""create table public.kept_external_tracks as select track.*
+            from library.local_tracks track where track.id in (select track_id from public.kept_external_segments)""")
         connection.commit()
     with monkeypatch.context() as before:
         before.setattr(library_indexing, "external_sheet_playing", lambda _path: None)
         _publish_walked_scan(fixture, files, discover([Path(image["path"])]), monkeypatch)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("update library.cue_programs set is_active = true where source_kind = 'external'")
+        stored = ", ".join(row["column_name"] for row in connection.execute(
+            """select column_name from information_schema.columns
+               where table_schema = 'library' and table_name = 'local_tracks' and is_generated = 'NEVER'
+               order by ordinal_position""").fetchall())
+        connection.execute(f"""insert into library.local_tracks ({stored}) overriding system value
+            select {stored} from public.kept_external_tracks kept
+            where not exists (select 1 from library.local_tracks track where track.id = kept.id)""")
         connection.execute("insert into library.cue_track_segments select * from public.kept_external_segments")
-        connection.execute("drop table public.kept_external_segments")
+        connection.execute("drop table public.kept_external_segments, public.kept_external_tracks")
         connection.commit()
     _programs, tracks, _albums = _cue_state(fixture)
     assert [title for _sheet, title, _album in tracks] == [

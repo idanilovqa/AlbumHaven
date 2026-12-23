@@ -445,13 +445,14 @@ const PERFORMANCE_TARGETS = {
     coverageClass: 'real-app-library-browse-load',
     coverageDescription: 'Real local large-library Artist Tree jump alignment, restoration, search/Home anchoring, and root continuation coverage.',
     specPath: 'tests/e2e/syntheticLargeLibrary',
-    grep: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
+    grep: '(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
     casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
     casePatterns: [
       'search and Home destinations do not rebound after settling',
       'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
       'root continuation starts eight viewports early and never reaches a hard stop during its real request',
+      'a deep tree scrolls, selects and reloads by window without reading the whole tree',
       'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
       'mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page',
       'mobile Cards › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
@@ -1393,11 +1394,15 @@ function resolveTargetName(target) {
   return Object.keys(PERFORMANCE_TARGETS).find((name) => PERFORMANCE_TARGETS[name] === target) || null;
 }
 
+function readMeasuredTestTimeouts() {
+  return JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+}
+
 // The performance shard runs every target under the timeout measured for it in
 // tests/ci/performance-test-timeouts.json, so a hung test fails in minutes instead of
 // after the uniform default. A timeout is not a budget; budgets never change here.
 function resolveMeasuredTestTimeoutMs(targets) {
-  const table = JSON.parse(fs.readFileSync(measuredTestTimeoutsPath, 'utf8')).targets;
+  const table = readMeasuredTestTimeouts();
   return Math.max(...targets.map((target) => {
     const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
@@ -1712,6 +1717,14 @@ function announceInJobSummary(lines) {
   for (const line of lines) console.log(line);
   const summaryPath = String(process.env.GITHUB_STEP_SUMMARY || '').trim();
   if (lines.length && summaryPath) fs.appendFileSync(summaryPath, lines.map((line) => `- ${line}\n`).join(''));
+}
+
+// A new target runs under the default hang limit until enough hosted runs measured it; its budgets already apply.
+function announceUnmeasuredTimeouts(targets) {
+  const table = readMeasuredTestTimeouts();
+  announceInJobSummary(targets.map(resolveTargetName).filter((name) => table[name]?.unmeasured).map((name) => (
+    `[performance-timeout] ${name} unmeasured: default ${table[name].timeoutMs} ms`
+  )));
 }
 
 // Report only (P9-CI-059): the target still passes, but a green job must show the ceiling it broke.
@@ -3077,6 +3090,7 @@ function runSequentialPerformanceSuite(options) {
   if (targets.length === 0) {
     return 0;
   }
+  if (options.measuredTestTimeouts) announceUnmeasuredTimeouts(targets);
   if (!String(options.targetInput || '').trim()) {
     return runBatchedPerformanceSuite(targets, options);
   }
@@ -3142,6 +3156,7 @@ module.exports = {
     buildScanStatusSamplesEnv,
     cleanupManagedScanStatusSamples,
     resolveAttemptTimeoutMs,
+    announceUnmeasuredTimeouts,
     resolveMeasuredTestTimeoutMs,
     groupTargetsForFullSuite,
     resolveBatchTargetStatus,

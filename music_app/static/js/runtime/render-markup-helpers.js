@@ -50,6 +50,19 @@ function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   return sidebarArtists.length;
 }
 
+// The tree a sidebar shows: the root tree is held a window at a time (artists_sidebar_start, 0374) of its
+// artist_count; any other list (a search's matches, an override) is whole.
+function resolveSidebarArtistList(view = {}, sidebarArtists = []) {
+  if (!Array.isArray(sidebarArtists)) return sidebarArtists;
+  const start = view?.artists_sidebar_start;
+  const windowed = sidebarArtists === view?.artists_sidebar && Number.isSafeInteger(start) && start >= 0;
+  return window.NavigationTree.windowedList(
+    sidebarArtists,
+    windowed ? start : 0,
+    windowed ? resolveSidebarArtistCount(view, sidebarArtists) : sidebarArtists.length,
+  );
+}
+
 const SIDEBAR_VIRTUALIZATION_THRESHOLD = 200;
 const SIDEBAR_VIRTUAL_WINDOW_SIZE = 160;
 const SIDEBAR_VIRTUAL_OVERSCAN = 40;
@@ -114,9 +127,12 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
 
 // Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
-let romanizedArtistNames = new Map();
-let romanizedArtistLanguages = new Map();
-// Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
+const romanizedArtistNames = new Map();
+const romanizedArtistLanguages = new Map();
+// Same-name artists MusicBrainz splits per album: the server names each group "Twin Name (Poland)" and its
+// qualifier here, dimmed like a romanized name.
+const splitArtistQualifiers = new Map();
+// Bumped whenever a label changes, so a drawn tree knows to redraw.
 let artistDisplayLabelsVersion = 0;
 
 // Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
@@ -130,10 +146,24 @@ function latinFormShown(language) {
   return !code || !excludedLatinLanguages().split(' ').includes(code);
 }
 
-function setRomanizedArtistNames(names = {}, languages = {}) {
-  romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
-  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
-  artistDisplayLabelsVersion += 1;
+// Every response that names artists carries the labels of those artists (artist_labels), so each one adds to
+// the labels known here; an empty label drops the one an artist had.
+function applyArtistLabels(labels) {
+  let changed = false;
+  for (const [known, received] of [
+    [romanizedArtistNames, labels?.names],
+    [romanizedArtistLanguages, labels?.languages],
+    [splitArtistQualifiers, labels?.split_artists],
+  ]) {
+    for (const [name, value] of Object.entries(received || {})) {
+      const text = String(value || '').trim();
+      if ((known.get(name) || '') === text) continue;
+      if (text) known.set(name, text);
+      else known.delete(name);
+      changed = true;
+    }
+  }
+  if (changed) artistDisplayLabelsVersion += 1;
 }
 
 // "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
@@ -147,15 +177,6 @@ function romanizedArtistName(name) {
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
-}
-
-// Same-name artists MusicBrainz splits per album: the server names
-// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
-let splitArtistQualifiers = new Map();
-
-function setSplitArtistQualifiers(qualifiers = {}) {
-  splitArtistQualifiers = new Map(Object.entries(qualifiers || {}).map(([label, qualifier]) => [String(label).trim(), String(qualifier || '').trim()]));
-  artistDisplayLabelsVersion += 1;
 }
 
 // The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:
@@ -194,6 +215,15 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
 }
 
+// A focused row leaves the tree before its rows are replaced, while the list still has its full height. Removed
+// with focus, the row's blur and focusout ran with the list part-emptied, and a layout read there let the browser
+// clamp the tree's scroll to 0; which read did it in the page is not known (FTC-GALLERY-NAV-052). renderSidebar
+// puts focus back on the same artist (restoreSidebarFocus).
+function releaseReplacedSidebarFocus(container, kept = null) {
+  const focused = container.ownerDocument?.activeElement;
+  if (focused && focused !== kept && container.contains(focused) && !kept?.contains(focused)) focused.blur();
+}
+
 // Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
 // separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
 // never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
@@ -205,22 +235,44 @@ function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], opti
     || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
     || !separator?.matches?.('.navigation-tree-separator')
     || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
-    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    const markup = buildSidebarHtml(view, sidebarArtists, options);
+    releaseReplacedSidebarFocus(container);
+    container.innerHTML = markup;
     return;
   }
   window.NavigationTree.updateItem(mounted, { count: allArtists.count });
   window.NavigationTree.setItemSelected(mounted, allArtists.selected);
-  while (separator.nextSibling) separator.nextSibling.remove();
-  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  // The rows and their spacers are parsed first and replace the old ones in one step: no script runs between
+  // the removal and the insertion, so nothing reads the list while it is shorter.
+  const rows = container.ownerDocument.createRange();
+  rows.setStartAfter(separator);
+  rows.setEnd(container, container.childNodes.length);
+  const fresh = rows.createContextualFragment(buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  releaseReplacedSidebarFocus(container, mounted);
+  rows.deleteContents();
+  rows.insertNode(fresh);
 }
 
 function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const renderItem = window.NavigationTree.renderItem;
-  const virtualWindow = options.virtualWindow?.virtualized
+  const requestedWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
-    : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
-  const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
+    : { virtualized: false, start: 0, end: artistList.length, before: 0, after: 0 };
+  // Only the rows the window holds; the spacers stand for the rest until their window arrives.
+  const heldStart = Math.min(Math.max(requestedWindow.start, artistList.start), artistList.end);
+  const heldEnd = Math.max(heldStart, Math.min(requestedWindow.end, artistList.end));
+  const virtualWindow = requestedWindow.virtualized
+    ? {
+      ...requestedWindow,
+      start: heldStart,
+      end: heldEnd,
+      before: getSidebarVirtualSpacerHeight(heldStart),
+      after: getSidebarVirtualSpacerHeight(artistList.length - heldEnd),
+    }
+    : requestedWindow;
+  const visibleArtists = artistList.slice(virtualWindow.start, virtualWindow.end).filter(Boolean);
   let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
     html += window.NavigationTree.renderEmpty({ text: 'No match found' });
@@ -318,6 +370,7 @@ function sidebarArtistGeneration(sidebarArtists) {
 }
 
 function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? (options.showAllArtistsOverride ? '1' : '0')
@@ -326,9 +379,9 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     ? `${options.virtualWindow.start}:${options.virtualWindow.end}`
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
-  const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
+  const emptySearch = !artistList.length && String(options.view?.query || '').trim() ? '1' : '0';
   // The dimmed text (romanized names, split qualifiers) arrives apart from the list.
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${artistDisplayLabelsVersion}:${excludedLatinLanguages()}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

@@ -162,7 +162,8 @@ def test_gallery_extraction_preserves_073f75b_golden_order_and_cursor():
 
 
 def test_empty_gallery_preserves_073f75b_golden_cursor_revision():
-    page, sidebar, count, metadata = browse._root_gallery_page_selection([], [], {}, {}, {"gallery_page_size": "2"})
+    page, sidebar, count, metadata = browse._select_root_gallery_snapshot_page(
+        browse._prepare_root_gallery_snapshot([], [], {}, {}), {"gallery_page_size": "2"})
     assert page == sidebar == []
     assert count == 0
     assert metadata == {"next_cursor": None, "has_more": False,
@@ -170,7 +171,7 @@ def test_empty_gallery_preserves_073f75b_golden_cursor_revision():
 
 
 @pytest.mark.parametrize("categories", [[], ["main_library"], ["hoard", "new_arrivals"]])
-def test_prepared_gallery_snapshot_preserves_complete_oracle_and_cursor(categories):
+def test_prepared_gallery_snapshot_pages_every_album_once_without_changing_its_inputs(categories):
     rows = [membership("Alias", "shared"), membership("Canonical", "shared"),
             membership("Featured", "shared"), membership("# Artist", "first"),
             membership("Éclair", "last", year=1998)]
@@ -179,23 +180,24 @@ def test_prepared_gallery_snapshot_preserves_complete_oracle_and_cursor(categori
     state = {"gallery_scope": "all", "visible_library_categories": categories}
     original = copy.deepcopy((rows, missing, aliases, state))
     prepared = browse._prepare_root_gallery_snapshot(rows, missing, aliases, state)
-    cursor = None
+    cursor, paged = None, []
     while True:
         params = {"gallery_page_size": "2"}
         if cursor:
             params["gallery_cursor"] = cursor
-        expected = browse._root_gallery_page_selection(rows, missing, aliases, state, params)
-        actual = browse._select_root_gallery_snapshot_page(prepared, params)
-        assert actual == expected
-        cursor = actual[3]["next_cursor"]
+        page = browse._select_root_gallery_snapshot_page(prepared, params)
+        paged += [(row["artist_name"], row["album_key"]) for row in page[0]]
+        cursor = page[3]["next_cursor"]
         if not cursor:
             break
+    assert paged == [(row["artist_name"], row["album_key"]) for row in prepared["ordered"]]
     assert (rows, missing, aliases, state) == original
 
 
 def test_prepared_snapshot_keeps_legacy_cursor_hash_for_presentation_changes():
     rows = [membership("Artist", str(i)) for i in range(3)]
-    first = browse._root_gallery_page_selection(rows, [], {}, {}, {"gallery_page_size": "1"})
+    first = browse._select_root_gallery_snapshot_page(
+        browse._prepare_root_gallery_snapshot(rows, [], {}, {}), {"gallery_page_size": "1"})
     prepared = browse._prepare_root_gallery_snapshot(rows, [], {}, {
         "gallery_display_mode": "rows", "gallery_scale_percent": 75})
     second = browse._select_root_gallery_snapshot_page(prepared, {
@@ -438,38 +440,6 @@ def test_only_a_run_that_published_advances_the_process_revision(monkeypatch):
             submitted[-1][1].set_result(outcome)
     assert projection.gallery_process_revision() == before + 2
     assert projection._PENDING == {}
-
-
-@pytest.mark.parametrize("generations, expected", [(range(100), [0, 99]), ([0, 2, 1], [0, 2])])
-def test_snapshot_queue_keeps_only_latest_generation_per_scope(monkeypatch, generations, expected):
-    from music_app.services import cache, gallery_projection_postgres as projection
-    submitted, published = [], []
-    class Executor:
-        def submit(self, action):
-            future = Future()
-            submitted.append((action, future))
-            return future
-    monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
-    monkeypatch.setattr(projection, "_PENDING", {})
-    monkeypatch.setattr(projection, "publish_gallery_projection",
-                        lambda config, context, *args, **kwargs: published.append(context["generation"]))
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "owned-test"}
-    for generation in generations:
-        projection.queue_gallery_projection_snapshot(config, {"library_id": 1, "generation": generation}, {}, {})
-    assert len(submitted) == len(projection._PENDING) == 1
-    submitted[0][1].set_result(submitted[0][0]())
-    assert len(submitted) == 2
-    submitted[1][1].set_result(submitted[1][0]())
-    assert published == expected
-    assert not projection._PENDING
-
-
-def test_invalid_page_size_does_not_consume_membership():
-    def rows():
-        raise AssertionError("membership must not be read")
-        yield
-    with pytest.raises(ValueError):
-        browse._root_gallery_page_selection(rows(), [], {}, {}, {"gallery_page_size": "0"})
 
 
 def test_readonly_projection_never_connects_or_queues(monkeypatch):
@@ -762,7 +732,7 @@ def test_ready_page_bounds_hydration_and_bypasses_membership_work(monkeypatch, s
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:
-                assert sql.startswith("SET TRANSACTION")
+                assert sql.startswith(("SET TRANSACTION", "SET LOCAL enable_seqscan"))
                 result = []
             return type("Cursor", (), {"fetchall": lambda self: result})()
         def rollback(self):
@@ -907,16 +877,11 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
                 {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
             ],
             3,
-            False,
+            2,
         ),
         raising=False,
     )
-    monkeypatch.setattr(
-        repository,
-        "_load_root_sidebar_rows",
-        lambda *_args, **_kwargs: pytest.fail("projected sidebar must not run the live root query"),
-    )
-
+    # The live root sidebar query is gone (audit 2026-12-09 H2); the payload comes from the projection alone.
     payload = repository.build_projected_root_sidebar_payload(
         query_params={"category": ["main_library"]},
     )
@@ -926,6 +891,7 @@ def test_selected_startup_sidebar_uses_only_current_gallery_projection(monkeypat
             {"artist": "Broadcast", "artist_display": "Broadcast", "count": 2},
             {"artist": "Stereolab", "artist_display": "Stereolab", "count": 1},
         ],
+        "artists_sidebar_start": 0,
         "artist_count": 2,
         "album_count": 3,
         "show_all_artists_sidebar_link": True,
@@ -1068,7 +1034,7 @@ def test_failed_refresh_still_runs_the_trailing_demand_queued_behind_it(monkeypa
     assert (config["ALBUM_HAVEN_APP_DATABASE_URL"], "refresh") not in gallery._PENDING
 
 
-def test_failed_snapshot_still_publishes_its_latest_queued_generation(monkeypatch):
+def test_a_failed_queued_run_still_runs_its_latest_trailing_follow_up(monkeypatch):
     from concurrent.futures import Future
     from music_app.services import cache
     from music_app.services import gallery_projection_postgres as gallery
@@ -1082,15 +1048,15 @@ def test_failed_snapshot_still_publishes_its_latest_queued_generation(monkeypatc
             return future
 
     monkeypatch.setattr(cache, "_CACHE_WRITE_EXECUTOR", Executor())
-    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://failed-snapshot-fixture"}
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://failed-refresh-fixture"}
     old, middle, latest = object(), object(), object()
-    first = gallery._queue(config, "root-snapshot", old, trailing=True, generation=1)
-    assert gallery._queue(config, "root-snapshot", middle, trailing=True, generation=2) is None
-    assert gallery._queue(config, "root-snapshot", latest, trailing=True, generation=3) is None
-    first.set_exception(RuntimeError("temporary snapshot failure"))
+    first = gallery._queue(config, "refresh", old, trailing=True)
+    assert gallery._queue(config, "refresh", middle, trailing=True) is None
+    assert gallery._queue(config, "refresh", latest, trailing=True) is None
+    first.set_exception(RuntimeError("temporary refresh failure"))
     assert [action for action, future in submitted] == [old, latest]
     submitted[1][1].set_result(True)
-    assert (config["ALBUM_HAVEN_APP_DATABASE_URL"], "root-snapshot") not in gallery._PENDING
+    assert (config["ALBUM_HAVEN_APP_DATABASE_URL"], "refresh") not in gallery._PENDING
 
 
 def test_gallery_snapshot_anchor_resolves_published_artist_alias():
@@ -1187,9 +1153,10 @@ def test_builder_bump_serves_the_previous_builders_snapshot_from_its_own_scope(m
     # The tree serves the previous builder's sidebar for the current library generation, and once an edit has
     # moved the generation past it only to a caller that allows a stale tree.
     assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context) is None
-    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context, allow_stale=True)[2] is True
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=context, allow_stale=True) == (
+        header["sidebar"], 1, 1)
     current = {**context, "generation": header["source_generation"]}
-    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current)[2] is True
+    assert projection.load_gallery_projection_sidebar(Connection(), {}, context=current) == (header["sidebar"], 1, 1)
 
 
 def test_builder_bump_serves_the_previous_builders_membership_from_its_own_scope(monkeypatch):
@@ -1237,6 +1204,72 @@ def test_builder_bump_serves_the_previous_builders_membership_from_its_own_scope
     assert entry_scopes and set(entry_scopes) == {previous_scope}
     assert page == [membership("Artist", "album-1")] and sidebar == header["sidebar"]
     assert metadata["projection_stale"] is True
+
+
+def _bump_builder(monkeypatch, projection):
+    monkeypatch.setattr(projection, "BUILDER_VERSION", "root-gallery-next")
+    monkeypatch.setattr(projection, "SERVABLE_PREVIOUS_BUILDER_VERSIONS", ("root-gallery-previous",))
+
+
+def test_builder_bump_serves_the_previous_builders_artist_tree_window(monkeypatch):
+    """The tree window answers from the previous builder's header, as the page does, until the running one's is
+    published; it is pending only when neither is."""
+    from music_app.services import gallery_artist_tree, gallery_projection_postgres as projection
+
+    _bump_builder(monkeypatch, projection)
+    running, previous = (projection.gallery_projection_scope_key(browse._root_sidebar_view_state({}), version)
+                         for version in ("root-gallery-next", "root-gallery-previous"))
+    context = {"library_id": 1, "generation": 10, "publication_revision": 4, "incremental_membership": True}
+    monkeypatch.setattr(projection, "gallery_projection_context", lambda _connection: context)
+    published, asked = {previous}, []
+
+    def header(_connection, _library_id, scope_key):
+        asked.append(scope_key)
+        if scope_key not in published:
+            raise browse.GalleryProjectionPending("Gallery is being prepared.")
+        return {"artist_count": 3, "revision": "b" * 64}
+
+    monkeypatch.setattr(gallery_artist_tree, "artist_tree_header", header)
+    monkeypatch.setattr(gallery_artist_tree, "artist_tree_window", lambda _connection, _library_id, scope_key, **_kw: (
+        asked.append(scope_key) or []))
+    assert browse._read_artist_tree_window(object(), {"start": "0", "size": "10"})["artist_count"] == 3
+    assert asked == [running, previous, previous]
+    published.clear()
+    with pytest.raises(browse.GalleryProjectionPending) as pending:
+        browse._read_artist_tree_window(object(), {"start": "0", "size": "10"})
+    assert pending.value.publication_revision == 4
+
+
+def test_builder_bump_previews_the_previous_builders_entries_and_retires_them_only_with_the_last_scope(monkeypatch):
+    from music_app.services import gallery_projection_postgres as projection
+
+    _bump_builder(monkeypatch, projection)
+    states = [browse._root_sidebar_view_state(params) for params in projection.common_gallery_scope_params()]
+    keys = {version: [projection.gallery_projection_scope_key(state, version) for state in states]
+            for version in ("root-gallery-next", "root-gallery-previous")}
+    entry = membership("Artist", "album-1")
+    calls = []
+
+    class Connection:
+        def execute(self, sql, params=None):
+            calls.append((" ".join(sql.split()), params))
+            rows = ([{"payload": entry}] if params.get("scope_key") in keys["root-gallery-previous"]
+                    else [{"published": True}] if "patch_gallery_membership" in sql else [])
+            return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: rows[0]})()
+
+    context = {"library_id": 1, "generation": 10, "incremental_membership": True}
+    assert projection.load_gallery_projection_preview_entries(
+        Connection(), states[0], ["Artist"], per_artist=2, context=context) == [entry]
+    assert [params["scope_key"] for _sql, params in calls] == [
+        keys["root-gallery-next"][0], keys["root-gallery-previous"][0]]
+
+    calls.clear()
+    snapshot = {"revision": "a" * 64, "sidebar": [], "album_count": 0, "ordered": []}
+    assert projection._publish_gallery_projection_on_connection(Connection(), context, states[0], snapshot) is True
+    retire_sql, retire_params = calls[-1]
+    assert "library.retire_other_gallery_builders" in retire_sql and "where not exists" in retire_sql
+    assert retire_params["previous_keys"] == keys["root-gallery-previous"]
+    assert retire_params["running_keys"] == keys["root-gallery-next"]
 
 
 def test_a_refresh_queued_during_a_run_runs_after_it_whether_or_not_the_run_failed(monkeypatch):

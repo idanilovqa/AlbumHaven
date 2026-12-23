@@ -203,7 +203,11 @@ function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
 
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
 const GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS = 300000;
-const galleryArtistMusicBrainzStatus = { byArtist: new Map(), pending: false, signature: '[]', revision: '', loadedAt: 0, promise: null };
+// RFC 3229: with its held revision the poll asks for only the artists whose status changed (226).
+const GALLERY_ARTIST_MUSICBRAINZ_STATUS_DELTA = 'artist-status-delta';
+const galleryArtistMusicBrainzStatus = {
+  byArtist: new Map(), rows: new Map(), pending: false, signature: '[]', revision: '', loadedAt: 0, promise: null,
+};
 
 function galleryArtistMusicBrainzStatusKey(artist) {
   return String(artist || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
@@ -219,9 +223,31 @@ function getGalleryArtistMusicBrainzStatus(group = {}) {
   return galleryArtistMusicBrainzStatus.byArtist.get(galleryArtistMusicBrainzStatusKey(group?.artist)) || { problem: null, state: '' };
 }
 
+// Every page of one status answer. The held revision lets the server answer an unchanged status with a
+// bodiless 304 (null here), or a changed one with only the changed artists.
+async function readGalleryArtistMusicBrainzStatusPages(revision) {
+  const artists = [];
+  let first = null;
+  let cursor = '';
+  do {
+    const response = await fetch(
+      `/api/musicbrainz/artists/status${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { headers: { Accept: 'application/json', ...(revision && !cursor ? { 'If-None-Match': revision, 'A-IM': GALLERY_ARTIST_MUSICBRAINZ_STATUS_DELTA } : {}) } },
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (!Array.isArray(payload?.artists)) return null;
+    if (!first) first = { revision: response.headers?.get?.('ETag') || '', changes: response.status === 226 };
+    artists.push(...payload.artists);
+    cursor = typeof payload.next_cursor === 'string' ? payload.next_cursor : '';
+  } while (cursor);
+  return { ...first, artists };
+}
+
 function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
   if (state.status?.allowed_actions?.['catalogue.enrichment.request'] !== true) {
     galleryArtistMusicBrainzStatus.byArtist.clear();
+    galleryArtistMusicBrainzStatus.rows.clear();
     galleryArtistMusicBrainzStatus.pending = false;
     galleryArtistMusicBrainzStatus.signature = '[]';
     galleryArtistMusicBrainzStatus.revision = '';
@@ -235,22 +261,22 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
   if (!force && Date.now() - galleryArtistMusicBrainzStatus.loadedAt < interval) {
     return Promise.resolve(false);
   }
-  // The held revision lets the server answer an unchanged status with a bodiless 304.
-  const { revision } = galleryArtistMusicBrainzStatus;
-  let nextRevision = '';
-  galleryArtistMusicBrainzStatus.promise = fetch('/api/musicbrainz/artists/status', {
-    headers: { Accept: 'application/json', ...(revision ? { 'If-None-Match': revision } : {}) },
-  })
-    .then((response) => {
-      if (!response.ok) return null;
-      nextRevision = response.headers?.get?.('ETag') || '';
-      return response.json();
-    })
-    .then((payload) => {
-      if (!Array.isArray(payload?.artists)) return false;
-      galleryArtistMusicBrainzStatus.revision = nextRevision;
+  galleryArtistMusicBrainzStatus.promise = readGalleryArtistMusicBrainzStatusPages(galleryArtistMusicBrainzStatus.revision)
+    .then((answer) => {
+      if (!answer) return false;
+      galleryArtistMusicBrainzStatus.revision = answer.revision;
+      // A change answer names only the artists whose status changed; any other answer is the whole list.
+      const rows = answer.changes ? galleryArtistMusicBrainzStatus.rows : new Map();
+      for (const row of answer.artists) {
+        const rowKey = row?.local_artist_id ?? `name:${row?.gallery_artist || row?.local_artist_name || ''}`;
+        rows.delete(rowKey);
+        if ((row?.unresolved_reason && row.problem_occurrence_id != null) || row?.match_state === 'pending') {
+          rows.set(rowKey, row);
+        }
+      }
+      galleryArtistMusicBrainzStatus.rows = rows;
       const next = new Map();
-      for (const row of payload.artists) {
+      for (const row of rows.values()) {
         // Keyed by the canonical Gallery artist, so alias-combined groups match.
         const key = galleryArtistMusicBrainzStatusKey(row?.gallery_artist || row?.local_artist_name);
         if (!key || next.get(key)?.problem) continue;
@@ -268,10 +294,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
           JSON.stringify(previous.get(key) || null) !== JSON.stringify(next.get(key) || null)
         )))
         : new Set();
-      // A match that changed after the first read can bring a romanized name or split label.
-      if (galleryArtistMusicBrainzStatus.loadedAt > 0 && typeof refreshRomanizedArtistNames === 'function') {
-        void refreshRomanizedArtistNames();
-      }
       galleryArtistMusicBrainzStatus.signature = signature;
       galleryArtistMusicBrainzStatus.byArtist = next;
       galleryArtistMusicBrainzStatus.pending = [...next.values()].some((value) => value.state === 'pending');
@@ -311,41 +333,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       galleryArtistMusicBrainzStatus.promise = null;
     });
   return galleryArtistMusicBrainzStatus.promise;
-}
-
-// Romanized artist names change only when MusicBrainz matches an artist: the gallery loads
-// them at start, and a changed artist status asks again, at most every ten minutes. A
-// change redraws the tree and the gallery.
-const ROMANIZED_ARTIST_NAMES_REFRESH_MS = 600000;
-const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}{}', promise: null };
-
-function refreshRomanizedArtistNames() {
-  if (romanizedArtistNamesLoad.promise) return romanizedArtistNamesLoad.promise;
-  if (romanizedArtistNamesLoad.loadedAt && Date.now() - romanizedArtistNamesLoad.loadedAt < ROMANIZED_ARTIST_NAMES_REFRESH_MS) {
-    return Promise.resolve(false);
-  }
-  romanizedArtistNamesLoad.promise = fetch('/api/musicbrainz/artists/romanized-names', { headers: { Accept: 'application/json' } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((payload) => {
-      const names = payload?.names && typeof payload.names === 'object' ? payload.names : null;
-      // Split same-name groups' qualifiers ride along (D2 S2); absent when nothing is split.
-      const splitArtists = payload?.split_artists && typeof payload.split_artists === 'object' ? payload.split_artists : {};
-      const signature = JSON.stringify(names) + JSON.stringify(payload?.languages || {}) + JSON.stringify(splitArtists);
-      if (!names || signature === romanizedArtistNamesLoad.signature) return false;
-      romanizedArtistNamesLoad.signature = signature;
-      setRomanizedArtistNames(names, payload?.languages);
-      if (typeof setSplitArtistQualifiers === 'function') setSplitArtistQualifiers(splitArtists);
-      if (typeof renderSidebar === 'function') renderSidebar();
-      if (typeof virtualGrid !== 'undefined') virtualGrid?.render?.(true);
-      if (typeof updateGalleryMainChrome === 'function') updateGalleryMainChrome();
-      return true;
-    })
-    .catch(() => false)
-    .finally(() => {
-      romanizedArtistNamesLoad.loadedAt = Date.now();
-      romanizedArtistNamesLoad.promise = null;
-    });
-  return romanizedArtistNamesLoad.promise;
 }
 
 function buildGalleryArtistStatusHtml(config = {}) {
@@ -506,8 +493,8 @@ function buildGalleryBarHtml(config = {}) {
 
 // The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
 // "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
-// subheader. All series: "Series" with its totals, like the artist gallery.
-// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// subheader. A series with no albums here is "Series" with its totals.
+// The series' edit icon, on the name line after its i, opens the Series or Featured In
 // menu, for whoever may change a series' type.
 function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
   if (!series) {

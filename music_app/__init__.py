@@ -73,6 +73,25 @@ class _LibraryWarmupHandle:
 
 
 
+
+def _relation_warmup_delay_seconds(runtime, gallery_header_missing) -> float:
+    """The relation warm-up waits before it starts, so the first page load does not compete with it; not while the
+    root gallery is unpublished, since every root page and tree read answers pending until this warm-up publishes it."""
+    if gallery_header_missing is not None:
+        try:
+            if gallery_header_missing(runtime):
+                return 0.0
+        except Exception:
+            runtime.logger.exception("Checking whether the gallery is published failed.")
+    return _POSTGRES_RELATION_WARMUP_DELAY_SECONDS
+
+
+def _root_gallery_header_missing(runtime) -> bool:
+    from music_app.services.gallery_projection_postgres import root_gallery_header_missing
+
+    return root_gallery_header_missing(runtime.config)
+
+
 def _start_library_warmup(
     runtime,
     hydrate,
@@ -85,6 +104,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
     preload_tag_formats=None,
+    gallery_header_missing=None,
 ):
     stop_requested = threading.Event()
     runtime.relation_projection_startup_started_at = datetime.now(timezone.utc)
@@ -142,7 +162,7 @@ def _start_library_warmup(
                     except Exception:
                         runtime.logger.exception("Preloading the tag format readers failed.")
                     _startup_timing(runtime.logger, "warmup-tag-formats")
-                if stop_requested.wait(_POSTGRES_RELATION_WARMUP_DELAY_SECONDS):
+                if stop_requested.wait(_relation_warmup_delay_seconds(runtime, gallery_header_missing)):
                     return
                 try:
                     # Each step starts between requests: a first search after load never waits on it (11-30).
@@ -295,7 +315,6 @@ def _create_asgi_runtime_state():
 
 def _configure_asgi_app(app, runtime) -> None:
     from fastapi.templating import Jinja2Templates
-    from jinja2 import ChoiceLoader, FileSystemLoader, PrefixLoader
 
     from music_app.routes.api_read_asgi_routes import router as api_read_asgi_router
     from music_app.routes.auth_asgi import router as auth_asgi_router
@@ -325,6 +344,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.live_events_asgi import router as live_events_asgi_router
     from music_app.routes.android_artifacts_asgi import router as android_artifacts_router
     from music_app.routes.download_links_asgi import router as download_links_router
+    from music_app.template_environment import create_template_environment
     from music_app.services.waveform_peak_cache_postgres import (
         PostgresWaveformPeakCacheRepository,
     )
@@ -355,7 +375,6 @@ def _configure_asgi_app(app, runtime) -> None:
 
     package_root = Path(__file__).resolve().parent
     static_dir = package_root / "static"
-    template_dir = package_root / "templates"
 
     app.state.config = runtime.config
     app.state.media_host_library_id = None
@@ -398,12 +417,7 @@ def _configure_asgi_app(app, runtime) -> None:
         if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         else None
     )
-    app.state.templates = Jinja2Templates(directory=str(template_dir))
-    # Scripts a page carries inline, so they run without a download (`inline-js/<name>.js`).
-    app.state.templates.env.loader = ChoiceLoader([
-        app.state.templates.env.loader,
-        PrefixLoader({"inline-js": FileSystemLoader(str(static_dir / "js" / "inline"))}),
-    ])
+    app.state.templates = Jinja2Templates(env=create_template_environment())
     app.state.runtime_asset_version = _runtime_asset_version()
     app.state.auth_service_lock = threading.Lock()
     app.state.database_identity_status = None
@@ -434,6 +448,9 @@ def _configure_asgi_app(app, runtime) -> None:
             local_cover_inventory = getattr(app.state, "local_cover_inventory", None)
             if local_cover_inventory is not None and request.url.path not in {
                 "/utilities/cover-lookup/tasks", "/utilities/cover-lookup/tasks/counts",
+                # An open lookup asks this every 3 seconds: counted as activity, it would hold back for good the
+                # re-read of the changed folder it waits for.
+                "/utilities/cover-lookup/gallery/listing-version",
             }:
                 local_cover_inventory.note_foreground_activity()
         response = await call_next(request)
@@ -535,6 +552,8 @@ def create_asgi_app():
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
     )
+    from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
+    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
     from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentScheduler
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
@@ -551,6 +570,8 @@ def create_asgi_app():
         start_musicbrainz_enrichment_worker,
         stop_musicbrainz_enrichment_worker,
     )
+    from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
+    from music_app.services.one_file_sheet_requests import request_sheets
 
     runtime = _create_asgi_runtime_state()
     _startup_timing(runtime.logger, "imports")
@@ -666,6 +687,11 @@ def create_asgi_app():
 
         _app.state.empty_album_retirement_backfill = EmptyAlbumRetirementBackfill(runtime.config, logger=runtime.logger)
         _app.state.empty_album_retirement_backfill.start()
+        # Migration 0464: the one-time grouping passes (regroup, carry, copy labels), once per library.
+        from music_app.services.one_time_grouping_passes import GroupingPasses
+
+        _app.state.grouping_passes = GroupingPasses(runtime.config, logger=runtime.logger)
+        _app.state.grouping_passes.start()
         from music_app.worker import web_runs_background
 
         # Owners registered in music_app.worker.kinds run in the worker process in worker mode, not here.
@@ -739,6 +765,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
             preload_tag_formats=preload_tag_formats,
+            gallery_header_missing=_root_gallery_header_missing,
         )
         lastfm_started = False
         welcome_worker = None
@@ -770,12 +797,22 @@ def create_asgi_app():
                     lambda: asyncio.to_thread(_app.state.empty_album_retirement_backfill.stop)
                     if getattr(_app.state, "empty_album_retirement_backfill", None) is not None else None,
                 ),
+                (
+                    "grouping passes",
+                    lambda: asyncio.to_thread(_app.state.grouping_passes.stop)
+                    if getattr(_app.state, "grouping_passes", None) is not None else None,
+                ),
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
                     "file identity backfill",
                     lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
                     if getattr(_app.state, "file_identity_backfill", None) is not None else None,
+                ),
+                (
+                    "cover source identity owner",
+                    lambda: asyncio.to_thread(getattr(_app.state, "cover_source_identity", None).stop)
+                    if getattr(_app.state, "cover_source_identity", None) is not None else None,
                 ),
                 (
                     "loose track store owner",
@@ -842,9 +879,20 @@ def create_asgi_app():
                     else None,
                 ),
                 (
+                    "MusicBrainz artist attention backfill",
+                    lambda: _app.state.musicbrainz_attention_backfill.stop()
+                    if getattr(_app.state, "musicbrainz_attention_backfill", None) is not None else None,
+                ),
+                (
+                    "MusicBrainz artist sync",
+                    lambda: _app.state.musicbrainz_artist_sync.stop()
+                    if getattr(_app.state, "musicbrainz_artist_sync", None) is not None else None,
+                ),
+                (
                     "MusicBrainz enrichment worker",
                     lambda: stop_musicbrainz_enrichment_worker(_app),
                 ),
+                ("one-file levels worker", lambda: stop_one_file_levels_worker(_app)),
                 (
                     "live library change broker",
                     lambda: getattr(_app.state, "library_change_broker", None)
@@ -905,6 +953,19 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
+            start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
+            if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                # Counts the artists older than the attention rows once (migration 0369), then stops.
+                _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
+                    runtime.config, logger=runtime.logger,
+                )
+                _app.state.musicbrainz_attention_backfill.start()
+                # The owner's MusicBrainz sync runs here in batches, never inside its request.
+                _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
+                    MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
+                )
+                _app.state.musicbrainz_artist_sync.start()
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
@@ -967,6 +1028,14 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.file_identity_backfill.start()
+        # Migration 0381: the identities of saved cover selections' sources, recorded in the background so the
+        # cover replace/delete owner check reads matching albums by key.
+        from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner
+
+        _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
+            runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
+        )
+        _app.state.cover_source_identity.start()
 
         _app.state.reconcile_library_root_changes = watch_host.reconcile_root_changes
         _app.state.library_watch_service = runtime.library_watch_service

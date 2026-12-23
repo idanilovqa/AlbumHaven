@@ -11,7 +11,7 @@ its result: the MBID found, or the Problematic Files label saying why not.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -37,6 +37,8 @@ LOOKUP_INCOMPLETE_LABEL = "MusicBrainz lookup incomplete"
 PROVIDER_UNAVAILABLE_LABEL = "MusicBrainz: Provider unavailable"
 ARTIST_NOT_FOUND_LABEL = "MBID: Not found"
 _RECENT_BATCHES = 20
+# The waiting lookups one read answers with; the next page starts after its last.
+QUEUED_PAGE = 100
 
 _JOB_KIND_SQL = f"case %s when 'artist' then '{ARTIST_JOB_KIND}' else '{ALBUM_JOB_KIND}' end"
 
@@ -68,8 +70,8 @@ class MusicBrainzLookupQueuePostgresRepository:
                 if not row.get("id"):
                     return None
                 if mode == "search" and row["state"] == "queued":
-                    started = _row_mapping(connection.execute(_START_SQL, {
-                        "request_id": row["id"], "due_before": None, "now": observed,
+                    started = _row_mapping(connection.execute(_START_ONE_SQL, {
+                        "request_id": row["id"], "now": observed,
                         "priority": MANUAL_LOOKUP_PRIORITY}).fetchone())
                     row = {**row, "state": "running", "batch_id": started.get("batch_id")}
         return {"request_id": int(row["id"]), "state": str(row["state"]),
@@ -92,21 +94,25 @@ class MusicBrainzLookupQueuePostgresRepository:
                 connection.execute(_SETTLE_SQL, {"now": observed})
                 connection.execute(_FINISH_BATCHES_SQL, {"now": observed})
 
-    def list_lookups(self) -> dict[str, object]:
-        """The waiting lookups (S4's "MusicBrainz Look Up" tab lists them) and the recent
-        batches still shown as notification cards."""
+    def list_lookups(self, *, after: tuple[datetime, int] | None = None) -> dict[str, object]:
+        """A page of the waiting lookups, oldest first (S4's "MusicBrainz Look Up" tab lists them), and with
+        the first page the recent batches still shown as notification cards. ``after`` is the previous page's
+        ``queued_next`` (requested_at, request_id)."""
+        requested_at, request_id = after or (_FIRST_PAGE, 0)
         with self._connect(self._database_url) as connection:
-            queued = [_row_mapping(row) for row in connection.execute(_QUEUED_SQL).fetchall()]
-            batches = [_row_mapping(row) for row in connection.execute(
-                _BATCHES_SQL, {"batch_id": None, "limit": _RECENT_BATCHES}).fetchall()]
-        oldest = min((row["requested_at"] for row in queued), default=None)
-        return {"queued": queued, "queue_starts_at": oldest + QUEUE_DELAY if oldest else None,
+            queued = [_row_mapping(row) for row in connection.execute(_QUEUED_SQL, {
+                "after_at": requested_at, "after_id": request_id, "limit": QUEUED_PAGE + 1}).fetchall()]
+            batches = [] if after else [_row_mapping(row) for row in connection.execute(
+                _RECENT_BATCHES_SQL, {"limit": _RECENT_BATCHES}).fetchall()]
+        page = queued[:QUEUED_PAGE]
+        return {"queued": page, "queue_starts_at": page[0]["requested_at"] + QUEUE_DELAY if page and not after else None,
+                "queued_next": (page[-1]["requested_at"], int(page[-1]["request_id"])) if len(queued) > len(page) else None,
                 "batches": batches}
 
     def get_batch(self, *, batch_id: int) -> dict[str, object] | None:
-        params = {"batch_id": _positive_id(batch_id), "limit": 1}
+        params = {"batch_id": _positive_id(batch_id)}
         with self._connect(self._database_url) as connection:
-            batch = _row_mapping(connection.execute(_BATCHES_SQL, params).fetchone())
+            batch = _row_mapping(connection.execute(_ONE_BATCH_SQL, params).fetchone())
             if not batch:
                 return None
             items = [_row_mapping(row) for row in connection.execute(_BATCH_ITEMS_SQL, params).fetchall()]
@@ -131,8 +137,8 @@ class MusicBrainzLookupQueuePostgresRepository:
 
     @staticmethod
     def _start_queued(connection, observed: datetime, due_only: bool) -> int | None:
-        row = _row_mapping(connection.execute(_START_SQL, {
-            "request_id": None, "due_before": observed - QUEUE_DELAY if due_only else None, "now": observed,
+        row = _row_mapping(connection.execute(_START_QUEUE_SQL, {
+            "due_before": observed - QUEUE_DELAY if due_only else None, "now": observed,
             "priority": MANUAL_LOOKUP_PRIORITY}).fetchone())
         return int(row["batch_id"]) if row.get("batch_id") else None
 
@@ -184,19 +190,24 @@ _REQUEST_SQL = _active_library_cte() + """
 # Starts one request (a search) or the whole waiting queue as one batch: each distinct
 # artist job is queued at manual priority, or an active one is raised to it and, if still
 # waiting, moved forward. A job already retrying keeps its backoff.
-_START_SQL = _active_library_cte() + """
+# Which requests start is one predicate or the other, never a nullable bind: its generic plan would read the
+# whole queue to start one search.
+_START_ONE = "requests.id = %(request_id)s"
+_START_QUEUE = """requests.mode = 'queue'
+        and (%(due_before)s::timestamptz is null or exists (
+          select 1 from ops.musicbrainz_lookup_requests oldest
+          where oldest.library_id = requests.library_id and oldest.state = 'queued' and oldest.mode = 'queue'
+            and oldest.requested_at <= %(due_before)s::timestamptz))"""
+
+
+def _start_sql(which: str) -> str:
+    return _active_library_cte() + """
     , picked as (
       select requests.id, requests.library_id, requests.local_artist_id,
              """ + _JOB_KIND_SQL % "requests.target_kind" + """ as job_kind
       from ops.musicbrainz_lookup_requests requests
       join active_library on active_library.library_id = requests.library_id
-      where requests.state = 'queued'
-        and (%(request_id)s::bigint is null or requests.id = %(request_id)s::bigint)
-        and (%(request_id)s::bigint is not null or requests.mode = 'queue')
-        and (%(due_before)s::timestamptz is null or exists (
-          select 1 from ops.musicbrainz_lookup_requests oldest
-          where oldest.library_id = requests.library_id and oldest.state = 'queued' and oldest.mode = 'queue'
-            and oldest.requested_at <= %(due_before)s::timestamptz))
+      where requests.state = 'queued' and """ + which + """
       for update of requests skip locked
     ), batch as (
       insert into ops.musicbrainz_lookup_batches (library_id, started_at)
@@ -228,6 +239,9 @@ _START_SQL = _active_library_cte() + """
     )
     select min(batch_id) as batch_id from started;
 """
+
+
+_START_ONE_SQL, _START_QUEUE_SQL = _start_sql(_START_ONE), _start_sql(_START_QUEUE)
 
 # A running lookup is done once its job ended (or is gone). An artist is matched with its
 # accepted MBID, or per album when its albums carry their own; an album with its release
@@ -298,29 +312,47 @@ _FINISH_BATCHES_SQL = _active_library_cte() + """
                       where requests.batch_id = batches.id and requests.state <> 'finished');
 """
 
+# A page of the waiting lookups, walked by their index (library_id, requested_at) first; then only the page's artists
+# and albums are looked up, each by its key (offset 0 keeps the planner from joining them as sets).
+_FIRST_PAGE = datetime.min.replace(tzinfo=timezone.utc)
 _QUEUED_SQL = _active_library_cte() + """
-    select requests.id as request_id, requests.target_kind, requests.local_artist_id,
-           artists.name as artist_name, requests.album_key, albums.title as album_title,
-           albums.release_year as year, requests.requested_at
-    from ops.musicbrainz_lookup_requests requests
-    join active_library on active_library.library_id = requests.library_id
-    join library.local_artists artists
-      on artists.library_id = requests.library_id and artists.id = requests.local_artist_id
-    left join library.local_albums albums
-      on albums.library_id = requests.library_id and albums.album_key = requests.album_key
-    where requests.state = 'queued'
-    order by requests.requested_at, requests.id;
+    select page.id as request_id, page.target_kind, page.local_artist_id,
+           artists.name as artist_name, page.album_key, albums.title as album_title,
+           albums.release_year as year, page.requested_at
+    from (
+      select id, library_id, target_kind, local_artist_id, album_key, requested_at
+      from ops.musicbrainz_lookup_requests
+      where library_id = (select library_id from active_library) and state = 'queued'
+        and (requested_at, id) > (%(after_at)s, %(after_id)s)
+      order by requested_at, id
+      limit %(limit)s
+    ) page
+    cross join lateral (
+      select name from library.local_artists
+      where library_id = page.library_id and id = page.local_artist_id offset 0
+    ) artists
+    left join lateral (
+      select title, release_year from library.local_albums
+      where library_id = page.library_id and album_key = page.album_key offset 0
+    ) albums on true
+    order by page.requested_at, page.id;
 """
 
-# Recent batches still shown as cards, or one batch by id (dismissed or not).
-_BATCHES_SQL = _active_library_cte() + """
+# Batches with their counts: the recent ones still shown as cards, or one by its id (dismissed or not). The
+# batches are picked first, so only theirs are counted.
+def _batches_sql(picked: str) -> str:
+    return _active_library_cte() + """
+    , batches as materialized (
+      select batches.id, batches.started_at, batches.finished_at
+      from ops.musicbrainz_lookup_batches batches
+      where batches.library_id = (select library_id from active_library) and """ + picked + """
+    )
     select batches.id as batch_id, batches.started_at, batches.finished_at,
            counts.total, counts.matched, counts.not_matched, counts.artists, counts.albums,
            single.title as single_title, single.artist_name as single_artist_name,
            single.target_kind as single_target_kind, single.outcome as single_outcome,
            single.problem_label as single_problem_label
-    from ops.musicbrainz_lookup_batches batches
-    join active_library on active_library.library_id = batches.library_id
+    from batches
     join lateral (
       select count(*)::integer as total,
              count(*) filter (where outcome = 'matched')::integer as matched,
@@ -339,10 +371,14 @@ _BATCHES_SQL = _active_library_cte() + """
         on albums.library_id = requests.library_id and albums.album_key = requests.album_key
       where requests.batch_id = batches.id and counts.total = 1
     ) single on true
-    where (%(batch_id)s::bigint is null and batches.dismissed_at is null) or batches.id = %(batch_id)s::bigint
-    order by batches.started_at desc, batches.id desc
-    limit %(limit)s;
+    order by batches.started_at desc, batches.id desc;
 """
+
+
+_RECENT_BATCHES_SQL = _batches_sql("""batches.dismissed_at is null
+      order by batches.started_at desc, batches.id desc
+      limit %(limit)s""")
+_ONE_BATCH_SQL = _batches_sql("batches.id = %(batch_id)s")
 
 _BATCH_ITEMS_SQL = _active_library_cte() + """
     select requests.id as request_id, requests.target_kind, requests.local_artist_id,

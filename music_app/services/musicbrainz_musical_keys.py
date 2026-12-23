@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 Key = tuple[str, str, "str | None"]
 
@@ -122,7 +123,12 @@ def _find_key(tokens: list[str]) -> tuple[Key, int, int] | None:
 
 def musical_key(title: object) -> Key | None:
     """The title's key: (tonic a-g, "", "sharp" or "flat", "major", "minor" or None); None without one."""
-    japanese = _JAPANESE.search(str(title or ""))
+    return _musical_key(str(title or ""))
+
+
+@lru_cache(maxsize=8192)
+def _musical_key(title: str) -> Key | None:
+    japanese = _JAPANESE.search(title)
     if japanese:
         accidental = {"嬰": "sharp", "変": "flat"}.get(japanese.group(1), "")
         return _JAPANESE_TONICS[japanese.group(2)], accidental, "major" if japanese.group(3) == "長" else "minor"
@@ -144,11 +150,19 @@ def _numbers(tokens: list[str]) -> dict[str, str]:
     return found
 
 
+@lru_cache(maxsize=8192)
+def _work(title: str) -> tuple[bool, frozenset[tuple[str, str]]]:
+    """Whether the title names a classical work, and its numbers by marker: a box set's every title is compared
+    with every other."""
+    tokens = _tokens(title)
+    numbers = _numbers(tokens)
+    return (musical_key(title) is not None or any(_WORK_WORDS.get(token) not in (None, "no") for token in tokens)
+            or bool(set(numbers) - {"no", "d"})), frozenset(numbers.items())
+
+
 def names_a_work(title: object) -> bool:
     """The title names a classical work: a key, a work word ("Sonata") or a catalogue number ("Op. 22")."""
-    tokens = _tokens(title)
-    return musical_key(title) is not None or any(_WORK_WORDS.get(token) not in (None, "no") for token in tokens) \
-        or bool(set(_numbers(tokens)) - {"no", "d"})
+    return _work(str(title or ""))[0]
 
 
 def works_differ(one: object, other: object) -> bool:
@@ -156,8 +170,14 @@ def works_differ(one: object, other: object) -> bool:
     differs ("Op. 22" and "Op. 44", "No. 40" and "No. 41"), or their keys differ."""
     if not (names_a_work(one) and names_a_work(other)):
         return False
-    first, second = _numbers(_tokens(one)), _numbers(_tokens(other))
+    first, second = (dict(_work(str(title or ""))[1]) for title in (one, other))
     return keys_differ(one, other) or any(first[marker] != second[marker] for marker in set(first) & set(second))
+
+
+def same_work(one: object, other: object) -> bool:
+    """Two titles naming one classical work: a key or a number under one marker agrees and none differs."""
+    return not works_differ(one, other) and bool(
+        _work(str(one or ""))[1] & _work(str(other or ""))[1] or (musical_key(one) and musical_key(other)))
 
 
 def keys_differ(one: object, other: object) -> bool:

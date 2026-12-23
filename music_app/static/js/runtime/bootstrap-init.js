@@ -57,6 +57,7 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
   bootstrapState.view,
   galleryDisplayPreferenceResolutionOptions,
 );
+if (typeof applyArtistLabels === 'function') applyArtistLabels(resolvedBootstrapView.artist_labels);
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
 // The server was unreachable and this address was never kept: the kept page standing in for it
 // shows this address's view, named and saying why it cannot load, until the server answers.
@@ -102,7 +103,7 @@ const shellMainContentKind = String(
   state.view?.shell_layout?.slots?.main_content?.content_kind || '',
 ).trim();
 const hasPagedRootInitialView = typeof isPagedRootGallery === 'function' && isPagedRootGallery();
-// Its whole tree follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
+// Its tree's first window follows the first screen (loadDeferredRootArtistTree, when the gallery's continuation is released).
 state.ui.rootArtistTreeDeferred = Boolean(hasPagedRootInitialView && bootstrapState.view?.artists_sidebar_deferred);
 // A view standing in while the server is unreachable is refreshed once the server answers
 // (onServerAnswer below), never by a startup request that can only fail.

@@ -403,6 +403,8 @@ _BACKFILLS_SQL = """
                      join library on backfills.library_id = library.id), false) as folder_file_counts,
            coalesce((select retirement.completed_at is not null from library.empty_album_retirement_backfill retirement
                      join library on retirement.library_id = library.id), false) as empty_album_retirement,
+           (select count(*) = 3 from library.one_time_grouping_passes passes
+            join library on passes.library_id = library.id where passes.status = 'ready') as grouping_passes,
            (select count(*) from library.local_track_files files
             join library.local_tracks tracks on tracks.id = files.track_id
             join library on tracks.library_id = library.id
@@ -412,15 +414,18 @@ _BACKFILLS_SQL = """
 
 def backfills(connection: Any) -> dict[str, Any]:
     """The persisted completion of the app's one-time start-up backfills (the file identity backfill's state row,
-    the folder file counts' completion row and the empty album retirement's) and how many track files are marked missing. A backfill that
+    the folder file counts' completion row, the empty album retirement's and the three grouping passes' ready rows) and how many track files are marked missing. A backfill that
     has not started yet has no completion, so it never reads as done."""
-    file_identity, folder_file_counts, empty_album_retirement, missing = connection.execute(_BACKFILLS_SQL).fetchone()
+    file_identity, folder_file_counts, empty_album_retirement, grouping_passes, missing = connection.execute(
+        _BACKFILLS_SQL).fetchone()
     return {
         "golden_image": "backfills",
-        "complete": file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement),
+        "complete": (file_identity == "completed" and bool(folder_file_counts) and bool(empty_album_retirement)
+                     and bool(grouping_passes)),
         "file_identity": file_identity,
         "folder_file_counts": bool(folder_file_counts),
         "empty_album_retirement": bool(empty_album_retirement),
+        "grouping_passes": bool(grouping_passes),
         "missing_track_files": int(missing),
     }
 
@@ -929,17 +934,63 @@ def dump_library_image(
     }
 
 
-def require_server_past_image_xids(connection: Any, variant: str) -> None:
-    """A dump carries the transaction ids its build server stamped on journal rows (marked_xid, first_change_xid,
-    last_invalidation_xid). The drains compare them with this server's snapshots, so a row stamped with an id this
-    server has not reached would never drain. Every one must be behind this server's current transaction."""
-    columns = connection.execute(
+# A shard's server reaches the image's stamps after a few thousand transactions; anything near this many means the
+# image or the server is not what the restore expects, and burning ids for it would only hide that.
+XID_ADVANCE_LIMIT = 200_000
+
+
+def _image_xid_columns(connection: Any) -> list[tuple[str, str, str]]:
+    """Every xid8 column of the restored tables: the journal stamps (marked_xid, first_change_xid,
+    last_invalidation_xid and the like) a dump carries from the server that built it."""
+    return connection.execute(
         """select n.nspname, c.relname, a.attname from pg_catalog.pg_attribute a
            join pg_catalog.pg_class c on c.oid = a.attrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace
            where a.atttypid = 'pg_catalog.xid8'::pg_catalog.regtype and a.attnum > 0 and not a.attisdropped
              and c.relkind in ('r', 'p') and n.nspname <> %s order by 1, 2, 3""",
         (IMAGE_SCHEMA,),
     ).fetchall()
+
+
+def _current_xid(connection: Any) -> int:
+    return int(str(connection.execute("select pg_catalog.pg_current_xact_id()").fetchone()[0]))
+
+
+def advance_server_past_image_xids(connection: Any, variant: str, *, limit: int = XID_ADVANCE_LIMIT) -> dict[str, int]:
+    """Moves this server's transaction counter past the highest id stamped in the restored image (run 51083253457).
+
+    The build server stamps journal rows while it prepares the image, after its own migrations, fixture load and
+    projection batches; a shard's server restores after only its migrations and bootstrap, so its counter is
+    usually behind those stamps by a few thousand. Each id is one committed transaction of a server-side loop on
+    this autocommit connection. A gap past `limit` stops the restore without using any id. A stamp may be
+    empty, and an empty one sorts above every id."""
+    started = time.perf_counter()
+    highest = None
+    for schema, table, column in _image_xid_columns(connection):
+        row = connection.execute(
+            sql.SQL("select {column}::text as stamp from {schema}.{table} where {column} is not null "
+                    "order by {column} desc limit 1").format(
+                column=sql.Identifier(column), schema=sql.Identifier(schema), table=sql.Identifier(table)),
+        ).fetchone()
+        if row is not None:
+            highest = max(highest or 0, int(row[0]))
+    current = _current_xid(connection)
+    if highest is None or highest < current:
+        return {"xid_gap": 0, "xids_used": 0, "advance_ms": 0}
+    gap = highest - current + 1
+    if gap > limit:
+        raise RuntimeError(f"the restored {variant} image is {gap} transaction ids past this server; the limit is "
+                           f"{limit}, so the image was not built for a server like this one")
+    connection.execute(
+        f"do $$ begin for step in 1..{gap} loop perform pg_catalog.pg_current_xact_id(); commit; end loop; end $$")
+    return {"xid_gap": gap, "xids_used": _current_xid(connection) - current,
+            "advance_ms": round((time.perf_counter() - started) * 1000)}
+
+
+def require_server_past_image_xids(connection: Any, variant: str) -> None:
+    """A dump carries the transaction ids its build server stamped on journal rows (marked_xid, first_change_xid,
+    last_invalidation_xid). The drains compare them with this server's snapshots, so a row stamped with an id this
+    server has not reached would never drain. Every one must be behind this server's current transaction."""
+    columns = _image_xid_columns(connection)
     if not columns:
         return
     current = str(connection.execute("select pg_catalog.pg_current_xact_id()").fetchone()[0])
@@ -1067,13 +1118,14 @@ def restore_library_image(
                                + ", ".join(_differences(expected_inventory, inventory)))
         require_runner_media_root(database_url, fixture_root, variant, connect=connect)
         with connect(database_url, autocommit=True) as connection:
+            advanced = advance_server_past_image_xids(connection, variant)
             require_server_past_image_xids(connection, variant)
         phase("verify")
         freeze_variant(database_url=database_url, cloner_url=cloner_url, key=key, variant=variant, guard_root=None,
                        connect=connect)
         phase("freeze")
         restored[variant] = {"tables": len(inventory), "rows": sum(entry["rows"] for entry in inventory.values()),
-                             "skipped_dump_entries": len(lines) - len(kept), **replayed, "phase_ms": phases}
+                             "skipped_dump_entries": len(lines) - len(kept), **replayed, **advanced, "phase_ms": phases}
     return {
         "golden_image": "restored-library-image", "kind": kind, "key": key, "working_variant": variants[-1],
         "variants": restored,

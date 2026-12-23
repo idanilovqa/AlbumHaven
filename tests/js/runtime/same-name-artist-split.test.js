@@ -52,8 +52,8 @@ const TREE = [
 
 test('one helper splits a split label into its name and dimmed qualifier, and leaves every other name whole', () => {
   const context = load();
-  context.setSplitArtistQualifiers(SPLIT);
-  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  context.applyArtistLabels({ split_artists: SPLIT });
+  context.applyArtistLabels({ names: { '星門': 'Seimon' } });
   assert.deepEqual({ ...context.artistDisplayParts('Avelok (Poland)') },
     { name: 'Avelok', qualifier: '(Poland)', secondary: '(Poland)' });
   assert.deepEqual({ ...context.artistDisplayParts('Avelok') }, { name: 'Avelok', qualifier: '', secondary: '' });
@@ -61,7 +61,7 @@ test('one helper splits a split label into its name and dimmed qualifier, and le
   // A real artist named with parentheses is no split group unless the server says so.
   assert.deepEqual({ ...context.artistDisplayParts('Foo (Live)') }, { name: 'Foo (Live)', qualifier: '', secondary: '' });
   // An original-script split name keeps its romanized form before the qualifier.
-  context.setSplitArtistQualifiers({ '星門 (Japan)': 'Japan' });
+  context.applyArtistLabels({ split_artists: { '星門 (Japan)': 'Japan' } });
   assert.equal(context.artistDisplayParts('星門 (Japan)').secondary, '(Seimon) (Japan)');
 });
 
@@ -69,7 +69,7 @@ test('the tree shows one row per proven identity with the country dimmed, and th
   const context = load();
   const before = context.buildSidebarHtml({ surface: { active: 'albums' } }, TREE, {});
   const signatureBefore = context.buildSidebarStructureSignature(TREE);
-  context.setSplitArtistQualifiers(SPLIT);
+  context.applyArtistLabels({ split_artists: SPLIT });
   const html = context.buildSidebarHtml({ surface: { active: 'albums' } }, TREE, {});
   assert.match(html, /Avelok <span class="navigation-tree-label-secondary">\(Poland\)<\/span>/);
   assert.match(html, /Avelok <span class="navigation-tree-label-secondary">\(Spain\)<\/span>/);
@@ -79,16 +79,16 @@ test('the tree shows one row per proven identity with the country dimmed, and th
   assert.notEqual(context.buildSidebarStructureSignature(TREE), signatureBefore, 'the tree redraws when qualifiers arrive');
   // Unsplit names render byte-identically with or without the qualifier map.
   const unsplit = [TREE[0], TREE[3]];
-  context.setSplitArtistQualifiers({});
+  context.applyArtistLabels({ split_artists: { 'Avelok (Poland)': '', 'Avelok (Spain)': '' } });
   const plainBefore = context.buildSidebarHtml({ surface: { active: 'albums' } }, unsplit, {});
-  context.setSplitArtistQualifiers(SPLIT);
+  context.applyArtistLabels({ split_artists: SPLIT });
   assert.equal(context.buildSidebarHtml({ surface: { active: 'albums' } }, unsplit, {}), plainBefore);
   assert.doesNotMatch(before, /navigation-tree-label-secondary/);
 });
 
 test('the gallery header and family headers show the split name with the qualifier dimmed', () => {
   const context = load();
-  context.setSplitArtistQualifiers(SPLIT);
+  context.applyArtistLabels({ split_artists: SPLIT });
   const bar = context.buildGalleryBarHtml({ contextKind: 'artist', artist: 'Avelok (Poland)', albumCount: 4 });
   assert.match(bar, /<span data-gallery-context-name>Avelok<\/span><span class="gallery-artist-romanized" data-gallery-context-romanized>\(Poland\)<\/span><button class="gallery-info-button" type="button" data-artist-info-trigger="1" data-artist="Avelok \(Poland\)"/);
   const family = context.buildFamilyArtistHeaderHtml({ artist: 'Avelok (Spain)', albumCount: 3 });
@@ -104,7 +104,7 @@ test('the gallery header and family headers show the split name with the qualifi
 
 test('the album details header shows the album group with the qualifier dimmed', () => {
   const context = load();
-  context.setSplitArtistQualifiers(SPLIT);
+  context.applyArtistLabels({ split_artists: SPLIT });
   const album = { album_artist: 'Avelok', musicbrainz_artist: { split: true, canonical_name: 'Avelok', group_label: 'Avelok (Poland)' } };
   assert.equal(context.albumDisplayArtist(album), 'Avelok (Poland)');
   for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
@@ -118,16 +118,21 @@ test('the album details header shows the album group with the qualifier dimmed',
   assert.doesNotMatch(plain, /album-details-header__aka/);
 });
 
-test('the qualifiers arrive with the romanized names, and their absence clears them', async () => {
+test('each response adds the labels of its own artists; an empty label drops one, and only a change redraws', () => {
   const context = load();
-  let payload = { names: {}, split_artists: SPLIT };
-  context.fetch = async () => ({ ok: true, json: async () => payload });
-  context.renderSidebar = () => {};
-  context.updateGalleryMainChrome = () => {};
-  assert.equal(await context.refreshRomanizedArtistNames(), true);
+  const signature = () => context.buildSidebarStructureSignature(TREE);
+  context.applyArtistLabels({ split_artists: SPLIT, names: { '星門': 'Seimon' }, languages: { '星門': 'jpn' } });
+  const labelled = signature();
+  // Another page's labels, a page without any, and the same labels again keep the ones known.
+  context.applyArtistLabels({ names: { '夜明け': '' } });
+  context.applyArtistLabels(undefined);
+  context.applyArtistLabels({ split_artists: SPLIT });
   assert.equal(context.artistDisplayParts('Avelok (Poland)').name, 'Avelok');
-  payload = { names: {} };
-  context.Date = { now: () => Date.now() + 600001 };
-  assert.equal(await context.refreshRomanizedArtistNames(), true, 'the split went away: redraw');
+  assert.equal(context.artistDisplayParts('星門').secondary, '(Seimon)');
+  assert.equal(signature(), labelled);
+  // The split went away.
+  context.applyArtistLabels({ split_artists: { 'Avelok (Poland)': '' } });
   assert.equal(context.artistDisplayParts('Avelok (Poland)').name, 'Avelok (Poland)');
+  assert.equal(context.artistDisplayParts('Avelok (Spain)').name, 'Avelok');
+  assert.notEqual(signature(), labelled);
 });

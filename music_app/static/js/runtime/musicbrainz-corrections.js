@@ -9,7 +9,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
-  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -37,7 +37,7 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 // A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { items: [], nextOffset: 0, loading: null, token: 0, failed: null, shown: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null };
 
 function syncMusicBrainzCorrectionRows() {
   const pages = musicBrainzCorrectionPages;
@@ -78,7 +78,9 @@ function loadNextMusicBrainzCorrectionPage() {
   }
   const offset = pages.nextOffset;
   const token = pages.token;
-  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}`,
+  // The next page is read by key, after this one's last album.
+  const after = offset && pages.nextAfter ? `&after=${encodeURIComponent(pages.nextAfter)}` : '';
+  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}${after}`,
     { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
@@ -86,6 +88,7 @@ function loadNextMusicBrainzCorrectionPage() {
       pages.failed = null;
       pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
       pages.nextOffset = payload.next_offset ?? null;
+      pages.nextAfter = payload.next_after || '';
       return true;
     })
     .catch(() => {
@@ -631,7 +634,7 @@ function buildEditsQueueCorrectionsHtml() {
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}
+    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
 }
@@ -646,6 +649,19 @@ function buildEditsQueueRefreshingHtml() {
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+}
+
+// One-file albums' files are measured in the background to find the gaps between their songs; the queue says how
+// far that is while it runs.
+function buildEditsQueueMeasuringHtml() {
+  const run = editsQueue.measuring;
+  const total = Number(run?.total || 0);
+  if (!total) return '';
+  const checked = Math.min(total, Number(run.checked || 0));
+  const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} files`;
+  return `<div data-edits-queue-measuring>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', title: 'Finding the gaps between songs\u2026',
+    progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -751,7 +767,10 @@ function mountEditsQueueList(key) {
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
-      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key];
+      // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
+      // ahead from the same place would take that read's place.
+      const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
     },
   });
@@ -824,6 +843,19 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
   return payload;
 });
 
+// The queued look ups, a page at a time until the last.
+async function readEditsQueueLookups() {
+  const first = await readEditsQueueJson('/api/musicbrainz/lookups');
+  const queued = Array.isArray(first.queued) ? [...first.queued] : [];
+  let next = first.queued_next;
+  while (next) {
+    const page = await readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`);
+    queued.push(...(page.queued || []));
+    next = page.queued_next;
+  }
+  return { ...first, queued };
+}
+
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened.
 function editsQueueSectionUrl(collapsedKinds) {
   const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
@@ -849,16 +881,38 @@ async function loadUtilityEditsQueue(force = false) {
     Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
     applyEditsQueueUnsavedKind();
   });
-  const lookups = readEditsQueueJson('/api/musicbrainz/lookups').then((payload) => {
-    editsQueue.lookups = Array.isArray(payload.queued) ? payload.queued : [];
+  const lookups = readEditsQueueLookups().then((payload) => {
+    editsQueue.lookups = payload.queued;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
   }, () => { editsQueue.lookups = []; });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
+    if (editsQueue.outdated) {
+      // A change made while this read was on its way (refreshEditsQueueAfterChange): read again, at once when the
+      // queue is shown, else when it is next opened.
+      editsQueue.outdated = false;
+      if (state.utility.activeTab === 'edits-queue') {
+        void loadUtilityEditsQueue(true);
+        return;
+      }
+      editsQueue.kinds = null;
+    }
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
     if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
+}
+
+// A change made outside the queue (an undo from Log History): read again at once when the queue is shown, else when it
+// is next opened. A read already on its way may have started before the change: it is outdated when it ends.
+function refreshEditsQueueAfterChange() {
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
+  editsQueue.kinds = null;
+  return null;
 }
 
 function applyEditsQueueCounts(payload) {
@@ -879,6 +933,7 @@ function applyEditsQueueSections(payload) {
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
   editsQueue.refreshing = payload.refreshing || null;
+  editsQueue.measuring = payload.measuring || null;
   mergeEditsQueueKinds();
 }
 
@@ -1013,7 +1068,7 @@ function buildEditsQueueWriteButtonHtml(reviewer) {
   const label = writing ? `Writing… ${run.written} of ${run.rows}` : `Write to files (${count})`;
   const reason = !editsQueueWrite.enabled && !unsaved ? 'Writing to files is turned off on this server.'
     : writing ? 'Files are being written.' : !count ? 'Nothing is waiting to be written.' : '';
-  const button = ButtonComponent.renderButton({ label, variant: 'primary',
+  const button = ButtonComponent.renderButton({ label, variant: 'primary', size: 'small',
     disabled: Boolean(reason) || editsQueue.busy || !reviewer, attributes: { 'data-edits-queue-write': '1' } });
   return `<span data-edits-queue-write-slot${reason ? ` title="${escapeHtml(reason)}"` : ''}>${button}</span>`;
 }
@@ -1251,7 +1306,8 @@ function editsQueueWithWholeOrders(rows) {
     && orders.has(row.album_key) && !ids.has(row.id))];
 }
 
-async function decideEditsQueueRows(action, picked = null) {
+// `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeOrders(picked);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -1266,7 +1322,8 @@ async function decideEditsQueueRows(action, picked = null) {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))),
+        ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
   if (!bodies.length) {
@@ -1315,40 +1372,102 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
 // on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+// How a split makes its new files, as its dialog says: an MP3 cut as it is, or a converted file in the library's
+// "Convert rare lossless formats to" choice.
+const EDITS_QUEUE_SPLIT_FORMATS = {
+  copy: 'without re-encoding',
+  flac: 'as FLAC files, without quality loss',
+  // DSD has no PCM form to keep exactly: its FLAC parts are 24-bit PCM.
+  dsd: 'as 24-bit FLAC files',
+  mp3: 'as MP3 files (320 kbps), with some quality loss',
+};
+
+// The rows an album's Split dialog decides: the row alone, or of an album held as several files (each row's track
+// number its file's part) the same kind of row of each listed file, in file order.
+function editsQueueSplitRows(row) {
+  if (!(Number(row.track_number) > 0)) return [row];
+  return editsQueueListedRows().filter((other) => other.kind === row.kind && other.album_key === row.album_key
+    && other.section === row.section && Number(other.track_number) > 0)
+    .sort((left, right) => Number(left.track_number) - Number(right.track_number));
+}
+
 async function confirmEditsQueueSplit(row) {
-  let plan;
+  const rows = editsQueueSplitRows(row);
+  let plans;
   try {
-    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}`);
+    // One read per file, each of that file alone: an album holds a few.
+    plans = await Promise.all(rows.map((file) => {
+      const part = Number(file.track_number) > 0 ? `&part=${Number(file.track_number)}` : '';
+      return readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(file.album_key)}${part}`);
+    }));
+    // A file named with its folder when its row shows it so: another file of the album has its name.
+    plans = plans.map((plan, index) => {
+      const shown = String(rows[index].current_value || '');
+      return shown.endsWith(`/${plan.file_name}`) ? { ...plan, file_name: shown } : plan;
+    });
   } catch (error) {
     showToast(error?.message || 'The split could not be read.', 'error', 3200);
     return;
   }
   const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const [plan] = plans;
   // A file the app does not cut stays whole: its CUE sheet plays it as the release's tracks.
   const part = plan.cue ? 'Track' : 'New file';
-  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files', columns: '40px minmax(0,1fr) 70px',
-    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'length', label: 'Length' }],
+  // Where each song starts in the file (CUE frames, 75 a second), as its sheet or split places it; a cut where no
+  // gap was found is marked. None placed yet: no starts.
+  const start = (part) => (Number.isInteger(part.start)
+    ? escapeHtml(length(Math.floor(part.start / 75)))
+      + (part.note === 'best_guess' ? ` ${buildStatusBadgeHtml({ label: 'Best guess', size: 'small' })}` : '')
+    : '');
+  const several = plans.length > 1;
+  let number = 0;
+  // Several files: one table each, under its file name; the release's tracks numbered on across them.
+  const table = plans.map((file, index) => buildCompactDataTable({
+    id: several ? `edits-queue-split-files-${index + 1}` : 'edits-queue-split-files',
+    ariaLabel: several ? file.file_name : (plan.cue ? 'Tracks' : 'New files'),
+    columns: '40px minmax(0,1fr) max-content 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'start', label: 'Start' },
+      { key: 'length', label: 'Length' }],
     // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
-    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) 44px',
-    rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
-      file: escapeHtml(part.name), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped',
+    mobileColumns: '28px minmax(0,1fr) max-content 44px',
+    rows: [...(several ? [{ key: 'file', ariaLabel: file.file_name, fullSpanContent: escapeHtml(file.file_name) }] : []),
+      ...file.parts.map((part) => {
+        number += 1;
+        return { key: String(number), cells: { number: escapeHtml(String(number)), file: escapeHtml(part.name),
+          start: start(part), length: escapeHtml(length(Number(part.length_seconds) || 0)) } };
+      })] })).join('');
   const approved = row.state === 'approved';
+  const count = plans.reduce((total, file) => total + file.parts.length, 0);
+  const names = several ? `${plans.slice(0, -1).map((file) => file.file_name).join(', ')} and ${plans.at(-1).file_name}`
+    : plan.file_name;
   const description = plan.cue
-    ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
-      + 'tracks, each with its track\'s title.'
-    : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
-      + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
-  const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
+    ? `${names} ${several ? 'stay' : 'stays'} as ${several ? 'they are' : 'it is'}. `
+      + `${several ? 'CUE sheets written beside them play them' : 'A CUE sheet written beside it plays it'} `
+      + `as the release's ${count} tracks, each with its track's title.`
+    : `${names} ${several ? 'are' : 'is'} cut into the release's ${count} tracks `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+        || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
+      + `gets its track's tags. ${several ? 'Each original file is' : 'The original file is'} removed only after `
+      + 'every new file is written and checked.';
+  const decided = await showAppFormDialog({ title: `Split into ${count} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+  if (!decided) return;
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is
+  // later; each file's approval keeps its own file's plan, so each file is decided on its own.
+  for (const file of rows) {
+    await decideEditsQueueRows(approved ? 'unapprove' : 'approve', file.members || [file],
+      { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
+  }
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
 async function undoEditsQueueWrittenCue(row) {
   const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
-    body: JSON.stringify({ album_key: row.album_key }) }, 'The CUE sheet could not be removed.');
+    // The sheet of the file the row shows (its change), whatever place that file has in the album's runs now.
+    body: JSON.stringify({ album_key: row.album_key, part: Number(row.track_number) || 0, file: row.current_value }) },
+    'The CUE sheet could not be removed.');
   if (undone) await loadUtilityEditsQueue(true);
   else renderUtilityEditsQueue();
 }

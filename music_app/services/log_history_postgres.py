@@ -35,6 +35,34 @@ def append_params(entry, *, scope):
             'log_payload': Jsonb(item)}
 
 
+_APPEND_MANY_SQL = """
+    with entries as (
+      select * from unnest(%(event_ids)s::text[], %(timestamps)s::timestamptz[], %(payloads)s::jsonb[])
+        with ordinality as entry(event_id, event_timestamp, payload, position)
+    ), head as (
+      insert into ops.log_history_heads as heads (library_id, revision) values (%(library_id)s, %(count)s)
+      on conflict (library_id) do update set revision = heads.revision + %(count)s
+      returning revision
+    )
+    insert into ops.log_history_events (library_id, event_id, revision, event_timestamp, payload)
+    select %(library_id)s, entry.event_id, head.revision - %(count)s + entry.position, entry.event_timestamp,
+           entry.payload
+    from entries entry cross join head"""
+
+
+def append_many(connection, library_id: int, entries) -> None:
+    """Entries written inside a caller's own transaction in one statement, so they commit with the change they
+    record; the head's upsert takes their revisions under its row lock. Pruning is left to the next append."""
+    from psycopg.types.json import Jsonb
+    from .log_history import _normalize_log_history_item
+    items = [_normalize_log_history_item(entry) for entry in entries]
+    if not items:
+        return
+    connection.execute(_APPEND_MANY_SQL, {
+        'library_id': int(library_id), 'count': len(items), 'event_ids': [item['id'] for item in items],
+        'timestamps': [item['timestamp'] for item in items], 'payloads': [Jsonb(item) for item in items]})
+
+
 class LogHistoryPostgresAdapter:
 
     def __init__(self, config, *, connect=None):

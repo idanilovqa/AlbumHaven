@@ -21,6 +21,9 @@ def log_store():
     assert parsed.hostname in {'localhost','127.0.0.1','::1'}
     assert re.fullmatch(r'(?:album_haven_ci_|pytest_|album_haven_fake_e2e)[a-z0-9_]*',parsed.path.lstrip('/'))
     assert setup and urlparse(setup).hostname==parsed.hostname and urlparse(setup).path==parsed.path
+    # Migrated here, through the ledger (a no-op once migrated), so the test needs no other test to run first.
+    from tests.e2e.support import isolatedPostgres
+    isolatedPostgres.apply_all_migrations(setup)
     def connect(): return psycopg.connect(setup,row_factory=dict_row)
     account=None; libraries=[]
     try:
@@ -207,7 +210,7 @@ def test_combine_moves_and_tag_saves_are_found_by_type_date_and_a_changed_value(
     def found(**fields): return ids(history.load_log_history_snapshot(config,scope=scope,query={**window,**fields}))
     assert found(event_types=['Combine moved files'])==[moved['id']]
     assert found(event_types=['Combine wrote tags'])==[tagged['id']]
-    assert found(text='01 - South Reef.flac')==[moved['id']], 'the old file name'
+    assert found(text='01 - South Reef.flac →')==[moved['id']], 'the old file name, moved'
     assert found(text='Tidal Atlas (CD 2)" →')==[tagged['id']], 'an old tag value'
     assert found(text='Disc "1" → "2"')==[tagged['id']], 'a changed value, old to new'
     assert found(text='Hoard')==[], 'no folder of a path'

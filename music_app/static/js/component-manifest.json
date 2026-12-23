@@ -76,6 +76,7 @@
       "js/runtime/utility-renderers-and-actions.js",
       "js/runtime/utility-loop-playback.js",
       "js/runtime/tag-editor-reorder.js",
+      "js/runtime/rating-choice-dialog.js",
       "js/runtime/utility-loaders-and-cover-lookup.js",
       "js/runtime/cover-lookup-modal-and-drawer.js",
       "js/runtime/preview-move-attention.js",
@@ -1140,6 +1141,7 @@
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/pending-tag-edits.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1197,6 +1199,7 @@
     },
     "js/runtime/gallery-refresh-and-status.js": {
       "requires": [
+        "js/navigation-tree.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
@@ -1211,6 +1214,7 @@
         "js/runtime/optimistic-artist-tree.js",
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/player-waveform-peaks.js",
+        "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
         "js/runtime/search-input.js",
@@ -1274,6 +1278,8 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-corrections.js",
+        "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js",
@@ -1334,10 +1340,12 @@
         "js/runtime/musicbrainz-corrections.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/optimistic-artist-tree.js",
         "js/runtime/pending-projection-fetch.js",
         "js/runtime/playback-control-cluster.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/problematic-album-helpers.js",
+        "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
@@ -1480,6 +1488,15 @@
       "requires": [],
       "hostReads": []
     },
+    "js/runtime/rating-choice-dialog.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/utility-loaders-and-cover-lookup.js": {
       "requires": [
         "js/button-component.js",
@@ -1504,6 +1521,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/problem-exclusion-mutations.js",
         "js/runtime/problematic-album-helpers.js",
+        "js/runtime/rating-choice-dialog.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
@@ -1709,6 +1727,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/player-track-source.js",
         "js/runtime/problem-exclusion-mutations.js",
+        "js/runtime/rating-choice-dialog.js",
         "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
@@ -1759,7 +1778,8 @@
         "js/runtime/browser-storage-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-listen-session-helpers.js",
-        "js/runtime/session-csrf-fetch.js"
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },
@@ -1772,7 +1792,8 @@
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-listen-outbox.js",
         "js/runtime/player-loop-playback.js",
-        "js/runtime/session-csrf-fetch.js"
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },
@@ -2043,6 +2064,7 @@
         "js/runtime/player-state-persistence-helpers.js",
         "js/runtime/player-streaming-engine.js",
         "js/runtime/preview-move-attention.js",
+        "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/startup-metrics-helpers.js",

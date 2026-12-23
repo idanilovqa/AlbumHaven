@@ -56,13 +56,15 @@ def _counts(setup_url, params=ALL):
 
 
 def _live_tree(setup_url, params=ALL):
-    """The tree as the whole-series query counts it (the projection must equal it)."""
+    """The tree as the Series view counts each series (the projection must equal it)."""
     from music_app.services import library_browse_postgres as browse
 
     with isolatedPostgres._connect(setup_url) as connection:
-        rows = [browse._row_mapping(row) for row in connection.execute(
+        every = [str(row["mbid"]) for row in connection.execute(
+            "select mbid from integration.musicbrainz_series order by lower(name), mbid").fetchall()]
+        rows = [browse._row_mapping(row) for mbid in every for row in connection.execute(
             browse._series_album_rows_sql(),
-            {**browse._root_sidebar_params(browse._root_sidebar_view_state(params)), "series_mbid": None}).fetchall()]
+            {**browse._root_sidebar_params(browse._root_sidebar_view_state(params)), "series_mbid": mbid}).fetchall()]
     return [{"mbid": mbid, "name": series_rows[0]["series_name"],
              "count": len({row["album_id"] for row in series_rows}),
              "kind": browse._series_projection(series_rows[0])["kind"],

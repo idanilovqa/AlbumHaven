@@ -1462,7 +1462,8 @@ test('the performance job refuses an untrusted ci timing contract before it fetc
   const end = workflow.slice(start + 1).search(/\n  [a-z_0-9]+:\n/);
   const job = workflow.slice(start, start + 1 + end);
   const steps = job.slice(job.indexOf('\n    steps:\n')).split('\n      - name: ').slice(1).map((block) => block.split('\n')[0]);
-  assert.deepEqual(steps.slice(0, 2), ['Checkout pull request', 'Refuse an untrusted ci timing contract']);
+  // Only the git-only trusted base checkout comes between: it reads the checkout before any of its scripts run.
+  assert.deepEqual(steps.slice(0, 3), ['Checkout pull request', 'Checkout trusted fixture downloader', 'Refuse an untrusted ci timing contract']);
   assert.match(job, /- name: Refuse an untrusted ci timing contract\n {8}run: node scripts\/ci\/performance-ci-trust\.cjs\n/);
 });
 
@@ -2455,6 +2456,7 @@ test('artist scroll completion requires all navigation, restoration, presentatio
   const titles = [
     'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
     'root continuation starts eight viewports early and never reaches a hard stop during its real request',
+    'a deep tree scrolls, selects and reloads by window without reading the whole tree',
     'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
     'search and Home destinations do not rebound after settling',
     ...['Cards', 'Covers', 'Rows'].flatMap((view) => [
@@ -2488,9 +2490,10 @@ test('artist scroll completion requires all navigation, restoration, presentatio
     expectedCasePatterns: target.casePatterns || [target.casePattern],
     parsedTestResults,
   };
-  assert.equal(target.casePatterns.length, 26);
-  assert.equal(new Set(target.casePatterns).size, 26);
+  assert.equal(target.casePatterns.length, 27);
+  assert.equal(new Set(target.casePatterns).size, 27);
   assert.match('FTC-GALLERY-NAV-037', new RegExp(target.grep));
+  assert.match('FTC-GALLERY-NAV-052', new RegExp(target.grep));
   assert.equal(target.casePatterns.some((pattern) => pattern.includes('›')), true);
   assert.equal(_private.classifyPerformanceAttempt(record, 'local').outcome, 'passed');
   for (const incomplete of [
@@ -3078,7 +3081,7 @@ test('runSequentialPerformanceSuite executes the default approved performance ta
   assert.equal(calls[12].args.includes('--grep=FTC-SEARCH-NAV-030P'), true);
   assert.equal(calls[13].args.includes('--grep=FTC-GALLERY-STARTUP-005R'), true);
   assert.equal(calls[14].args.includes('--grep=FTC-GALLERY-STARTUP-005S'), true);
-  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)'), true);
+  assert.equal(calls[15].args.includes('--grep=(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)'), true);
   assert.equal(calls[16].args.includes('--grep=FTC-GALLERY-NAV-036'), true);
   assert.equal(calls[17].args.includes('--grep=FTC-GALLERY-STARTUP-005T'), true);
   assert.equal(calls[18].args.includes('--grep=FTC-UTIL-PROBLEMS-010'), true);

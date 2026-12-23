@@ -259,5 +259,71 @@ def test_a_list_of_files_moves_as_one_step_and_publishing_it_again_changes_no_ro
             ([str(source) for source in sources],)).fetchone()["n"]
         assert again == 0
         assert repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["target"]}
-                                                for move in moves]) == [], "a second publication matches no row"
+                                                for move in moves]) == 0, "a second publication matches no row"
     assert counted == [(move["source"], move["target"]) for move in moves]
+
+
+def test_a_rename_that_fails_after_its_files_moved_keeps_its_step_and_recovery_repoints_the_tracks(monkeypatch, tmp_path):
+    # The files are renamed on disk before their tracks are repointed. A failure there rolls the repoint back and leaves
+    # the step planned, so the files sit at their new names while their rows still name the old ones. The next recovery
+    # pass (the tag save completed) finds each file at its new name by its identity and repoints the tracks once.
+    from music_app.services import gallery_projection_postgres, musicbrainz_file_steps as steps
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+
+    setup_url, *_rest = _seed(monkeypatch)
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda _config: None)
+    monkeypatch.setattr(PostgresTagEditIntentRepository, "request_statuses",
+                        lambda _self, ids: {request_id: "completed" for request_id in ids})
+    folder = tmp_path / "Swap"
+    folder.mkdir()
+    sources = [folder / "01.flac", folder / "02.flac"]
+    for index, path in enumerate(sources, start=1):
+        path.write_bytes(b"audio %d" % index)
+    with isolatedPostgres._connect(setup_url) as connection:
+        tracks = connection.execute(
+            "select tracks.id, tracks.library_id from library.local_tracks tracks join library.local_albums albums"
+            " on albums.id = tracks.album_id where albums.album_key = 'rel-cedar' order by tracks.track_number").fetchall()
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, %s, 'main_library', true) returning id", (tracks[0]["library_id"], str(tmp_path))).fetchone()["id"]
+        for track, path in zip(tracks, sources):
+            connection.execute("update library.local_tracks set track_key = %s where id = %s", (str(path), track["id"]))
+            connection.execute(
+                "insert into library.local_track_files (track_id, library_root_id, private_path, relative_path, metadata)"
+                " values (%s, %s, %s, %s, '{}'::jsonb)", (track["id"], root_id, str(path), f"Swap\\{path.name}"))
+        ids = [int(track["id"]) for track in tracks]
+        moves = []
+        for number, path in enumerate(sources, start=1):
+            volume_id, object_id = steps._identity(str(path))
+            moves.append({"source": str(path), "target": str(folder / f"CD{number} - Side" / path.name),
+                          "temp": str(folder / f".t{number}.flac"), "volume_id": volume_id, "object_id": object_id})
+        step_id = record_step(connection, library_id=int(tracks[0]["library_id"]), album_key="rel-cedar",
+                              kind="rename", moves=moves, request_id="00000000-0000-4000-8000-00000000e1a1")
+    service = _steps_service(setup_url, tmp_path, [], None)
+    before = [(track_id, str(path), f"Swap\\{path.name}", str(path)) for track_id, path in zip(ids, sources)]
+
+    def fails(_connection, _moves, **_options):
+        raise RuntimeError("repoint failed")
+
+    monkeypatch.setattr(steps, "repoint_renamed", fails)
+    try:
+        service.rename(step_id, moves)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the failure reaches the caller")
+    targets = [folder / f"CD{number} - Side" / path.name for number, path in enumerate(sources, start=1)]
+    assert [path.exists() for path in (*sources, *targets)] == [False, False, True, True], "the files moved on disk"
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _paths(connection, ids) == before, "the rows still name the old paths"
+        assert [int(step["id"]) for step in planned_steps(connection)] == [step_id], "the step stays planned"
+
+    monkeypatch.setattr(steps, "repoint_renamed", repoint_renamed)
+    assert service.recover() == [(step_id, None)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert _paths(connection, ids) == [(track_id, str(target), f"Swap\\{target.parent.name}\\{target.name}", str(target))
+                                           for track_id, target in zip(ids, targets)]
+        assert planned_steps(connection) == []
+        assert connection.execute("select state from library.musicbrainz_file_steps where id = %s",
+                                  (step_id,)).fetchone()["state"] == "done"
+    assert [path.read_bytes() for path in targets] == [b"audio 1", b"audio 2"]

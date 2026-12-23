@@ -20,19 +20,26 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_enrichment import retry_delay
 from music_app.services.musicbrainz_evidence import (
+    RELEASE_IN_SEVERAL_FILES,
     SPECIAL_PURPOSE_ARTISTS,
     album_level,
-    album_signals,
     candidate_name_keys,
     name_keys,
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks
+from music_app.services.musicbrainz_track_order import (
+    file_runs,
+    lengths_agree_in_place,
+    pair_copies,
+    pair_tracks,
+    release_signals,
+)
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -178,14 +185,20 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     if len(discs) > 1:
         candidates += [(disc, [track for track in release["tracks"] if track["disc"] == disc]) for disc in discs]
     for disc, tracks in candidates:
-        signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
-        if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
+        signals = release_signals(album, {"first_release_date": year, "tracks": tracks})
+        # A few files that are the whole release, each several of its tracks, are named as no song: the exact title decides.
+        if album_level(agreement, signals) == "strong" and _CERTAIN <= signals \
+                or RELEASE_IN_SEVERAL_FILES in signals and agreement == "exact":
             return _found_album(album, release, tracks, disc, signals)
     return None
 
 
 def _found_album(album, release, tracks, disc, signals, *, titled: bool = True) -> dict[str, object]:
-    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks, titled=titled),
+    paired = _pairing(album.get("tracks") or [], tracks, titled=titled)
+    if paired["file_runs"]:
+        signals = {*signals, RELEASE_IN_SEVERAL_FILES}
+    pair_copies(album, paired["track_pairing"])
+    return {**{key: release.get(key) for key in _DETAILS}, **paired,
             "local_album_id": album.get("id"), "local_title": album["title"],
             "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
             "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
@@ -269,7 +282,9 @@ def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, objec
     labels = {(disc, place): track["position"]
               for disc, listed in _media(tracks).items() for place, track in enumerate(listed, start=1)}
     paired = pair_discogs_tracks(local_tracks, tracks, titled=titled)
-    return {"match_quality": paired["quality"], "track_pairing": [
+    return {"match_quality": paired["quality"], "file_runs": file_runs(
+        paired["pairing"], paired["missing"], paired["unpaired"],
+        {disc: len(listed) for disc, listed in _media(tracks).items()}), "track_pairing": [
         {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
 
 
@@ -346,8 +361,8 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     return {"classification": "not_found"}
 
 
-def search_album_alone(album: dict[str, object], *, artist_name: str,
-                       discogs: DiscogsMetadataClient) -> dict[str, object]:
+def search_album_alone(album: dict[str, object], *, artist_name: str, discogs: DiscogsMetadataClient,
+                       fetched: list | None = None) -> dict[str, object]:
     """The Discogs release of an album whose artist neither MusicBrainz nor Discogs found (G8): one search of its
     title, then one of its title and the local artist name, two releases from each. Under any credit (Discogs may
     spell the artist otherwise), a release counts only when its title, track titles, track count and lengths all
@@ -364,6 +379,8 @@ def search_album_alone(album: dict[str, object], *, artist_name: str,
                     continue
                 asked.add(candidate["id"])
                 release = (_call(budget, discogs.release, candidate["id"]) or {}).get("release")
+                if release and fetched is not None:
+                    fetched.append(("artist" if search.get("artist") else "title", release))
                 agreement = release and _agreement(local_title, release["title"], (artist_name,))
                 certain = agreement and _certain_album(album, agreement, release, release.get("year"))
                 if certain and "durations" in certain["signals"]:
@@ -439,10 +456,13 @@ class DiscogsFallbackProcessor:
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
-        stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+        try:
+            stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+            context = {} if stale else self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
+        except CopiesOutOfDate:
+            return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
         if stale:
             return self._refresh(job_id, attempts, worker_id, stale, observed_at)
-        context = self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
         outcome = resolve_with_discogs(context, discogs=self._discogs, musicbrainz=self._musicbrainz)
         classification = str(outcome.get("classification") or "provider_unavailable")
         if classification not in {"found", "not_found"}:

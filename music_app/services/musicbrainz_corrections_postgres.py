@@ -28,7 +28,8 @@ from music_app.services.discogs_correction_source import SOURCE as DISCOGS, disc
 from music_app.services.musicbrainz_correction_kinds import (
     WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
-    CUE_EXISTS, CUE_KIND, CUE_STEP, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL)
+    CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
+    SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -41,6 +42,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
+from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
@@ -244,9 +246,36 @@ _ALBUM_FOLDERS_SQL = f"""(
           group by track_file.folder_key) own
     having count(*) > 1)"""
 
+def _cue_present_sql(file: str, *, part: str | None) -> str:
+    """Whether a CUE sheet the app does not play is already there under the name of ``file`` (a local_track_files
+    alias): the scan's index holds it (by root and path), the app's last try to write one found it (the album's steps
+    index; of several files, that file's step), or Undo put it back over the app's (the decisions' key; of several
+    files, that file's row, by its name: its place in the runs may change)."""
+    own_step = "" if part is None else f" and steps.moves -> 0 ->> 'source' = {file}.private_path"
+    own_row = "" if part is None else f" and {path_ends_with_sql(f'{file}.private_path', 'undone.current_value')}"
+    return f"""(coalesce((select steps.state = 'failed' and steps.reason = '{CUE_EXISTS}'
+                      from library.musicbrainz_file_steps steps
+                      where steps.library_id = albums.library_id and steps.album_key = albums.album_key
+                        and steps.kind = '{CUE_STEP}'{own_step}
+                      order by steps.id desc limit 1), false)
+            or exists (select 1 from library.local_album_musicbrainz_correction_decisions undone
+                       where undone.library_id = albums.library_id
+                         and undone.album_key = albums.album_key and undone.field = 'cue_replace'
+                         and undone.decision = 'undone'{own_row})
+            or exists (select 1 from library.cue_programs program
+                       join library.library_roots root on root.id = program.library_root_id
+                       where program.library_id = albums.library_id
+                         and program.library_root_id = {file}.library_root_id
+                         and program.source_kind = 'external' and program.source_status <> 'offline'
+                         and program.source_identity = regexp_replace(
+                               replace(substr({file}.private_path, length(rtrim(root.root_path, '\\/')) + 2),
+                                       '\\', '/'),
+                               '\\.[^./]*$', '') || '.cue'))"""
+
+
 # An album that is one file holding its whole decided release (musicbrainz_one_file): the file's name, the
 # release's track count, whether the release's lengths fit the file (every length known, the last track starting
-# inside it, as track_starts counts), and whether a CUE sheet the app does not play is already there under the file's
+# inside it), and whether a CUE sheet the app does not play is already there under the file's
 # name: the scan's index holds it (by root and path), the app's last try to write one found it (the album's steps
 # index), or Undo put it back over the app's (the decisions' key). Null otherwise, so other signatures hold. The
 # album's tracks, the release and the sheet, by key.
@@ -262,41 +291,75 @@ _ONE_FILE_INPUT_SQL = f"""(
                             from jsonb_array_elements(releases.media) with ordinality medium(value, n)
                             cross join lateral jsonb_array_elements(coalesce(medium.value -> 'tracks', '[]'::jsonb))
                               with ordinality track(value, n)) lengths),
-             'cue_present', coalesce((select steps.state = 'failed' and steps.reason = '{CUE_EXISTS}'
-                                      from library.musicbrainz_file_steps steps
-                                      where steps.library_id = albums.library_id and steps.album_key = albums.album_key
-                                        and steps.kind = '{CUE_STEP}'
-                                      order by steps.id desc limit 1), false)
-                            or exists (select 1 from library.local_album_musicbrainz_correction_decisions undone
-                                       where undone.library_id = albums.library_id
-                                         and undone.album_key = albums.album_key and undone.field = 'cue_replace'
-                                         and undone.decision = 'undone')
-                            or exists (select 1 from library.cue_programs program
-                                       join library.library_roots root on root.id = program.library_root_id
-                                       where program.library_id = albums.library_id
-                                         and program.library_root_id = file.library_root_id
-                                         and program.source_kind = 'external' and program.source_status <> 'offline'
-                                         and program.source_identity = regexp_replace(
-                                               replace(substr(file.private_path, length(rtrim(root.root_path, '\\/')) + 2),
-                                                       '\\', '/'),
-                                               '\\.[^./]*$', '') || '.cue'))
+             'cue_present', {_cue_present_sql("file", part=None)})
     from library.local_tracks tracks
     join library.local_track_files file on file.track_id = tracks.id
     where tracks.album_id = albums.id and decision.state = 'release'
       and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
       and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1
     order by file.id limit 1)"""
-# The CUE sheet the app wrote for the album (0459), by its key: its file's name and its track count (the release's
-# when the sheet recorded no tracks, as its split reads them).
+# An album held as several files, each a run of its decided release's tracks (musicbrainz_one_file.file_parts): the
+# decision's runs in file order (its MusicBrainz release's, else the Discogs release's it is compared against), each
+# with its file's name, length and whether a sheet the app does not play is already there. Null otherwise, so other
+# signatures hold. Each file by its track's key.
+_FILE_RUNS_SQL = f"""case
+      when decision.state = 'release' and '{SEVERAL_FILES_SIGNAL}' = any(decision.signals) then decision.file_runs
+      when discogs.id is not null then (
+        select found.file_runs from (
+          select 1 as rank, fallback.file_runs, fallback.signals from library.local_album_discogs_releases fallback
+          where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key
+          union all
+          select 2, lookup.file_runs, lookup.signals from library.local_album_discogs_lookups lookup
+          where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key
+            and lookup.state = 'found') found
+        where '{SEVERAL_FILES_SIGNAL}' = any(found.signals) order by found.rank limit 1)
+    end"""
+# The CUE sheets the app wrote for the album (0459, 0478), by its key: each one's file's name, its track count (the
+# release's when the sheet recorded no tracks, as its split reads them), and ``file_part``, the part of the file it
+# plays now (0 for the album's one file; null when its file is no longer one of the album's files to write): a
+# sheet stays tied to its own file when the runs change order or the album becomes several files.
 _WRITTEN_CUE_INPUT_SQL = f"""(
-    select json_build_object('file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
+    select json_agg(json_build_object('part', written.part,
+                             'file_part', coalesce(
+                               (select run.n::integer
+                                from jsonb_array_elements(coalesce({_FILE_RUNS_SQL}, '[]'::jsonb))
+                                  with ordinality run(value, n)
+                                join library.local_tracks run_track
+                                  on run_track.id = (run.value ->> 'local_track_id')::bigint
+                                 and run_track.album_id = albums.id
+                                join library.local_track_files run_file on run_file.track_id = run_track.id
+                                where run_file.private_path = written.audio_path
+                                order by run.n limit 1),
+                               (select 0 from library.local_tracks one_track
+                                join library.local_track_files one_file on one_file.track_id = one_track.id
+                                where one_track.album_id = albums.id and written.part = 0
+                                  and one_file.private_path = written.audio_path
+                                  and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
+                                limit 1)),
+                             'file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
+                             'shown_name', {shown_file_name_sql("written.audio_path", "albums.id")},
                              'track_count', coalesce(nullif(jsonb_array_length(written.tracks), 0),
                                                      (select count(*) from jsonb_array_elements(releases.media) media(medium)
                                                       cross join lateral jsonb_array_elements(
                                                         coalesce(media.medium -> 'tracks', '[]'::jsonb)))),
-                             'replaced', written.previous_content is not null)
+                             'replaced', written.previous_content is not null) order by written.part)
     from library.musicbrainz_written_cue_sheets written
     where written.library_id = albums.library_id and written.album_key = albums.album_key)"""
+_SEVERAL_FILES_INPUT_SQL = f"""(
+    select json_agg(json_build_object(
+             'local_track_id', run.value -> 'local_track_id', 'release_disc', run.value -> 'release_disc',
+             'release_position', run.value -> 'release_position', 'count', run.value -> 'count',
+             'file_name', regexp_replace(file.private_path, '^.*[\\\\/]', ''),
+             'shown_name', {shown_file_name_sql("file.private_path", "albums.id")},
+             'duration_seconds', tracks.duration_seconds,
+             'cue_present', {_cue_present_sql("file", part="run.n")}) order by run.n)
+    from jsonb_array_elements(coalesce({_FILE_RUNS_SQL}, '[]'::jsonb)) with ordinality run(value, n)
+    left join library.local_tracks tracks
+      on tracks.id = (run.value ->> 'local_track_id')::bigint and tracks.album_id = albums.id
+    left join lateral (
+      select private_path, library_root_id from library.local_track_files
+      where track_id = tracks.id order by id limit 1
+    ) file on true)"""
 
 # Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
 # The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
@@ -369,7 +432,9 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null unless the album's files are in more than one folder, so other signatures hold.
              {_ALBUM_FOLDERS_SQL},
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
-             {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text)) as signature,
+             {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
+             -- Null unless the album is several files of its release, so other signatures hold.
+             {_SEVERAL_FILES_INPUT_SQL}::text)) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -402,7 +467,8 @@ _COMPARE_SQL = f"""
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
            {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
            {_EDITION_TITLES_SQL} as edition_titles,
-           {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cue,
+           {_ONE_FILE_INPUT_SQL} as one_file, {_WRITTEN_CUE_INPUT_SQL} as written_cues,
+           {_SEVERAL_FILES_INPUT_SQL} as file_runs,
            coalesce((select json_agg(json_build_object(
                        'track_id', tracks.id,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
@@ -551,6 +617,13 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text, extra boolean, local_track_id bigint);
 """
 
+# The given albums, each once. A read of their rows looks each album up by its key in a lateral of its own (offset 0
+# keeps the planner from joining it as one set), so it reads those albums whatever the library holds.
+_KEYS_CTE = """keys as (
+      select active_library.library_id, given.album_key
+      from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
+      cross join active_library
+    )"""
 # An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
 # The undone check reads the stored album's own rows (aliased ``stored``).
@@ -561,24 +634,32 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
 # total: no comparison runs when it opens, and the library is never counted or sorted.
 _SUMMARIES_SQL = _active_library_cte() + f"""
+    , {_KEYS_CTE}
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
-    from library.local_album_musicbrainz_corrections stored
-    join active_library on active_library.library_id = stored.library_id
-    join library.local_albums albums
-      on albums.library_id = stored.library_id and albums.album_key = stored.album_key
-    left join library.local_artists artists on artists.id = albums.artist_id
-    where {_NEEDS_CORRECTION_SQL}
-      and stored.album_key = any(%(album_keys)s::text[]);
+    from keys
+    cross join lateral (
+      select * from library.local_album_musicbrainz_corrections
+      where library_id = keys.library_id and album_key = keys.album_key offset 0
+    ) stored
+    cross join lateral (
+      select * from library.local_albums
+      where library_id = keys.library_id and album_key = keys.album_key offset 0
+    ) albums
+    left join lateral (
+      select name from library.local_artists where id = albums.artist_id offset 0
+    ) artists on true
+    where {_NEEDS_CORRECTION_SQL};
 """
-# A page walks the page index to its offset: no summary read, no sort. (Offset, not a cursor: the
-# approved E2E asserts the request's offset.)
+# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
+# without that cursor names its place by the offset alone, which the index is walked to.
 _SUMMARY_PAGE_SQL = _active_library_cte() + f"""
-    select groups.album_key
+    select groups.album_key, groups.sort_title
     from library.local_album_musicbrainz_correction_groups groups
     where groups.library_id = (select library_id from active_library)
       and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
+      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
     order by groups.sort_title, groups.album_key
     offset %(offset)s limit %(limit)s;
 """
@@ -655,7 +736,7 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
 _LISTED_SQL = _active_library_cte() + f"""
-    , rows as (
+    , {_KEYS_CTE}, rows as (
       select correction.*, stored.review_whole, coalesce(decision.decision = 'approved', false) as chosen,
              {_CLEARED_SQL} as cleared,
              case when {_WRITTEN_SQL} then 'written'
@@ -666,12 +747,16 @@ _LISTED_SQL = _active_library_cte() + f"""
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
              end as state
-      from library.local_album_musicbrainz_correction_rows correction
-      join active_library on active_library.library_id = correction.library_id
-      join library.local_album_musicbrainz_corrections stored
-        on stored.library_id = correction.library_id and stored.album_key = correction.album_key
+      from keys
+      cross join lateral (
+        select review_whole from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) stored
+      cross join lateral (
+        select * from library.local_album_musicbrainz_correction_rows
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) correction
       left join library.local_album_musicbrainz_correction_decisions decision on {_DECISION_MATCH}
-      where correction.album_key = any(%(album_keys)s::text[])
     ), listed as (
       select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}' else kind end
@@ -714,13 +799,19 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
       where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
     ), removed as (
+      -- By row address: only this statement's writer, holding _LOCK_SQL's lock, changes this table.
       delete from library.local_album_musicbrainz_correction_groups groups
-      using active_library
-      where groups.library_id = active_library.library_id
-        and groups.album_key = any(%(album_keys)s::text[])
-        and not exists (select 1 from desired
-                        where desired.album_key = groups.album_key and desired.section = groups.section
-                          and desired.grouping = groups.grouping)
+      where groups.ctid = any(array(
+        select held.row_address
+        from keys
+        cross join lateral (
+          select ctid as row_address, album_key, section, grouping
+          from library.local_album_musicbrainz_correction_groups
+          where library_id = keys.library_id and album_key = keys.album_key offset 0
+        ) held
+        where not exists (select 1 from desired
+                          where desired.album_key = held.album_key and desired.section = held.section
+                            and desired.grouping = held.grouping)))
     )
     insert into library.local_album_musicbrainz_correction_groups as groups
       (library_id, album_key, section, grouping, sort_title, row_count)
@@ -761,8 +852,40 @@ _WRITE_ALBUMS_SQL = _active_library_cte() + f"""
     order by groups.sort_title, groups.album_key
     limit %(limit)s;
 """
-# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically) with
-# its library and album ids.
+# The given albums with a CUE sheet row, by their ids and then 0198's album index.
+_SHEET_ROW_ALBUMS_SQL = f"""
+    select distinct albums.album_key
+    from library.local_albums albums
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = albums.library_id and correction.album_key = albums.album_key
+     and correction.kind = '{CUE_KIND}'
+    where albums.id = any(%(album_ids)s::bigint[]);
+"""
+# The active library's albums with a CUE sheet row, by key: an index range of 0198's kind index.
+_SHEET_ALBUMS_SQL = _active_library_cte() + f"""
+    select distinct correction.album_key
+    from active_library
+    join library.local_album_musicbrainz_correction_rows correction
+      on correction.library_id = active_library.library_id and correction.mode in ('auto', 'review')
+     and correction.kind = '{CUE_KIND}' and correction.album_key > %(after)s
+    order by correction.album_key
+    limit %(limit)s;
+"""
+_SHEET_CATCH_UP_SQL = _active_library_cte() + """
+    select catch_up.after_album_key from active_library
+    join ops.musicbrainz_one_file_sheet_catch_up catch_up on catch_up.library_id = active_library.library_id;
+"""
+_SAVE_SHEET_CATCH_UP_SQL = _active_library_cte() + """
+    insert into ops.musicbrainz_one_file_sheet_catch_up (library_id, after_album_key, finished_at, updated_at)
+    select library_id, %(after)s, case when %(after)s::text is null then %(observed_at)s end, %(observed_at)s
+    from active_library
+    on conflict (library_id) do update
+    set after_album_key = excluded.after_album_key,
+        finished_at = coalesce(excluded.finished_at, ops.musicbrainz_one_file_sheet_catch_up.finished_at),
+        updated_at = excluded.updated_at;
+"""
+# One album's rows to write (approved, and with "Write in tags" or %(picked)s rows those applied automatically; with
+# %(picked)s also a CUE sheet row still waiting) with its library and album ids.
 _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     select listed.library_id, local.id as album_id, listed.field, listed.disc_number, listed.track_number,
            listed.current_value, listed.proposed_value, listed.kind, listed.local_track_id,
@@ -776,7 +899,10 @@ _ALBUM_WRITE_ROWS_SQL = _LISTED_SQL + f"""
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
-    where listed.state in ('applied', 'approved') and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
+    where (listed.state in ('applied', 'approved')
+           -- A CUE sheet is written without a click once its songs can be placed (the writer picks its row).
+           or (%(picked)s and listed.kind = '{CUE_KIND}' and listed.state = 'pending'))
+      and (listed.chosen or %(picked)s or {_WRITES_AUTOMATIC_SQL})
     order by listed.disc_number, listed.track_number, listed.field;
 """
 # The album's compared tracks at the places its rows name them (an untagged disc as _ALBUM_ROWS_SQL places it),
@@ -792,7 +918,9 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
            -- A track a CUE sheet plays: its corrections go into the sheet (by the segments' key).
            exists (select 1 from library.cue_track_segments segment where segment.track_id = tracks.id) as cue,
            -- A moved found track is named by its title as the app shows it.
-           coalesce(tracks.corrected_title, tracks.title) as title
+           coalesce(tracks.corrected_title, tracks.title) as title,
+           -- The folder rule's lengths: one song under another title in two folders.
+           tracks.duration_seconds
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id
@@ -870,23 +998,40 @@ _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
 # Each track row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged
 # disc (as _SYNC_SQL places it). Only the page's albums' tracks are read.
 _KIND_PAGE_SQL = _LISTED_SQL + f"""
-    , page_tracks as (
+    , page_albums as materialized (
+      select albums.*, artists.name as artist_name, stored.source, stored.release_mbid::text as release_mbid,
+             stored.discogs_release_id
+      from keys
+      cross join lateral (
+        select id, library_id, album_key, artist_id, title, release_year, cover_path, corrected_title,
+               corrected_album_artist, corrected_release_year
+        from library.local_albums where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) albums
+      left join lateral (
+        select name from library.local_artists where id = albums.artist_id offset 0
+      ) artists on true
+      left join lateral (
+        select source, release_mbid, discogs_release_id from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) stored on true
+    ), page_tracks as (
       select tracks.album_id, tracks.track_number, tracks.title,
              case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                   when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by tracks.album_id) then 0
                   else 1 end as disc_number
-      from library.local_albums local
-      join active_library on active_library.library_id = local.library_id
-      join library.local_tracks tracks on tracks.album_id = local.id
-      where local.album_key = any(%(album_keys)s::text[]) and {COMPARED_TRACK_SQL}
+      from page_albums
+      cross join lateral (
+        select * from library.local_tracks where album_id = page_albums.id offset 0
+      ) tracks
+      where {COMPARED_TRACK_SQL}
     )
-    select listed.grouping as kind, listed.album_key, local.title as album_title, artists.name as artist_name,
+    select listed.grouping as kind, listed.album_key, local.title as album_title, local.artist_name,
            local.release_year as year,
-           local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
+           local.cover_path, local.source, local.release_mbid, local.discogs_release_id,
            (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
            -- A found track's album folder is named by the album as the app shows it.
            coalesce(local.corrected_release_year, local.release_year) as folder_year,
-           coalesce(local.corrected_album_artist, artists.name) as folder_artist,
+           coalesce(local.corrected_album_artist, local.artist_name) as folder_artist,
            coalesce(local.corrected_title, local.title) as folder_album,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
@@ -897,10 +1042,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'move_folder_custom', target.folder_name_custom)
                     order by listed.disc_number, listed.track_number, listed.field) as rows
     from listed
-    join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-    left join library.local_artists artists on artists.id = local.artist_id
-    left join library.local_album_musicbrainz_corrections stored
-      on stored.library_id = local.library_id and stored.album_key = local.album_key
+    join page_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
     left join lateral (
       select min(page_tracks.title) as title from page_tracks
       where listed.track_number > 0 and page_tracks.album_id = local.id
@@ -923,14 +1065,20 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[]) and not listed.cleared
-    group by listed.grouping, listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
-             stored.release_mbid, stored.discogs_release_id;
+    group by listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
+             local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
+             local.corrected_album_artist, local.corrected_title;
 """
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
-_ONE_FILE_PLAN_SQL = _active_library_cte() + """
-    select albums.library_id, albums.album_key, coalesce(written.audio_path, one.private_path) as path,
+_ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
+    select albums.library_id, albums.album_key, albums.id as album_id,
+           coalesce(written.audio_path, one.private_path) as path,
+           -- Of several files (``part`` from 1), the file's run of the release's tracks; the release a Discogs one
+           -- where MusicBrainz has none.
+           case when %(part)s > 0 then ({_FILE_RUNS_SQL}) -> (%(part)s - 1) end as file_run,
+           discogs.title as discogs_title, discogs.tracks as discogs_tracks, discogs.artists as discogs_artists,
            coalesce(one.duration_seconds, (select max(media.decoded_duration_frames) / 75.0
                                            from library.cue_media_sources media
                                            where media.private_path = written.audio_path)) as duration_seconds,
@@ -938,19 +1086,42 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + """
            releases.title as album_title, releases.artist_credit, releases.media,
            left(releases.release_date, 4) as year, decision.release_mbid::text as release_mbid,
            releases.release_group_mbid::text as release_group_mbid,
-           written.cue_path as written_cue_path, written.content as written_content, written.tracks as written_tracks
+           written.cue_path as written_cue_path, written.content as written_content, written.tracks as written_tracks,
+           -- The library's "Convert rare lossless formats to": the format a converted file's parts are made in.
+           (select settings.settings_payload ->> 'rare_lossless_format' from library.library_root_settings settings
+            where settings.library_id = albums.library_id) as setting_format,
+           approval.split_format as approved_format, approval.approved_starts, approval.file_size_bytes,
+           approval.file_mtime_ns
     from library.local_albums albums
-    join library.local_album_musicbrainz_releases decision
+    left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    {_DISCOGS_RELEASE}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
-    left join library.musicbrainz_written_cue_sheets written
-      on written.library_id = albums.library_id and written.album_key = albums.album_key
     left join lateral (
       select file.private_path, file.library_root_id, tracks.duration_seconds
       from library.local_tracks tracks join library.local_track_files file on file.track_id = tracks.id
-      where tracks.album_id = albums.id order by file.id limit 1
+      where tracks.album_id = albums.id
+        and (%(part)s = 0 or tracks.id = (({_FILE_RUNS_SQL}) -> (%(part)s - 1) ->> 'local_track_id')::bigint)
+      order by file.id limit 1
     ) one on true
+    -- The sheet the app wrote for this file: of the album's one file, its part 0 sheet; of several, the sheet whose
+    -- audio is this run's file, whatever part it was written as.
+    left join lateral (
+      select sheet.* from library.musicbrainz_written_cue_sheets sheet
+      where sheet.library_id = albums.library_id and sheet.album_key = albums.album_key
+        and (case when %(part)s = 0 then sheet.part = 0 else sheet.audio_path = one.private_path end)
+      order by sheet.id desc limit 1
+    ) written on true
     left join library.library_roots roots on roots.id = one.library_root_id
+    -- The plan its approval kept (0467): an album in one file has one approved split or CUE sheet row at a time.
+    left join lateral (
+      select decision.split_format, decision.approved_starts, decision.file_size_bytes, decision.file_mtime_ns
+      from library.local_album_musicbrainz_correction_decisions decision
+      where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+        and decision.field in ('{SPLIT_FIELD}', '{CUE_FIELD}', '{CUE_REPLACE_FIELD}') and decision.decision = 'approved'
+        and decision.track_number = %(part)s
+      order by decision.decided_at desc limit 1
+    ) approval on true
     where albums.library_id = coalesce(%(library_id)s, (select library_id from active_library))
       and albums.album_key = %(album_key)s
 """
@@ -968,13 +1139,17 @@ _RECORD_DECISION_SQL = """
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
-        decided_by_account_id, decided_at)
+        decided_by_account_id, decided_at, split_format, approved_starts, file_size_bytes, file_mtime_ns)
       select library_id, album_key, field, disc_number, track_number, current_value, proposed_value,
-             %(decision)s, %(account_id)s, %(now)s
+             %(decision)s, %(account_id)s, %(now)s,
+             -- An album in one file, approved alone from its dialog, keeps the plan it showed (0467); null otherwise.
+             %(split_format)s, %(approved_starts)s::integer[], %(file_size_bytes)s, %(file_mtime_ns)s
       from chosen
       on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
       do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
-                    decided_at = excluded.decided_at
+                    decided_at = excluded.decided_at, split_format = excluded.split_format,
+                    approved_starts = excluded.approved_starts, file_size_bytes = excluded.file_size_bytes,
+                    file_mtime_ns = excluded.file_mtime_ns
       returning album_key
     )
 """ + _DECIDED_SQL
@@ -1009,6 +1184,8 @@ _RECORD_CLEAR_SQL = """
     )
 """ + _DECIDED_SQL
 # Approval is cleared by removing the decision: the row waits again.
+# What an approval of one album in one file keeps (0467).
+_APPROVED_PLAN_KEYS = ("split_format", "approved_starts", "file_size_bytes", "file_mtime_ns")
 _CLEAR_DECISION_SQL = """
     ), decided as (
       delete from library.local_album_musicbrainz_correction_decisions decision
@@ -1095,16 +1272,21 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 # on each track whose artist is still the old name, in any case, as approving it writes them. Returns the albums
 # whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
-    , scope as (
-      select albums.id, albums.library_id, albums.album_key
-      from library.local_albums albums
-      join active_library on active_library.library_id = albums.library_id
-      where albums.album_key = any(%(album_keys)s::text[])
+    , {_KEYS_CTE}, scope as (
+      select albums.id, keys.library_id, keys.album_key
+      from keys
+      cross join lateral (
+        select id from library.local_albums
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) albums
     ), applied as materialized (
       select correction.album_key, correction.field, correction.disc_number, correction.track_number,
              correction.current_value, correction.proposed_value, correction.kind, correction.local_track_id
-      from library.local_album_musicbrainz_correction_rows correction
-      join scope on scope.library_id = correction.library_id and scope.album_key = correction.album_key
+      from scope
+      cross join lateral (
+        select * from library.local_album_musicbrainz_correction_rows
+        where library_id = scope.library_id and album_key = scope.album_key offset 0
+      ) correction
       where ({_STATE_SQL}) in {_SHOWN_STATES}
     ), album_values as (
       select scope.id,
@@ -1121,45 +1303,49 @@ _SYNC_SQL = _active_library_cte() + f"""
       set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist,
           corrected_release_year = album_values.release_year
       from album_values
-      where albums.id = album_values.id
+      -- The array has the rows found by their ids, never by reading the table (likewise the tracks below).
+      where albums.id = any(array(select id from scope)) and albums.id = album_values.id
         and (albums.corrected_title is distinct from album_values.title
              or albums.corrected_album_artist is distinct from album_values.album_artist
              or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
-    ), disc_tags as (
+    ), scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
-      select tracks.album_id, bool_or(coalesce(tracks.disc_number, 0) > 0) as tagged
+      select tracks.id, tracks.track_number, scope.album_key, track_artist.name as artist_name,
+             case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                  when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by scope.id) then 0
+                  else 1 end as disc_number
       from scope
-      join library.local_tracks tracks on tracks.album_id = scope.id
-      group by tracks.album_id
+      cross join lateral (
+        select id, disc_number, track_number, artist_id from library.local_tracks where album_id = scope.id offset 0
+      ) tracks
+      left join lateral (
+        select name from library.local_artists where id = tracks.artist_id offset 0
+      ) track_artist on true
     ), track_values as (
-      select tracks.id, scope.album_key,
+      select tracks.id, tracks.album_key,
              max(applied.proposed_value) filter (where applied.field = 'title') as title,
              coalesce(max(applied.proposed_value) filter (where applied.field = 'artist'),
                       max(renamed.proposed_value)) as artist,
              max(applied.proposed_value::integer)
                filter (where applied.field = 'track_number' and applied.proposed_value ~ '^0*[1-9][0-9]{{0,3}}$')
                as track_number
-      from scope
-      join library.local_tracks tracks on tracks.album_id = scope.id
-      join disc_tags on disc_tags.album_id = scope.id
+      from scope_tracks tracks
       left join applied
-        on applied.album_key = scope.album_key and applied.field in ('title', 'artist', 'track_number')
-       and applied.disc_number = case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
-                                      when disc_tags.tagged then 0 else 1 end
+        on applied.album_key = tracks.album_key and applied.field in ('title', 'artist', 'track_number')
+       and applied.disc_number = tracks.disc_number
        and applied.track_number = tracks.track_number
        and (applied.local_track_id is null or applied.local_track_id = tracks.id)
-      left join library.local_artists track_artist on track_artist.id = tracks.artist_id
       left join applied renamed
-        on renamed.album_key = scope.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
-       and lower(track_artist.name) = lower(renamed.current_value)
-      group by tracks.id, scope.album_key
+        on renamed.album_key = tracks.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
+       and lower(tracks.artist_name) = lower(renamed.current_value)
+      group by tracks.id, tracks.album_key
     ), tracks_changed as (
       update library.local_tracks tracks
       set corrected_title = track_values.title, corrected_artist = track_values.artist,
           corrected_track_number = track_values.track_number
       from track_values
-      where tracks.id = track_values.id
+      where tracks.id = any(array(select id from scope_tracks)) and tracks.id = track_values.id
         and (tracks.corrected_title is distinct from track_values.title
              or tracks.corrected_artist is distinct from track_values.artist
              or tracks.corrected_track_number is distinct from track_values.track_number)
@@ -1168,17 +1354,18 @@ _SYNC_SQL = _active_library_cte() + f"""
     select album_key from albums_changed union select album_key from tracks_changed;
 """
 
-# With the settings, the library's open refresh of every compared album (0456), by key on its partial index.
+# With the settings, the library's open refresh of every compared album (0456), by key on its partial index, and how
+# far the measuring of one-file albums is (0466).
 _SETTINGS_SQL = _active_library_cte() + """
     select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
-           refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total
+           refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total,
+           measuring.checked as measuring_checked, measuring.total as measuring_total
     from active_library
     left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id
     left join lateral (
       select run.checked_albums, run.total_albums from library.musicbrainz_correction_refresh_runs run
       where run.library_id = active_library.library_id and run.completed_at is null order by run.id limit 1
-    ) refresh on true;
-"""
+    ) refresh on true""" + MEASURING_PROGRESS_SQL + ";\n"
 # A repeated save of the same value keeps the hour it counts from.
 _SAVE_SETTINGS_SQL = _active_library_cte() + """
     , saved as (
@@ -1288,7 +1475,9 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         "artist_mbid": row.get("artist_mbid"),
         "release_credit": credited_album_artist(release["release_credit_parts"]) or None,
         "tracks": tracks, "exceptions": exceptions, "approved": approved,
-        "artist_rename": rename, "one_file": _json(row.get("one_file")), "written_cue": _json(row.get("written_cue"))})
+        "artist_rename": rename, "one_file": _json(row.get("one_file")),
+        "several_files": file_parts(_json(row.get("file_runs")), remote["media"]),
+        "written_cues": _json(row.get("written_cues")) or []})
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
     if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
         reasons.append("part_number_style")
@@ -1326,6 +1515,22 @@ def album_display_rows(connection: Any, *, album_id: object) -> list[dict[str, o
     return [_row_mapping(row) for row in connection.execute(_DISPLAY_ROWS_SQL, {"album_id": album_id}).fetchall()]
 
 
+def _hand_over_sheets(connection: Any, album_ids: list[int]) -> None:
+    """After a refresh's commit: its albums with a CUE sheet row go to the writer, which writes the sheet once their
+    songs can be placed (one_file_sheet_requests). A new decision (a rematch, a release the user picked) reaches the
+    rows here, its levels already measured. Never fails the refresh."""
+    from music_app.services.one_file_sheet_requests import request_sheets
+
+    try:
+        with _transaction(connection):  # A failed read leaves the connection usable for the next batch.
+            keys = [str(_row_mapping(row)["album_key"])
+                    for row in connection.execute(_SHEET_ROW_ALBUMS_SQL, {"album_ids": album_ids}).fetchall()]
+    except Exception as error:
+        _logger.warning("Albums in one file were not handed to the writer: %s.", type(error).__name__)
+        return
+    request_sheets(keys)
+
+
 class MusicBrainzCorrectionsPostgresRepository:
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None,
                  on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
@@ -1350,19 +1555,25 @@ class MusicBrainzCorrectionsPostgresRepository:
         notify_searchable_values_changed(self._database_url, album_keys, on_change=self._on_change)
 
     def list_summaries(self, *, album_keys: Iterable[str] | None = None, offset: int = 0,
-                       limit: int | None = None) -> dict[str, object]:
+                       limit: int | None = None, after: tuple[str, str] | None = None) -> dict[str, object]:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
-        order), with their counts, and how many albums need one in all."""
+        order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
+        albums need one in all."""
+        last = {}
         with self._connect(self._database_url) as connection:
             if album_keys is None:
-                keys = [str(_row_mapping(row)["album_key"]) for row in connection.execute(_SUMMARY_PAGE_SQL, {
-                    "offset": max(0, int(offset)), "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                after_title, after_key = after or ("", "")
+                page = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                    "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
+                    "limit": None if limit is None else max(1, int(limit))}).fetchall()]
+                keys = [str(row["album_key"]) for row in page]
+                last = {"last": (str(page[-1]["sort_title"]), keys[-1])} if page else {}
             else:
                 keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(
                 _SUMMARIES_SQL, {"album_keys": keys}).fetchall())} if keys else {}
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
-        return {"items": [found[key] for key in keys if key in found], "total": total}
+        return {"items": [found[key] for key in keys if key in found], "total": total, **last}
 
     def matcher_notice(self) -> dict[str, object] | None:
         """The notification for changes waiting for approval: when it was raised and how many albums need a
@@ -1443,9 +1654,28 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "after_title": after_title, "after_key": after_key, "limit": max(1, int(limit)),
                 "may_write": self._may_write}).fetchall()]
 
+    def one_file_sheet_albums(self, *, after: str, limit: int) -> list[str]:
+        """The next albums of the active library with a CUE sheet row, by key after ``after``: a page of 0198's kind
+        index, for the writer's catch-up."""
+        with self._connect(self._database_url) as connection:
+            return [str(_row_mapping(row)["album_key"]) for row in connection.execute(_SHEET_ALBUMS_SQL, {
+                "after": str(after), "limit": max(1, int(limit))}).fetchall()]
+
+    def sheet_catch_up(self) -> str | None:
+        """Where the catch-up of the active library stopped (an album key), None when no pass is under way."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_SHEET_CATCH_UP_SQL).fetchone()
+        return str(_row_mapping(row)["after_album_key"]) if row is not None and _row_mapping(row)["after_album_key"] \
+            else None
+
+    def save_sheet_catch_up(self, *, after: str | None, observed_at: datetime) -> None:
+        """Keep how far the catch-up got (None: it reached the end)."""
+        with self._connect(self._database_url) as connection:
+            connection.execute(_SAVE_SHEET_CATCH_UP_SQL, {"after": after, "observed_at": observed_at})
+
     def album_write(self, *, album_key: str, picked: bool = False) -> dict[str, object]:
-        """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick) and its compared
-        tracks with their files, read together."""
+        """One album's rows to write (see ``kinds``; with ``picked`` every row the user may pick, and a CUE sheet row
+        still waiting) and its compared tracks with their files, read together."""
         with self._connect(self._database_url) as connection:
             rows = [_row_mapping(row) for row in connection.execute(
                 _ALBUM_WRITE_ROWS_SQL, {"album_keys": [str(album_key)], "picked": bool(picked),
@@ -1457,25 +1687,42 @@ class MusicBrainzCorrectionsPostgresRepository:
                 "album_title": first.get("album_title"), "artist_name": first.get("artist_name"), "rows": rows,
                 "tracks": files}
 
-    def one_file_plan(self, *, library_id: int | None, album_key: str) -> dict[str, object] | None:
+    def one_file_plan(self, *, library_id: int | None, album_key: str, part: int = 0) -> dict[str, object] | None:
         """What the album's CUE sheet and split need (musicbrainz_one_file_steps), or None without its file. With no
-        ``library_id``, the album of the active library."""
+        ``library_id``, the album of the active library. ``part`` names one file of an album held as several (its
+        rows' track number): its plan holds that file and its run of the release's tracks."""
         from music_app.services.musicbrainz_correction_kinds import credited_album_artist
-        from music_app.services.musicbrainz_one_file import release_tracks
+        from music_app.services.musicbrainz_one_file import release_tracks, run_tracks
 
         with self._connect(self._database_url) as connection:
-            row = connection.execute(_ONE_FILE_PLAN_SQL, {"library_id": library_id,
-                                                          "album_key": str(album_key)}).fetchone()
+            row = connection.execute(_ONE_FILE_PLAN_SQL, {"library_id": library_id, "album_key": str(album_key),
+                                                          "part": int(part)}).fetchone()
         found = _row_mapping(row) if row is not None else None
         if not found or not found.get("path"):
             return None
+        if found.get("discogs_tracks") is not None and found.get("media") is None:
+            remote = discogs_remote({"title": found.get("discogs_title"), "tracks": _json(found["discogs_tracks"]),
+                                     "artists": _json(found.get("discogs_artists"))})
+            found = {**found, "album_title": remote["release_title"], "media": remote["media"],
+                     "artist_credit": remote["release_credit_parts"]}
+        tracks = release_tracks(_json(found.get("media")))
+        if part:
+            run = _json(found.get("file_run"))
+            tracks = run_tracks(tracks, run) if isinstance(run, Mapping) else []
+            if not tracks:
+                return None
         written = {"cue_path": found["written_cue_path"], "content": bytes(found["written_content"]),
                    "tracks": _json(found["written_tracks"])} if found.get("written_cue_path") else None
-        return {**{key: found[key] for key in ("library_id", "album_key", "path", "duration_seconds", "root_path",
+        return {**{key: found[key] for key in ("library_id", "album_key", "album_id", "path", "duration_seconds",
+                                               "root_path",
                                                "root_id", "album_title", "year", "release_mbid",
                                                "release_group_mbid")},
+                # The format a converted file's parts are made in: its approval's, else the library's choice.
+                "format": found.get("approved_format") or found.get("setting_format"),
+                "approved": {key: found.get(key) for key in ("approved_starts", "file_size_bytes", "file_mtime_ns")}
+                if found.get("file_size_bytes") is not None else None,
                 "album_artist": credited_album_artist(list(_json(found.get("artist_credit")) or [])),
-                "tracks": release_tracks(_json(found.get("media"))), "written": written}
+                "part": int(part), "tracks": tracks, "written": written}
 
     def bonus_disc_item(self, *, album_key: str, bonus_key: str, value: str) -> dict[str, object] | None:
         """The bonus-disc item of ``album_key`` for ``bonus_key`` (its row's proposed ``value``), as
@@ -1511,16 +1758,18 @@ class MusicBrainzCorrectionsPostgresRepository:
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
                observed_at: datetime, rows: list[Mapping[str, object]] | None = None,
-               section: str | None = None) -> int:
+               section: str | None = None, plan: Mapping[str, object] | None = None) -> int:
         """Record ``decision`` ("approved" or "undone"), or with None clear an approval, for the picked
         ``rows`` (each named by its change) or every row of one Edits Queue ``section``, in one of
-        ``from_states``. Returns how many rows were decided."""
+        ``from_states``. An approval of one album in one file keeps ``plan`` (0467: split_format, approved_starts,
+        file_size_bytes, file_mtime_ns). Returns how many rows were decided."""
         if (decision is not None and decision not in DECISIONS) or (rows is None) == (section is None):
             raise ValueError("Name the rows or one section.")
         tail = _CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
-                  "approval": decision in ("approved", None)}
+                  "approval": decision in ("approved", None),
+                  **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
         if rows is not None:
             statement = _CHOSEN_ROWS_SQL + tail
             params.update(rows=json.dumps([dict(row) for row in rows]),
@@ -1587,6 +1836,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 with _transaction(connection):
                     connection.execute(_LOCK_SQL)
                     compared, synced = self._refresh_albums(connection, ids, now)
+                _hand_over_sheets(connection, ids)
             self._changed(synced)
             return compared
         total = after = 0
@@ -1623,6 +1873,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                 run_ids = [int(mark["run_id"]) for mark in marks if mark.get("run_id") is not None]
                 if run_ids:
                     connection.execute(_CHECK_RUNS_SQL, {"run_ids": run_ids})
+            _hand_over_sheets(connection, album_ids)
             return compared, synced
         except Exception as exc:
             if not _album_data_error(exc):
@@ -1695,7 +1946,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             return _row_mapping(connection.execute(_SETTINGS_SQL).fetchone()) or {
                 "auto_submit_bulks": False, "changed_at": None}
 
-    def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
                       observed_at: datetime) -> dict[str, object]:
         params = {"auto_submit_bulks": bool(auto_submit_bulks), "account_id": actor_account_id,
                   "observed_at": _aware_utc(observed_at)}

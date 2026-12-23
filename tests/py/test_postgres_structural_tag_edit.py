@@ -1604,7 +1604,10 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
         isolatedPostgres.reset_application_tables(_ISOLATED_SETUP_DATABASE_URL)
 
 
-def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
+@pytest.mark.parametrize("canonical_holds_track", [True, False], ids=["with-track", "empty"])
+def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner(canonical_holds_track):
+    """The save names the album its merge kept, with that album's cover: the older album of the same identity when
+    it holds a track, else the album the save wrote (an album with no track holds no identity)."""
     database_url = _isolated_runtime_database_url_or_skip()
     if not _ISOLATED_SETUP_DATABASE_URL:
         pytest.skip("Isolated setup required for cover reconciliation contract.")
@@ -1806,6 +1809,32 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
                 (track_id, library_root_id, path, json.dumps(entry)),
             )
 
+        if canonical_holds_track:
+            canonical_path = f"C:/__cover_reconciliation__/{token}/03 Canonical.flac"
+            canonical_track_id = connection.execute(
+                """insert into library.local_tracks
+                           (library_id, album_id, artist_id, track_key, title, track_number, metadata)
+                    values (%s, %s, %s, %s, 'Track 3', 3, %s::jsonb)
+                    returning id""",
+                (library_id, canonical_album_id, artist_id, f"cover-reconciliation-{token}-3",
+                 json.dumps({"album": destination_title, "artist": artist})),
+            ).fetchone()[0]
+            connection.execute(
+                """insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+                    values (%s, %s, %s, jsonb_build_object('scan_cache', jsonb_build_object(
+                        'source', 'scan_cache', 'stale', false, 'file_entry', %s::jsonb)))""",
+                (canonical_track_id, library_root_id, canonical_path, json.dumps({
+                    **previous[selected_path], "path": canonical_path, "album": destination_title,
+                    "title": "Track 3", "track_number": "3", "cover_path": canonical_cover_path,
+                    "cover_revision": "canonical-revision", "cover_selection_origin": "user",
+                    "cover_selection_provenance": "explicit",
+                })),
+            )
+        kept_album_id, *kept_cover = (
+            (canonical_album_id, canonical_cover_path, "canonical-revision", "user", "explicit")
+            if canonical_holds_track
+            else (edited_destination_id, source_cover_path, "source-revision", "automatic", "provider")
+        )
         result = adapter.persist_structural_tag_edit(
             changed_paths={selected_path},
             previous_file_entries=previous,
@@ -1813,10 +1842,9 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
             changed_field_names={"album"},
         )
 
-        # The save wrote the edited destination; the merge keeps the older album holding the saved identity
-        # and the save names it as its destination (owner, 2026-12-05; 698804c6c).
+        # The save wrote the edited destination; the merge then keeps one album of that identity.
         assert edited_destination_id != canonical_album_id
-        assert result["destination_album_id"] == canonical_album_id
+        assert result["destination_album_id"] == kept_album_id
         owner_id, owner_cover_path, owner_origin, owner_provenance, file_entry = (
             connection.execute(
                 """select tracks.album_id,
@@ -1831,14 +1859,11 @@ def test_live_postgres_partial_album_move_cover_sync_uses_reconciled_owner():
                 (selected_path,),
             ).fetchone()
         )
-        assert owner_id == canonical_album_id
-        assert owner_cover_path == canonical_cover_path
-        assert owner_origin == "user"
-        assert owner_provenance == "explicit"
-        assert file_entry["cover_path"] == canonical_cover_path
-        assert file_entry["cover_revision"] == "canonical-revision"
-        assert file_entry["cover_selection_origin"] == "user"
-        assert file_entry["cover_selection_provenance"] == "explicit"
+        assert owner_id == kept_album_id
+        assert [owner_cover_path, owner_origin, owner_provenance] == [kept_cover[0], *kept_cover[2:]]
+        assert [file_entry[field] for field in (
+            "cover_path", "cover_revision", "cover_selection_origin", "cover_selection_provenance",
+        )] == kept_cover
     finally:
         connection.rollback()
         connection.close()

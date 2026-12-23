@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.album_one_copy_postgres import keep_one_copy
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_enrichment_postgres import (
     _JOB_KIND as ARTIST_JOB_KIND,
@@ -31,7 +32,7 @@ _LEASED_JOB = """
     join library.local_artists artists on artists.library_id = jobs.library_id and artists.id = jobs.local_artist_id
     join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
     join lateral (
-      select json_agg(json_build_object('title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+      select json_agg(json_build_object('id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                                         'disc_number', coalesce(nullif(tracks.disc_number, 0), 1),
                                         'track_number', tracks.track_number)
                       order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
@@ -99,7 +100,12 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
             {_LEASED_JOB}
             group by artists.id, artists.name;
         """
-        return self._one(sql, params) or None
+        with self._connect(self._database_url) as connection:
+            context = _row_mapping(connection.execute(sql, params).fetchone())
+            if isinstance(context.get("albums"), str):
+                context["albums"] = json.loads(context["albums"])
+            keep_one_copy(connection, params["job_id"], context.get("albums") or [], self._config)
+        return context or None
 
     def stale_releases(self, *, job_id: int, worker_id: str, observed_at: datetime) -> list[dict[str, object]]:
         """The leased artist's albums whose Discogs release was found before it was kept whole, or
@@ -124,9 +130,10 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
         """
         with self._connect(self._database_url) as connection:
             albums = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for album in albums:
-            if isinstance(album.get("tracks"), str):
-                album["tracks"] = json.loads(album["tracks"])
+            for album in albums:
+                if isinstance(album.get("tracks"), str):
+                    album["tracks"] = json.loads(album["tracks"])
+            keep_one_copy(connection, params["job_id"], albums, self._config)
         return albums
 
     def refresh_release(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object],
@@ -162,6 +169,7 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
                                    "track_sections": album.get("track_sections") or [],
                                    "disc_position": album.get("disc_position"),
                                    "match_quality": album.get("match_quality"),
+                                   "file_runs": album.get("file_runs") or [],
                                    "track_pairing": album.get("track_pairing") or []} for album in albums]),
         }
         with self._connect(self._database_url) as connection:
@@ -209,6 +217,7 @@ def upsert_discogs_release(connection, album: dict[str, object], observed: datet
 def _pairing_params(album: dict[str, object]) -> dict[str, object]:
     return {"disc_position": album.get("disc_position"), "signals": list(album.get("signals") or []),
             "match_quality": album.get("match_quality"), "track_pairing": json.dumps(album.get("track_pairing") or []),
+            "file_runs": json.dumps(album.get("file_runs") or []),
             "track_sections": json.dumps(album.get("track_sections") or [])}
 
 
@@ -284,21 +293,23 @@ _RECORD = _active_library_cte() + """
       from (select count(*) from removed_albums) settled
       cross join jsonb_to_recordset(%(albums)s::jsonb)
         as rows(local_album_id bigint, discogs_release_id bigint, discogs_master_id bigint, signals text[],
-                track_sections jsonb, disc_position integer, match_quality text, track_pairing jsonb)
+                track_sections jsonb, disc_position integer, match_quality text, track_pairing jsonb,
+                file_runs jsonb)
       join artist_albums on artist_albums.id = rows.local_album_id
     ), stored_albums as (
       insert into library.local_album_discogs_releases (
         library_id, album_key, discogs_release_id, discogs_master_id, signals, track_sections, disc_position,
-        match_quality, track_pairing, observed_at, created_at, updated_at)
+        match_quality, track_pairing, file_runs, observed_at, created_at, updated_at)
       select library_id, album_key, discogs_release_id, discogs_master_id, coalesce(signals, '{}'::text[]),
              coalesce(track_sections, '[]'::jsonb), disc_position, match_quality, coalesce(track_pairing, '[]'::jsonb),
+             coalesce(file_runs, '[]'::jsonb),
              %(observed_at)s, %(observed_at)s, %(observed_at)s
       from incoming
       on conflict (library_id, album_key) do update
       set discogs_release_id = excluded.discogs_release_id, discogs_master_id = excluded.discogs_master_id,
           signals = excluded.signals, track_sections = excluded.track_sections,
           disc_position = excluded.disc_position, match_quality = excluded.match_quality,
-          track_pairing = excluded.track_pairing, observed_at = excluded.observed_at,
+          track_pairing = excluded.track_pairing, file_runs = excluded.file_runs, observed_at = excluded.observed_at,
           updated_at = excluded.updated_at
       returning 1
     ), cleared_flag as (
@@ -335,7 +346,7 @@ _RECORD = _active_library_cte() + """
 _REFRESH = _active_library_cte() + """
     update library.local_album_discogs_releases stored
     set disc_position = %(disc_position)s, signals = %(signals)s::text[], match_quality = %(match_quality)s,
-        track_pairing = %(track_pairing)s::jsonb, track_sections = %(track_sections)s::jsonb,
+        track_pairing = %(track_pairing)s::jsonb, file_runs = %(file_runs)s::jsonb, track_sections = %(track_sections)s::jsonb,
         updated_at = %(observed_at)s
     from active_library
     join ops.metadata_enrichment_jobs jobs

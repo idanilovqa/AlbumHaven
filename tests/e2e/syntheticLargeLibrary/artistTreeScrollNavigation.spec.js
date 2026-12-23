@@ -65,37 +65,32 @@ async function resolveRenderedAnchorArtist(page, artist, visited = new Set()) {
     throw new Error(`Anchor resolution cycle for ${[...visited, artist].join(' -> ')}`);
   }
   visited.add(artist);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    // parity-check: allow-read-only-measurement-evaluate -- build the production root-anchor URL
-    const url = await page.evaluate(targetArtist => buildApiUrl({
-      ...state.view,
-      surface_request: 'albums',
-      query: '',
-      selected_artist: '',
-      all_artists_active: true,
-      related_filter_artists: [],
-      primary_filter_active: false,
-    }, { galleryAnchorArtist: targetArtist }), artist);
-    const response = await authenticatedPageGet(page, new URL(url, page.url()).href, {
-      headers: { Accept: 'application/json' },
-    });
-    const body = await response.text();
-    if (response.status() === 409 && attempt < 4) {
-      await page.waitForTimeout(100);
-      continue;
-    }
-    expect(
-      response.ok(),
-      `Expected an anchor page for ${artist}; received ${response.status()}: ${body.slice(0, 300)}`,
-    ).toBe(true);
-    const payload = JSON.parse(body);
-    const renderedArtist = String(payload.gallery_page?.anchor_group_artist || '').trim();
-    expect(renderedArtist, `Expected ${artist} to resolve to a rendered gallery group`).not.toBe('');
-    return renderedArtist === artist
-      ? renderedArtist
-      : resolveRenderedAnchorArtist(page, renderedArtist, visited);
-  }
-  throw new Error(`Expected an anchor page for ${artist}`);
+  // parity-check: allow-read-only-measurement-evaluate -- build the production root-anchor URL
+  const url = await page.evaluate(targetArtist => buildApiUrl({
+    ...state.view,
+    surface_request: 'albums',
+    query: '',
+    selected_artist: '',
+    all_artists_active: true,
+    related_filter_artists: [],
+    primary_filter_active: false,
+  }, { galleryAnchorArtist: targetArtist }), artist);
+  const response = await authenticatedPageGet(page, new URL(url, page.url()).href, {
+    headers: { Accept: 'application/json' },
+  });
+  const body = await response.text();
+  // No retry: without a cursor this page answers 409 only for an album deleted while it was read, and nothing
+  // in this setup deletes one.
+  expect(
+    response.ok(),
+    `Expected an anchor page for ${artist}; received ${response.status()}: ${body.slice(0, 300)}`,
+  ).toBe(true);
+  const payload = JSON.parse(body);
+  const renderedArtist = String(payload.gallery_page?.anchor_group_artist || '').trim();
+  expect(renderedArtist, `Expected ${artist} to resolve to a rendered gallery group`).not.toBe('');
+  return renderedArtist === artist
+    ? renderedArtist
+    : resolveRenderedAnchorArtist(page, renderedArtist, visited);
 }
 async function resolveDistinctFarTargets(page, artists, fractions) {
   const targets = [];
@@ -326,6 +321,7 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
       const box = await ui.galleryScroll.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.wheel(0, 240);
+      // Paces the wheel steps, as a person scrolling does, while the distance is sampled.
       await page.waitForTimeout(80);
       if (continuationPending) {
         // parity-check: allow-read-only-measurement-evaluate -- sample distance to the old hard boundary
@@ -406,5 +402,112 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
     await page.waitForTimeout(1500);
     expect(await navigationPanelActions.readActiveSidebarArtistName()).toBe(artist);
     await navigationPanelActions.waitForActiveSelectionInViewport({ timeout: 100 });
+  });
+});
+
+// 0374: the root tree is held a window at a time. A person scrolling or selecting anywhere in it sees the
+// tree's exact rows at their rank, never a gap, and the page never reads the whole tree.
+const ARTIST_TREE_WINDOW_LIMIT = 200;
+
+async function expectContiguousViewportRows(navigationPanelActions, names, targetRank, label) {
+  let snapshot = null;
+  await expect.poll(async () => {
+    snapshot = await navigationPanelActions.readSidebarViewportRows();
+    const rows = snapshot?.rows || [];
+    if (!rows.length) return 'no rows';
+    const first = rows[0];
+    const last = rows.at(-1);
+    const expected = names.slice(first.rank, first.rank + rows.length);
+    return {
+      // The rows shown are the tree's rows at their rank, consecutive and in order.
+      ranksConsecutive: rows.every((row, index) => row.rank === first.rank + index),
+      namesAtRank: rows.map(row => row.artist).join('\n') === expected.join('\n'),
+      // No blank band: rows reach both edges of the unobscured viewport.
+      coversTop: first.top <= snapshot.viewport.top + 1,
+      coversBottom: last.bottom >= snapshot.viewport.bottom - 1 || last.rank === names.length - 1,
+      // The scroll landed where the person scrolled.
+      nearTarget: Math.abs(first.rank - targetRank) <= rows.length + 1,
+    };
+  }, { message: `${label}: the scrolled tree shows its rows at rank ${targetRank} without a gap`, timeout: 15000 })
+    .toEqual({ ranksConsecutive: true, namesAtRank: true, coversTop: true, coversBottom: true, nearTarget: true });
+  return snapshot;
+}
+
+test.describe('FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows', () => {
+  test('a deep tree scrolls, selects and reloads by window without reading the whole tree', async ({
+    galleryActions,
+    navigationPanelActions,
+    page,
+  }) => {
+    const ui = new GalleryRegressions(page);
+    const htmlTiming = await waitForSyntheticRoot(page, galleryActions, navigationPanelActions);
+    // parity-check: allow-read-only-measurement-evaluate -- the tree total the root view carries
+    const artistCount = await page.evaluate(() => Number(state.view.artist_count || 0));
+    expect(artistCount).toBeGreaterThan(ARTIST_TREE_WINDOW_LIMIT * 5);
+    // All artists shows the whole tree's count, not the held window's.
+    await navigationPanelActions.waitForAllArtistsVisibleCount(artistCount, { timeout: 30000 });
+    const names = await navigationPanelActions.readRuntimeSidebarArtistNames({ field: 'artist' });
+    expect(names).toHaveLength(artistCount);
+    expect(new Set(names).size).toBe(artistCount);
+
+    // From here on the page reads the tree only by window: no response carries more than one window of it.
+    const treeResponses = [];
+    const failures = [];
+    const onResponse = response => {
+      const url = new URL(response.url());
+      if (!['/library/artist-tree', '/view-data', '/home-data'].includes(url.pathname)) return;
+      const entry = { path: url.pathname, search: url.search, status: response.status() };
+      treeResponses.push(entry);
+      entry.read = response.json().then(payload => {
+        entry.rows = url.pathname === '/library/artist-tree'
+          ? (payload.artists || []).length
+          : (Array.isArray(payload.artists_sidebar) ? payload.artists_sidebar.length : 0);
+        if (entry.rows > ARTIST_TREE_WINDOW_LIMIT) failures.push(entry);
+      }, error => {
+        entry.error = String(error?.message || error);
+        failures.push(entry);
+      });
+    };
+    page.on('response', onResponse);
+    try {
+      for (const fraction of [0.5, 0.92, 0.27, 0.999]) {
+        const targetRank = Math.min(artistCount - 1, Math.floor(artistCount * fraction));
+        await navigationPanelActions.scrollArtistTreeToRank(targetRank);
+        await expectContiguousViewportRows(navigationPanelActions, names, targetRank, `Scroll to ${fraction}`);
+      }
+      const treeWindowReads = treeResponses.filter(entry => entry.path === '/library/artist-tree');
+      expect(treeWindowReads.length, 'deep rows are read from the artist tree route').toBeGreaterThan(0);
+      expect(treeResponses.filter(entry => entry.path !== '/library/artist-tree'),
+        'scrolling the tree never reloads the view').toEqual([]);
+
+      // Select an artist deep in the tree: the gallery shows it in its chrome and the row stays in view.
+      const deepRank = Math.floor(artistCount * 0.8);
+      await navigationPanelActions.scrollArtistTreeToRank(deepRank);
+      const shown = await expectContiguousViewportRows(navigationPanelActions, names, deepRank, 'Scroll to select');
+      const target = shown.rows[Math.floor(shown.rows.length / 2)];
+      expect(await navigationPanelActions.readArtistTreeRank(target.artist)).toBe(target.rank);
+      await navigationPanelActions.clickVisibleSidebarArtistByName(target.artist);
+      await navigationPanelActions.waitForSidebarSelection(target.artist);
+      await galleryActions.waitForSelectedArtistGallery(target.artist, { requireArtistQuery: true, timeout: 30000 });
+      await expect(ui.galleryContextName).toHaveText(target.artist);
+      await navigationPanelActions.waitForActiveSelectionInViewport();
+
+      // A reload on that artist reveals its row at its rank, whole and unobscured, with the tree's total.
+      const selectedUrl = new URL(page.url());
+      await galleryActions.goto(`${selectedUrl.pathname}${selectedUrl.search}`);
+      await waitForLibraryStartupEntryVisible(page, galleryActions, navigationPanelActions, { timeout: 120000 });
+      await navigationPanelActions.waitForSidebarSelection(target.artist, { timeout: 60000 });
+      await galleryActions.waitForSelectedArtistGallery(target.artist, { requireArtistQuery: true, timeout: 60000 });
+      await expect(ui.galleryContextName).toHaveText(target.artist);
+      await navigationPanelActions.waitForActiveSelectionInViewport({ timeout: 30000 });
+      const revealed = await expectContiguousViewportRows(navigationPanelActions, names, target.rank, 'Reload');
+      expect(revealed.rows.map(row => row.artist)).toContain(target.artist);
+      await navigationPanelActions.waitForAllArtistsVisibleCount(artistCount, { timeout: 30000 });
+      await Promise.all(treeResponses.map(entry => entry.read));
+      expect(failures, 'no response carries more than one window of the tree').toEqual([]);
+    } finally {
+      page.off('response', onResponse);
+    }
+    expectTimingBudgetOutcome(expect, htmlTiming, 'Root HTML response');
   });
 });

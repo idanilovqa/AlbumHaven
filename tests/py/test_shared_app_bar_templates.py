@@ -2,14 +2,13 @@
 
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from pathlib import Path
 from types import SimpleNamespace
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 import pytest
 
 from music_app.services.allowed_actions import AllowedActions
 from music_app.services.capability_assignments import assignment_editor
+from music_app.template_environment import create_template_environment
 
 
 @dataclass(eq=False)
@@ -66,8 +65,7 @@ class Document(HTMLParser):
 
 @pytest.fixture
 def render():
-    templates = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    environment = Environment(loader=FileSystemLoader(templates), autoescape=select_autoescape())
+    environment = create_template_environment()
 
     def render_template(name="index.html", *, administrator=True, extra_actions=(), **context):
         actions = AllowedActions((("accounts.read", "accounts.create") if administrator else ()) + tuple(extra_actions))
@@ -312,8 +310,7 @@ def test_mobile_artist_drawer_has_a_reachable_existing_action_outside_the_drawer
 
 @pytest.fixture
 def render_search_component():
-    templates = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    environment = Environment(loader=FileSystemLoader(templates), autoescape=select_autoescape())
+    environment = create_template_environment()
 
     def render_component(source, **context):
         return Document(environment.from_string(

@@ -417,7 +417,7 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
             if "insert into library.cue_programs" in normalized:
                 return FakeCursor([{"id": 6}])
             if "insert into library.cue_media_sources" in normalized:
-                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+                return FakeCursor([{"id": 20, "private_path": params["private_path"], "disc_number": 2}])
             if "insert into library.local_tracks" in normalized:
                 return FakeCursor([{
                     "id": 10 if params["track_key"] == track_rows[0]["track_key"] else 11,
@@ -454,6 +454,9 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
     track_params = [params for sql, params in connection.executed
                     if "insert into library.local_tracks" in _normalized_sql(sql)]
     assert {params["artist_id"] for params in track_params} == {44}
+    # Each track is on the disc of the image it plays, a stored one included.
+    assert [params["disc_number"] for params in track_params] == [2, 2]
+    assert "disc_number = excluded.disc_number" in track_insert
     segment_params = [params for sql, params in connection.executed
                       if "insert into library.cue_track_segments" in _normalized_sql(sql)]
     assert all(isinstance(json.loads(params["provenance"]), dict) for params in segment_params),         "cue_track_segments.provenance must be a JSON object (migration 0181)"
@@ -713,10 +716,47 @@ def test_targeted_missing_candidates_select_only_the_reported_files():
         in normalized_sql
     )
     assert "private_path = any(%(deleted_paths)s::text[])" in normalized_sql
-    assert "unnest(%(deleted_subtrees)s::text[])" in normalized_sql
+    assert "unnest(%(folders)s::text[], %(lower_bounds)s::text[], %(upper_bounds)s::text[])" in normalized_sql
     assert "starts_with(" in normalized_sql
     assert "private_path <> all(%(active_paths)s::text[])" in normalized_sql
     assert " like " not in normalized_sql
+
+
+@pytest.mark.parametrize("stored", ["C:/Music/Artist/Album/01.flac", "C:\\Music\\Artist\\Album\\CD2\\01.flac"])
+@pytest.mark.parametrize("deleted", ["C:/Music/Artist/Album", "C:\\Music\\Artist\\Album\\"])
+def test_a_deleted_folders_ranges_hold_its_files_in_either_separator_spelling(stored, deleted):
+    """A deleted folder named in either spelling holds its files stored in either; a sibling whose name extends
+    the folder's is outside the ranges."""
+    from music_app.services import scan_cache_persistence
+
+    ranges = scan_cache_persistence._folder_ranges([("main", deleted)])
+    bounds = list(zip(ranges["lower_bounds"], ranges["upper_bounds"]))
+
+    def held(path):
+        return sum(lower <= path < upper for lower, upper in bounds)
+
+    assert held(stored) == 1
+    assert held(stored.replace("Album", "Album (Demos)")) == 0
+
+
+def test_a_scan_of_a_root_written_with_mixed_separators_lists_its_files_with_the_platforms_own(tmp_path):
+    """Why two ranges suffice: a root configured with mixed separators (C:/Music\\Hoard) still yields file
+    paths spelled the platform's way only, because the scan stores `str(Path(entry.path))`; so no stored
+    private_path mixes separators."""
+    import os
+
+    from music_app.services.library_indexing import _discover_music_files_with_stats
+
+    track = tmp_path / "Music" / "Artist" / "Album" / "CD2" / "01.flac"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"")
+    root = tmp_path.as_posix() + os.sep + "Music"
+    files, _folders, _bytes = _discover_music_files_with_stats(
+        {}, roots=[Path(root)], supported_extensions={".flac"}, expected_scan_generation=None)
+
+    [(path, _stat)] = files
+    other = "/" if os.sep == "\\" else "\\"
+    assert other not in str(path) and str(path) == str(track)
 
 
 def test_full_scan_stale_sql_anti_joins_current_paths_instead_of_comparing_all():
@@ -2494,7 +2534,7 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
     drained = []
     monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
-                        lambda config, **_kwargs: drained.append(config) or {"initialized": True})
+                        lambda owner, **_kwargs: drained.append(owner) or {"initialized": True})
     monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
                         lambda *_a, **_k: pytest.fail("a cover save queued a whole-scope gallery rebuild"))
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://cover-save-owner-{rows}"}
@@ -2504,14 +2544,16 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     )
 
     assert result == {"album_rows_updated": rows}, "the save returned while its owner is still queued"
-    assert drained == [], "the save does not run the drain itself"
+    assert config not in drained, "the save does not run the drain itself"
     if not rows:
         assert submitted == [], "a save that changed nothing hands nothing to the owner"
         return
     assert len(submitted) == 1, "one owner queued after the commit"
     action, future = submitted[0]
     future.set_result(action())
-    assert drained == [config], "the queued owner drains the journaled album with no browse request"
+    # An earlier test's background owner may still be running and drain its own library here.
+    assert [owner for owner in drained if owner == config] == [config], (
+        "the queued owner drains the journaled album with no browse request")
 
 
 def test_a_cover_save_owner_returns_quietly_before_the_relation_projection_is_initialized(monkeypatch, caplog):
@@ -3246,12 +3288,28 @@ def test_set_based_track_upsert_skips_unchanged_conflict_rows():
     ) in sql
 
 
+def test_every_track_write_passes_an_images_disc_to_its_sheets_tracks():
+    from music_app.services import scan_cache_persistence as persistence
+
+    for sql, source in (
+        (persistence._upsert_local_track_sql(), "upserted_tracks"),
+        (persistence._finalize_detached_album_restore_sql(), "updated_tracks"),
+        (persistence._persist_targeted_inventory_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(updates_release_year=True), "updated_tracks"),
+    ):
+        assert persistence._cue_tracks_follow_image_disc_cte(source) in sql
+
+
 def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     from music_app.services import scan_cache_persistence
 
     sql = _normalized_sql(scan_cache_persistence._upsert_local_track_sql())
 
-    assert "returning library.local_tracks.id, library.local_tracks.album_id )" in sql
+    assert (
+        "returning library.local_tracks.id, library.local_tracks.album_id, "
+        "library.local_tracks.library_id, library.local_tracks.disc_number )"
+    ) in sql
     assert (
         "select distinct previous_track.album_id as vacated_album_id, "
         "upserted_tracks.album_id as successor_album_id from upserted_tracks "
@@ -3308,10 +3366,13 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
-    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params)))
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
+                                 or SimpleNamespace(fetchall=lambda: []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    # First the ratings it would drop, for Log History (none here, so no entry is written).
+    (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(dropped_sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
     identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)
@@ -3987,6 +4048,9 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
 
 
 def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4021,6 +4085,9 @@ def test_targeted_structural_relation_patch_avoids_full_source_load(monkeypatch)
 
 
 def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 
@@ -4044,6 +4111,9 @@ def test_stale_structural_relation_patch_reports_authoritative_orphan(monkeypatc
 
 
 def test_targeted_structural_relation_patch_marks_unsafe_shape_stale(monkeypatch):
+    from music_app.services import album_separation_drain
+    # The publication is faked here; the save's own separation decision has its live tests.
+    monkeypatch.setattr(album_separation_drain, "decide_own_marks", lambda *_arguments: ())
     from music_app.services import scan_cache_persistence as persistence
     from music_app.services import scoped_relation_projection as scoped
 

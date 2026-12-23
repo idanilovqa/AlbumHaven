@@ -28,9 +28,13 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 
 from music_app.services.musicbrainz_evidence import (
+    album_signals,
     joined_suites,
+    RELEASE_IN_SEVERAL_FILES,
+    release_runs,
     _compact,
     _contained_with_its_length,
     _scripts,
@@ -52,7 +56,7 @@ from music_app.services.musicbrainz_evidence import (
 )
 from music_app.services.musicbrainz_musical_keys import keys_differ
 from music_app.services.track_transliteration import romaji_reads_as
-from music_app.services.tracklist_sections import local_disc_number, untagged_disc
+from music_app.services.tracklist_sections import local_disc_number, local_discs, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
 _LENGTH_TOLERANCE_SECONDS = 3
@@ -60,6 +64,11 @@ _TITLED_LENGTH_SHARE = 0.03
 # A title two letters off is the same song only from this many letters, never another part of
 # it ("Anthem, Pt.2" is not "Anthem (pt. I)"); its length decides.
 _TYPO_TITLE_LENGTH = 10
+
+
+def lengths_agree(seconds: float, length: float) -> bool:
+    """Whether a track's length agrees with a release track's, as the matcher compares them: within 3 s or 3 %."""
+    return abs(seconds - length) <= max(_LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
 _JOINED = re.compile(r"\s+/\s+")
 _NOT_LETTERS = re.compile(r"[\W_]+")
 
@@ -103,12 +112,18 @@ def _titles_contradict(local: object, remote: object, works: frozenset[str] = fr
 def same_track_title(local: object, remote: object, works: frozenset[str] = frozenset()) -> bool:
     """The matcher's own track-title agreement: brackets, spacing, ID3v1 truncation, a work
     title several tracks share (``works``) and a medley's slashes aside."""
-    def forms(title: object) -> set[str]:
+    return _same_track_title(str(local or ""), str(remote or ""), works)
+
+
+# The same pairs come back for every edition that lists a song under the same title.
+@lru_cache(maxsize=32768)
+def _same_track_title(local: str, remote: str, works: frozenset[str]) -> bool:
+    def forms(title: str) -> frozenset[str]:
         return _track_title_forms(title) | _track_title_forms(without_work(title, works))
 
     numbers, remote_numbers = part_numbers(local), part_numbers(remote)
     if numbers and remote_numbers and numbers != remote_numbers \
-            and not (_CUT_IN_BRACKETS.search(str(local or ""))
+            and not (_CUT_IN_BRACKETS.search(local)
                      and _starts_remote_title(local, {_compact(fold(remote))} - {""})):
         # A cut-off or bracketed title never pairs another part ("Part I" is not "Part III"); a tag
         # cut off inside the number the release title goes on with ("(2" of "(2004 version)") is it.
@@ -313,6 +328,14 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     for index, other in _in_order_pairs(left, free, {(index, other) for index in left for other in free
                                                      if leftover_fits(index, other)}):
         pairs[index] = other
+    # Every title the release's at its own place, some said twice ("Glass Harbour" at 2 and 8) and another
+    # transfer's lengths: the places say which is which, where the lengths would leave songs over.
+    over = [index for index in range(len(local_tracks)) if index not in pairs]
+    if over and len(local_tracks) == len(remote) and all(len(titled[index]) > 1 for index in over) and not splits and all(
+            index in titled[index] and gap(index, index) <= max(
+                _TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * float(remote[index].get("length") or 0) / 1000)
+            for index in range(len(local_tracks))):
+        pairs, misnamed = {index: index for index in range(len(local_tracks))}, set()
     taken = set(pairs.values()) | covered
     # Order is judged by the release positions the files pair with, in the files' own order: a
     # gap (a release track no file holds), an extra file or one disc of a larger release is no
@@ -372,6 +395,111 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
 
 
+def pair_copies(album: dict[str, object], pairing: list[dict[str, object]] | None) -> None:
+    """Each folded copy takes its song's release track in the pairing, at the copy's own place (an untagged
+    copy beside a tagged disc is at disc 0), so the pairing names every copy's file: a place two files share
+    is never one file's move."""
+    if not pairing or not album.get("copies"):
+        return
+    # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
+    found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
+             for item in pairing}
+    untagged = untagged_disc(track.get("disc_number") for track in [*album["tracks"], *(copy for copy, _song in album["copies"])])
+    for copy, song in album["copies"]:
+        paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
+        if paired:
+            delta = paired.get("length_delta_s")
+            if delta is not None:
+                delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
+            pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
+                            "disc_number": local_disc_number(copy.get("disc_number"), untagged),
+                            **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
+
+
+# Known lengths refuse a release from this many songs; this share of the songs at one speed is
+# another transfer of it, each within this share of that speed.
+_REFUSING_SONGS = 3
+_ONE_SPEED_SHARE = 0.8
+_ONE_SPEED_AGREEMENT = 0.015
+# One file of a whole release, or long works joining its tracks, are compared by their sums, never song by song.
+# A release whose tracks differ already is no match.
+_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place",
+                                  "tracks_differ"})
+
+
+def release_signals(album: dict[str, object], remote: dict[str, object]) -> set[str]:
+    """``album_signals`` for deciding on a release: one whose lengths refuse it (``refusing_lengths``) shows no
+    tracklist evidence, "tracks_differ" and "lengths_refused" instead, the latter also with its counts
+    ("lengths_refused:8/12": the songs fitting no track of those with a known length)."""
+    signals = album_signals(album, remote)
+    refused = None if signals & _NOT_BY_SONG_LENGTHS else refusing_lengths(
+        album.get("tracks") or [], remote.get("tracks") or [])
+    if refused is None:
+        return signals
+    return (signals - {"track_list", "durations", "superset", "incomplete", "renamed_track", "lengths_proven"}) \
+        | {"tracks_differ", "lengths_refused", "lengths_refused:{}/{}".format(*refused)}
+
+
+def refusing_lengths(local_tracks: list[dict[str, object]],
+                     remote_tracks: list[dict[str, object]]) -> tuple[int, int] | None:
+    """The songs fitting no track of the release and those whose length is known on both sides, where the
+    first are more than half; else None. A song fits none when it is neither paired with one (``pair_tracks``)
+    nor as long as one left over. Unknown lengths count neither way, and songs off by one common speed are the
+    release's."""
+    timed = [track for track in remote_tracks if isinstance(track, dict) and track.get("length") and not is_filler(track)]
+    seconds = [float(track.get("duration_seconds") or 0) for track in local_tracks]
+    known = min(sum(map(bool, seconds)), len(timed))
+    if known < _REFUSING_SONGS or 2 * _as_long(seconds, timed) >= known:
+        return None
+    songs = [track for disc in local_discs(local_tracks) for track in disc]
+    remote = [{**track, "position": place} for place, track in enumerate(
+        (track for track in remote_tracks if isinstance(track, dict) and not is_filler(track)), 1)]
+    if len(local_tracks) == len(remote) and 2 * _as_long(seconds, timed, titled=True) < known:
+        # Even paired by title, song for song, these lengths are too far apart: no title need be compared.
+        return None if _one_speed(songs, remote) else (known - _as_long(seconds, timed), known)
+    paired = pair_tracks(songs, {"media": [{"position": 1, "tracks": remote}]})
+    left = [index for index in paired["unpaired"] if songs[index].get("duration_seconds")]
+    free = [remote[track["release_position"] - 1] for track in paired["missing"]]
+    free = [track for track in free if track.get("length")]
+    both = min(len(left), len(free))
+    known = sum(pair["length_delta_s"] is not None for pair in paired["pairing"]) + both
+    if known < _REFUSING_SONGS:
+        return None
+    unfit = both - _as_long([float(songs[index]["duration_seconds"]) for index in left], free)
+    return (unfit, known) if 2 * unfit > known and not _one_speed(songs, remote) else None
+
+
+def _as_long(seconds: list[float], tracks: list[dict[str, object]], *, titled: bool = False) -> int:
+    """The most files and release tracks, one to one, whose lengths agree; ``titled``: as far apart as a pair
+    of the same title may be."""
+    files, lengths = sorted(filter(None, seconds)), sorted(float(track["length"]) / 1000 for track in tracks)
+    file = track = agreeing = 0
+    while file < len(files) and track < len(lengths):
+        apart = max(_TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * lengths[track]) if titled else _LENGTH_TOLERANCE_SECONDS
+        if abs(files[file] - lengths[track]) <= apart:
+            agreeing, file, track = agreeing + 1, file + 1, track + 1
+        elif files[file] < lengths[track]:
+            file += 1
+        else:
+            track += 1
+    return agreeing
+
+
+def _one_speed(songs: list[dict[str, object]], remote: list[dict[str, object]]) -> bool:
+    """Whether most of the songs last one common ratio of their release track: the one titled alike, the one at
+    their own place before any other."""
+    ratios = []
+    for place, song in enumerate(songs):
+        own = remote[place:place + 1]
+        track = next((track for track in own + remote if same_track_title(song.get("title"), track.get("title"))),
+                     own[0] if own else {})
+        if song.get("duration_seconds") and track.get("length"):
+            ratios.append(float(song["duration_seconds"]) * 1000 / float(track["length"]))
+    middle = sorted(ratios)[len(ratios) // 2] if ratios else 1
+    return len(ratios) >= _REFUSING_SONGS and sum(
+        abs(ratio / middle - 1) <= _ONE_SPEED_AGREEMENT for ratio in ratios) >= _ONE_SPEED_SHARE * len(ratios)
+
+
 def _keeps_order(order: list[int], pairs: dict[int, int]) -> bool:
     targets = [pairs[index] for index in order if index in pairs]
     return all(first <= second for first, second in zip(targets, targets[1:]))
@@ -425,6 +553,77 @@ def _slots(order: list[int], pairs: dict[int, int], ends: dict[int, int], taken:
     return slots if close(remote_count) else None
 
 
+def file_runs(pairing: list[dict[str, object]], missing: list[object], unpaired: list[object],
+              media: Mapping[int, int]) -> list[dict[str, object]]:
+    """Which file holds which release tracks, where two or more files each hold two or more and together the whole
+    release (``media``: its track count per disc): ``{local_track_id, release_disc, release_position, count}`` in the
+    release's order. Empty for any other album, and where a file runs over from one disc to the next."""
+    entries = sorted(pairing, key=lambda entry: (entry["release_disc"], entry["release_position"]))
+    if len(entries) < 2 or missing or unpaired or any(
+            entry["joined"] != "split" or entry.get("local_track_id") is None for entry in entries):
+        return []
+    starts = {(entry["release_disc"], entry["release_position"]) for entry in entries}
+    if len(starts) < len(entries) or any(count and (disc, 1) not in starts for disc, count in media.items()):
+        return []
+    runs = []
+    for entry, after in zip(entries, [*entries[1:], None]):
+        disc, first = entry["release_disc"], entry["release_position"]
+        end = after["release_position"] if after and after["release_disc"] == disc else media[disc] + 1
+        runs.append({"local_track_id": entry["local_track_id"], "release_disc": disc, "release_position": first,
+                     "count": end - first})
+    return runs if all(run["count"] >= 2 for run in runs) else []
+
+
+# Two songs' audio exchanged: each file misses its own title's track by at least this many seconds.
+_EXCHANGED_SECONDS = 15
+
+
+def exchanged_songs(local_tracks: list[dict[str, object]], release: dict[str, object],
+                    editions: Iterable[dict[str, object]] = ()) -> dict[str, object] | None:
+    """The pairing (``pair_tracks``) of an album two of whose files hold each other's song: "Low Fern" is as long as
+    the release's "Paper Heron" and the other way round. None unless that is certain: as many files as tracks; every
+    other file agrees with the track at its place in title and length (3 s); each of the two is titled as its own
+    place, fits the other's track within 3 s and misses its own by ``_EXCHANGED_SECONDS`` or more; and every edition
+    of the group listing these songs with known lengths (``editions``) says the same. The pair crosses:
+    "reordered", for ``cause`` "songs_exchanged"."""
+    crossed = _crossed_places(local_tracks, _flat_remote(release))
+    if not crossed:
+        return None
+    for edition in editions:
+        listed = _flat_remote(edition)
+        if any(_fits(local_tracks[index], track) and fold(local_tracks[index].get("title")) == fold(track.get("title"))
+               for index in crossed for track in listed):
+            return None
+        if len(listed) == len(local_tracks) and all(track.get("length") for track in listed) \
+                and all(same_track_title(track.get("title"), other.get("title")) for track, other in zip(local_tracks, listed)) \
+                and _crossed_places(local_tracks, listed) != crossed:
+            return None
+    first, second = crossed
+    held = list(local_tracks)
+    held[first] = {**held[first], "title": local_tracks[second].get("title")}
+    held[second] = {**held[second], "title": local_tracks[first].get("title")}
+    paired = pair_tracks(held, release)
+    return {**paired, "cause": "songs_exchanged"} if paired["quality"] == "reordered" and not paired["unpaired"] else None
+
+
+def _crossed_places(local_tracks: list[dict[str, object]], remote: list[dict[str, object]]) -> tuple[int, int] | None:
+    if len(local_tracks) != len(remote) or len(remote) < 3:
+        return None
+    if not all(same_track_title(local.get("title"), track.get("title")) for local, track in zip(local_tracks, remote)):
+        return None
+    apart = [index for index in range(len(remote)) if not _fits(local_tracks[index], remote[index])]
+    if len(apart) != 2:
+        return None
+    first, second = apart
+    if fold(local_tracks[first].get("title")) == fold(local_tracks[second].get("title")) or any(
+            fold(local_tracks[index].get("title")) != fold(remote[index].get("title")) for index in apart):
+        return None
+    if not (_fits(local_tracks[first], remote[second]) and _fits(local_tracks[second], remote[first])):
+        return None
+    gaps = [_difference(local_tracks[index], remote[index]) for index in apart]
+    return (first, second) if all(gap is not None and abs(gap) >= _EXCHANGED_SECONDS for gap in gaps) else None
+
+
 def _order_cause(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
                  pairs: dict[int, int]) -> str | None:
     """Why a reordered album's files differ, where it is not simply another order:
@@ -452,12 +651,13 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
     named like a joined release track's first song (a hidden track after a silence) pairs with it
     too. A file with a same-titled release track of its own (``titled``) keeps it."""
     def adds_up(seconds: float, length: float) -> bool:
-        return not seconds or not length or abs(seconds - length) <= max(_LENGTH_TOLERANCE_SECONDS,
-                                                                         _TITLED_LENGTH_SHARE * length)
+        return not seconds or not length or lengths_agree(seconds, length)
 
     splits: dict[int, list[int]] = {}
     # A suite's parts against the one track naming it, either way (matcher 12).
     merged, split = joined_suites(local_tracks, remote)
+    if not merged and not split:
+        split = list(enumerate(release_runs(local_tracks, remote)))
     for run, other in merged:
         if other not in taken and not any(index in pairs for index in run):
             pairs.update({index: other for index in run})

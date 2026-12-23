@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from music_app.services.discogs_album_search import MAX_FURTHER_REQUESTS
 from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_discogs_lookup import (
     MAX_ALBUMS_PER_JOB,
@@ -64,6 +65,10 @@ class _Repository:
 
     def enqueue(self, **options):
         self.enqueued.append(options)
+        return 1
+
+    def outdated_targets(self, *, after, limit):
+        return [], None
 
 
 def _run(repository, discogs):
@@ -103,15 +108,24 @@ def test_one_name_is_never_searched_twice():
     discogs = _discogs(hits=0)
     _run(_Repository([_album(local_name="Vela", canonical_name="vela")]), discogs)
     # One artist search, then the title alone, then one free-text search.
-    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls] == [
-        ("Vela", None), (None, None), (None, "Vela Kingdom")]
+    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls if not params.get("track")] == [
+        ("Vela", None), (None, None), (None, "Vela Kingdom"), (None, "Vela")]
+    # The last of those is the artist's own search; each song is searched once.
+    songs = [params["track"] for _path, params in discogs.calls if params.get("track")]
+    assert len(songs) == len(set(songs)) == 2
 
 
-def test_one_album_costs_at_most_thirteen_requests():
+def test_the_title_searches_of_one_album_cost_at_most_thirteen_requests():
     # Two names and the title alone: a search and two releases each; then one free-text search and three releases.
     discogs = _discogs(hits=5, tracks=[("Alpha", 91)])
     _run(_Repository([_album()]), discogs)
-    assert len(discogs.calls) == 13
+    further = next(number for number, (path, params) in enumerate(discogs.calls)
+                   if path.startswith("/masters/") or params.get("track") or params.get("type") == "artist")
+    assert further == 13
+    # The further searches have a bound of their own, and read no release twice.
+    assert len(discogs.calls) <= 13 + MAX_FURTHER_REQUESTS
+    read = [path for path, _params in discogs.calls[further:] if path.startswith("/releases/")]
+    assert len(read) == len(set(read))
 
 
 @pytest.mark.parametrize("fail_after", [0, 1])
@@ -120,6 +134,24 @@ def test_an_outage_never_reads_as_not_found(fail_after):
     assert _run(repository, _discogs(fail_after=fail_after))["state"] == "retry_wait"
     assert repository.recorded == []
     assert repository.finished[0]["retry_at"] > NOW
+
+
+def test_an_idle_worker_queues_the_answers_of_an_earlier_search_a_few_at_a_time_and_once():
+    pages = {(0, ""): ([{"local_artist_id": 11}, {"local_album_id": 900001}], (3, "key-2")), (3, "key-2"): ([], None)}
+    asked = []
+
+    class Repository(_Repository):
+        def outdated_targets(self, *, after, limit):
+            asked.append((after, limit))
+            return pages[after]
+
+    repository = Repository([], has_job=False)
+    processor = AlbumDiscogsLookupProcessor(repository=repository, discogs=_discogs(), now=lambda: NOW)
+    for _step in range(4):
+        assert processor.process_next(worker_id="worker")["state"] == "idle"
+    assert asked == [((0, ""), 20), ((3, "key-2"), 20)]
+    assert repository.enqueued == [{"local_artist_id": 11, "reason": "earlier_search", "observed_at": NOW},
+                                   {"local_album_id": 900001, "reason": "earlier_search", "observed_at": NOW}]
 
 
 def test_answers_before_an_outage_are_kept():
@@ -143,7 +175,8 @@ def test_a_job_asks_about_a_bounded_number_of_albums(waiting):
     asked = min(waiting, MAX_ALBUMS_PER_JOB)
     assert repository.limit == MAX_ALBUMS_PER_JOB
     assert len(repository.recorded) == asked
-    assert len(discogs.calls) == 4 * asked  # three fielded searches and one free-text search each
+    # Three fielded searches, one free-text search and two songs each; the artist's two names once for the job.
+    assert len(discogs.calls) == 6 * asked + 2
     # A full job queues its artist again; a short one is done.
     assert len(repository.enqueued) == (1 if waiting >= MAX_ALBUMS_PER_JOB else 0)
 

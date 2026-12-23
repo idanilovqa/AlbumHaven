@@ -266,12 +266,15 @@ class _ManySteps(FileStepsPostgres):
 @pytest.fixture
 def many(tmp_path, monkeypatch):
     monkeypatch.setattr(steps, "finish_relocations",
-                        lambda _connection, step_id, moves, *, library_id: store.published.append(
+                        lambda _connection, step_id, moves, *, library_id, config=None: store.published.append(
                             (step_id, [(move["source"], move["target"]) for move in moves])))
     monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain",
                         lambda _config: None)
+    monkeypatch.setattr("music_app.services.library_file_changes.begin_file_change",
+                        lambda _connection, library_id: store.begun.append(library_id))
     root = tmp_path / "Library"
     store = _ManySteps(root)
+    store.begun = []
     store._connect = lambda _url: contextlib.nullcontext(type("C", (), {"execute": lambda *_a, **_k: None})())
     kept, other = root / "Ember Season", root / "Ember Season (bonus tracks)"
     kept.mkdir(parents=True)
@@ -300,6 +303,34 @@ def test_a_list_of_files_moves_as_one_recorded_step_and_publishes_once(many, mon
         (move["source"], move["target"], "main", str(Path(move["target"]).relative_to(root))) for move in moves]
     assert store.published == [(9, [(move["source"], move["target"]) for move in moves])]
     assert store.counted == [[(move["source"], move["target"]) for move in moves]], "one count write for the list"
+
+
+def test_a_caller_that_publishes_itself_gets_the_rows_repointed_only(many, monkeypatch):
+    store, moves = many
+    finished, drains = [], []
+    monkeypatch.setattr(steps, "finish_relocations", lambda *_args, **options: finished.append(options["publish"]))
+    monkeypatch.setattr("music_app.services.gallery_projection_postgres.queue_journaled_relation_drain", drains.append)
+
+    store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True, publish=False)
+
+    assert finished == [False] and drains == [], "the publication and its drain are the caller's"
+    assert store.counted == [[(move["source"], move["target"]) for move in moves]]
+
+
+def test_repointing_without_publication_moves_the_rows_names_the_old_paths_and_finishes_the_step(monkeypatch):
+    ran = []
+    monkeypatch.setattr("music_app.services.moved_track_files.repoint_track_files",
+                        lambda _connection, moves: ran.append(("repoint", [move["new_path"] for move in moves])))
+    monkeypatch.setattr("music_app.services.library_file_changes.apply_file_change",
+                        lambda *_args, **_options: pytest.fail("the caller publishes"))
+    monkeypatch.setattr(steps, "record_moved_paths", lambda _connection, _library, named: ran.append(("named", named)))
+    monkeypatch.setattr(steps, "finish_step", lambda _connection, step_id, state: ran.append((step_id, state)))
+    moves = [{"source": f"old {number}", "target": f"new {number}", "relative_path": f"new {number}", "root_id": "main",
+              "track_id": track_id} for number, track_id in ((1, 31), (2, None))]
+
+    steps.finish_relocations(None, 9, moves, library_id=1, publish=False)
+
+    assert ran == [("repoint", ["new 1", "new 2"]), ("named", {"old 1": 31}), (9, "done")]
 
 
 def test_a_file_that_cannot_move_puts_the_moved_ones_back_and_publishes_nothing(many):

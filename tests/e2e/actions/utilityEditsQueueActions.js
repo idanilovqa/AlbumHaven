@@ -239,24 +239,51 @@ export class UtilityEditsQueueActions {
   // is while that kind's next page arrives and mounts; and a kind further down, closed and opened again, moves
   // neither its own heading nor the rows above it.
   async expectPlaceKeptWhileLoadingAndExpanding(kind = 'case') {
-    const { page, kindGroups } = this.utilityEditsQueueTab;
+    const { page, kindGroups, scrollArea } = this.utilityEditsQueueTab;
     await this.utilityEditsQueueTab.viewButton('Grouped').click();
     await this.wheelToEnd(-1);
-    // Scroll until the kind's last mounted row comes on screen: its next page is read and mounted.
-    const nextPage = page.waitForResponse((response) => new URL(response.url()).pathname
-      === `/api/musicbrainz/corrections/edits/${kind}` && new URL(response.url()).searchParams.has('after'), { timeout: 30000 });
-    await this.wheelUntilOnScreen(this.utilityEditsQueueTab.kindRows(kind).last());
-    const anchor = await this.readAnchor();
-    // Every frame until the page has arrived and settled, the anchor row's top is read.
-    const whileLoading = this.sampleRowTops(anchor.id, 4000);
-    await nextPage;
-    const loadingTops = await whileLoading;
+    // A long kind reads its next page while its loaded end is still a few screens away, so that end is never
+    // reached by scrolling. Scroll into the kind until it asks for its next page; the network is slowed meanwhile,
+    // so the page is still on its way when the row at the top is read.
+    const session = await page.context().newCDPSession(page);
+    let anchor;
+    let loadingTops;
+    try {
+      await session.send('Network.enable');
+      await session.send('Network.emulateNetworkConditions', { offline: false, latency: 2000, downloadThroughput: -1, uploadThroughput: -1 });
+      let asked = null;
+      const nextPageAsked = page.waitForRequest((request) => new URL(request.url()).pathname
+        === `/api/musicbrainz/corrections/edits/${kind}` && new URL(request.url()).searchParams.has('after'), { timeout: 30000 })
+        .then((request) => { asked = request; return request; });
+      await scrollArea.hover();
+      for (let turn = 0; turn < 40 && !asked; turn += 1) {
+        const { top } = await this.readScroll();
+        await page.mouse.wheel(0, 400);
+        await expect.poll(async () => (await this.readScroll()).top).not.toBe(top);
+      }
+      const request = await nextPageAsked;
+      let answeredAt = 0;
+      const nextPage = request.response().then((response) => { answeredAt = Date.now(); return response; });
+      anchor = await this.readAnchor();
+      const anchoredAt = Date.now();
+      // Every frame until the page has arrived and settled, the anchor row's top is read.
+      const whileLoading = this.sampleRowTops(anchor.id, 4000);
+      await nextPage;
+      expect(answeredAt, 'the page arrives after the row at the top was read').toBeGreaterThan(anchoredAt);
+      loadingTops = await whileLoading;
+    } finally {
+      await session.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      await session.detach();
+    }
     expect(loadingTops.filter((top) => top === null), 'the row stays mounted while the page arrives').toEqual([]);
     expect(Math.max(...loadingTops.map((top) => Math.abs(top - anchor.top))), 'loading a page never moves the row').toBeLessThanOrEqual(1);
-    // The kind after it: its heading brought on screen, then closed and opened again by a click.
+    // A kind lower in the list: its heading brought on screen, then closed and opened again by a click. Its heading
+    // must be reachable, so the kind just above it is not the long one, whose end keeps moving away as it reads on.
     // parity-check: allow-read-only-measurement-evaluate -- the kinds in their order
     const names = await kindGroups.evaluateAll((groups) => groups.map((group) => group.getAttribute('data-edits-queue-kind-group')));
-    const below = names[names.indexOf(kind) + 1];
+    const own = names.indexOf(kind);
+    expect(own, 'the long kind is listed').toBeGreaterThanOrEqual(0);
+    const below = names[own + 2];
     expect(below, 'a kind below the row').toBeTruthy();
     const summary = this.utilityEditsQueueTab.kindSummary(below);
     await this.wheelUntilOnScreen(summary);

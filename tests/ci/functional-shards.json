@@ -2211,11 +2211,19 @@
               "case": "FTC-ARTIST-TREE-001 folding reflows the virtual gallery without losing browse or player state",
               "area": "gallery-search",
               "suite": "playback-utilities"
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
+              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
+              "area": "album-details",
+              "suite": "gallery-search-visual"
             }
           ]
         }
       ],
-      "predictedSeconds": 636.6
+      "predictedSeconds": 640.1
     },
     {
       "name": "functional-24",
@@ -2606,15 +2614,15 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
-              "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
-              "area": "problematic-files",
-              "suite": "playback-utilities"
+              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
+              "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+              "area": "tag-edit",
+              "suite": "metadata-mutations"
             }
           ]
         }
       ],
-      "predictedSeconds": 675
+      "predictedSeconds": 679.4
     },
     {
       "name": "functional-28",
@@ -2701,15 +2709,15 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/albumTrackCredits.spec.js",
-              "case": "FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist's gallery from its name under the track title",
-              "area": "album-details",
-              "suite": "gallery-search-visual"
+              "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
+              "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
+              "area": "problematic-files",
+              "suite": "playback-utilities"
             }
           ]
         }
       ],
-      "predictedSeconds": 640
+      "predictedSeconds": 675
     },
     {
       "name": "functional-29",
@@ -2807,7 +2815,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-              "case": "FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match",
+              "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             }
@@ -2897,7 +2905,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-              "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
+              "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             }
@@ -2992,7 +3000,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-              "case": "FTC-MBTW-004 a rename to a title the band has nowhere that also leaves MusicBrainz asks once: No keeps it unsaved, a chosen suggestion turns Save anyway into Save",
+              "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and queues its MusicBrainz look up",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             }
@@ -3100,7 +3108,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-              "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+              "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
               "area": "tag-edit",
               "suite": "metadata-mutations"
             }
@@ -3191,9 +3199,9 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-              "case": "FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big difference in one panel, and explains an opened difference in the footer",
-              "area": "tag-edit",
+              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
+              "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+              "area": "series",
               "suite": "metadata-mutations"
             }
           ]
@@ -3279,7 +3287,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
-              "case": "FTC-SERIES-NAV-004 on a desktop the collapsed side bar marks the tree of the page on screen, not a tree only opened",
+              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
               "area": "series",
               "suite": "metadata-mutations"
             }
@@ -3368,7 +3376,7 @@
               "config": "playwright.config.js",
               "project": "functional",
               "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
-              "case": "FTC-SERIES-NAV-003 on a desktop a tree marks only the entry for the view on screen",
+              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
               "area": "series",
               "suite": "metadata-mutations"
             }
@@ -3386,9 +3394,8 @@
         "visual snapshots use pinned Chrome for Testing",
         "approved cover pool mounted read-only with per-case writable media copies",
         "loopback provider services started before Playwright discovery",
-        "each owned mutation receives its declared database identity and writable media copy",
-        "tag-write failure fixtures prepared before the suite",
         "functional-core and playback media prepared before application startup",
+        "each owned mutation receives its declared database identity and writable media copy",
         "special autoplay, timezone, and non-album rescan configs run as independent invocations"
       ],
       "invocations": [
@@ -3464,10 +3471,10 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/seriesAllArtistsMobile.functional.spec.js",
-              "case": "FTC-SERIES-NAV-002 on a phone each tree tap opens its view, closes the tree and marks only that entry",
-              "area": "series",
-              "suite": "metadata-mutations"
+              "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+              "case": "FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history",
+              "area": "playback",
+              "suite": "cover-providers"
             }
           ]
         }
@@ -4939,8 +4946,6 @@
       "fixtureProfile": "functional-core",
       "suitePrerequisites": [
         "functional-core seeded before application startup",
-        "approved cover pool mounted read-only with per-case writable media copies",
-        "loopback provider services started before Playwright discovery",
         "each owned mutation receives its declared database identity and writable media copy",
         "tag-write failure fixtures prepared before the suite",
         "functional-core and playback media prepared before application startup",
@@ -4964,15 +4969,6 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
-              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
-              "area": "playback",
-              "suite": "cover-providers",
-              "runnerExclusive": true
-            },
-            {
-              "config": "playwright.config.js",
-              "project": "functional",
               "test": "tests/e2e/specs/relationStartupRetry.spec.js",
               "case": "FTC-RELATIONS-RETRY-001 a scan hands missing relations to the start-up retry, which fills the open page live",
               "area": "gallery-search",
@@ -4987,11 +4983,20 @@
               "area": "playback",
               "suite": "playback-utilities",
               "runnerExclusive": true
+            },
+            {
+              "config": "playwright.config.js",
+              "project": "functional",
+              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
+              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
+              "area": "tag-edit",
+              "suite": "metadata-mutations",
+              "runnerExclusive": true
             }
           ]
         }
       ],
-      "predictedSeconds": 613.1
+      "predictedSeconds": 616.2
     },
     {
       "name": "functional-55",
@@ -5125,16 +5130,16 @@
             {
               "config": "playwright.config.js",
               "project": "functional",
-              "test": "tests/e2e/specs/editsQueueUnsavedEditTags.spec.js",
-              "case": "FTC-TAGS-072 an Edit Tags save with no server answer is listed in the Edits Queue as an applied Manual edit, and Write to files writes it",
-              "area": "tag-edit",
-              "suite": "metadata-mutations",
+              "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+              "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen",
+              "area": "playback",
+              "suite": "cover-providers",
               "runnerExclusive": true
             }
           ]
         }
       ],
-      "predictedSeconds": 669.3
+      "predictedSeconds": 666.2
     }
   ],
   "jobs": [

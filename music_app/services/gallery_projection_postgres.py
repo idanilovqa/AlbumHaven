@@ -11,17 +11,18 @@ from threading import Lock
 
 from psycopg.types.json import Jsonb
 
+from music_app.services.gallery_artist_tree import ARTIST_TREE_FIRST_WINDOW
 from music_app.services.library_roots import library_category_slugs
 
-# v6: two branches each moved v4 to a "v5" of their own (main's artist sort and New Arrivals
-# missing albums; Delivery 2's same-name split labels), so the builder holding both is newer than either.
-BUILDER_VERSION = "root-gallery-v6"
-# Earlier builders whose stored occurrences and sidebar this code still reads. While a new
-# builder's first snapshot is prepared, the newest of theirs keeps serving (marked stale), so a
-# builder bump never answers "Gallery is being prepared." when a snapshot exists. A bump that
-# changes what an occurrence or sidebar entry holds leaves its predecessor out. Either v5 holds
-# the fields v6 holds; only artist names and order differ.
-SERVABLE_PREVIOUS_BUILDER_VERSIONS = ("root-gallery-v5",)
+# v8 holds what two builders each held alone: v7's counted artist tree and track rollups (0374) and v6's
+# same-name split labels. The tree lists, counts and ranks a split name's groups under their labels.
+BUILDER_VERSION = "root-gallery-v8"
+# Earlier builders whose stored occurrences and tree this code still reads. While the running builder's first
+# header of a scope is prepared, theirs keeps serving (marked stale), so a builder bump never answers "Gallery is
+# being prepared." when one exists. v7 differs only in artist names and order: a split name shows whole. v5 and
+# v6 are left out: their payloads have no track_count or total_duration_seconds, so every card would show 0
+# tracks, and their scopes have no counted tree to read a window from.
+SERVABLE_PREVIOUS_BUILDER_VERSIONS = ("root-gallery-v7",)
 _LOGGER = logging.getLogger(__name__)
 _PENDING = {}
 _PENDING_LOCK = Lock()
@@ -33,6 +34,8 @@ _PREPARATIONS_LOCK = Lock()
 _OCCURRENCE_FIELDS = frozenset({
     "artist_id", "artist_name", "artist_sort_name", "album_id", "album_key",
     "album_title", "album_release_year", "featured_kind", "missing_album_key",
+    # Each album's eligible track count and duration (v7): page cards and previews read them here.
+    "track_count", "total_duration_seconds",
 })
 
 
@@ -97,16 +100,20 @@ def _membership_header(connection, context, view_state, *, allow_stale=False, in
     generation = "" if allow_stale else "and source_generation = %(generation)s"
     params = {**context, "scope_key": gallery_projection_scope_key(view_state, builder_version),
               "builder_version": builder_version}
-    # The sidebar aggregates every artist of the scope: only a request that shows it reads it.
+    # Only the tree's first window, by its sort index (0374): a later window is read by rank
+    # (/api/library/artist-tree), never the whole tree.
     sidebar = "null::jsonb"
     if include_sidebar:
-        sidebar = """coalesce((select jsonb_agg(jsonb_build_object(
-            'artist',artist_name,'artist_display',artist_display,'count',artist.occurrence_count)
+        sidebar = f"""coalesce((select jsonb_agg(jsonb_build_object(
+            'artist',artist_name,'artist_display',artist_display,'count',occurrence_count)
             order by artist_sort, artist_id collate "C")
-            from library.gallery_membership_artists artist
-            where artist.library_id = header.library_id and artist.scope_key = header.scope_key), '[]'::jsonb)"""
+            from (select artist_name, artist_display, occurrence_count, artist_sort, artist_id
+              from library.gallery_membership_artists artist
+              where artist.library_id = header.library_id and artist.scope_key = header.scope_key
+              order by artist_sort, artist_id collate "C" limit {ARTIST_TREE_FIRST_WINDOW}) first_window),
+            '[]'::jsonb)"""
     header = _first(connection.execute(f"""
-        select source_generation, revision, album_count, occurrence_count, {sidebar} as sidebar
+        select source_generation, revision, album_count, occurrence_count, artist_count, {sidebar} as sidebar
         from library.gallery_membership_headers header
         where library_id = %(library_id)s and scope_key = %(scope_key)s
           and builder_version = %(builder_version)s {generation}
@@ -206,7 +213,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
     With ``change_log`` (a relation publication's ``change_log_params``), the patch statement also writes the
     gallery change log, and ``change_log["written"]`` says it did."""
     from music_app.services import library_browse_postgres as browse
-    from music_app.services.scoped_relation_projection import _published_aliases
+    from music_app.services.scoped_relation_projection import published_aliases
 
     repository = browse.PostgresLibraryBrowseRepository(config)
     aliases = browse._root_browse_alias_to_canonical(alias_to_canonical)
@@ -249,7 +256,7 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
         if resolved_alias_names is not None and shown_names <= set(resolved_alias_names):
             row_aliases = {name: alias_to_canonical[name] for name in shown_names if name in alias_to_canonical}
         else:
-            row_aliases = _published_aliases(connection, context['library_id'], shown_names)
+            row_aliases = published_aliases(connection, context['library_id'], shown_names)
         row_aliases.update(aliases)
         patches = []
         for header, expected, state in targets:
@@ -373,14 +380,15 @@ def gallery_tree_revision(connection, context):
     already moves the headers). It moves when an edit is published, once when an edit leaves the published headers
     behind (the tree then serves the last published list), and once when the catch-up or the full relation
     publication brings the last of them up to date, never per catch-up batch (owner, 2026-12-08 and 2026-12-17).
-    Keyed reads: the library's headers, one row per published scope, and its catch-up cursor (0344)."""
+    Keyed reads: the current builder's lowest header generation, which the header triggers keep (0461), and the
+    library's catch-up cursor (0344)."""
     if not context.get("incremental_membership"):
         return str(context["generation"])
     row = _first(connection.execute("""
         select exists (
-          select 1 from library.gallery_membership_headers
+          select 1 from library.gallery_header_generations
           where library_id = %(library_id)s and builder_version = %(builder_version)s
-            and source_generation < %(generation)s
+            and lowest_generation < %(generation)s
         ) or exists (
           select 1 from library.gallery_membership_catch_up where library_id = %(library_id)s
         ) as behind
@@ -431,21 +439,98 @@ def _servable_header(connection, context, view_state, *, allow_stale, include_si
 
 
 def load_gallery_projection_sidebar(connection, view_state, *, context=None, allow_stale=False):
-    """The scope's tree, its album count and whether it is stale: the current snapshot, else a servable
-    previous builder's of the current library generation while the new builder's is prepared. With
-    ``allow_stale`` a header an edit has moved the generation past still answers too, as it does for the page
-    (``load_gallery_projection_page``) until its owner republishes it (FTC-GALLERY-STARTUP-005Q)."""
+    """The first window of the scope's published tree, its album count and its artist count: the current header's,
+    else a servable previous builder's of the current library generation while the running builder's is prepared.
+    With ``allow_stale`` a header an edit has moved the generation past still answers, as it does for the page
+    (``load_gallery_projection_page``) until its owner republishes it. None when no such header was ever published.
+    Later windows are read by rank (gallery_artist_tree)."""
     context = context if context is not None else gallery_projection_context(connection)
     if not context:
         return None
     header, _scope_key, stale = _servable_header(connection, context, view_state, allow_stale=True)
     if not header or (stale and not allow_stale and header.get("source_generation") != context.get("generation")):
         return None
-    return (
-        [dict(item) for item in list(header.get("sidebar") or [])],
-        int(header["album_count"]),
-        stale,
-    )
+    sidebar = [dict(item) for item in list(header.get("sidebar") or [])]
+    return sidebar[:ARTIST_TREE_FIRST_WINDOW], int(header["album_count"]), _header_artist_count(header, sidebar)
+
+
+def load_gallery_projection_preview_entries(connection, view_state, artist_names, *, per_artist, context=None):
+    """Each named artist's first ``per_artist`` albums of the scope, in gallery order, from its membership entries:
+    their payloads, which carry each album's eligible track count and duration (v7). Each artist is one keyed read
+    of gallery_membership_order_idx; its missing albums are not among them. Empty without membership."""
+    from music_app.services import library_browse_postgres as browse
+
+    context = context if context is not None else gallery_projection_context(connection)
+    identities = list(dict.fromkeys(
+        identity for identity in (browse._row_artist_identity({"artist_name": name}) for name in artist_names)
+        if identity))
+    if not context or not context.get("incremental_membership") or not identities or per_artist <= 0:
+        return []
+    # The scope the tree was served from: a servable previous builder's until the running one's is published.
+    for builder_version in (BUILDER_VERSION, *SERVABLE_PREVIOUS_BUILDER_VERSIONS):
+        entries = _preview_entries(connection, context["library_id"], gallery_projection_scope_key(
+            view_state, builder_version), identities, per_artist)
+        if entries:
+            return entries
+    return []
+
+
+def _preview_entries(connection, library_id, scope_key, identities, per_artist):
+    return [dict(row["payload"]) for row in connection.execute("""
+        select entry.payload
+        from unnest(%(artist_ids)s::text[]) with ordinality as wanted(artist_id, position)
+        cross join lateral (
+          -- One artist by its key (a limit keeps it a keyed lookup, never a read of the scope's artists).
+          select artist_sort from library.gallery_membership_artists
+          where library_id = %(library_id)s and scope_key = %(scope_key)s and artist_id = wanted.artist_id
+          limit 1
+        ) artist
+        cross join lateral (
+          select payload, album_year, album_sort, album_key from library.gallery_membership_entries
+          where library_id = %(library_id)s and scope_key = %(scope_key)s
+            and artist_sort = artist.artist_sort and artist_id = wanted.artist_id collate "C"
+            and not (payload ? 'missing_album_key')
+          order by album_year, album_sort, album_key collate "C"
+          limit %(per_artist)s
+        ) entry
+        order by wanted.position, entry.album_year, entry.album_sort, entry.album_key collate "C"
+    """, {"library_id": library_id, "scope_key": scope_key,
+          "artist_ids": identities, "per_artist": per_artist}).fetchall()]
+
+
+def _header_artist_count(header, sidebar):
+    # A membership header counts its artists (0371); a legacy snapshot stores its whole tree.
+    if header.get("incremental_membership"):
+        return None if header.get("artist_count") is None else int(header["artist_count"])
+    return len(sidebar)
+
+
+def _page_sidebar(header):
+    """A legacy snapshot's stored tree, cut to its first window as a membership header reads it."""
+    sidebar = header.get("sidebar")
+    return None if sidebar is None else list(sidebar)[:ARTIST_TREE_FIRST_WINDOW]
+
+
+def _with_tree_count(result, header):
+    """A page that read the tree's first window says how many artists the tree holds (``artist_count`` in its
+    metadata): the window is not the tree."""
+    if result is not None and result[1] is not None:
+        result[3]["artist_count"] = _header_artist_count(header, header.get("sidebar") or [])
+    return result
+
+
+def load_gallery_projection_counts(connection, view_state, *, context=None):
+    """The scope's artist and album counts from its last published header, read by key, without its tree; None
+    when no header was ever published (audit 2026-12-09 H3, S4). The artist count is None on a header published
+    before migration 0371 until the scope's next full seed counts it: never a count of its artists here."""
+    context = context if context is not None else gallery_projection_context(connection)
+    if not context:
+        return None
+    header, _scope_key, _stale = _servable_header(
+        connection, context, view_state, allow_stale=True, include_sidebar=False)
+    if not header:
+        return None
+    return _header_artist_count(header, header.get("sidebar") or []), int(header["album_count"])
 
 
 def _load_membership_page(connection, context, view_state, params, header, *, stale=False, scope_key=None):
@@ -700,7 +785,8 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
     if not header:
         return None
     if header.get("incremental_membership"):
-        return _load_membership_page(connection, context, view_state, params, header, stale=stale, scope_key=scope_key)
+        return _with_tree_count(_load_membership_page(connection, context, view_state, params, header, stale=stale,
+                                                      scope_key=scope_key), header)
     count = int(header["occurrence_count"])
     anchor_artist = str(params.get("gallery_anchor_artist") or "").strip()
     requested_artist = anchor_artist
@@ -790,7 +876,18 @@ def load_gallery_projection_page(connection, view_state, params, *, context=None
             "projection_stale": True,
             "source_generation": int(header["source_generation"]),
         })
-    return page, header["sidebar"], int(header["album_count"]), metadata
+    return _with_tree_count((page, _page_sidebar(header), int(header["album_count"]), metadata), header)
+
+
+def _servable_previous_scope_keys():
+    """Each common scope's key under every servable previous builder, beside its key under the running one."""
+    from music_app.services.library_browse_postgres import _root_sidebar_view_state
+
+    states = [_root_sidebar_view_state(params) for params in common_gallery_scope_params()]
+    pairs = [(gallery_projection_scope_key(state, version), gallery_projection_scope_key(state))
+             for version in SERVABLE_PREVIOUS_BUILDER_VERSIONS for state in states]
+    return {"previous_keys": [previous for previous, _running in pairs],
+            "running_keys": [running for _previous, running in pairs]}
 
 
 def _publish_gallery_projection_on_connection(
@@ -806,7 +903,23 @@ def _publish_gallery_projection_on_connection(
         """, {**context, "scope_key": gallery_projection_scope_key(view_state),
                 "builder_version": BUILDER_VERSION, "revision": snapshot["revision"],
                 "view_state": Jsonb(state), "rows": Jsonb(membership_rows(snapshot))}))
-        return bool(row and row.get("published"))
+        if not (row and row.get("published")):
+            return False
+        # The running builder's full seed retires the headers earlier builders published, with their rows (0461): a
+        # library keeps one set of headers. A servable previous builder's scope still answers until the running
+        # builder publishes that scope, so they all go with the last one published.
+        connection.execute("""
+            select library.retire_other_gallery_builders(%(library_id)s, %(builder_version)s)
+            where not exists (
+              select 1 from unnest(%(previous_keys)s::text[], %(running_keys)s::text[]) scope(previous_key, running_key)
+              join library.gallery_membership_headers previous
+                on previous.library_id = %(library_id)s and previous.scope_key = scope.previous_key
+              where not exists (
+                select 1 from library.gallery_membership_headers running
+                where running.library_id = %(library_id)s and running.scope_key = scope.running_key))
+        """, {"library_id": context["library_id"], "builder_version": BUILDER_VERSION,
+              **_servable_previous_scope_keys()})
+        return True
     row = _first(connection.execute("""
         select library.replace_gallery_projection(
             %(library_id)s, %(scope_key)s, %(generation)s, %(builder_version)s,
@@ -830,18 +943,17 @@ def publish_gallery_projection(config, context, view_state, snapshot, *, connect
         )
 
 
-def _queue(config, key, action, *, trailing=False, generation=None, allow_shared=False):
+def _queue(config, key, action, *, trailing=False, allow_shared=False):
     if (config.get("SHARED_LIBRARY_BROWSE_ONLY") and not allow_shared) or not config.get("ALBUM_HAVEN_APP_DATABASE_URL"):
         return None
     from music_app.services.cache import _CACHE_WRITE_EXECUTOR
     identity = (config["ALBUM_HAVEN_APP_DATABASE_URL"], key)
     with _PENDING_LOCK:
         if identity in _PENDING:
-            _, pending_generation = _PENDING[identity]
-            if trailing and (generation is None or generation >= pending_generation):
-                _PENDING[identity] = (action, generation)
+            if trailing:
+                _PENDING[identity] = action
             return None
-        _PENDING[identity] = (None, generation)
+        _PENDING[identity] = None
     try:
         future = _CACHE_WRITE_EXECUTOR.submit(action)
     except Exception:
@@ -853,7 +965,7 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
     def finished(completed):
         global _PROCESS_REVISION
         with _PENDING_LOCK:
-            following, following_generation = _PENDING.pop(identity)
+            following = _PENDING.pop(identity)
         try:
             result = completed.result()
             # A run that published advances the revision /status reports (split-name labels, 0258).
@@ -864,7 +976,7 @@ def _queue(config, key, action, *, trailing=False, generation=None, allow_shared
             _LOGGER.exception("Gallery projection publication failed; a later request may retry")
         # A follow-up was queued by a later write, not by this run: it runs whether or not this one failed.
         if following is not None:
-            _queue(config, key, following, trailing=trailing, generation=following_generation, allow_shared=allow_shared)
+            _queue(config, key, following, trailing=trailing, allow_shared=allow_shared)
     future.add_done_callback(finished)
     return future
 
@@ -892,14 +1004,6 @@ def refresh_gallery_projection_if_out_of_date(config, *, connect=None) -> bool:
     queue_journaled_relation_drain(config, connect=connect)
     schedule_full_gallery_projection_refresh(config, connect=connect)
     return True
-
-
-def queue_gallery_projection_snapshot(config, context, view_state, snapshot, *, connect=None):
-    if not context:
-        return None
-    key = (context["library_id"], gallery_projection_scope_key(view_state))
-    return _queue(config, key, lambda: publish_gallery_projection(
-        config, context, view_state, snapshot, connect=connect), trailing=True, generation=context["generation"])
 
 
 def queue_journaled_relation_drain(config, *, connect=None):
@@ -942,10 +1046,12 @@ def drain_journaled_relations(config, *, connect=None, progress=None):
     from music_app.services.relation_projection_postgres import RelationReconciliationRequired
     from music_app.services.relation_reconciliation import request_relation_reconciliation
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
-    from music_app.services import series_tree_projection
+    from music_app.services import album_separation_drain, series_tree_projection
 
-    # The Series tree's marked albums (0398) go to its own background pass: one queue call.
+    # The Series tree's marked albums (0398) and the albums queued for separation (0464) go to their own
+    # background passes: one queue call each.
     series_tree_projection.queue_maintenance(config)
+    album_separation_drain.queue_drain(config)
     try:
         # By key only: proving the legacy contract is the reconciliation owner's one-time, parkable backfill.
         result = ensure_pending_relation_projection_ready(config, connect=connect, keyed_only=True, progress=progress)
@@ -1111,9 +1217,8 @@ def finish_full_relation_publication(connection, config, relation_views):
     if not context or not context["incremental_membership"]:
         return
     _refresh_all_stray_duplicate_ownership(connection)
-    headers = connection.execute("""select scope_key,view_state,source_generation
-        from library.gallery_membership_headers where library_id=%s""",
-        (context['library_id'],)).fetchall()
+    # The running builder's headers only: a previous builder's still-served header takes no patch.
+    headers = _membership_headers(connection, {**context, "builder_version": BUILDER_VERSION})
     repository = browse.PostgresLibraryBrowseRepository(config)
     # This transaction already owns a complete relation snapshot (a full writer, never a request). A gallery
     # failure rolls back both the replacement and this journal acknowledgement.
@@ -1134,6 +1239,17 @@ def _gallery_source_snapshot(connection):
         from library.libraries where id = %(library_id)s
     """, {"library_id": context["library_id"]})) or {}
     return context, (context["generation"], row.get("relation_projection"))
+
+
+def root_gallery_header_missing(config) -> bool:
+    """Whether the root scope has no header a page could serve, stale or current: until the start-up preparation
+    publishes it, the root page and its tree answer pending. Keyed reads on a pooled lease."""
+    from music_app.services import library_browse_postgres as browse
+    with browse.PostgresLibraryBrowseRepository(config)._browse_connection_context() as connection:
+        context = gallery_projection_context(connection)
+        return bool(context) and not _servable_header(
+            connection, context, browse._root_sidebar_view_state(None), allow_stale=True, include_sidebar=False,
+        )[0]
 
 
 def _current_gallery_source_token(config, connect=None):

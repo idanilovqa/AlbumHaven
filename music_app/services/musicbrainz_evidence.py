@@ -9,9 +9,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import permutations
 
-from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, works_differ
+from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, same_work, works_differ
 from music_app.services.suite_titles import album_suites, parse_suite_title, strip_suite, suite_name_in, suite_runs
 from music_app.services.track_transliteration import romaji_reads_as
 
@@ -71,9 +72,20 @@ _GREEK = re.compile(r"[\u0370-\u03ff]")
 _NUMERO_DEGREE = re.compile(r"\bn°")
 
 
+# What one title says is worked out once and remembered: an album's titles meet every release track of
+# every edition. Each remembered function depends on its text arguments alone and returns a value nothing
+# can change; the least used titles are forgotten.
+_REMEMBERED_TITLES = 8192
+
+
 def fold(value: object) -> str:
     """Lower-case words of letters and digits: no accents, no punctuation, one script."""
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return _fold(str(value or ""))
+
+
+@lru_cache(maxsize=2 * _REMEMBERED_TITLES)
+def _fold(value: str) -> str:
+    text = unicodedata.normalize("NFKC", value).casefold()
     # "N°" writes the ordinal "Nº" (numero) with a degree sign.
     text = _NUMERO_DEGREE.sub("no", text)
     # Accents go first, so accented Greek and Cyrillic letters reach the table too.
@@ -177,8 +189,9 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
                 continue
             total = sum(_seconds(parts_side[index], parts_field) for index in run)
             whole = next((index for index, track in enumerate(whole_side) if index not in used
-                          and suite_name_in(track.get("title"), name) and parse_suite_title(track.get("title")) is None
-                          and adds_up(total, _seconds(track, whole_field))), None)
+                          and adds_up(total, _seconds(track, whole_field))
+                          and suite_name_in(track.get("title"), name)
+                          and parse_suite_title(track.get("title")) is None), None)
             if whole is not None:
                 used.add(whole)
                 found.append((run, whole))
@@ -187,7 +200,8 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
     merged = joins(local_tracks, remote_tracks, "duration_seconds", "length")
     split = [(whole, run) for run, whole in joins(remote_tracks, local_tracks, "length", "duration_seconds")]
     taken = {index for _whole, run in split for index in run}
-    split += [(whole, run) for whole, run in _listed_songs(local_tracks, remote_tracks) if not taken & set(run)]
+    split += [(whole, run) for whole, run in [*_listed_songs(local_tracks, remote_tracks),
+                                              *_numbered_tracks(local_tracks, remote_tracks)] if not taken & set(run)]
     if not merged and not split:
         merged = _discs_as_tracks(local_tracks, remote_tracks) or _unnamed_join(local_tracks, remote_tracks)
     return merged, split
@@ -218,6 +232,25 @@ def _listed_songs(local_tracks: list[dict[str, object]], remote_tracks: list[dic
                         and abs(seconds - total) <= max(3.0, 0.03 * total):
                     found.append((index, run))
                 break
+    return found
+
+
+# The tracks a file says it holds by their numbers: "World Suite Track 1-5".
+NUMBERED_TRACKS = re.compile(r"\btracks?\s*(?P<first>\d{1,2})\s*[-–—]\s*(?P<last>\d{1,2})\s*\)?\s*$", re.IGNORECASE)
+
+
+def _numbered_tracks(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]
+                     ) -> list[tuple[int, range]]:
+    """A file named by the track numbers it holds ("Track 1-5") holds those release tracks when their lengths, all
+    known, add up within 1 % or 3 s."""
+    found = []
+    for index, track in enumerate(local_tracks):
+        named = NUMBERED_TRACKS.search(str(track.get("title") or ""))
+        run = range(int(named["first"]) - 1, int(named["last"])) if named else range(0)
+        if len(run) < 2 or run.start < 0 or run.stop > len(remote_tracks):
+            continue
+        if whole_release_length(_seconds(track, "duration_seconds"), [remote_tracks[other] for other in run]):
+            found.append((index, run))
     return found
 
 
@@ -720,12 +753,17 @@ def _spelled_out(match: re.Match) -> str:
 _TIME_SPAN = re.compile(r"^\s*\d{1,2}(?::\d{2}){1,2}\s*[-–—]\s*\d{1,2}(?::\d{2}){1,2}\s*/\s*")
 
 
-def _track_title_forms(title: object) -> set[str]:
+def _track_title_forms(title: object) -> frozenset[str]:
     """A track title with and without its brackets and edition words ("Malawëlëkaahm
     (2020 remastered)"), repaired when its tag was misread, and without a leading time span."""
+    return _title_forms(str(title or ""))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _title_forms(title: str) -> frozenset[str]:
     forms = set()
-    for text in {str(title or ""), repaired(title) or "", _CONTRACTION.sub(_spelled_out, str(title or "")),
-                 _TIME_SPAN.sub("", str(title or "")), *misread_forms(title)}:
+    for text in {title, repaired(title) or "", _CONTRACTION.sub(_spelled_out, title),
+                 _TIME_SPAN.sub("", title), *misread_forms(title)}:
         # A title and its translation in brackets: "Winter (Зима)" is "Зима" too; and beside it, in another
         # script: "Медный Экспресс · The Copper Express" is either title (matcher 12).
         translations = {inner for inner in _BRACKETS.findall(text)
@@ -742,7 +780,7 @@ def _track_title_forms(title: object) -> set[str]:
     forms |= key_forms(title)
     # Spacing differs between tags and MusicBrainz ("Main Theme" / "MainTheme").
     forms |= {_SPACELESS + _compact(form) for form in forms}
-    return forms - {"", _SPACELESS}
+    return frozenset(forms - {"", _SPACELESS})
 
 
 def _without_nested_brackets(text: str) -> str:
@@ -798,7 +836,12 @@ _VERSION_WORDS = re.compile(
 def loose_title(title: object) -> str:
     """A track's song once its part and version words are gone, for telling another song apart:
     "The Sacred Union (Amduat), Pt.2" and "The Sacred Union (Amduat pt. III)" share one."""
-    return " ".join(_VERSION_WORDS.sub(" ", part_form(fold(title))).split())
+    return _loose_title(fold(title))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _loose_title(folded: str) -> str:
+    return " ".join(_VERSION_WORDS.sub(" ", part_form(folded)).split())
 
 
 def loosely_same_song(local: object, remote: object) -> bool:
@@ -820,11 +863,16 @@ _TRUNCATED_TAG_LENGTHS = range(28, 31)
 _SUITE_MOVEMENTS = re.compile(r":\s| / |\s+[-–—]\s+")
 
 
-def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> set[str]:
+def _remote_title_forms(title: object, works: frozenset[str] = frozenset(), *, bare_numbers: bool = True) -> frozenset[str]:
     """A remote track title's forms, those of the suite title before its movements, and those
     of the movement after a work title several tracks share (``works``)."""
-    head = _SUITE_MOVEMENTS.split(str(title or ""), maxsplit=1)[0]
-    return _track_title_forms(title) | (_track_title_forms(head) if head != str(title or "") else set()) \
+    return _release_title_forms(str(title or ""), works, bare_numbers)
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _release_title_forms(title: str, works: frozenset[str], bare_numbers: bool) -> frozenset[str]:
+    head = _SUITE_MOVEMENTS.split(title, maxsplit=1)[0]
+    return _track_title_forms(title) | (_track_title_forms(head) if head != title else frozenset()) \
         | _track_title_forms(without_work(title, works, bare_numbers=bare_numbers))
 
 
@@ -869,7 +917,11 @@ def without_work(title: object, works: frozenset[str], *, bare_numbers: bool = T
     """The folded title after one of ``works`` it starts with and the movement number after it, else "".
     Without ``bare_numbers`` a number alone after the work names no song: "" (both lists headed, "Other song 3"
     and "Night Three" share only it; "Vela Part III" still meets a release titling it "III" alone)."""
-    folded = fold(title)
+    return _without_work(fold(title), works, bare_numbers) if works else ""
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _without_work(folded: str, works: frozenset[str], bare_numbers: bool) -> str:
     rest = next((folded[len(work) + 1:] for work in sorted(works, key=len, reverse=True)
                  if folded.startswith(work + " ")), "")
     if not bare_numbers and (rest.strip() in _ROMAN or rest.strip().isdigit()):
@@ -934,7 +986,11 @@ _PART_WORD_BEFORE = re.compile(r"\b(?:part|pt|act|no|op|vol|chapter)\s*$")
 def part_numbers(title: object) -> tuple[int, ...]:
     """The part or movement numbers a title names: digits, a roman numeral of two letters or
     more, and a single one after "part", "act", "no." and the like ("Part III" is never "Part I")."""
-    folded = fold(title)
+    return _part_numbers(fold(title))
+
+
+@lru_cache(maxsize=_REMEMBERED_TITLES)
+def _part_numbers(folded: str) -> tuple[int, ...]:
     numbers = []
     for match in _PART_MENTION.finditer(folded):
         word = match.group(1)
@@ -983,12 +1039,24 @@ def _single_album_version(local_album: dict[str, object], remote_tracks: list[di
 
 def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """A classical work at a track's place that is another work, its length otherwise too, or more than a
-    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct."""
+    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct. A work
+    the release holds at another place, at its length, is no other work: the files are other discs of it, or
+    carry no disc number. Files sharing a place for want of a disc number have no known place: there only
+    works the release holds nowhere are other works."""
+    unnumbered = [track["track_number"] for track in local_tracks
+                  if track.get("track_number") and not track.get("disc_number")]
+    if len(set(unnumbered)) < len(unnumbered):
+        works = [track.get("title") for track in local_tracks if names_a_work(track.get("title"))]
+        listed_titles = [track.get("title") for track in remote_tracks if names_a_work(track.get("title"))]
+        return bool(listed_titles) and sum(
+            all(works_differ(title, listed) for listed in listed_titles) for title in works) * 4 > len(works)
     ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
                                                        int(track.get("track_number") or 0)))
     pairs = [(local, remote) for local, remote in zip(ordered, remote_tracks)
              if names_a_work(local.get("title")) and names_a_work(remote.get("title"))]
-    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))]
+    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))
+                 and not any(_every_position_fits([local], [listed]) and same_work(local.get("title"), listed.get("title"))
+                             for listed in remote_tracks)]
     return len(differing) * 4 > len(pairs) or any(not _every_position_fits([local], [remote], share=_TITLED_SHARE)
                                                   for local, remote in differing)
 
@@ -1088,6 +1156,36 @@ def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dic
     return whole_release_length(float(local.get("duration_seconds") or 0), remote_tracks)
 
 
+# An album of a few files, each holding several of the release's tracks.
+RELEASE_IN_SEVERAL_FILES = "release_in_several_files"
+
+
+def release_runs(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> list[range]:
+    """The release's tracks each of two or more files holds, in order: two or more tracks a file, as long as the file
+    within 1 % or 3 s, every track in one of them; of several ways, the closest. Empty when there is none."""
+    files = [_seconds(track, "duration_seconds") for track in local_tracks]
+    lengths = [_seconds(track, "length") for track in remote_tracks]
+    if len(files) < 2 or len(lengths) < 2 * len(files) or not all(files) or not all(lengths):
+        return []
+    until = [0.0]
+    for length in lengths:
+        until.append(until[-1] + length)
+    # Where the files so far may end: (seconds off, their runs), the closest way there.
+    ways: dict[int, tuple[float, list[range]]] = {0: (0.0, [])}
+    for number, seconds in enumerate(files, 1):
+        further: dict[int, tuple[float, list[range]]] = {}
+        for start, (off, runs) in ways.items():
+            for end in range(start + 2, len(lengths) - 2 * (len(files) - number) + 1):
+                total = until[end] - until[start]
+                if total > seconds + max(3.0, _WHOLE_RELEASE_SHARE * total):
+                    break
+                if whole_release_length(seconds, remote_tracks[start:end]) \
+                        and (end not in further or off + abs(seconds - total) < further[end][0]):
+                    further[end] = (off + abs(seconds - total), [*runs, range(start, end)])
+        ways = further
+    return ways[len(lengths)][1] if len(lengths) in ways else []
+
+
 _LONG_WORK_SECONDS = 600
 
 
@@ -1117,6 +1215,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         # The whole release in one file (an image, a single rip): its length is the release's total
         # (matcher 12); a split into the release's tracks can be suggested.
         return signals | {"durations", "whole_release_in_one_file"}
+    if not merged and not split and release_runs(local_tracks, remote_tracks):
+        # The whole release in a few files, each holding several of its songs: their lengths are its tracks' in order.
+        return signals | {"durations", RELEASE_IN_SEVERAL_FILES}
     if _long_works_in_place(local_tracks, remote_tracks):
         signals.add("long_works_in_place")
     if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:
@@ -1145,6 +1246,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
                        for track, song in zip(local_tracks, local_songs)]
         local_titles = [forms for forms in local_forms if forms]
         greek = [track.get("title") for track in remote_tracks if _GREEK.search(str(track.get("title") or ""))]
+        medleys = [track.get("title") for track in remote_tracks if _MEDLEY_PARTS.search(str(track.get("title") or ""))]
         joined = {index for run, _whole in merged for index in run} | {whole for whole, _run in split}
         shared = [forms for position, (forms, track) in enumerate(zip(local_forms, local_tracks)) if forms and (
             position in joined or forms & remote_by_title.keys() or _starts_remote_title(track.get("title"), remote_compacts)
@@ -1152,8 +1254,7 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
             or any(romaji_reads_as(track.get("title"), remote.get("title")) for remote in remote_tracks)
             or any(_misspelt_with_its_length(track, remote) or _contained_with_its_length(track, remote)
                    for remote in remote_tracks)
-            or any(medley_agrees(track.get("title"), remote.get("title"), _track_title_forms)
-                   for remote in remote_tracks if _MEDLEY_PARTS.search(str(remote.get("title") or ""))))]
+            or any(medley_agrees(track.get("title"), title, _track_title_forms) for title in medleys))]
         shorter = min(len(local_titles), len(remote_tracks))
         # Most local titles, or (MusicBrainz listing fewer tracks, Karma's cassette)
         # nearly all of the shorter list from four tracks.
@@ -1740,6 +1841,13 @@ def album_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
     signals = set(album.get("signals") or ()) & _EVIDENCE_SIGNALS
     return (_LEVEL_RANK.get(str(album.get("level")), 0), int(certain_tracklist(set(album.get("signals") or ()))),
             len(signals & {"track_list", "durations"}), len(signals))
+
+
+def fit_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
+    """``album_rank`` for choosing between releases that fit: the tag's year, which cannot be trusted, never
+    prefers one."""
+    *certainty, signals = album_rank(album)
+    return (*certainty, signals - ("year" in set(album.get("signals") or ())))
 
 
 def assign_albums(candidates: list[dict[str, object]]) -> None:

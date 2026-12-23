@@ -159,23 +159,6 @@ export class TagEditorActions {
     expect(shownAt, 'The Edit Tags window reopened by itself (ms after the wait began).').toEqual([]);
   }
 
-  async expectTerminalFailureRemainsReadable(expectedText, options = {}) {
-    const stableDuration = options.stableDuration || 1500;
-    const timeout = options.timeout || 30000;
-    await expect(this.tagEditor.repairAlert).toBeVisible({ timeout });
-    await expect(this.tagEditor.repairAlertMessage).toContainText(expectedText, { timeout });
-    await expect(this.tagEditor.repairAlertMessage).not.toHaveText(
-      'Library view updated from saved files.',
-    );
-    const initialText = String(
-      await this.tagEditor.repairAlertMessage.textContent() || '',
-    ).trim();
-    await this.tagEditor.page.waitForTimeout(stableDuration);
-    await expect(this.tagEditor.repairAlert).toBeVisible();
-    await expect(this.tagEditor.repairAlertMessage).toHaveText(initialText);
-    return initialText;
-  }
-
   async readTrackPaths() {
     // parity-check: allow-read-only-measurement-evaluate -- atomically read production track-path identity attributes only
     return this.tagEditor.trackButtons.evaluateAll((buttons) => buttons.map(

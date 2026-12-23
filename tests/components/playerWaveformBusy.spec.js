@@ -1,7 +1,7 @@
 // The server answers 429 while it builds other waveforms first. The shipped peak loader and
 // waveform drawing must keep waiting out a busy builder for the current track and then draw it.
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const repositoryRoot = path.join(__dirname, '..', '..');
 const componentUrl = 'http://player-component.test/player';

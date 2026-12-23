@@ -17,7 +17,7 @@ found"), is never touched here.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
@@ -30,6 +30,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
+        # Derived from the album's own saved cover selection (0381); it goes with the album.
+        "library.ordered_cover_sources",
         # Discogs fallback releases (Delivery 2).
         "library.local_album_discogs_releases",
         # Data correction summaries (S4), recomputed from tags and the release decision.
@@ -71,6 +73,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_release_unlinks",
         # The user's choice to keep an Edit Tags merge as one album (0429).
         "library.album_keep_together",
+        # The join album separation remembers for the family (0464), remade by the pass.
+        "library.album_separation_joins",
     }
 )
 
@@ -102,6 +106,56 @@ _VACATED_ALBUMS_SQL = f"""
 """
 
 
+# The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to several albums
+# (no successor is guessed), and those the successor holds differently for the same account (and disc): another
+# rating, or a row left with none (not rated, by hand), which the carry keeps.
+_DROPPED_RATINGS_SQL = f"""
+    select vacated.library_id, vacated.title, artists.name as artist, dropped.disc_key, dropped.rating,
+           kept.rating as kept_rating, kept.held is not null as kept_held, vacated.successor_key is null as several
+    from (select album.library_id, album.album_key, album.title, album.artist_id,
+                 successor.album_key as successor_key
+          {_VACATED_ALBUMS_SQL}) as vacated
+    left join library.local_artists artists on artists.id = vacated.artist_id
+    cross join lateral (
+      select account_id, null::text as disc_key, rating from app.album_ratings
+      where library_id = vacated.library_id and album_key = vacated.album_key and rating is not null
+      union all
+      select account_id, disc_key, rating from app.album_disc_ratings
+      where library_id = vacated.library_id and album_key = vacated.album_key and rating is not null
+    ) as dropped
+    left join lateral (
+      select rating, true as held from app.album_ratings
+      where dropped.disc_key is null and library_id = vacated.library_id and album_key = vacated.successor_key
+        and account_id = dropped.account_id
+      union all
+      select rating, true from app.album_disc_ratings
+      where dropped.disc_key is not null and library_id = vacated.library_id and album_key = vacated.successor_key
+        and account_id = dropped.account_id and disc_key = dropped.disc_key
+    ) as kept on true
+    where vacated.successor_key is null or kept.held and kept.rating is distinct from dropped.rating
+    order by vacated.library_id, vacated.title, dropped.disc_key nulls first
+"""
+
+
+def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> None:
+    """One Log History entry for each rating the retirement drops: the album, the rating dropped and the one
+    that stayed. Written in the retirement's transaction."""
+    from music_app.services.log_history_postgres import append_many
+
+    entries: dict[int, list[dict[str, object]]] = {}
+    for row in connection.execute(_DROPPED_RATINGS_SQL, parameters).fetchall():
+        subject = f"Disc {row['disc_key']} rating" if row["disc_key"] else "Rating"
+        stayed = ("no single album took its files" if row["several"]
+                  else f"{row['kept_rating']} stayed on the album its files joined" if row["kept_rating"] is not None
+                  else "the album its files joined is marked not rated")
+        entries.setdefault(int(row["library_id"]), []).append({
+            "action": "Rating dropped", "event_type": "album_rating_dropped", "source": "library",
+            "album": str(row["title"] or ""), "artist": str(row["artist"] or ""), "level": "info",
+            "message": f"{subject} {row['rating']} dropped: {stayed}."})
+    for library_id, logged in entries.items():
+        append_many(connection, library_id, logged)
+
+
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
@@ -126,6 +180,7 @@ def retire_vacated_local_albums(
             for targets in (successors[album_id] for album_id in album_ids)
         ],
     }
+    _log_dropped_ratings(connection, parameters)
     for table, keys, value, copied in _CARRIED_TABLES:
         columns = ", ".join((*keys, value, *copied))
         source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))

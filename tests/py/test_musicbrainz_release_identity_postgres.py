@@ -376,7 +376,8 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
     def match(quality, pairing, cause=None):
         edition.clear()
         edition.update({"match_quality": quality, "track_pairing": pairing, "track_order_differs": quality != "order_exact",
-                        "track_order_cause": cause})
+                        "track_order_cause": cause,
+                        "file_runs": [{"local_track_id": 1, "release_disc": 1, "release_position": 1, "count": 2}]})
         repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
         assert processor.process_next(worker_id="w")["state"] == "succeeded"
         with isolatedPostgres._connect(setup_url) as connection:
@@ -403,8 +404,11 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
                                   " where album_key = 'rel-cedar'").fetchone()["track_order_cause"] is None
     assert match("reordered", swapped, "alphabetical_order")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert connection.execute("select track_order_cause from library.local_album_musicbrainz_releases"
-                                  " where album_key = 'rel-cedar'").fetchone()["track_order_cause"] == "alphabetical_order"
+        stored = connection.execute("select track_order_cause, file_runs from library.local_album_musicbrainz_releases"
+                                    " where album_key = 'rel-cedar'").fetchone()
+        assert (stored["track_order_cause"], stored["file_runs"]) == ("alphabetical_order", edition["file_runs"])
+    # Two files holding each other's song move, unlike crossed title tags.
+    assert match("reordered", swapped, "songs_exchanged") == match("reordered", swapped)
     assert match("order_exact", []) == []
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
@@ -1128,7 +1132,7 @@ def test_a_release_without_track_lengths_flags_its_album_until_musicbrainz_has_t
         album = _album_labels(connection, library_id, album_id)
     item = labels.label_item({"problem_reasons": []}, album)
     # The release's titles differ from the files', so the album also needs a data correction.
-    assert item["problem_reasons"] == [labels.NO_MATCHING_EDITION_LABEL, labels.REMOTE_INFO_LABEL,
+    assert item["problem_reasons"] == [labels.EDITION_MISSING_LABEL, labels.REMOTE_INFO_LABEL,
                                        labels.DATA_CORRECTION_LABEL]
     remote = item["musicbrainz_remote_lengths"]
     assert (remote["field"], remote["missing"], remote["total"]) == ("track length", 1, 2)
@@ -1830,3 +1834,75 @@ def test_a_flagged_folders_album_titled_as_the_artist_names_its_artist_to_the_ma
     with isolatedPostgres._connect(setup_url) as connection:
         place(lambda key: "Amberline/Other" if key == "rel-named-1" else "Loose", flag=True)
     assert folder_artist() is None
+
+
+def _sweep(repository, processor, reason):
+    queued = repository.enqueue(reason=reason, observed_at=NOW)
+    while processor.process_next(worker_id="w")["processed"]:
+        pass
+    return queued
+
+
+def test_a_sweep_queues_an_artist_only_for_an_album_its_job_compares(monkeypatch):
+    """Two artists of a placeholder name, one never matched and one with an identity on another of its albums, and
+    an album whose files are gone: a second sweep finds nothing due."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    def outcome(context, client):
+        compared.append((context["local_name"], sorted(album["title"] for album in context["albums"])))
+        return {"classification": "complete", "releases": {}, "release_groups": {}, "albums": [
+            {"local_album_id": album["id"], "local_title": album["title"], "state": "unresolved", "signals": [],
+             "release_group_mbid": None, "release_mbid": None, "disc_position": None, "diagnostic": "no_title_match"}
+            for album in context["albums"]]}
+
+    compared = []
+    monkeypatch.setattr(module, "resolve_album_releases", outcome)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        connection.execute("update library.local_artists set name = 'Unknown Artist' where id = %s", (ids["unmatched"],))
+        root_id = _music_root(connection, library_id)
+        for number in (1, 2):
+            _add_file(connection, root_id, f"rel-harbor-{number}", f"/music-root/Harbor/0{number}.flac", stale=True)
+    assert _sweep(repository, processor, "test") == 3
+    assert sorted(compared) == [("Amberline", ["Amber Cedar"]), ("Other", ["Elsewhere"]), ("Unknown Artist", ["Nothing"])]
+    assert _sweep(repository, processor, "test") == 0, "an album no job compares never keeps its artist due"
+
+
+def test_the_songs_of_each_disc_image_are_read_with_the_images_disc(monkeypatch):
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where id = %s",
+                                        (albums["cedar"],)).fetchone()["library_id"]
+        root_id = _music_root(connection, library_id)
+        connection.execute("delete from library.local_tracks where album_id = %s", (albums["cedar"],))
+        for disc in (1, 2, 3):
+            sha, path = str(disc) * 64, f"/music-root/Cedar/CD{disc}.flac"
+            connection.execute(
+                "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                " track_number, duration_seconds, evidence_source, metadata)"
+                " select %s, %s, %s, 'rel-cedar-' || %s || '-' || n, case when n = 0 then 'Image' else 'Song ' || n end,"
+                " case when n = 0 then %s end, greatest(n, 1), 200, case when n > 0 then 'cue_program' end, '{}'::jsonb"
+                " from generate_series(0, 2) n", (library_id, albums["cedar"], ids["amber"], disc, disc))
+            _add_file(connection, root_id, f"rel-cedar-{disc}-0", path)
+            program_id = connection.execute(
+                "insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,"
+                " source_bytes, revision_sha256, is_valid, is_active)"
+                " values (%s, %s, 'external', %s, 'x'::bytea, %s, true, true) returning id",
+                (library_id, root_id, f"Cedar/CD{disc}.cue", sha)).fetchone()["id"]
+            media_id = connection.execute(
+                "insert into library.cue_media_sources (library_id, library_root_id, private_path)"
+                " values (%s, %s, %s) returning id", (library_id, root_id, path)).fetchone()["id"]
+            connection.execute(
+                "insert into library.cue_track_segments (track_id, program_id, media_source_id, program_ordinal,"
+                " start_frame, end_frame, source_revision_sha256)"
+                " select id, %s, %s, track_number - 1, (track_number - 1) * 15000, track_number * 15000, %s"
+                " from library.local_tracks where evidence_source = 'cue_program' and track_key like %s",
+                (program_id, media_id, sha, f"rel-cedar-{disc}-%"))
+    repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"])
+    job = repository.claim_due_job(worker_id="w", now=NOW, lease_duration=timedelta(minutes=5))
+    [context] = repository.load_context(job_id=job["id"], worker_id="w")
+    [cedar] = [album for album in context["albums"] if album["title"] == "Amber Cedar"]
+    assert sorted(((track["disc_number"], track["cue_disc"], track["track_number"]) for track in cedar["tracks"]), key=str) == [(None, disc, number) for disc in (1, 2, 3) for number in (1, 2)]

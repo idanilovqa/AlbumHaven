@@ -1581,3 +1581,14 @@ def test_of_two_folders_holding_as_many_tracks_the_main_library_one_is_the_album
         [row] = album_folder_rows(ordered, source="musicbrainz", exceptions={})
         assert (row["current_value"], row["proposed_value"], row["mode"], row["local_track_id"]) == (
             "Northern Tales (extra)", "Northern Tales", "auto", 22)
+
+
+def test_copies_of_one_song_at_one_place_spelled_differently_each_take_the_correction():
+    album = _album(["Harbor Lights", "Song 2"], ["Harbour Lights", "Song 2"], pairing=ORDER_EXACT)
+    album["tracks"].append({**album["tracks"][0], "title": "Harbor  Light"})
+    for track_id, track in zip((1, 2, 99), album["tracks"]):
+        track["track_id"] = track_id
+    album["pairing_entries"] = [_entry(1, 1, 1), _entry(2, 2, 2), _entry(1, 1, 99)]
+    assert [(row["current_value"], row["proposed_value"], row["local_track_id"])
+            for row in compare_album(album)["rows"] if row["field"] == "title"] == [
+        ("Harbor Lights", "Harbour Lights", 1), ("Harbor  Light", "Harbour Lights", 99)]

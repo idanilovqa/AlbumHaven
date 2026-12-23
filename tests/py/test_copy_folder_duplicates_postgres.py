@@ -109,3 +109,47 @@ def test_live_the_real_album_links_each_copied_track_to_its_copy(watcher_repair_
         assert track["problem_track_path"] in copies
         assert track["problem_track_path"].endswith(f"1-0{title[-1]}.flac"), "the link opens that track's own copy"
         assert DUPLICATE in track["problem_reasons"]
+
+
+def _seed_copy_beside_a_two_disc_album(fixture, copy_folder, copy_numbers, *, mixed=False):
+    """Vesper Quay's "Lantern Coast": disc 1 (tracks 1-8) and a bonus disc 2 (9-11) in its folder, and some of
+    its songs in ``copy_folder`` (with two songs of other albums when ``mixed``)."""
+    def song(folder, number):
+        entry = fixture.entry(f"{folder}/{number:02d}.flac", artist="Vesper Quay", album="Lantern Coast")
+        entry.update(title=f"Coast song {number}", track_number=number, duration_seconds=200 + number)
+        return entry
+
+    main = [song(f"Vesper Quay/2014 - Lantern Coast/Disc {1 if number <= 8 else 2}", number) for number in range(1, 12)]
+    copy = [song(copy_folder, number) for number in copy_numbers]
+    others = [fixture.entry(f"{copy_folder}/other-{number}.flac", artist=f"Band {number}", album=f"Other {number}")
+              for number in (1, 2)] if mixed else []
+    fixture.seed(*main, *copy, *others)
+    return {entry["path"] for entry in copy}
+
+
+@pytest.mark.parametrize("copy_folder,copy_numbers,mixed,labelled", [
+    ("Hoard/Vesper Quay - Lantern Coast", range(1, 9), False, False),
+    ("Hoard/Vesper Quay - Lantern Coast", range(1, 11), False, False),
+    ("Hoard/Mixtape", (3, 4), True, True),
+    ("Vesper Quay", (2, 5, 6), False, True),
+], ids=["disc-one-copy", "copy-short-of-a-bonus-song", "folder-of-other-albums", "loose-in-the-artist-folder"])
+def test_live_part_of_an_albums_songs_is_its_copy_in_a_folder_of_its_own_and_a_duplicate_track_elsewhere(
+        watcher_repair_inventory, copy_folder, copy_numbers, mixed, labelled):
+    """A folder whose tracks all belong to one album is a copy of that album, complete or not: no file label,
+    in the scan's stored membership or in Album Details' twin. Part of an album's songs among other albums'
+    files, or loose in a folder that holds the album's folder, stays "Duplicate track outside album folder"."""
+    fixture = watcher_repair_inventory
+    copies = _seed_copy_beside_a_two_disc_album(fixture, copy_folder, copy_numbers, mixed=mixed)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        stored = {row["private_path"]: row["problem"] for row in connection.execute(
+            """select private_path, metadata #>> '{scan_cache,file_entry,local_album_membership_problem}' as problem
+               from library.local_track_files where private_path = any(%s)""", (sorted(copies),)).fetchall()}
+        (album_key,) = {row["album_key"] for row in connection.execute(
+            "select album_key from library.local_albums where title = 'Lantern Coast'").fetchall()}
+        twin = {row["private_path"]: row["problem"] for row in connection.execute(
+            _membership_sql(), {"album_key": album_key}).fetchall() if row["private_path"] in copies}
+
+    expected = {path: DUPLICATE if labelled else None for path in copies}
+    assert stored == expected
+    assert twin == expected

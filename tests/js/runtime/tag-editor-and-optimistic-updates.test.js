@@ -27,6 +27,7 @@ const helperPath = path.join(
   'tag-editor-and-optimistic-updates.js',
 );
 const helperSource = fs.readFileSync(path.join(path.dirname(helperPath), 'in-page-tabs.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(path.dirname(helperPath), 'rating-choice-dialog.js'), 'utf8')
   + '\n' + fs.readFileSync(path.join(path.dirname(helperPath), 'player-track-source.js'), 'utf8')
   + '\n' + vm.runInNewContext(
     fs.readFileSync(path.join(path.dirname(helperPath), 'album-track-table.js'), 'utf8')
@@ -1555,6 +1556,82 @@ test('confirming a tag edit sends the save before drawing the optimistic Gallery
   await context.confirmManualTagEdit();
 
   assert.deepEqual(events.slice(0, 2), ['fetch:/utilities/edit-tags:Album Two', 'render']);
+});
+
+function ratingChoiceSave(choose) {
+  const trackPath = 'C:\\Music\\Artist\\Album Two\\01 - Joining.flac';
+  const album = {
+    key: 'artist-album-two',
+    name: 'Album Two',
+    album_artist: 'Artist',
+    tracks: [{ path: trackPath, album: 'Album Two', title: 'Joining' }],
+  };
+  const sent = [];
+  const alerts = [];
+  const overlay = { hidden: true };
+  const replies = [
+    { ok: false, status: 409, json: async () => ({
+      ok: false, error: 'rating_choice_required', ratings_ref: 'rc1.1.join', copies: [] }) },
+    { ok: true, status: 200, json: async () => ({ ok: true, updated_albums: [] }) },
+  ];
+  const context = loadHelper([album], {
+    document: { body: { classList: { add() {}, remove() {} } }, getElementById: () => overlay },
+    getTagEditorElements: () => ({ overlay }),
+    bindOverlayPointerOrigin() {},
+    getTagEditConfirmElements: () => ({ overlay }),
+    getTagEditorTracks: () => album.tracks,
+    getTrackTagInitialValues: (track) => ({ title: track.title }),
+    renderTagEditor() {},
+    showRepairAlert(message, tone) {
+      alerts.push(`${tone}:${message}`);
+    },
+    claimTagEditViewMutation: () => ({ id: 'claim' }),
+    tagEditViewMutationStillOwnsResources: () => true,
+    settleTagEditViewMutation() {},
+    releaseFailedTagEditViewMutation() {},
+    buildChangedTagEditorUpdates: () => ({ [trackPath]: { album: 'Album' } }),
+    deepCloneJson: (value) => JSON.parse(JSON.stringify(value)),
+    buildOptimisticUpdatedAlbumsFromEdits: () => [album],
+    applyUpdatedAlbumsToCurrentView: () => [album],
+    updateOpenTrackModalAfterTagEdit() {},
+    renderView() {},
+    watchSaveTask() {},
+    async fetch(_url, init) {
+      sent.push(JSON.parse(init.body));
+      return replies.shift();
+    },
+  });
+  context.chooseRatingToKeep = choose;
+  return { context, album, sent, alerts };
+}
+
+test('a save that joins albums rated differently asks once and is sent again with the rating chosen', async () => {
+  const asked = [];
+  const save = ratingChoiceSave(async (payload) => {
+    asked.push(payload.ratings_ref);
+    return { copy_ref: 'artist-album', ratings_ref: payload.ratings_ref };
+  });
+
+  save.context.openTagEditor(save.album, { tracksMode: 'all' });
+  await save.context.confirmManualTagEdit();
+
+  assert.deepEqual(asked, ['rc1.1.join']);
+  assert.equal(save.sent.length, 2);
+  assert.equal('rating_choice' in save.sent[0], false);
+  assert.equal(JSON.stringify(save.sent[1].rating_choice),
+    JSON.stringify([{ copy_ref: 'artist-album', ratings_ref: 'rc1.1.join' }]));
+  assert.equal(save.sent[1].client_request_id, save.sent[0].client_request_id);
+  assert.deepEqual(save.alerts.filter((alert) => alert.startsWith('error:')), []);
+});
+
+test('Cancel in the rating question saves nothing and says no error', async () => {
+  const save = ratingChoiceSave(async () => null);
+
+  save.context.openTagEditor(save.album, { tracksMode: 'all' });
+  await save.context.confirmManualTagEdit();
+
+  assert.equal(save.sent.length, 1);
+  assert.deepEqual(save.alerts.filter((alert) => alert.startsWith('error:')), []);
 });
 
 test('closing the tag editor hides before deferred reorder cleanup', () => {

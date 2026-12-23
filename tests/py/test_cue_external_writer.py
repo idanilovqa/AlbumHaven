@@ -191,12 +191,90 @@ def test_external_write_service_reconciles_then_rebases_only_unwritten_fields(tm
     assert b'TITLE "Written"' in source.read_bytes()
     assert finalized == [(7, 8, {1: frozenset({"title"})})]
 
-    # Without a backup (the Edits Queue keeps the old bytes in Postgres) nothing is left beside the music.
+    # Without a backup (the Edits Queue keeps the old bytes in Postgres) the sheet as it was stays beside it as its
+    # inactive copy, under a name no scanner reads as a sheet, and no backup file is left.
     Path(f"{source}.albumhaven-backup").unlink()
     source.write_bytes(SOURCE)
     result = service.write_program(library_id=5, program_id=7, backup=False)
     assert (result["previous"], result["path"]) == (SOURCE, str(source)) and result["content"] == source.read_bytes()
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue", "image.flac"]
+    assert result["inactive"] == f"{source}.inactive" and Path(result["inactive"]).read_bytes() == SOURCE
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue", "album.cue.inactive", "image.flac"]
+    # A second write keeps its own copy under the next free name; the first stays as it is.
+    from dataclasses import replace
+
+    corrected, first = source.read_bytes(), service._load(5, 7)
+    again = replace(first, source_bytes=corrected, corrections=({"id": 2, "program_ordinal": 0, "kind": "metadata",
+                                                                 "payload": {"fields": {"title": "Again"}}},))
+    service._load = lambda _library_id, _program_id: again
+    result = service.write_program(library_id=5, program_id=7, backup=False)
+    assert result["inactive"] == f"{source}.2.inactive" and Path(result["inactive"]).read_bytes() == corrected
+    assert Path(f"{source}.inactive").read_bytes() == SOURCE
+
+
+def test_a_sheet_the_app_wrote_and_nobody_changed_gets_no_further_inactive_copy(tmp_path):
+    from music_app.services.cue_external_writer import CueExternalWritePlan, CueExternalWriteService
+
+    source = tmp_path / "album.cue"
+    source.write_bytes(SOURCE)
+    plan = CueExternalWritePlan(program_id=7, source_kind="external", root_id="main", root_path=tmp_path,
+                                source_path=source, source_bytes=SOURCE,
+                                corrections=({"id": 1, "program_ordinal": 0, "kind": "metadata",
+                                              "payload": {"fields": {"title": "Written"}}},), media_durations={})
+    asked = []
+    service = CueExternalWriteService({}, load_plan=lambda _l, _p: plan, reconcile=lambda _plan: 8,
+                                      finalize=lambda *_args: None)
+    result = service.write_program(library_id=5, program_id=7, backup=False,
+                                   written_by_app=lambda path, content: asked.append((path, content)) or True)
+    assert asked == [(str(source), SOURCE)]
+    assert (result["inactive"], result["previous"]) == (None, SOURCE) and b"Written" in source.read_bytes()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue"]
+
+
+def test_a_corrected_sheet_that_is_refused_or_not_indexed_leaves_no_inactive_copy(tmp_path, monkeypatch):
+    from music_app.services.cue_external_writer import (
+        CueExternalWriteConflict,
+        CueExternalWritePlan,
+        CueExternalWriteService,
+    )
+
+    source = tmp_path / "album.cue"
+    plan = CueExternalWritePlan(program_id=7, source_kind="external", root_id="main", root_path=tmp_path,
+                                source_path=source, source_bytes=SOURCE,
+                                corrections=({"id": 1, "program_ordinal": 0, "kind": "metadata",
+                                              "payload": {"fields": {"title": "Written"}}},), media_durations={})
+
+    def failing(_plan):
+        raise CueExternalWriteConflict("Reconciliation failed.")
+
+    # Changed by hand since it was read: kept as it is, with no copy.
+    source.write_bytes(SOURCE.replace(b"Old One", b"By Hand"))
+    service = CueExternalWriteService({}, load_plan=lambda _l, _p: plan, reconcile=lambda _plan: 8)
+    with pytest.raises(CueExternalWriteConflict):
+        service.write_program(library_id=5, program_id=7, backup=False)
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["album.cue"]
+    # Written but not indexed: the sheet goes back to its bytes, and its copy goes.
+    source.write_bytes(SOURCE)
+    service = CueExternalWriteService({}, load_plan=lambda _l, _p: plan, reconcile=failing)
+    with pytest.raises(CueExternalWriteConflict, match="Reconciliation failed"):
+        service.write_program(library_id=5, program_id=7, backup=False)
+    assert source.read_bytes() == SOURCE and sorted(path.name for path in tmp_path.iterdir()) == ["album.cue"]
+    # And when its old bytes cannot be put back either, the copy is all that holds them: it stays.
+    import os
+
+    real_replace, onto_sheet = os.replace, []
+
+    def no_replace(source_path, target):
+        if Path(target) == source:
+            onto_sheet.append(1)
+            if len(onto_sheet) > 1:  # The corrected sheet is written; putting the old one back fails.
+                raise OSError("locked")
+        return real_replace(source_path, target)
+
+    monkeypatch.setattr(os, "replace", no_replace)
+    source.write_bytes(SOURCE)
+    with pytest.raises(OSError, match="locked"):
+        service.write_program(library_id=5, program_id=7, backup=False)
+    assert Path(f"{source}.inactive").read_bytes() == SOURCE
 
 
 def test_external_write_service_restores_source_when_reconciliation_fails(tmp_path):

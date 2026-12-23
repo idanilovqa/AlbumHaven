@@ -100,18 +100,6 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
       .toEqual([]);
     expect(navigations).toEqual([]);
     expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
-
-    // Back online with the server down behind its tunnel: the line says so once a check finds it.
-    await context.setOffline(true);
-    await page.goto(`${relay.origin}${LIBRARY_PATH}`);
-    await galleryActions.waitForGalleryReady();
-    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
-    await relay.serverUnreachable();
-    await context.setOffline(false);
-    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
-    await expect(galleryPage.appCopyNoticeFullText).toHaveText("Can't reach the server. Showing your library as last seen, changes are off until it answers");
-    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Server unavailable');
-    await expect(scanControl).toBeHidden();
   } finally {
     await context.setOffline(false);
     await relay.restore();

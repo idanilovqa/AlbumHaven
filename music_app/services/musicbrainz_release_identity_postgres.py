@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from music_app.services.musicbrainz_enrichment_postgres import (
+    PLACEHOLDER_ARTIST_NAMES,
     _active_library_cte,
     _aware_utc,
     _bounded_text,
@@ -51,6 +52,19 @@ _STALE_AFTER = "30 days"
 # A settled collaboration (no single artist MBID) keeps its albums compared the same way.
 _CREDITED_ONLY_SQL = ("(matches.decision_source = 'automatic'"
                       " and matches.state in ('manual_review', 'ambiguous', 'not_found', 'collaboration'))")
+
+
+# An album a job of its artist compares, and so the only one that makes the artist due (an album left out of the
+# job would stay due, and queue its artist again on every sweep): one with an accepted match, a per-album identity
+# or its credits. A display name ("VA", "Unknown Artist") is never matched: its albums are compared by their tracks.
+_COMPARED_ALBUM_SQL = ("""(coalesce(identities.artist_mbid,
+                 case when matches.state = 'matched' then matches.artist_mbid end) is not null
+                 or """ + _CREDITED_ONLY_SQL + """
+                 -- A split name's albums no identity files yet are decided by their own releases (matcher 11).
+                 or matches.state = 'per_album'
+                 or (coalesce(matches.decision_source, 'automatic') = 'automatic'
+                     and lower(btrim(artists.name)) in ("""
+                       + ", ".join(f"'{name}'" for name in PLACEHOLDER_ARTIST_NAMES) + ")))")
 
 
 def _job_albums_sql(job: str) -> str:
@@ -96,10 +110,7 @@ _ARTIST_WITH_IDENTITY_SQL = """
       left join library.local_album_artist_identities identities
         on identities.library_id = albums.library_id and identities.album_key = albums.album_key
       where albums.library_id = artists.library_id and albums.artist_id = artists.id
-        and (identities.artist_mbid is not null or (matches.state = 'matched' and matches.artist_mbid is not null)
-             or """ + _CREDITED_ONLY_SQL + """
-             -- A split name's albums no identity files yet are decided by their own releases (matcher 11).
-             or matches.state = 'per_album')
+        and """ + _COMPARED_ALBUM_SQL + """
         and exists (select 1 from library.local_tracks tracks
                     where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
     )
@@ -230,7 +241,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                        'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                        'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number,
                        'artist', track_artists.name, 'folder', track_files.folder,
-                       'image', coalesce(track_files.image, false))
+                       'image', coalesce(track_files.image, false), 'cue_disc', played.disc_number)
                        order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title) as tracks
               from library.local_tracks tracks
               left join library.local_artists track_artists
@@ -250,6 +261,17 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 order by files.id
                 limit 1
               ) track_files on true
+              -- A CUE sheet's song carries no disc number of its own: its image file's (matchable_tracks).
+              left join lateral (
+                select min(nullif(images.disc_number, 0)) as disc_number
+                from library.cue_track_segments segments
+                join library.cue_media_sources media on media.id = segments.media_source_id
+                join library.local_track_files image_files on image_files.private_path = media.private_path
+                join library.local_tracks images
+                  on images.id = image_files.track_id and images.library_id = tracks.library_id
+                 and images.album_id = tracks.album_id
+                where segments.track_id = tracks.id and tracks.evidence_source = 'cue_program'
+              ) played on true
               where tracks.library_id = albums.library_id and tracks.album_id = albums.id
                 and """ + COMPARED_TRACK_SQL + """
               having count(*) > 0
@@ -299,10 +321,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             left join integration.musicbrainz_artists remote
               on remote.mbid = coalesce(identities.artist_mbid,
                                         case when matches.state = 'matched' then matches.artist_mbid end)
-            where coalesce(identities.artist_mbid, case when matches.state = 'matched' then matches.artist_mbid end)
-                  is not null or """ + _CREDITED_ONLY_SQL + """ or jobs.target_kind = 'album'
-                  -- A split name's album no identity files yet: decided by its own release (matcher 11).
-                  or matches.state = 'per_album'
+            where jobs.target_kind = 'album' or """ + _COMPARED_ALBUM_SQL + """
             group by artists.id, 2, 3, remote.canonical_name
             order by 3;
         """
@@ -1243,9 +1262,13 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
           select 1 from library.local_albums albums
           left join library.local_album_musicbrainz_releases releases
             on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+          left join library.local_album_artist_identities identities
+            on identities.library_id = albums.library_id and identities.album_key = albums.album_key
           where albums.library_id = artists.library_id and albums.artist_id = artists.id
+            and """ + _COMPARED_ALBUM_SQL + """
             and exists (select 1 from library.local_tracks tracks
-                        where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+                        where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                          and """ + COMPARED_TRACK_SQL + """)
             and (releases.album_key is null
                  or (releases.decision_source = 'automatic'
                      and (""" + _OLDER_MATCHER_SQL + """
@@ -1271,6 +1294,9 @@ _ENQUEUE_ALBUMS = _active_library_cte() + """
         on releases.library_id = albums.library_id and releases.album_key = albums.album_key
       where %(local_artist_ids)s::bigint[] is null
         and """ + _TWO_SONGS_SQL + """
+        and exists (select 1 from library.local_tracks tracks
+                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+                      and """ + COMPARED_TRACK_SQL + """)
         and (%(force)s or releases.album_key is null
              or (releases.decision_source = 'automatic'
                  and (""" + _OLDER_MATCHER_SQL + """

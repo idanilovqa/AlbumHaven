@@ -1705,7 +1705,8 @@ def _provider_outcome(result: dict[str, object]) -> dict[str, object]:
         "retry_after_seconds": transport.get("retry_after_seconds"),
         "safe_error": "MusicBrainz mirror is catching up."
         if result.get("classification") == "catch_up_pending"
-        else "MusicBrainz provider is temporarily unavailable.",
+        else "MusicBrainz provider is temporarily unavailable" + (
+            f" ({transport['status']})." if transport.get("status") else "."),
     }
 
 

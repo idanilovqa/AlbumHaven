@@ -2,9 +2,21 @@
 edition whose lengths fit beside one read alike, works at other places, an album artist of several names."""
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlsplit
+
 from music_app.services.musicbrainz_enrichment import _fetch_tracks
 from music_app.services.musicbrainz_evidence import _another_work_in_place, album_signals
-from music_app.services.musicbrainz_release_identity import artistless_decisions, fold_copies
+from music_app.services.musicbrainz_client import MusicBrainzClient
+from music_app.services.musicbrainz_enrichment import _provider_outcome
+from music_app.services.musicbrainz_release_identity import (
+    _decision,
+    _pair_copies,
+    artistless_decisions,
+    certainty_marker,
+    fold_copies,
+)
+from music_app.services.musicbrainz_track_order import pair_tracks
+from music_app.services.tracklist_sections import matchable_tracks, tag_places
 
 GROUP = "5d0f3f0a-7a51-4c7e-8f7c-000000900400"
 NEAR, FITTING = (f"5d0f3f0a-7a51-4c7e-8f7c-00000090041{n}" for n in (1, 2))
@@ -149,31 +161,146 @@ def test_a_release_naming_no_works_holds_no_other_works():
 
 # Albums with no local artist ------------------------------------------------------------------------
 
-def _decided(album_artist, credit, signals, *, tracks=3):
+def _decided(album_artist, credit, signals, *, tracks=3, songs=()):
     album = {"id": 900001, "title": "Winter Lights", "tracks": _files([("Song", 200)] * tracks)}
     result = {"local_album_id": 900001, "state": "release", "release_mbid": NEAR, "release_group_mbid": GROUP,
               "signals": sorted(signals), "diagnostic": None}
-    release = {"id": NEAR, "artist_credit": [{"name": name, "artist_name": name, "artist_mbid": None} for name in credit]}
+
+    def credited(names):
+        return [{"name": name, "artist_name": name, "artist_mbid": None} for name in names]
+
+    release = {"id": NEAR, "artist_credit": credited(credit),
+               "media": [{"position": 1, "tracks": [{"title": "Song", "artist_credit": credited(names)} for names in songs]}]}
     decided = artistless_decisions({"local_name": album_artist, "albums": [album]},
                                    {"albums": [result], "releases": {NEAR: release}})["albums"][0]
     return decided["state"], decided["diagnostic"]
 
 
-TRACKS = {"track_list", "track_count", "durations"}
+TRACKS = frozenset({"track_list", "track_count"})
+EVERYTHING = TRACKS | {"durations", "year"}
+MATCHED, REFUSED = ("release", None), ("unresolved", "artist_differs")
 
 
-def test_an_album_artist_of_several_names_takes_a_release_crediting_one_when_titles_and_lengths_agree():
-    assert _decided("Ada North / Ben South", ("Ada North",), TRACKS) == ("release", None)
-    # A duo's own "y" or "&" is no further name to credit.
-    assert _decided("Ada North / Mira y Tomas", ("Ada North", "Mira y Tomas"), TRACKS) == ("release", None)
+def test_each_name_of_the_album_artist_is_credited_on_the_album_or_on_its_songs():
+    assert _decided("Ada North / Ben South", ("Ada North",), TRACKS, songs=[("Ada North",), ("Ben South",)]) == MATCHED
+    assert _decided("Ada North / Ben South", ("Ada North",), TRACKS, songs=[("Ada North",)]) == REFUSED
 
 
-def test_a_release_crediting_none_of_the_names_or_without_agreeing_lengths_stays_refused():
-    assert _decided("Ada North / Ben South", ("Cy West",), TRACKS) == ("unresolved", "artist_differs")
-    assert _decided("Ada North / Ben South", ("Ada North",), TRACKS - {"durations"}) == ("unresolved", "artist_differs")
+def test_a_credited_name_is_compared_whole_before_it_is_split():
+    # The duo's "y" and the band's comma are part of one credited artist's name.
+    assert _decided("Ada North / Mira y Tomas", ("Ada North", "Mira y Tomas"), TRACKS) == MATCHED
+    assert _decided("Fern, Lantern / Ada North", ("Fern, Lantern", "Ada North"), TRACKS) == MATCHED
+    # Half of that name is another artist, unless the whole name is the album's.
+    assert _decided("Ada North / Tomas", ("Ada North", "Mira y Tomas"), TRACKS) == REFUSED
+
+
+def test_one_name_credited_nowhere_needs_everything_else_to_agree():
+    assert _decided("Ada North / Ben South", ("Ada North",), EVERYTHING) == MATCHED
+    for missing in ("year", "durations", "track_count"):
+        assert _decided("Ada North / Ben South", ("Ada North",), EVERYTHING - {missing}) == REFUSED, missing
+    assert _decided("Ada North / Ben South", ("Cy West",), EVERYTHING) == REFUSED
 
 
 def test_a_compilation_whose_every_length_is_in_place_needs_no_title_list():
     proven = {"lengths_proven", "track_count", "durations"}
-    assert _decided("Various Artists", ("Ada North",), proven) == ("release", None)
+    assert _decided("Various Artists", ("Ada North",), proven) == MATCHED
     assert _decided("Various Artists", ("Ada North",), proven, tracks=1) == ("unresolved", "title_only")
+
+
+def test_a_placeholder_name_names_no_side():
+    assert _decided("V/A", ("Ada North",), TRACKS) == _decided("[unknown]", ("Ada North",), TRACKS) == MATCHED
+
+
+# One song ---------------------------------------------------------------------------------------------
+
+def _one_song(signals, *, title="exact", seconds=2490.0, listed=2490.6):
+    album = {"id": 900001, "title": "Copper Tide", "year": 1986, "tracks": _files([("Copper Tide", seconds)])}
+    decided = _decision(album, {"title": title, "group": {"id": GROUP}, "signals": set(signals), "level": "strong",
+                                "release_id": NEAR, "disc": None,
+                                "remote": {"tracks": _listed([("Copper Tide", listed or 0)])}})
+    return decided["state"], decided["signals"]
+
+
+def test_a_song_whose_length_musicbrainz_lacks_is_matched_as_uncertain():
+    signals = {"track_list", "track_count", "year", "lengths_unknown"}
+    state, stored = _one_song(signals, listed=None)
+    assert state == "release" and "lengths_unknown" in stored and not {"durations", "lengths_proven"} & set(stored)
+    assert certainty_marker(state, stored) == ("cautious", ["one_song_length_unknown"])
+    assert _one_song(signals, title="tracks", listed=None)[0] == "release"
+    for missing in ("track_list", "track_count", "year"):
+        assert _one_song(signals - {missing}, listed=None)[0] == "unresolved", missing
+
+
+def test_another_year_never_refuses_a_song_of_the_same_title_and_length():
+    signals = {"track_list", "track_count", "durations"}
+    assert _one_song(signals)[0] == "release"
+    # A long song's own 1 % is no exact length; nor is a title only near the album's.
+    assert _one_song(signals, listed=2470)[0] == "unresolved"
+    assert _one_song(signals, title="tracks")[0] == "unresolved"
+
+
+# Songs of several disc images --------------------------------------------------------------------------
+
+def test_the_songs_of_three_images_take_each_images_disc():
+    played = [{**track, "id": 900100 + 10 * disc + track["track_number"], "cue_disc": disc}
+              for disc in (1, 2, 3) for track in _files([("Copper Tide", 200), ("Willow Stair", 240)])]
+    songs = matchable_tracks(sorted(played, key=lambda track: track["track_number"]))
+    assert [(track["disc_number"], track["track_number"]) for track in songs] == [
+        (1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2)]
+    # The decision names each file by its own tags again.
+    decision = {"edition": {"track_pairing": [{"disc_number": 2, "track_number": 1}]}}
+    tag_places(songs, decision)
+    assert decision["edition"]["track_pairing"] == [{"disc_number": 1, "track_number": 1}]
+    tagged = matchable_tracks([{**track, "disc_number": 7} for track in played])
+    assert {track["disc_number"] for track in tagged} == {7}, "a song's own disc number stays"
+
+
+# Copies ----------------------------------------------------------------------------------------------
+
+def test_every_copys_file_takes_its_songs_release_track_and_its_own_length():
+    songs = [("Copper Tide", 200), ("Willow Stair", 240)]
+    first, second = _files(songs), [{**track, "id": track["id"] + 50, "duration_seconds": track["duration_seconds"] + 2}
+                                    for track in _files(songs)]
+    folded = fold_copies({"title": "Tide", "tracks": [*first, *second]})
+    result = {"edition": {"track_pairing": pair_tracks(folded["tracks"], {"media": [
+        {"position": 1, "tracks": _listed(songs)}]})["pairing"]}}
+    _pair_copies(folded, result)
+    assert [(entry["local_track_id"], entry["release_position"], entry["length_delta_s"])
+            for entry in result["edition"]["track_pairing"]] == [
+        (900101, 1, 0.0), (900102, 2, 0.0), (900151, 1, 2.0), (900152, 2, 2.0)]
+
+
+# A large artist's pages -------------------------------------------------------------------------------
+
+def _paged_client(total, slow_from=1000):
+    asked = []
+
+    def get_json(url, _agent, **_options):
+        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
+        limit, offset = int(query["limit"]), int(query["offset"])
+        asked.append((limit, offset))
+        if limit >= slow_from:
+            return None, {"status": "timeout"}
+        return {"release-count": total, "releases": [
+            {"id": f"00000000-0000-4000-8000-{number:012d}", "title": f"Release {number}"}
+            for number in range(offset, min(total, offset + limit))]}, {}
+
+    return MusicBrainzClient(base_url="http://127.0.0.1:1/ws/2", user_agent="Test/1.0", get_json=get_json), asked
+
+
+def test_a_page_that_runs_out_of_time_is_asked_again_as_half_a_page():
+    client, asked = _paged_client(260, slow_from=100)
+    found = client.browse_release_discs(NEAR)
+    assert found["classification"] == "complete" and len({release["id"] for release in found["releases"]}) == 260
+    assert asked == [(100, 0), (50, 0), (50, 50), (50, 100), (50, 150), (50, 200), (50, 250)]
+    client, asked = _paged_client(260)
+    assert len(client.browse_release_discs(NEAR)["releases"]) == 260 and asked == [(100, 0), (100, 100), (100, 200)]
+    client, asked = _paged_client(900)
+    assert len(client.browse_release_discs(NEAR)["releases"]) == 300, "no more releases than before"
+
+
+def test_half_a_page_out_of_time_too_is_an_outage_whose_reason_is_kept():
+    client, asked = _paged_client(260, slow_from=50)
+    failed = client.browse_release_discs(NEAR)
+    assert failed["classification"] == "provider_unavailable" and asked == [(100, 0), (50, 0)]
+    assert _provider_outcome(failed)["safe_error"] == "MusicBrainz provider is temporarily unavailable (timeout)."

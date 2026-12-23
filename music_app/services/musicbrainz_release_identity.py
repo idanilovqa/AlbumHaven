@@ -30,7 +30,7 @@ from music_app.services.album_bonus_discs import find_bonus_disc
 from music_app.services.artist_credit_parts import collapsed_credit
 from music_app.services.family import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
-from music_app.services.musicbrainz_album_credit_match import credit_names_artist
+from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
 from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
     another_version,
@@ -158,7 +158,7 @@ _CERTAIN_SIGNALS = frozenset({"track_list", "track_count"})
 EDITION_IN_ORDER_SIGNALS = frozenset({"incomplete", "bonus_extras"})
 # The evidence classes short of certain that a decision keeps as its marker (0417), by tier.
 _CAUTIOUS_EVIDENCE = frozenset({"incomplete", "partial_copy", "bonus_extras", "lengths_proven", "renamed_track",
-                                "speed_shifted", "closest_edition"})
+                                "speed_shifted", "closest_edition", "one_song_length_unknown"})
 _OWNER_CHECK_EVIDENCE = frozenset({"artist_differs"})
 
 
@@ -386,11 +386,17 @@ def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
     pairing = (result.get("edition") or {}).get("track_pairing")
     if not pairing or not album.get("copies"):
         return
-    by_place = {(int(item["disc_number"]), int(item["track_number"])): item for item in pairing}
-    for _copy, song in album["copies"]:
-        paired = by_place.get((int(song.get("disc_number") or 0), int(song.get("track_number") or 0)))
+    # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
+    found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
+             for item in pairing}
+    for copy, song in album["copies"]:
+        paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
         if paired:
-            pairing.append(dict(paired))
+            delta = paired.get("length_delta_s")
+            if delta is not None:
+                delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
+            pairing.append({**paired, "length_delta_s": delta,
+                            **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
 
 
 def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:
@@ -1343,6 +1349,8 @@ def _resolve_by_credit(albums: list[dict[str, object]], local_name: str, mirror:
     title, the credited name first, then the title alone, as the artist matcher searches,
     and is compared with the closest releases' tracks. A certain release's artist credit
     then names the album's artists, in MusicBrainz's order; the local name never does."""
+    if local_name and is_placeholder("artist", local_name):
+        local_name = "Various Artists"  # "Unknown Artist" is printed on no release: any artist's is compared
     results, releases, related = [], {}, {}
     for album in albums:
         result, release = _credited_release(album, local_name, mirror, related, artist_known=False)
@@ -1548,7 +1556,7 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
         evidence = _release_or_disc(album, release, full, agreement)
         if evidence is None:
             continue
-        signals, remote = evidence["signals"], evidence.pop("remote")
+        signals, remote = evidence["signals"], evidence["remote"]
         titled = _titles_in_place(album, remote["tracks"])
         rank, best_rank = (fit_rank(evidence), titled), best and (fit_rank(best), best_titled)
         if best is None or rank > best_rank or (rank == best_rank and evidence["group"]["id"] == best["group"]["id"]
@@ -2138,10 +2146,11 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
 def artistless_decisions(context: dict[str, object], outcome: dict[str, object]) -> dict[str, object]:
     """An album with no local artist (a compilation, an "A / B" split), searched by its album
     artist's name: a decision stands only on its track list, or every length in place, and on more than one
-    song. A split's release must credit every side, or the duo as one artist; one side is enough when the
-    lengths agree as well. Anything less stays unresolved, never a guess."""
+    song. A split's release must credit every side, on the album or on its songs, or the duo as one artist;
+    a side credited nowhere needs the titles, count, lengths and year all to agree. Anything less stays
+    unresolved, never a guess."""
     local_name = str(context.get("local_name") or "")
-    sides = collaboration_participants(local_name)
+    sides = [] if names_no_artist(local_name) else collaboration_participants(local_name)
     albums = {album.get("id"): album for album in context.get("albums") or []}
     releases = outcome.get("releases") or {}
     decided = []
@@ -2149,16 +2158,37 @@ def artistless_decisions(context: dict[str, object], outcome: dict[str, object])
         album = albums.get(result.get("local_album_id")) or {"id": result.get("local_album_id"),
                                                                "title": result.get("local_title")}
         if result.get("state") != "unresolved":
-            credit = (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or []
+            release = releases.get(result.get("release_mbid") or "") or {}
+            credit = release.get("artist_credit") or []
             signals = set(result.get("signals") or ())
             if not signals & {"track_list", "lengths_proven"} or len(album.get("tracks") or ()) < 2:
                 result = _unresolved(album, "title_only")
             elif len(sides) > 1 and not (result.get("state") == "release" and (
-                    (any if "durations" in signals else all)(credit_names_artist(side, credit) for side in sides)
+                    _sides_credited(local_name, sides, release, signals)
                     or any(same_collaboration(local_name, part.get("artist_name")) for part in credit))):
                 result = _unresolved(album, "artist_differs")
         decided.append(result)
     return {**outcome, "albums": decided}
+
+
+def _sides_credited(local_name: str, sides: list[str], release: dict[str, object], signals: set[str]) -> bool:
+    """Whether the release credits the sides of a split, on the album or on its songs. A credited artist whose
+    whole name is in the album artist's ("Mira y Tomas") covers the sides that name was split into."""
+    credits = [release.get("artist_credit") or [], *(
+        track.get("artist_credit") or [] for medium in release.get("media") or [] for track in medium.get("tracks") or [])]
+    entries = {(part.get("name"), part.get("artist_name")): part for credit in credits for part in credit}
+    whole = f" {fold(local_name)} "
+    held = [name for part in entries for name in map(fold, part) if name and f" {name} " in whole]
+    named = [credit_names_artist(side, list(entries.values())) or any(f" {fold(side)} " in f" {name} " for name in held)
+             for side in sides]
+    return all(named) or any(named) and _CERTAIN_SIGNALS | {"durations", "year"} <= signals
+
+
+def names_no_artist(local_name: object) -> bool:
+    """A display name or placeholder ("Various Artists", "VA", "Unknown Artist"): its albums are matched as
+    albums with no artist are."""
+    return " ".join(str(local_name or "").casefold().split()) in VA_NAMES or is_placeholder("artist", local_name) \
+        or is_generic_artist(local_name)
 
 
 def _unresolved(album: dict[str, object], diagnostic: str) -> dict[str, object]:
@@ -2190,6 +2220,14 @@ def _opens_next_years_release(album: dict[str, object], evidence: dict[str, obje
         and released == int(album["year"]) + 1
 
 
+def _same_song_other_year(album: dict[str, object], evidence: dict[str, object]) -> bool:
+    """One song, the only one of a release titled as the album, its title the same and its length within 3 s."""
+    [song], listed = album["tracks"], (evidence.get("remote") or {}).get("tracks") or []
+    return evidence.get("title") == "exact" and {"track_list", "track_count", "durations"} <= set(evidence["signals"]) \
+        and len(listed) == 1 and bool(listed[0].get("length")) \
+        and abs(float(song.get("duration_seconds") or 0) - float(listed[0]["length"]) / 1000) <= 3
+
+
 def _one_song_credited_elsewhere(album: dict[str, object], result: dict[str, object]) -> bool:
     """A one-song album decided to a release credited to another artist: never the album's (matcher 12). The
     artist its folder names, credited with the song (``folder_artist``, G-ROW-20), is the album's own."""
@@ -2218,11 +2256,16 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # One song matches only on everything: its title, its length and the year (its credit: see
         # _one_song_credited_elsewhere). Or the album's title song is the single's own album version.
         # (album_signals' "album_version", for a release titled exactly as the album).
-        if ("album_version" not in signals or evidence.get("title") != "exact") \
-                and not _opens_next_years_release(album, evidence):
-            return _unresolved(album, "tracks_differ")
-        signals = signals | {"incomplete", "durations"}
-        level = "strong"
+        # A length MusicBrainz lacks is no difference: that song is matched, marked uncertain. A tag's year
+        # never outweighs the song's title and length.
+        if {"track_list", "track_count", "year", "lengths_unknown"} <= signals:
+            signals = signals | {"one_song_length_unknown"}
+        elif not _same_song_other_year(album, evidence):
+            if ("album_version" not in signals or evidence.get("title") != "exact") \
+                    and not _opens_next_years_release(album, evidence):
+                return _unresolved(album, "tracks_differ")
+            signals = signals | {"incomplete", "durations"}
+            level = "strong"
     near = evidence.get("title") in _NEAR_TITLES
     if near:
         # A wrong match is worse than none: a title that only contains the album's or is
@@ -2450,7 +2493,8 @@ class MusicBrainzAlbumReleaseProcessor:
                 if classification == "rate_limited" and delay is not None:
                     result["cooldown_seconds"] = delay.total_seconds()
                 return result
-            if job.get("target_kind") == "album":
+            if job.get("target_kind") == "album" or (
+                    not context.get("artist_mbid") and names_no_artist(context.get("local_name"))):
                 outcome = artistless_decisions(context, outcome)
             self._add_discogs_sections(context, outcome)
             outcomes.append({**outcome, "artist_mbid": context.get("artist_mbid")})

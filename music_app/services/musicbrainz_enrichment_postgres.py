@@ -25,7 +25,7 @@ _OWNER_SYNC_REASON = "library_menu_sync"
 # other scripts and code pages, and compares a split artist's undecided albums (2026-11-09).
 MATCHER_VERSION = 5
 # Local "artists" that name no artist: never matched, never a problem.
-_PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
+PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
                              "unknown", "unknown artist", "[unknown]", "artist unknown")
 _NOT_PLACEHOLDER_ARTIST_SQL = "lower(btrim(artists.name)) <> all(%(placeholder_names)s::text[])"
 # Delivery 1 enriches album artists only: an artist that owns a local album with
@@ -113,7 +113,7 @@ class MusicBrainzEnrichmentPostgresRepository:
             # a cool-off; the owner's explicit sync re-tries it immediately.
             "retry_recent_unresolved": reason == _OWNER_SYNC_REASON,
             "matcher_version": MATCHER_VERSION,
-            "placeholder_names": list(_PLACEHOLDER_ARTIST_NAMES),
+            "placeholder_names": list(PLACEHOLDER_ARTIST_NAMES),
         }
         sql = _active_library_cte() + """
             , placeholder_artists as (

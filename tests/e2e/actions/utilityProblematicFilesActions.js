@@ -1441,12 +1441,29 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         nodes: items,
         scrollTop: list.scrollTop,
         listMutations: 0,
+        // What changed in the list, so a failed continuity check names it.
+        listMutationRecords: [],
       };
-      const observer = new MutationObserver(() => {
+      const describeNode = (node) => (node instanceof Element
+        ? `${node.tagName.toLowerCase()}${node.className ? `.${String(node.className).trim().split(/\s+/).join('.')}` : ''}`
+        : String(node?.nodeName || ''));
+      const observer = new MutationObserver((records) => {
         snapshot.listMutations += 1;
+        Array.from(records || []).slice(0, 10 - snapshot.listMutationRecords.length).forEach((record) => {
+          snapshot.listMutationRecords.push({
+            type: record.type,
+            target: describeNode(record.target),
+            attribute: record.attributeName || undefined,
+            oldValue: record.oldValue ?? undefined,
+            added: Array.from(record.addedNodes || []).map(describeNode),
+            removed: Array.from(record.removedNodes || []).map(describeNode),
+          });
+        });
         if (!Array.from(document.querySelectorAll(selectors.itemSelector)).includes(active)) observer.disconnect();
       });
-      observer.observe(list, { childList: true, subtree: true, characterData: true, attributes: true });
+      observer.observe(list, {
+        childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true,
+      });
       // The overlay can end within milliseconds of a fast acknowledgement: the continuity it shows is read
       // in the same task that first sees it.
       const readWhileOverlaid = () => {
@@ -1455,6 +1472,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
         const items = Array.from(document.querySelectorAll(selectors.itemSelector));
         snapshot.atOverlay = {
           listMutations: snapshot.listMutations,
+          listMutationRecords: snapshot.listMutationRecords.slice(),
           sameNodes: items.length === snapshot.nodes.length && items.every((item, index) => item === snapshot.nodes[index]),
           sameOrder: items.every((item, index) => item.getAttribute('data-problematic-album-key') === snapshot.order[index]),
           sameText: items.every((item, index) => String(item.textContent || '').trim() === snapshot.text[index]),
@@ -1496,7 +1514,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     // parity-check: allow-read-only-measurement-evaluate -- wait for the snapshot the page took when the overlay first showed
     await expect.poll(() => this.mutationObservation.evaluate(snapshot => Boolean(snapshot.atOverlay)), { timeout: 60000 }).toBe(true);
     // parity-check: allow-read-only-measurement-evaluate -- read that retained snapshot without changing application state
-    return this.mutationObservation.evaluate(snapshot => ({ ...snapshot.atOverlay }));
+    const continuity = await this.mutationObservation.evaluate(snapshot => ({ ...snapshot.atOverlay }));
+    // The continuity check compares a subset; a changed list logs what changed in full.
+    if (continuity.listMutations) console.log(`[mutation-continuity] ${JSON.stringify(continuity)}`);
+    return continuity;
   }
 
   // The selected album has left the list: nothing is selected, the detail pane says so, and the list stays

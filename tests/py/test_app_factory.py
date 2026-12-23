@@ -822,6 +822,24 @@ def test_dynamic_request_interrupts_cover_preview_backfill(monkeypatch):
     assert activities == ["activity"]
 
 
+@pytest.mark.parametrize("route, counts_as_use", [
+    ("/utilities/cover-lookup/gallery/listing-version", False),
+    ("/utilities/cover-lookup/gallery", True),
+])
+def test_only_an_open_lookups_folder_check_leaves_background_folder_reads_running(route, counts_as_use):
+    import music_app
+
+    asgi_app = music_app.create_asgi_app()
+    activities = []
+    asgi_app.state.local_cover_inventory = types.SimpleNamespace(
+        note_foreground_activity=lambda: activities.append("activity"),
+    )
+
+    run_asgi_request(asgi_app, "POST", route, json_body={})
+
+    assert bool(activities) is counts_as_use
+
+
 def test_library_warmup_stop_during_postgres_prewarm_skips_relation_projection():
     from music_app import _start_library_warmup
 
@@ -932,6 +950,42 @@ def test_postgres_relation_warmup_waits_for_startup_grace(monkeypatch):
     try:
         assert not relation_started.wait(timeout=0.01)
         assert relation_started.wait(timeout=0.5)
+    finally:
+        asyncio.run(handle.stop())
+
+
+def test_postgres_relation_warmup_skips_its_grace_while_the_root_gallery_is_unpublished(monkeypatch):
+    """FTC-OPS-015: every root page and tree read answers pending until the warm-up first publishes the gallery, so
+    an unpublished gallery starts it at once; a published one keeps the grace, as does a failed check."""
+    import music_app
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 30.0)
+    runtime = types.SimpleNamespace(logger=logging.getLogger("test-library-warmup-unpublished"))
+
+    def failed_check(_runtime):
+        raise RuntimeError("database unavailable")
+
+    assert music_app._relation_warmup_delay_seconds(runtime, lambda _runtime: True) == 0.0
+    assert music_app._relation_warmup_delay_seconds(runtime, lambda _runtime: False) == 30.0
+    assert music_app._relation_warmup_delay_seconds(runtime, failed_check) == 30.0
+    assert music_app._relation_warmup_delay_seconds(runtime, None) == 30.0
+
+    relation_started = threading.Event()
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        logger=logging.getLogger("test-library-warmup-unpublished"),
+        library_state={},
+    )
+    handle = music_app._start_library_warmup(
+        runtime,
+        lambda _runtime: (_ for _ in ()).throw(AssertionError("hydrate must not run")),
+        lambda _runtime, **_kwargs: relation_started.set(),
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("scan must not start")),
+        lambda _database_url: None,
+        gallery_header_missing=lambda _runtime: True,
+    )
+    try:
+        assert relation_started.wait(timeout=5)
     finally:
         asyncio.run(handle.stop())
 
@@ -1937,7 +1991,7 @@ def test_the_browse_warm_up_never_builds_the_root_gallery_page_or_the_full_sideb
     whole_library = []
     for name in (
         "build_root_startup_preview_payload", "build_root_sidebar_payload", "build_projected_root_sidebar_payload",
-        "build_root_album_browse_payload", "build_root_counts_payload", "build_library_loose_tracks_payload",
+        "build_root_counts_payload", "build_library_loose_tracks_payload",
     ):
         monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, name,
                             lambda _self, *_args, _name=name, **_kwargs: whole_library.append(_name))

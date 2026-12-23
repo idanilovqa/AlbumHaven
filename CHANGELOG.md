@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.209 - 2026-12-22
+
+- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368, 0369, 0371, 0372, 0374, 0377–0381) add the indexes, counts and statistics these reads use.
+- Gallery: the first start after this update rebuilds the artist list once, behind the usual pending state. The artist count can change slightly, because the rebuild files every album as a complete build does.
+- Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
+- On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
+- Republishing a whole gallery scope numbers its artist tree by row address, so 20,000 new artists read about 10 rows each instead of every row against every row.
+- The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
+- Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
+- Problematic Files: when the background worker prepares the index, the web process now also learns that the filter reason counts are ready, instead of treating them as still being prepared.
+- Cover Look Up: an open window shows pictures added to or removed from its folder. While it is open and the page is visible, it asks every 3 seconds whether the folder's listing changed, and reads the gallery again only when it did.
+- Background worker: a process that stopped uncleanly is found within a minute (its row records the process start time; migration 0460) and its running jobs are queued again at once, instead of waiting for their leases to expire. A stalled worker keeps its leases, and a stale attempt cannot change its job.
+- Background worker: when its library watcher cannot recover at 3 checks in a row, the launcher restarts the worker only, at most 3 times in 6 hours. /health names the process behind each problem. The worker is stopped through its stdin, and its child processes never inherit that pipe.
+- Watcher: a root that was not mounted at start is checked once a minute, watched when it can be read again, and caught up on its own; its warning then clears. A failed root catch-up is retried with the 15-minute catch-up. Nothing starts a full scan.
+- Server stop: open live-update streams close as soon as any stop begins, so they no longer hold up a stop through the control pipe.
+- Media writes: overlapping reservations are checked once per enqueue, and the reservations table is vacuumed after each release (migration 0462), so a released whole-root reservation no longer slows every later one.
+- Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+- Tests: the cover inventory check expects the listing's version, which only a publish moves.
+
 ## 0.12.208 - 2026-12-22
 
 - Gallery: it no longer waits forever when a page request was overtaken by a view the page had already applied itself, for example right after a tag save.

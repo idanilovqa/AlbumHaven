@@ -10,7 +10,7 @@ const ciWaves = require('./ci-waves.cjs');
 const { jobSource } = require('./workflow-source.cjs');
 
 const EXPECTED_TARGET_COUNT = 34;
-const EXPECTED_CASE_COUNT = 72;
+const EXPECTED_CASE_COUNT = 73;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({

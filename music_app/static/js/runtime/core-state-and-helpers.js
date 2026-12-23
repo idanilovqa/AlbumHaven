@@ -507,6 +507,14 @@ function resolveSidebarScrollContainer(sidebarList) {
   return sidebar instanceof HTMLElement ? sidebar : null;
 }
 
+// A script that moves the tree stores the place it reached, as the tree's own scroll event does: the next render
+// reads the stored place before the container's, and a scroll event handled just before this move (one a redraw
+// queued at 0) must not stand in for where the list now is (FTC-GALLERY-NAV-052).
+function scrollSidebarListTo(sidebarList, scrollContainer, scrollTop) {
+  scrollContainer.scrollTop = scrollTop;
+  sidebarList.albumHavenSidebarVirtualScrollTop = scrollContainer.scrollTop;
+}
+
 function ensureSidebarVirtualScrollListeners(sidebarList) {
   if (!(sidebarList instanceof HTMLElement)) return;
   const sidebar = sidebarList.closest?.('.sidebar');
@@ -520,7 +528,7 @@ function ensureSidebarVirtualScrollListeners(sidebarList) {
       sidebarList.albumHavenSidebarVirtualScrollTop = scrollContainer.scrollTop;
       const previousWindow = sidebarList.albumHavenSidebarVirtualWindow;
       const nextWindow = resolveSidebarVirtualWindow(
-        sidebarList.albumHavenSidebarArtistsSource || [],
+        sidebarList.albumHavenSidebarArtistList || sidebarList.albumHavenSidebarArtistsSource || [],
         {
           scrollTop: scrollContainer.scrollTop,
           viewportHeight: scrollContainer.clientHeight,
@@ -617,6 +625,7 @@ function renderSidebar() {
   // replaces them (owner, question 36). A search tree lists its own matches.
   const treeBuilding = Boolean(state.ui.rootArtistTreeBuilding) && !String(v?.query || '').trim();
   const sidebarArtists = resolveSidebarArtists(v, sidebarOverride);
+  const artistList = resolveSidebarArtistList(v, sidebarArtists);
   const pendingSidebarSelectedArtist = String(state.ui.pendingSidebarSelectedArtist || '').trim();
   const usePendingSidebarSelection = (
     pendingSidebarSelectedArtist
@@ -658,7 +667,7 @@ function renderSidebar() {
     // Keep the initial selection pending when startup has only a sidebar subset.
     state.ui.pendingSidebarRevealArtist = String(effectiveView.selected_artist || '').trim();
   }
-  const virtualWindow = resolveSidebarVirtualWindow(sidebarArtists, {
+  const virtualWindow = resolveSidebarVirtualWindow(artistList, {
     scrollTop: el.albumHavenSidebarVirtualScrollTop ?? scrollContainer?.scrollTop ?? 0,
     viewportHeight: scrollContainer?.clientHeight ?? 0,
     selectedArtist: effectiveView.selected_artist,
@@ -676,16 +685,28 @@ function renderSidebar() {
     treeBuilding,
   };
   el.dataset.sidebarVirtualized = virtualWindow.virtualized ? 'true' : 'false';
-  const structureSignature = buildSidebarStructureSignature(sidebarArtists, sidebarRenderOptions);
+  const structureSignature = buildSidebarStructureSignature(artistList, sidebarRenderOptions);
   if (el.dataset.sidebarStructureSignature === structureSignature) {
     applySidebarSelectionMarkup(el, sidebarRenderOptions);
   } else {
     const focusIdentity = captureSidebarFocus(el);
-    renderSidebarListMarkup(el, v, sidebarArtists, sidebarRenderOptions);
+    renderSidebarListMarkup(el, v, artistList, sidebarRenderOptions);
     el.dataset.sidebarStructureSignature = structureSignature;
     restoreSidebarFocus(el, focusIdentity);
   }
   el.albumHavenSidebarArtistsSource = sidebarArtists;
+  el.albumHavenSidebarArtistList = artistList;
+  // Rows the window does not hold yet are read by rank; their spacers keep the scroll in place meanwhile. A
+  // selection to reveal outside the window reads the window around it. A tree short enough to render whole
+  // (its range is every rank) still reads the rows past the page's first window once.
+  const revealArtist = String(state.ui.pendingSidebarRevealArtist || '').trim();
+  if (typeof loadSidebarArtistWindow === 'function' && artistList.windowed) {
+    if (revealArtist && artistList.findIndex(item => item?.artist === revealArtist) < 0) {
+      loadSidebarArtistWindow(0, 0, { artist: revealArtist }).catch(() => {});
+    } else if (!artistList.holds(virtualWindow.start, virtualWindow.end)) {
+      loadSidebarArtistWindow(virtualWindow.start, virtualWindow.end).catch(() => {});
+    }
+  }
   el.albumHavenSidebarVirtualWindow = virtualWindow;
   el.albumHavenSidebarShowAllArtists = sidebarRenderOptions.showAllArtistsOverride !== null
     ? Boolean(sidebarRenderOptions.showAllArtistsOverride)
@@ -726,7 +747,7 @@ function renderSidebar() {
         const centeredTop = scrollContainer.scrollTop
           + (activeRect.top - desiredActiveTop);
         const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-        scrollContainer.scrollTop = Math.max(0, Math.min(centeredTop, maxScrollTop));
+        scrollSidebarListTo(el, scrollContainer, Math.max(0, Math.min(centeredTop, maxScrollTop)));
         state.ui.pendingSidebarRevealArtist = '';
         return;
       }
@@ -739,7 +760,7 @@ function renderSidebar() {
       if (activeRect.bottom <= safeBottom) return;
       const overflow = activeRect.bottom - safeBottom;
       const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-      scrollContainer.scrollTop = Math.max(0, Math.min(scrollContainer.scrollTop + overflow, maxScrollTop));
+      scrollSidebarListTo(el, scrollContainer, Math.max(0, Math.min(scrollContainer.scrollTop + overflow, maxScrollTop)));
     }
   });
 }

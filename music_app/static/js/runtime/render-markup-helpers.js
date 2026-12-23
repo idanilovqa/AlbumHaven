@@ -61,6 +61,19 @@ function resolveSidebarArtistCount(view = {}, sidebarArtists = []) {
   return sidebarArtists.length;
 }
 
+// The tree a sidebar shows: the root tree is held a window at a time (artists_sidebar_start, 0374) of its
+// artist_count; any other list (a search's matches, an override) is whole.
+function resolveSidebarArtistList(view = {}, sidebarArtists = []) {
+  if (!Array.isArray(sidebarArtists)) return sidebarArtists;
+  const start = view?.artists_sidebar_start;
+  const windowed = sidebarArtists === view?.artists_sidebar && Number.isSafeInteger(start) && start >= 0;
+  return window.NavigationTree.windowedList(
+    sidebarArtists,
+    windowed ? start : 0,
+    windowed ? resolveSidebarArtistCount(view, sidebarArtists) : sidebarArtists.length,
+  );
+}
+
 const SIDEBAR_VIRTUALIZATION_THRESHOLD = 200;
 const SIDEBAR_VIRTUAL_WINDOW_SIZE = 160;
 const SIDEBAR_VIRTUAL_OVERSCAN = 40;
@@ -149,6 +162,15 @@ function buildSidebarHtml(view = {}, sidebarArtists = [], options = {}) {
   }) + window.NavigationTree.renderSeparator({ label: 'Artists' }) : '') + buildSidebarArtistRowsHtml(view, sidebarArtists, options);
 }
 
+// A focused row leaves the tree before its rows are replaced, while the list still has its full height. Removed
+// with focus, the row's blur and focusout ran with the list part-emptied, and a layout read there let the browser
+// clamp the tree's scroll to 0; which read did it in the page is not known (FTC-GALLERY-NAV-052). renderSidebar
+// puts focus back on the same artist (restoreSidebarFocus).
+function releaseReplacedSidebarFocus(container, kept = null) {
+  const focused = container.ownerDocument?.activeElement;
+  if (focused && focused !== kept && container.contains(focused) && !kept?.contains(focused)) focused.blur();
+}
+
 // Puts the tree's markup in `container`. A tree that already leads with All artists keeps that row and its
 // separator, updated in place, and replaces only the rows under them: a window scroll or a newly arrived list
 // never swaps the row out from under a pointer or keyboard on it (FTC-GALLERY-STARTUP-005Q's Home click).
@@ -160,22 +182,44 @@ function renderSidebarListMarkup(container, view = {}, sidebarArtists = [], opti
     || !mounted?.matches?.('[data-sidebar-all-artists="1"]')
     || !separator?.matches?.('.navigation-tree-separator')
     || (mounted.getAttribute('aria-disabled') === 'true') !== allArtists.disabled) {
-    container.innerHTML = buildSidebarHtml(view, sidebarArtists, options);
+    const markup = buildSidebarHtml(view, sidebarArtists, options);
+    releaseReplacedSidebarFocus(container);
+    container.innerHTML = markup;
     return;
   }
   window.NavigationTree.updateItem(mounted, { count: allArtists.count });
   window.NavigationTree.setItemSelected(mounted, allArtists.selected);
-  while (separator.nextSibling) separator.nextSibling.remove();
-  separator.insertAdjacentHTML('afterend', buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  // The rows and their spacers are parsed first and replace the old ones in one step: no script runs between
+  // the removal and the insertion, so nothing reads the list while it is shorter.
+  const rows = container.ownerDocument.createRange();
+  rows.setStartAfter(separator);
+  rows.setEnd(container, container.childNodes.length);
+  const fresh = rows.createContextualFragment(buildSidebarArtistRowsHtml(view, sidebarArtists, options));
+  releaseReplacedSidebarFocus(container, mounted);
+  rows.deleteContents();
+  rows.insertNode(fresh);
 }
 
 function buildSidebarArtistRowsHtml(view = {}, sidebarArtists = [], options = {}) {
   const selectedArtist = resolveSidebarSelectedArtist(view, options);
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const renderItem = window.NavigationTree.renderItem;
-  const virtualWindow = options.virtualWindow?.virtualized
+  const requestedWindow = options.virtualWindow?.virtualized
     ? options.virtualWindow
-    : { virtualized: false, start: 0, end: sidebarArtists.length, before: 0, after: 0 };
-  const visibleArtists = sidebarArtists.slice(virtualWindow.start, virtualWindow.end);
+    : { virtualized: false, start: 0, end: artistList.length, before: 0, after: 0 };
+  // Only the rows the window holds; the spacers stand for the rest until their window arrives.
+  const heldStart = Math.min(Math.max(requestedWindow.start, artistList.start), artistList.end);
+  const heldEnd = Math.max(heldStart, Math.min(requestedWindow.end, artistList.end));
+  const virtualWindow = requestedWindow.virtualized
+    ? {
+      ...requestedWindow,
+      start: heldStart,
+      end: heldEnd,
+      before: getSidebarVirtualSpacerHeight(heldStart),
+      after: getSidebarVirtualSpacerHeight(artistList.length - heldEnd),
+    }
+    : requestedWindow;
+  const visibleArtists = artistList.slice(virtualWindow.start, virtualWindow.end).filter(Boolean);
   let html = '';
   if (!sidebarArtists.length && String(view.query || '').trim()) {
     html += window.NavigationTree.renderEmpty({ text: 'No match found' });
@@ -232,6 +276,7 @@ function sidebarArtistGeneration(sidebarArtists) {
 }
 
 function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
+  const artistList = resolveSidebarArtistList({}, sidebarArtists);
   const showAllArtistsLink = Object.prototype.hasOwnProperty.call(options, 'showAllArtistsOverride')
     && options.showAllArtistsOverride !== null
     ? (options.showAllArtistsOverride ? '1' : '0')
@@ -240,8 +285,8 @@ function buildSidebarStructureSignature(sidebarArtists = [], options = {}) {
     ? `${options.virtualWindow.start}:${options.virtualWindow.end}`
     : 'all';
   // An empty search answer shows "No match found", so whether a search is on is part of an empty tree's shape.
-  const emptySearch = !sidebarArtists.length && String(options.view?.query || '').trim() ? '1' : '0';
-  return `${showAllArtistsLink}:${sidebarArtistGeneration(sidebarArtists)}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
+  const emptySearch = !artistList.length && String(options.view?.query || '').trim() ? '1' : '0';
+  return `${showAllArtistsLink}:${sidebarArtistGeneration(artistList.rows)}:${artistList.start}:${artistList.length}:${virtualWindow}:${emptySearch}:${options.treeBuilding ? '1' : '0'}`;
 }
 
 function applySidebarSelectionMarkup(container, options = {}) {

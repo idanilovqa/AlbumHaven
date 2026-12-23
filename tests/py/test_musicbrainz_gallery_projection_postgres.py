@@ -61,7 +61,7 @@ def _normalized(sql: str) -> str:
 @pytest.mark.parametrize(
     "query_factory",
     [
-        pytest.param("_root_album_browse_sql", id="gallery"),
+        pytest.param("_root_gallery_page_rows_sql", id="gallery"),
         pytest.param("_selected_artist_sql", id="selected-artist"),
         pytest.param("_album_detail_sql", id="album-detail"),
     ],
@@ -189,7 +189,7 @@ def test_artist_projection_links_discogs_only_when_musicbrainz_lists_it():
 
 
 @pytest.mark.parametrize(
-    "query_factory", ["_root_album_browse_sql", "_selected_artist_sql"],
+    "query_factory", ["_root_gallery_page_rows_sql", "_selected_artist_sql"],
 )
 def test_browse_queries_carry_only_the_stored_discogs_artist_id(query_factory):
     from music_app.services import library_browse_postgres as browse

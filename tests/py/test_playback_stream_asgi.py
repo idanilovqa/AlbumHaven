@@ -4629,3 +4629,37 @@ def test_pcm_socket_refuses_a_track_reference_when_the_actor_switched_library_wh
 
     asyncio.run(scenario())
     assert decoder_factory.instances == []
+
+
+@pytest.mark.parametrize("finder", ["build", "warm-decoder refill"])
+def test_a_waveform_request_finds_ffmpeg_off_the_event_loop(playback_app, media_path, monkeypatch, finder):
+    # Finding ffmpeg can wait on a child process: imageio-ffmpeg runs `ffmpeg -version` on the binary it finds.
+    # The stand-in waits as long as that child can on a busy host. The request ends normally either way, so only
+    # the ASGI client's 250 ms loop check can fail it: it does when the wait runs on the event loop (BI-08).
+    # The build finds ffmpeg for itself (the stand-in then ends it as a busy build, answered 429); after a build
+    # the warm-decoder pool refills, finding ffmpeg again (the stand-in then finds none, so it stops quietly).
+    import time
+
+    from music_app.services import waveform_peaks
+    from tests.py.asgi_testing import EVENT_LOOP_STALL_LIMIT_SECONDS
+
+    def find_ffmpeg_slowly():
+        time.sleep(EVENT_LOOP_STALL_LIMIT_SECONDS * 2)
+        if finder == "build":
+            raise waveform_peaks.WaveformPeaksBusyError("busy")
+        return None
+
+    async def built_at_once(path, **_options):
+        return waveform_peaks.WaveformPeaks(left=(0.5,) * 280, right=(0.5,) * 280, sample_count=280)
+
+    monkeypatch.setattr(waveform_peaks, "resolve_ffmpeg_executable", find_ffmpeg_slowly)
+    playback_app.state.waveform_peaks_registry = (
+        waveform_peaks.WaveformPeaksRegistry()
+        if finder == "build"
+        else waveform_peaks.WaveformPeaksRegistry(
+            builder=built_at_once, decoder_pool=waveform_peaks.WaveformDecoderPool(size=1)))
+
+    status, _headers, body = run_asgi_request(
+        playback_app, "GET", "/playback/waveform", query={"path": str(media_path)}, stays_connected=True)
+
+    assert status == (429 if finder == "build" else 200), body

@@ -393,6 +393,27 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
             "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
 
 
+def pair_copies(album: dict[str, object], pairing: list[dict[str, object]] | None) -> None:
+    """Each folded copy takes its song's release track in the pairing, at the copy's own place (an untagged
+    copy beside a tagged disc is at disc 0), so the pairing names every copy's file: a place two files share
+    is never one file's move."""
+    if not pairing or not album.get("copies"):
+        return
+    # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
+    found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
+             for item in pairing}
+    untagged = untagged_disc(track.get("disc_number") for track in [*album["tracks"], *(copy for copy, _song in album["copies"])])
+    for copy, song in album["copies"]:
+        paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
+        if paired:
+            delta = paired.get("length_delta_s")
+            if delta is not None:
+                delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
+            pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
+                            "disc_number": local_disc_number(copy.get("disc_number"), untagged),
+                            **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
+
+
 # Known lengths refuse a release from this many songs; this share of the songs at one speed is
 # another transfer of it, each within this share of that speed.
 _REFUSING_SONGS = 3

@@ -20,6 +20,7 @@ import logging
 import re
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_enrichment import retry_delay
@@ -31,7 +32,7 @@ from music_app.services.musicbrainz_evidence import (
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks, release_signals
+from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_copies, pair_tracks, release_signals
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -184,7 +185,9 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
 
 
 def _found_album(album, release, tracks, disc, signals, *, titled: bool = True) -> dict[str, object]:
-    return {**{key: release.get(key) for key in _DETAILS}, **_pairing(album.get("tracks") or [], tracks, titled=titled),
+    paired = _pairing(album.get("tracks") or [], tracks, titled=titled)
+    pair_copies(album, paired["track_pairing"])
+    return {**{key: release.get(key) for key in _DETAILS}, **paired,
             "local_album_id": album.get("id"), "local_title": album["title"],
             "discogs_release_id": release["id"], "discogs_master_id": release.get("master_id"),
             "discogs_title": release["title"], "discogs_year": release.get("year"), "disc_position": disc,
@@ -438,10 +441,13 @@ class DiscogsFallbackProcessor:
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
-        stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+        try:
+            stale = self._repository.stale_releases(job_id=job_id, worker_id=worker_id, observed_at=observed_at)
+            context = {} if stale else self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
+        except CopiesOutOfDate:
+            return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
         if stale:
             return self._refresh(job_id, attempts, worker_id, stale, observed_at)
-        context = self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
         outcome = resolve_with_discogs(context, discogs=self._discogs, musicbrainz=self._musicbrainz)
         classification = str(outcome.get("classification") or "provider_unavailable")
         if classification not in {"found", "not_found"}:

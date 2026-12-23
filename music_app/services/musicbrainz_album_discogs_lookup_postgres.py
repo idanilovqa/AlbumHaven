@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.album_one_copy_postgres import keep_one_copy
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_discogs_fallback_postgres import RELEASE_DETAILS_VERSION, upsert_discogs_release
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -80,7 +81,7 @@ _DUE_ALBUMS = f"""
                                                 tracks.duration_seconds), E'\\x1d'
                                       order by tracks.disc_number, tracks.track_number, tracks.id))) as signature,
              json_agg(json_build_object(
-               'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+               'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                'disc_number', coalesce(nullif(tracks.disc_number, 0), 1), 'track_number', tracks.track_number)
                order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title) as tracks,
              count(*) as track_count
@@ -189,9 +190,10 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         """
         with self._connect(self._database_url) as connection:
             albums = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for album in albums:
-            if isinstance(album.get("tracks"), str):
-                album["tracks"] = json.loads(album["tracks"])
+            for album in albums:
+                if isinstance(album.get("tracks"), str):
+                    album["tracks"] = json.loads(album["tracks"])
+            keep_one_copy(connection, params["job_id"], albums, self._config)
         return albums
 
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,

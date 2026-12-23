@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from music_app.services.album_one_copy_postgres import read_one_copy
+from music_app.services.album_copies_wait import CopiesOutOfDate
+from music_app.services.album_one_copy_postgres import keep_one_copy, mark_copies, read_one_copy
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -125,3 +126,39 @@ def test_the_reading_costs_one_statement_and_only_the_albums_asked_for(library):
 
         albums = read_one_copy(Counted(), row["library_id"], [row["id"], row["id"], 0], now=NOW, waiting_since={}, refresh_failed=False)
     assert list(albums) == [row["id"]] and len(statements) == 1
+
+
+def _job(connection):
+    """A leased matching job of the library's one artist, just queued, and the artist's albums as a loader reads them."""
+    artist = connection.execute("select id, library_id from library.local_artists where name = 'Fen Arbour'").fetchone()
+    job = connection.execute(
+        "insert into ops.metadata_enrichment_jobs (library_id, local_artist_id, target_kind, job_kind, reason, state,"
+        " lease_owner, lease_expires_at, created_at, updated_at) values (%s, %s, 'artist', 'album_discogs_lookup', 'test',"
+        " 'leased', 'worker', now() + interval '1 hour', now(), now()) returning id",
+        (artist["library_id"], artist["id"])).fetchone()["id"]
+    albums = connection.execute(
+        "select albums.id, albums.title, json_agg(json_build_object('id', tracks.id, 'title', tracks.title, 'track_number',"
+        " tracks.track_number, 'disc_number', 1, 'duration_seconds', tracks.duration_seconds)) as tracks"
+        " from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id"
+        " group by albums.id, albums.title").fetchall()
+    return job, [dict(album) for album in albums]
+
+
+def test_a_matching_job_reads_one_copy_and_waits_a_day_at_most_for_a_changed_album(library):
+    library.seed(*_copy(library, "Harbour"), *_copy(library, "Harbour mp3", suffix="mp3", seconds=(0, 0, 0, -6)))
+    _evaluate(library)
+    with _connect(library, setup=True) as connection:
+        job, albums = _job(connection)
+        keep_one_copy(connection, job, albums, library.config)
+        [album] = albums
+        assert len(album["tracks"]) == len(album["copies"]) == len(SONGS) and not album["unpaired"]
+        connection.execute("select library.mark_problematic_album_dirty(library_id, id) from library.local_albums")
+        albums = [{**album, "tracks": [*album["tracks"], *(copy for copy, _song in album["copies"])]}]
+        with pytest.raises(CopiesOutOfDate):
+            mark_copies(connection, job, albums, library.config)
+        mark_copies(connection, job, albums, library.config, wait=False)
+        assert {track["copy"] for track in albums[0]["tracks"]} == {None}, "an out of date result is not used"
+        connection.execute("update ops.metadata_enrichment_jobs set created_at = now() - interval '25 hours' where id = %s", (job,))
+        mark_copies(connection, job, albums, library.config)
+        connection.execute("update ops.metadata_enrichment_jobs set created_at = now(), priority = 100 where id = %s", (job,))
+        mark_copies(connection, job, albums, library.config)

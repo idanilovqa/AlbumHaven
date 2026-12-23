@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
 from music_app.services.musicbrainz_discogs_fallback import (
     job_retry_delay,
     pair_discogs_tracks,
@@ -156,8 +157,11 @@ class AlbumDiscogsLookupProcessor:
         if not job:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
-        albums = self._repository.load_albums(job_id=job_id, worker_id=worker_id, limit=MAX_ALBUMS_PER_JOB,
-                                              observed_at=observed_at)
+        try:
+            albums = self._repository.load_albums(job_id=job_id, worker_id=worker_id, limit=MAX_ALBUMS_PER_JOB,
+                                                  observed_at=observed_at)
+        except CopiesOutOfDate:
+            return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
         found = 0
         for album in albums:
             result = lookup_album(album, discogs=self._discogs)

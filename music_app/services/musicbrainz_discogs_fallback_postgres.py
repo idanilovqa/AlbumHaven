@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from music_app.services.album_one_copy_postgres import keep_one_copy
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_enrichment_postgres import (
     _JOB_KIND as ARTIST_JOB_KIND,
@@ -31,7 +32,7 @@ _LEASED_JOB = """
     join library.local_artists artists on artists.library_id = jobs.library_id and artists.id = jobs.local_artist_id
     join library.local_albums albums on albums.library_id = artists.library_id and albums.artist_id = artists.id
     join lateral (
-      select json_agg(json_build_object('title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+      select json_agg(json_build_object('id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                                         'disc_number', coalesce(nullif(tracks.disc_number, 0), 1),
                                         'track_number', tracks.track_number)
                       order by coalesce(nullif(tracks.disc_number, 0), 1), tracks.track_number, tracks.title)
@@ -99,7 +100,12 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
             {_LEASED_JOB}
             group by artists.id, artists.name;
         """
-        return self._one(sql, params) or None
+        with self._connect(self._database_url) as connection:
+            context = _row_mapping(connection.execute(sql, params).fetchone())
+            if isinstance(context.get("albums"), str):
+                context["albums"] = json.loads(context["albums"])
+            keep_one_copy(connection, params["job_id"], context.get("albums") or [], self._config)
+        return context or None
 
     def stale_releases(self, *, job_id: int, worker_id: str, observed_at: datetime) -> list[dict[str, object]]:
         """The leased artist's albums whose Discogs release was found before it was kept whole, or
@@ -124,9 +130,10 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
         """
         with self._connect(self._database_url) as connection:
             albums = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for album in albums:
-            if isinstance(album.get("tracks"), str):
-                album["tracks"] = json.loads(album["tracks"])
+            for album in albums:
+                if isinstance(album.get("tracks"), str):
+                    album["tracks"] = json.loads(album["tracks"])
+            keep_one_copy(connection, params["job_id"], albums, self._config)
         return albums
 
     def refresh_release(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object],

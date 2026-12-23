@@ -13,13 +13,12 @@ from music_app.services.musicbrainz_enrichment import _provider_outcome
 from music_app.services.musicbrainz_release_identity import (
     _decision,
     _choose_edition,
-    _pair_copies,
     _pair_second_copy,
     artistless_decisions,
     certainty_marker,
     fold_copies,
 )
-from music_app.services.musicbrainz_track_order import pair_tracks, release_signals, track_order_proposals
+from music_app.services.musicbrainz_track_order import pair_copies, pair_tracks, release_signals, track_order_proposals
 from music_app.services.tracklist_sections import matchable_tracks, tag_places
 
 GROUP = "5d0f3f0a-7a51-4c7e-8f7c-000000900400"
@@ -286,7 +285,7 @@ def test_every_copys_file_takes_its_songs_release_track_and_its_own_length():
     folded = fold_copies({"title": "Tide", "tracks": [*first, *second]})
     result = {"edition": {"track_pairing": pair_tracks(folded["tracks"], {"media": [
         {"position": 1, "tracks": _listed(songs)}]})["pairing"]}}
-    _pair_copies(folded, result)
+    pair_copies(folded, result["edition"]["track_pairing"])
     assert [(entry["local_track_id"], entry["release_position"], entry["length_delta_s"])
             for entry in result["edition"]["track_pairing"]] == [
         (900101, 1, 0.0), (900102, 2, 0.0), (900151, 1, 2.0), (900152, 2, 2.0)]
@@ -337,7 +336,7 @@ def _tagged_and_untagged_copy():
     media = [{"position": 1, "tracks": _listed(songs)}]
     folded = fold_copies({"title": "Tide", "tracks": [*tagged, *bare]})
     result = {"edition": {"track_pairing": pair_tracks(folded["tracks"], {"media": media})["pairing"]}}
-    _pair_copies(folded, result)
+    pair_copies(folded, result["edition"]["track_pairing"])
     return [*tagged, *bare], media, result["edition"]["track_pairing"]
 
 

@@ -123,6 +123,7 @@ class EnrichmentJobQueue:
     job_kind = ""
 
     def __init__(self, config: Mapping[str, object], *, connect: Callable[[str], Any] | None = None) -> None:
+        self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz enrichment.")
@@ -160,17 +161,19 @@ class EnrichmentJobQueue:
         return job
 
     def finish(self, *, job_id: int, worker_id: str, state: str, classification: str, observed_at: datetime,
-               retry_at: datetime | None = None, safe_error: str | None = None) -> bool:
+               retry_at: datetime | None = None, safe_error: str | None = None, attempted: bool = True) -> bool:
+        """``attempted`` False: the job only waited (``wait_for_copies``), which is no attempt."""
         if state not in {"succeeded", "retry_wait", "exhausted"}:
             raise ValueError("Enrichment job state is invalid.")
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": self.job_kind, "state": state,
                   "classification": _bounded_text(classification, 64, required=True),
                   "observed_at": _aware_utc(observed_at), "retry_at": _aware_utc(retry_at) if retry_at else None,
-                  "safe_error": _bounded_text(safe_error, 1024) or None}
+                  "safe_error": _bounded_text(safe_error, 1024) or None, "attempted": attempted}
         sql = """
             update ops.metadata_enrichment_jobs
             set state = %(state)s, lease_owner = null, lease_expires_at = null,
+                attempt_count = case when %(attempted)s then attempt_count else greatest(attempt_count - 1, 0) end,
                 next_attempt_at = coalesce(%(retry_at)s, next_attempt_at),
                 provider_classification = %(classification)s, provider_observed_at = %(observed_at)s,
                 last_error = %(safe_error)s, updated_at = %(observed_at)s,
@@ -207,7 +210,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         belongs to (none for albums found by their credits): one resolver context per group. An
         album job (an album with no local artist) is one context, named by its album artist.
         Placeholder tags are read through the albums' file-name evidence (0285), refreshed first for
-        this artist's albums only (an album job's own album); each filled field is flagged derived."""
+        this artist's albums only (an album job's own album); each filled field is flagged derived. Each track
+        names the stored copy of its album it is of (``mark_copies``); ``CopiesOutOfDate`` while that is not known."""
+        # Here, not above: that module reads this one's COMPARED_TRACK_SQL.
+        from music_app.services.album_one_copy_postgres import mark_copies
+
         params = {"job_id": _positive_id(job_id), "worker_id": _bounded_text(worker_id, 128, required=True),
                   "job_kind": JOB_KIND}
         sql = _active_library_cte() + """
@@ -335,9 +342,10 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
             elif job.get("local_album_id") is not None:
                 refresh_filename_evidence(connection, job["library_id"], [job["local_album_id"]])
             rows = [_row_mapping(row) for row in connection.execute(sql, params).fetchall()]
-        for row in rows:
-            row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
-                             for album in row.get("albums") or []]
+            for row in rows:
+                row["albums"] = [overlay_filename_evidence(album, album.pop("filename_evidence", None))
+                                 for album in row.get("albums") or []]
+            mark_copies(connection, params["job_id"], [album for row in rows for album in row["albums"]], self._config)
         return rows
 
     def record(self, *, job_id: int, worker_id: str, outcomes: list[dict[str, object]], observed_at: datetime) -> int:

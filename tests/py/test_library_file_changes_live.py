@@ -26,7 +26,8 @@ def _track(connection, path):
            where files.private_path = %s""", (path,)).fetchone()
 
 
-_FILE_ROW_SQL = """select track_id, library_root_id, relative_path, file_size_bytes, modified_at, metadata
+_FILE_ROW_SQL = """select xmin::text as version, track_id, library_root_id, relative_path, file_size_bytes,
+                          modified_at, file_volume_id, file_object_id, metadata
                    from library.local_track_files where private_path = %s"""
 
 
@@ -113,7 +114,8 @@ def test_live_a_song_given_its_own_file_keeps_its_track_rating_and_loop_and_is_p
     fixture.adapter.save_snapshot({entry["path"]: entry for entry in (song, *image[1:])}, "watcher-repair", 2.0,
                                   observed_library_root_ids={root["id"] for root in fixture.roots})
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert connection.execute(_FILE_ROW_SQL, (song["path"],)).fetchone() == written
+        rescanned = connection.execute(_FILE_ROW_SQL, (song["path"],)).fetchone()
+    assert rescanned["version"] == written["version"], f"the scan rewrote the row: {written} -> {rescanned}"
 
 
 def test_live_a_converted_file_s_old_path_names_its_track(watcher_repair_inventory):

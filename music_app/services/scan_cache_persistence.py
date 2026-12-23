@@ -3753,10 +3753,10 @@ class PostgresScanCacheAdapter:
 
             # A file step's handed-off paths (0468) are not this scan's: skipped, unless its proven step is
             # applied whole under the lock below (its files then stay in, as the rows the apply wrote).
-            handed = library_file_changes.handed_off(connection, file_cache)
-            if handed.skip:
-                file_cache = {path: entry for path, entry in file_cache.items() if path not in handed.skip}
-            snapshot_file_cache = file_cache
+            scanned_file_cache = file_cache
+            handed = library_file_changes.handed_off(connection, scanned_file_cache)
+            snapshot_file_cache = file_cache = {
+                path: entry for path, entry in scanned_file_cache.items() if path not in handed.skip}
             albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
                 inventory_rows(snapshot_file_cache)
             )
@@ -3765,7 +3765,16 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
-            library_file_changes.apply_ready(connection, handed, config=self._config)
+            handed_now = library_file_changes.handed_off(connection, scanned_file_cache)
+            if not handed_now.same(handed):
+                # A step handed off, applied or released its files since the first read: build from what holds
+                # under the lock, as for newer covers below.
+                snapshot_file_cache = {
+                    path: entry for path, entry in scanned_file_cache.items() if path not in handed_now.skip}
+                albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows,
+                                     track_file_rows) = inventory_rows(snapshot_file_cache)
+                unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+            library_file_changes.apply_ready(connection, handed_now, config=self._config)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
                 # Covers were saved while this scan ran (the cover lookup runs during
                 # scans). Keep the scan and take those newer covers instead of

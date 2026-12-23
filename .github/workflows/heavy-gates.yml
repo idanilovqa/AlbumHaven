@@ -55,7 +55,7 @@ on:
         default: ""
         type: string
       # dispatch-heavy-gates.cjs --plan <run> --job <functional-job-N>: repeat one functional job of a PR Gates run
-      # exactly, from that run's ci-plan artifact.
+      # from that run's ci-plan artifact, its lanes one after another (the same cases, not the same load).
       plan_run:
         description: "focused only: the PR Gates run whose plan holds plan_job"
         required: false

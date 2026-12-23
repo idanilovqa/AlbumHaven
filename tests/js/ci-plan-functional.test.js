@@ -310,3 +310,19 @@ test('the gate\'s exactly-once step also checks the functional cases against the
   assert.match(step, /FOCUSED_RUN_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_run_cases_json \}\}/);
   assert.match(step, /\$\{\{ needs\.review_scope\.outputs\.run_functional == 'true' && format\('--functional-mode \{0\}', needs\.review_scope\.outputs\.pipeline_mode\) \|\| '' \}\}/);
 });
+
+test('the planner stops before it names a lane or a job above 90, where the plan is made and not in a job', () => {
+  const { nameLanes, pairLanes } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const { MAXIMUM_FUNCTIONAL_LANE } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.equal(MAXIMUM_FUNCTIONAL_LANE, 90);
+  // Every name up to 90 is taken by a previous lane or job, so the next one would be 91.
+  const previousLanes = Array.from({ length: 90 }, (_, index) => ({ name: `functional-${index + 1}`, invocations: [] }));
+  assert.throws(() => nameLanes([{ cases: [] }], previousLanes),
+    /^Error: the functional plan would name lane functional-91, above functional-90: lanes beyond it have no port block below the dynamic port range \(resolve-ci-shard\.cjs\); plan fewer lanes or free a name$/);
+  assert.deepEqual(nameLanes([{ cases: [] }], previousLanes.slice(0, 89)), ['functional-90']);
+  const previousJobs = Array.from({ length: 90 }, (_, index) => ({ name: `functional-job-${index + 1}`, lanes: [{ name: `gone-${index}` }] }));
+  assert.throws(() => pairLanes([{ name: 'functional-1', seconds: 10, exclusive: false }], previousJobs),
+    /^Error: the functional plan would name job functional-job-91, above functional-job-90: the functional job's max-parallel \(pr-gates\.yml\) runs at most 90 at once; plan fewer jobs or free a name$/);
+  assert.deepEqual(pairLanes([{ name: 'functional-1', seconds: 10, exclusive: false }], previousJobs.slice(0, 89)),
+    [{ name: 'functional-job-90', lanes: ['functional-1'] }]);
+});

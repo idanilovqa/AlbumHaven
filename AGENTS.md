@@ -286,7 +286,10 @@ This rule outranks convenience and applies to every agent, chat, and change.
   `npm run test:bounded-interactions` is on the tested ref. Push the exact
   commit, then start the run only through the dispatch helper:
   `node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates <gates>`
-  (comma-separated; `--cases` and `--targets` add the focused gate). Never
+  (comma-separated; `--cases` and `--targets` add the focused gate;
+  `--plan <run> --job <functional-job-N>` repeats one functional job of a PR
+  Gates run, its lanes one after another: the same cases, order and lane
+  neighbours, not the same load, so a failure may not repeat). Never
   start `heavy-gates.yml` with `gh workflow run` or the web UI: the helper
   pins the commit, names the run after its selection, and refuses a
   duplicate of a queued or in-progress run and any dispatch while the

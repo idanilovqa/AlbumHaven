@@ -26,7 +26,9 @@
 // target's piece included, in the plan's order (run-regression-gate.ps1 orders them by profile, as
 // the planner does). It is used to diagnose a flake. --job <functional-job-N> names a functional job
 // instead: the focused gate downloads that run's plan and runs each of the job's lanes from it, with
-// their cases, order and neighbours (run-regression-gate.ps1 -Plan -PlanJob).
+// their cases, order and neighbours in the lane (run-regression-gate.ps1 -Plan -PlanJob). The lanes run one after
+// another, where the original job ran them side by side: the same cases, not the same load, so a failure that
+// needed the other lane's load on the runner may not repeat.
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');

@@ -7,8 +7,10 @@ param(
     # separated by commas or new lines. It runs just those, to reproduce or verify one failure quickly.
     [string]$Cases = '',
     [string]$Targets = '',
-    # Focused gate only: repeat one functional job of a PR Gates run exactly, from that run's ci-plan artifact
-    # (dispatch-heavy-gates.cjs --plan <run> --job <name>): each of its lanes, with its cases, order and neighbours.
+    # Focused gate only: repeat one functional job of a PR Gates run from that run's ci-plan artifact
+    # (dispatch-heavy-gates.cjs --plan <run> --job <name>): each of its lanes, with its cases, order and neighbours in
+    # the lane. The lanes run one after another, not side by side as in the original job: the same cases, not the same
+    # load, so a failure that needed the other lane's load may not repeat.
     [string]$Plan = '',
     [string]$PlanJob = '',
     [switch]$ListFixtureProfiles,

@@ -1,7 +1,8 @@
 # Runs functional cases locally the way CI runs them: each lane of a plan with its own isolated setup
 # (scripts/ci/validate-functional-shards.cjs --run-shard). The plan is planned here from the fallback times
 # (scripts/ci/plan-ci.cjs local) for every case, a suite, an area or exact titles, or it is a given plan, such
-# as a red hosted job's ci-plan artifact, repeated exactly. Afterwards every planned case must have run once.
+# as a red hosted job's ci-plan artifact (its lanes' cases, order and neighbours, though not the load of two lanes on
+# one runner). Afterwards every planned case must have run once.
 [CmdletBinding()]
 param(
     [switch]$List,

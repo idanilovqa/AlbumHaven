@@ -176,6 +176,7 @@ function runCli(args = process.argv.slice(2), write = (text) => process.stdout.w
 if (require.main === module) runCli();
 
 module.exports = {
+  MAXIMUM_FUNCTIONAL_LANE,
   PERFORMANCE_PROFILES,
   functionalPortBases,
   performanceShardProfile,

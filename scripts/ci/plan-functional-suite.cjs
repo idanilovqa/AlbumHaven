@@ -19,14 +19,16 @@ const path = require('node:path');
 const ciTimes = require('./ci-times.cjs');
 const pack = require('./functional-lane-packing.cjs');
 const { executionWavesForShard } = require('./validate-functional-shards.cjs');
+const { MAXIMUM_FUNCTIONAL_LANE } = require('./resolve-ci-shard.cjs');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const readJson = (...parts) => JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ...parts), 'utf8'));
 const CONSTRAINTS = readJson('tests', 'ci', 'ci-plan-constraints.json').functional;
 const MAXIMUM_LANES = 60;
-// The most jobs a plan can hold: MAXIMUM_LANES shared lanes paired, and MAXIMUM_LANES runner-exclusive lanes alone.
-// The functional job's max-parallel (pr-gates.yml) is this, so every planned job takes a runner at once.
-const MAXIMUM_FUNCTIONAL_JOBS = Math.ceil(MAXIMUM_LANES / CONSTRAINTS.lanesPerJob) + MAXIMUM_LANES;
+// The highest job number a plan names, as lanes stop at MAXIMUM_FUNCTIONAL_LANE (their port blocks). The functional
+// job's max-parallel (pr-gates.yml) is this, so every planned job takes a runner at once. Both are checked when a
+// name is made (nameLanes, pairLanes), so a plan never hands a job a lane or name it cannot run.
+const MAXIMUM_FUNCTIONAL_JOBS = MAXIMUM_FUNCTIONAL_LANE;
 const MOVE_GAIN_SECONDS = 60;
 const MOVE_GAIN_SHARE = 0.05;
 
@@ -140,6 +142,10 @@ function nameLanes(bins, previousLanes) {
   return names.map((name) => {
     if (name) return name;
     while (names.includes(`functional-${next}`) || previous.some((lane) => lane.name === `functional-${next}`)) next += 1;
+    if (next > MAXIMUM_FUNCTIONAL_LANE) {
+      throw new Error(`the functional plan would name lane functional-${next}, above functional-${MAXIMUM_FUNCTIONAL_LANE}: lanes beyond it `
+        + 'have no port block below the dynamic port range (resolve-ci-shard.cjs); plan fewer lanes or free a name');
+    }
     names.push(`functional-${next}`);
     return `functional-${next}`;
   });
@@ -171,6 +177,10 @@ function pairLanes(lanes, previousJobs) {
       continue;
     }
     while (used.has(`functional-job-${next}`)) next += 1;
+    if (next > MAXIMUM_FUNCTIONAL_JOBS) {
+      throw new Error(`the functional plan would name job functional-job-${next}, above functional-job-${MAXIMUM_FUNCTIONAL_JOBS}: `
+        + `the functional job's max-parallel (pr-gates.yml) runs at most ${MAXIMUM_FUNCTIONAL_JOBS} at once; plan fewer jobs or free a name`);
+    }
     used.add(`functional-job-${next}`);
     jobs.push({ name: `functional-job-${next}`, lanes: pair });
   }
@@ -262,4 +272,4 @@ function readPlanLanes(planFile, expectedSha256) {
   return JSON.parse(bytes.toString('utf8')).jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
 }
 
-module.exports = { FUNCTIONAL_LIMITS, MAXIMUM_FUNCTIONAL_JOBS, functionalUnit, pairLanes, planFunctional, readPlanLanes, readRegistry };
+module.exports = { FUNCTIONAL_LIMITS, MAXIMUM_FUNCTIONAL_JOBS, functionalUnit, nameLanes, pairLanes, planFunctional, readPlanLanes, readRegistry };

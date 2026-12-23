@@ -103,10 +103,12 @@ regression gates select by:
 npm run test:e2e:functional:local -- -Suite metadata-mutations
 ```
 
-Repeat a red hosted functional job exactly: download its run's `ci-plan`
-artifact and run its lane, or every lane of the plan without `-Lane`. The lane
-keeps its cases, their order and their neighbours. `-Case` or `-Cases` narrows
-the lane to those cases:
+Repeat a red hosted functional job: download its run's `ci-plan` artifact and
+run its lane, or every lane of the plan without `-Lane`. The lane keeps its
+cases, their order and their neighbours. It does not keep the load: a hosted job
+runs its two lanes side by side on one runner, while this runs them one after
+another on this machine. A failure that does not repeat may have needed that
+load. `-Case` or `-Cases` narrows the lane to those cases:
 
 ```powershell
 npm run test:e2e:functional:local -- -Plan .\ci-plan.json -Lane functional-7

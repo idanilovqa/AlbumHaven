@@ -16930,6 +16930,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/catch_up_progress.py#CatchUpProgress._watch",
+      "action": "Once a minute while one library change catch-up pass runs, log its phase, time stepped aside and its thread's innermost app frames (one thread per pass, ends with it)",
+      "entrypoints": [
+        "py:music_app/services/catch_up_progress.py#CatchUpProgress._watch:background:while"
+      ],
+      "owners": [
+        "music_app/services/catch_up_progress.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:services/child_process.py#ChildProcess._supervise",
       "action": "Wait for one child process to exit on its own thread",
       "entrypoints": [

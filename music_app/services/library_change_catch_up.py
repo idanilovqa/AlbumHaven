@@ -22,6 +22,8 @@ from pathlib import Path
 from time import monotonic
 
 from music_app.services.app_logging import log_app_message
+from music_app.services.catch_up_progress import CatchUpProgress
+from music_app.services.foreground_requests import counting_steps_aside
 from music_app.services.ntfs_change_journal import (
     ChangeJournalUnavailable,
     JournalCursor,
@@ -66,6 +68,7 @@ class LibraryChangeCatchUp:
         logger,
         open_journal: Callable[[str], VolumeChangeJournal] = VolumeChangeJournal,
         platform: str = sys.platform,
+        progress: Callable[..., CatchUpProgress] = CatchUpProgress,
     ) -> None:
         self._roots_provider = roots_provider
         self._load_checkpoints = load_checkpoints
@@ -77,12 +80,20 @@ class LibraryChangeCatchUp:
         self._logger = logger
         self._open_journal = open_journal
         self._platform = platform
+        self._progress = progress
 
     def run(self, *, include_journal_less_roots: bool) -> CatchUpReport:
-        report = CatchUpReport()
         if self._platform != "win32":
             # Other platforms have no change journal and no live watcher to catch up for.
-            return report
+            return CatchUpReport()
+        with counting_steps_aside() as stepped_aside, self._progress(
+            self._logger, stepped_aside=stepped_aside,
+        ) as progress:
+            return self._run(progress, include_journal_less_roots=include_journal_less_roots)
+
+    def _run(self, progress: CatchUpProgress, *, include_journal_less_roots: bool) -> CatchUpReport:
+        report = CatchUpReport()
+        progress.phase("journal")
         roots = [
             (str(root.get("id") or ""), Path(str(root.get("path") or "")))
             for root in self._roots_provider()
@@ -163,17 +174,21 @@ class LibraryChangeCatchUp:
             pending_saves[volume] = changed.cursor
         folder_check_started = None
         if check_root_ids:
+            progress.phase("folder check")
             # Requested (and persisted) before the checkpoints move past the changes it covers.
             report.folder_check_root_ids = sorted(check_root_ids)
             folder_check_started = self._start_folder_check(frozenset(check_root_ids))
         if include_journal_less_roots and report.journal_less:
             report.whole_root_ids = sorted(report.journal_less)
+            progress.phase("whole roots")
             self._reconcile_whole_roots(frozenset(report.whole_root_ids))
+        progress.phase("save checkpoints")
         for volume, cursor in pending_saves.items():
             self._save_checkpoint(volume, cursor)
         log_app_message(
             self._logger, "Library change catch-up finished", level="info",
             elapsed_ms=round((monotonic() - started) * 1000, 1),
+            stepped_aside_ms=round(progress.stepped_aside() * 1000, 1),
             records=report.records_read, library_records=report.library_records,
             folders=report.reconciled_folders, fell_back=report.folder_check_needed,
             fallback_reasons=report.folder_check_reasons, folder_check_started=folder_check_started,

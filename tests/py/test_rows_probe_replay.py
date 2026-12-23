@@ -1,0 +1,237 @@
+"""Measurement branch only, never for main. Where the gallery catch-up test's data building spends its reads: per
+statement, per replay batch (250 albums), per planner state, at two sizes; judged by rows read, not by seconds.
+
+Case: state:albums:relation read:option. The read is `before` (both compared CI runs had it) or `now` (this commit).
+States (autovacuum off in all but the last):
+  as-test    inventory: analyzed at 21 albums while the rows go in, vacuumed and analyzed after; relations: never
+  stale      inventory as above; relations analyzed while the library had 21 albums
+  stale-all  everything analyzed at 21 albums and never again (a library that then grew)
+  none       nothing analyzed at any time
+  fresh      inventory as above; relations analyzed again before every batch
+  untouched  as-test with the server's own autovacuum, as the test itself runs in CI
+Options: notrigger inserts the tracks without the journal trigger; steps also times the rest of the test."""
+import collections
+import importlib.util
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.rows import tuple_row
+
+from tests.e2e.support import isolatedPostgres
+from tests.py import test_edits_always_save_postgres as edits
+from tests.py.test_edits_always_save_postgres import library  # noqa: F401
+from tests.py.rows_probe_support import Report, believes, set_autovacuum, spent_minutes
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+
+CASES = [tuple(case.split(":")) for case in """
+as-test:1000:before stale:1000:before stale-all:1000:before none:1000:before fresh:1000:before
+as-test:1000:now stale:1000:now stale-all:1000:now none:1000:now as-test:1000:now:notrigger
+as-test:4000:before stale:4000:before stale-all:4000:before none:4000:before fresh:4000:before
+as-test:4000:now stale:4000:now stale-all:4000:now none:4000:now as-test:4000:now:notrigger
+untouched:4000:before:steps untouched:4000:now:steps
+untouched:14000:now:steps untouched:14000:before:steps as-test:14000:now as-test:14000:before
+""".split()]
+LIMIT_MINUTES = 120
+RELATIONS = ("local_relation_album_facts", "local_relation_projection_entries", "local_relation_compatibility_entries",
+             "local_relation_dirty_albums", "local_artist_search_projection",
+             "local_artist_search_projection_current_entries", "local_album_featured_artists")
+EXECUTE = psycopg.Cursor.execute
+READS = """select relname, coalesce(seq_tup_read,0), coalesce(idx_tup_fetch,0) from pg_stat_xact_user_tables
+           where schemaname='library' and coalesce(seq_tup_read,0)+coalesce(idx_tup_fetch,0)>0"""
+
+
+def short(sql):
+    return " ".join(sql.split())
+
+
+def reads(connection):
+    if connection.info.transaction_status not in (1, 2):
+        return {}
+    return {name: (seq, idx) for name, seq, idx in EXECUTE(connection.cursor(row_factory=tuple_row), READS).fetchall()}
+
+
+def explain(connection, sql, params):
+    """EXPLAIN ANALYZE of the statement in a savepoint that is rolled back: the real call still runs after it."""
+    raw = lambda q, p=None: EXECUTE(psycopg.ClientCursor(connection, row_factory=tuple_row), q, p)
+    raw("savepoint probe")
+    try:
+        lines = [row[0] for row in raw("explain (analyze, buffers, timing off) " + sql, params).fetchall()]
+    except Exception as error:
+        lines = [f"no plan: {type(error).__name__}"]
+    raw("rollback to savepoint probe")
+    raw("release savepoint probe")
+    return [re.sub(r"'(\{|\[).{80,}?(\}|\])'", "'...'", line)[:210] for line in lines]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
+def test_replay(library, monkeypatch, capfd, case):
+    out = Report("rows-replay", capfd)
+    out(f"\n######## {':'.join(case)} after {spent_minutes():.1f} min")
+    if spent_minutes() > LIMIT_MINUTES:
+        out("  NOT MEASURED: no time left")
+        return
+    state, albums, read, option = case[0], int(case[1]), case[2], (case[3] if len(case) > 3 else "")
+    from music_app.services import relation_projection_postgres as relations, scoped_relation_projection as scoped
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    if read == "before":
+        spec = importlib.util.spec_from_file_location("music_app.services.relation_read_before", Path(__file__).with_name("rows_probe_relation_read_before.py"))
+        old = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, old)
+        spec.loader.exec_module(old)
+        monkeypatch.setattr(relations, "load_scoped_relation_source_rows", old.load_scoped_relation_source_rows)
+        monkeypatch.setattr(relations, "load_relation_source_rows_sql", old.load_relation_source_rows_sql)
+
+    main = threading.get_ident()
+    phase = {"name": None, "batch": 0}
+    totals = collections.defaultdict(lambda: [0, 0.0, 0, collections.Counter()])   # (phase, sql) -> calls, s, rows, reads
+    batches = collections.defaultdict(list)                                         # sql -> [(batch, inventory+relation rows)]
+    plans = {}
+    sample = {1, max(1, albums // 250 // 2), max(1, albums // 250 - 1)}
+
+    def analyze(tables, verb="analyze"):
+        during, phase["name"] = phase["name"], None  # this connection's own commit is not a batch
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            connection.autocommit = True
+            EXECUTE(connection.cursor(), f"{verb} " + ", ".join(tables))
+        phase["name"] = during
+
+    def measured(self, sql, params=None, **options):
+        text = sql if isinstance(sql, str) else None
+        connection = self.connection
+        if phase["name"] is None or text is None or threading.get_ident() != main:
+            return EXECUTE(self, sql, params, **options)
+        flat = short(text)
+        if phase["name"] == "insert" and flat.startswith("insert into library.local_"):
+            before, began = reads(connection), time.perf_counter()
+            lines = [row[0] for row in EXECUTE(psycopg.ClientCursor(connection, row_factory=tuple_row),
+                                               "explain (analyze, buffers, timing off) " + text, params).fetchall()]
+            took, after = time.perf_counter() - began, reads(connection)
+            table = flat.split()[2]
+            delta = {k: (v[0] - before.get(k, (0, 0))[0], v[1] - before.get(k, (0, 0))[1]) for k, v in after.items()}
+            out(f"  INSERT {table}: {took:.2f} s; rows read (seq, index): "
+                + ", ".join(f"{k} {v}" for k, v in sorted(delta.items()) if any(v)))
+            for line in lines:
+                out("      " + line[:190])
+            return self
+        if phase["name"] != "replay":
+            return EXECUTE(self, sql, params, **options)
+        watched = ("local_relation_album_facts" in flat or "_entries" in flat) and "&&" in flat
+        if watched and phase["batch"] in sample and (flat, phase["batch"]) not in plans:
+            plans[(flat, phase["batch"])] = explain(connection, text, params)
+        before, began = reads(connection), time.perf_counter()
+        result = EXECUTE(self, sql, params, **options)
+        took, after = time.perf_counter() - began, reads(connection)
+        record = totals[flat]
+        record[0] += 1
+        record[1] += took
+        record[2] += max(self.rowcount, 0)
+        read_now = 0
+        for name, (seq, idx) in after.items():
+            n = seq - before.get(name, (0, 0))[0] + idx - before.get(name, (0, 0))[1]
+            if n > 0:
+                record[3][name] += n
+                read_now += n
+        batches[flat].append((phase["batch"], read_now))
+        return result
+
+    commit = psycopg.Connection.commit
+
+    def committed(self):
+        result = commit(self)
+        if phase["name"] == "replay" and threading.get_ident() == main:
+            phase["batch"] += 1
+            if state == "fresh":
+                analyze([f"library.{table}" for table in RELATIONS])
+        return result
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", measured)
+    monkeypatch.setattr(psycopg.Connection, "commit", committed)
+    growing = {"now": False}
+    marks = []
+
+    def vacuum_step(fixture):
+        phase["name"] = None
+        marks.append(("inserts committed", time.perf_counter()))
+        if state == "none" or (state == "stale-all" and growing["now"]):
+            return
+        analyze(edits.INVENTORY_TABLES, "vacuum (analyze)")
+        marks.append(("vacuum analyze", time.perf_counter()))
+
+    def reconcile_step(config):
+        if growing["now"]:
+            out("  planner believes: " + believes(library.setup_url, (*edits.INVENTORY_TABLES, *RELATIONS)))
+            phase.update(name="replay", batch=1)
+            if state == "fresh":
+                analyze([f"library.{table}" for table in RELATIONS])
+        scoped.ensure_pending_relation_projection_ready(config)
+        phase["name"] = None
+        marks.append(("relation replay", time.perf_counter()))
+        ensure_gallery_projection_ready(config)
+        marks.append(("gallery ready", time.perf_counter()))
+
+    monkeypatch.setattr(edits, "_vacuum_and_analyse", vacuum_step)
+    monkeypatch.setattr(edits, "_finish_live_reconciliation", reconcile_step)
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        set_autovacuum(connection, state == "untouched")
+    edits._seed_albums(library, 20, tag="scale-20", analyse=True)
+    if state in ("stale", "stale-all"):
+        analyze([f"library.{table}" for table in RELATIONS])
+    if option == "notrigger":
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            EXECUTE(connection.cursor(), "alter table library.local_tracks disable trigger local_tracks_relation_dirty")
+    growing["now"] = True
+    marks.clear()
+    began = time.perf_counter()
+    phase["name"] = "insert"
+    try:
+        edits._seed_albums(library, albums - 20, tag=f"scale-{albums}", analyse=True)
+        phase["name"] = None
+        if option == "notrigger":
+            with isolatedPostgres._connect(library.setup_url) as connection:
+                EXECUTE(connection.cursor(), "alter table library.local_tracks enable trigger local_tracks_relation_dirty")
+
+        if option == "steps":  # the rest of the test, for its share of the time
+            from tests.py import test_gallery_membership_catch_up_postgres as catch_up
+            catch_up._settle(library)
+            marks.append(("settle", time.perf_counter()))
+            with isolatedPostgres._connect(library.setup_url) as connection:
+                connection.execute("delete from library.gallery_membership_entries")
+                connection.execute("delete from library.gallery_membership_headers")
+            catch_up._refresh_after_a_snapshot_save(library)
+            marks.append(("whole build", time.perf_counter()))
+            behind = catch_up._lag_one_common_header_the_log_covers(library, "Probe")
+            marks.append(("lag one header", time.perf_counter()))
+            catch_up._refresh_after_a_snapshot_save(library)
+            marks.append(("measured refresh", time.perf_counter()))
+            assert catch_up._headers(library)[behind] == catch_up._generation(library)
+    except psycopg.errors.QueryCanceled:
+        out(f"  STOPPED: one statement ran for 15 minutes in step {phase['name']}, batch {phase['batch']}")
+        marks.append(("stopped", time.perf_counter()))
+    phase["name"] = None
+
+    last = began
+    for name, at in marks:
+        out(f"  STEP {name}: {at - last:.2f} s")
+        last = at
+    out(f"  STEP all: {last - began:.2f} s; replay batches: {phase['batch'] - 1}")
+    ranked = sorted(totals.items(), key=lambda item: -sum(item[1][3].values()))
+    for flat, (calls, took, rows, read) in ranked[:8]:
+        out(f"  REPLAY {sum(read.values()):>10} rows read, {rows} returned, {calls} calls, {took:.2f} s: {flat[:70]} ... {flat[-80:]}")
+        out(f"         by table: {dict(read.most_common(5))}")
+        per = collections.Counter()
+        for batch, n in batches[flat]:
+            per[batch] += n
+        out("         by batch: " + " ".join(str(per[b]) for b in sorted(per)))
+    for flat, (calls, took, rows, read) in sorted(totals.items(), key=lambda item: -item[1][1])[:5]:
+        out(f"  SLOWEST {took:.2f} s, {calls} calls: {flat[:70]} ... {flat[-60:]}")
+    for (flat, batch), lines in plans.items():
+        out(f"  PLAN batch {batch}: {flat[:60]} ... {flat[-90:]}")
+        for line in lines[:16]:
+            out("      " + line)

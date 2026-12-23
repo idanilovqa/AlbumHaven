@@ -16,8 +16,8 @@ from music_app.services.cue_program import decode_cue_text, parse_cue_program
 from music_app.services.musicbrainz_corrections_write import album_updates
 from music_app.services.musicbrainz_evidence import album_level, album_signals
 from music_app.services.musicbrainz_one_file import (
-    CUE_EXISTS, CUE_KIND, CUE_REPLACE_FIELD, SPLIT_FORMATS, SPLIT_KIND, cue_path_for, one_file_rows, part_names, render_release_cue,
-    track_starts)
+    CUE_EXISTS, CUE_KIND, CUE_REPLACE_FIELD, SPLIT_FORMATS, SPLIT_KIND, SongStarts, cue_path_for, one_file_rows, part_names,
+    render_release_cue)
 from music_app.services.musicbrainz_one_file_steps import CUE_FAILED, OneFileSteps
 from music_app.services.musicbrainz_release_identity import _decision
 from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
@@ -140,12 +140,18 @@ def test_the_split_dialog_of_a_file_the_app_cuts_lists_its_new_files_and_of_any_
         False, "flac", ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac", "03 - Copper Morning.flac"])
     mp3 = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.iso.wv", "mp3")).split_plan(album_key="a")
     assert (mp3["format"], mp3["parts"][0]["name"]) == ("mp3", "01 - Harbor Gate.mp3")
-    cue = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac")).split_plan(album_key="a")
+    # Each song's start in CUE frames as the sheet write places them, a cut where no gap was found marked.
+    placed = lambda _plan, _tracks: SongStarts([0, 150, 300], [False, True, False])  # noqa: E731
+    cue = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac"),
+                                       song_starts=placed).split_plan(album_key="a")
     assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "format": None, "dsd": False,
-                   # Each song's start in CUE frames, worked out from the lengths; no note on any.
                    "parts": [{"name": "Harbor Gate", "length_seconds": 2, "start": 0, "note": None},
-                             {"name": "Low Tide: Signal", "length_seconds": 2, "start": 150, "note": None},
+                             {"name": "Low Tide: Signal", "length_seconds": 2, "start": 150, "note": "best_guess"},
                              {"name": "Copper Morning", "length_seconds": 2, "start": 300, "note": None}]}
+    # None placed (not measured yet, say): no starts and no notes, never the release's lengths summed.
+    unplaced = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac"),
+                                            song_starts=lambda _plan, _tracks: SongStarts([], [], "not_measured"))
+    assert [(part["start"], part["note"]) for part in unplaced.split_plan(album_key="a")["parts"]] == [(None, None)] * 3
 
 
 def test_the_split_dialog_says_whether_a_disc_image_is_dsd(tmp_path):
@@ -174,20 +180,129 @@ def test_the_rows_write_no_tags():
 # -- The CUE sheet ---------------------------------------------------------------------------------------------------
 
 def test_the_cue_sheet_plays_the_file_as_the_releases_tracks():
-    starts = track_starts(TRACKS, 6.2)
+    starts = [0, 150, 300]
     payload = render_release_cue(audio_name="Tidewater Hours.mp3", album_title="Tidewater Hours",
                                  album_artist="Marlow Kite", tracks=TRACKS, starts=starts)
     program = parse_cue_program(decode_cue_text(payload), source_name="Tidewater Hours.cue")
     assert not program.problems
     assert program.files == ("Tidewater Hours.mp3",)
     assert [track.title for track in program.tracks] == ["Harbor Gate", "Low Tide: Signal", "Copper Morning"]
-    assert starts == [0, 150, 300]
+    assert [track.indexes[0].frame for track in program.tracks] == starts
     assert payload.startswith(b"\xef\xbb\xbf") and b"\r\n" in payload
 
 
-def test_no_cue_sheet_when_a_length_is_unknown_or_the_tracks_do_not_fit_the_file():
-    assert track_starts([{**TRACKS[0], "length_ms": 0}, TRACKS[1]], 10) == []
-    assert track_starts(TRACKS, 3.9) == []
+_F = 75
+LONG_TRACKS = [{**track, "length_ms": 30000} for track in TRACKS]
+
+
+def _songs(*, gaps: bool, seconds: int = 90) -> "Levels":
+    from music_app.services.one_file_gaps import Levels
+
+    if not gaps:
+        return Levels(bytes([160]) * (_F * seconds))
+    # Three 30 s songs at -20 dB, each ending in 1 s of silence.
+    return Levels((bytes([160]) * (_F * 29) + bytes(_F)) * 3)
+
+
+def _starts(plan=None, *, sheet=None, levels=None, tracks=LONG_TRACKS):
+    from music_app.services.musicbrainz_one_file import song_starts
+
+    asked = []
+
+    def measured():
+        asked.append(1)
+        return levels
+
+    return song_starts(plan or {}, tracks, sheet=lambda: sheet, levels=measured), len(asked)
+
+
+def test_songs_are_placed_at_the_gaps_of_the_measured_file_and_the_cuts_without_one_are_best_guesses():
+    found, asked = _starts(levels=_songs(gaps=True))
+    assert (found.starts, found.best_guess, found.refusal, asked) == ([0, 2231, 4481], [False] * 3, None, 1)
+    # No gap between the songs, the file as long as the release: placed at the release's lengths, each a best guess.
+    found, _asked = _starts(levels=_songs(gaps=False))
+    assert (found.starts, found.best_guess) == ([0, 2250, 4500], [False, True, True])
+
+
+def test_no_start_is_written_from_lengths_alone_or_from_a_file_that_does_not_fit():
+    from music_app.services.musicbrainz_one_file import NOT_MEASURED
+
+    # Not measured: nothing is placed, and that is why.
+    found, _asked = _starts(levels=None)
+    assert (found.starts, found.refusal) == ([], NOT_MEASURED)
+    # A file much shorter than the release, or a length unknown: nothing either.
+    assert _starts(levels=_songs(gaps=False, seconds=40))[0].starts == []
+    assert _starts(levels=_songs(gaps=True), tracks=[{**LONG_TRACKS[0], "length_ms": 0}, *LONG_TRACKS[1:]])[0].starts == []
+
+
+def test_the_starts_kept_at_an_approval_then_those_the_app_wrote_win_over_any_measuring():
+    unmeasured = lambda: pytest.fail("measured")  # noqa: E731
+    from music_app.services.musicbrainz_one_file import song_starts
+
+    approved = {"approved": {"approved_starts": [0, 2000, 4000]},
+                "written": {"tracks": [{"start": 0}, {"start": 2100, "best_guess": True}, {"start": 4200}]}}
+    found = song_starts(approved, LONG_TRACKS, sheet=lambda: [0, 9, 99], levels=unmeasured)
+    assert (found.starts, found.best_guess) == ([0, 2000, 4000], [False] * 3)
+    found = song_starts({"written": approved["written"]}, LONG_TRACKS, sheet=lambda: [0, 9, 99], levels=unmeasured)
+    assert (found.starts, found.best_guess) == ([0, 2100, 4200], [False, True, False])
+    # Starts out of order are no starts: the next source is asked.
+    found = song_starts({"approved": {"approved_starts": [0, 4000, 2000]}}, LONG_TRACKS, sheet=lambda: [0, 2050, 4100],
+                        levels=unmeasured)
+    assert found.starts == [0, 2050, 4100]
+
+
+def test_a_sheet_beside_the_file_keeps_its_own_starts_its_lead_in_joining_the_first_song():
+    from music_app.services.musicbrainz_one_file import HIDDEN_TRACK
+    from music_app.services.one_file_gaps import Levels
+
+    # Under 2 s before song 1: it joins song 1, and nothing is measured.
+    found, asked = _starts(sheet=[100, 2050, 4100])
+    assert (found.starts, found.best_guess, asked) == ([0, 2050, 4100], [False] * 3, 0)
+    # 4 s of silence: measured once, and joined.
+    found, asked = _starts(sheet=[300, 2050, 4100], levels=Levels(bytes(300) + bytes(_songs(gaps=True).values)[300:]))
+    assert (found.starts, asked) == ([0, 2050, 4100], 1)
+    # Music there is a hidden track: no starts at all, and that is why.
+    found, _asked = _starts(sheet=[300, 2050, 4100], levels=_songs(gaps=False))
+    assert (found.starts, found.refusal) == ([], HIDDEN_TRACK)
+    # A sheet of another track count says nothing about these songs: the levels place them.
+    assert _starts(sheet=[0, 2050], levels=_songs(gaps=True))[0].starts == [0, 2231, 4481]
+
+
+def test_only_a_readable_sheet_of_the_file_itself_gives_its_starts(tmp_path):
+    from music_app.services.musicbrainz_one_file_steps import sheet_starts
+
+    audio = tmp_path / "Tidewater Hours.flac"
+    audio.write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    assert sheet_starts(str(audio), TRACKS, 6) is None
+    sheet.write_bytes(render_release_cue(audio_name="Tidewater Hours.flac", album_title="Tidewater Hours",
+                                         album_artist="Marlow Kite", tracks=TRACKS, starts=[0, 160, 310]))
+    assert sheet_starts(str(audio), TRACKS, 6) == [0, 160, 310]
+    sheet.write_bytes(render_release_cue(audio_name="Another Name.flac", album_title="Tidewater Hours",
+                                         album_artist="Marlow Kite", tracks=TRACKS, starts=[0, 160, 310]))
+    assert sheet_starts(str(audio), TRACKS, 6) is None
+    sheet.write_bytes(b'FILE "Tidewater Hours.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 xx:yy:zz\r\n')
+    assert sheet_starts(str(audio), TRACKS, 6) is None
+
+
+@pytest.mark.parametrize(("named", "starts", "kept"), [
+    ("Tidewater Hours.wav", [0, 2250, 4500], True),  # The original rip's sheet: its starts are the songs'.
+    ("tidewater hours.APE", [0, 2250, 4500], True),
+    ("Tidewater Hours.wav", [0, 1125, 4500], False),  # Its songs' lengths are not the release's.
+    ("Tidewater Hours.wav", [0, 2250, 7000], False),  # A start past the end of the file.
+    ("Tidewater Hours.wav", [0, 2250], False),  # Not the release's track count.
+    ("Harbor Session.wav", [0, 2250, 4500], False),  # Another file's.
+    ("Tidewater Hours.log", [0, 2250, 4500], False),  # Not audio.
+])
+def test_a_sheet_of_the_original_rip_gives_its_starts_while_it_plays_the_release(tmp_path, named, starts, kept):
+    from music_app.services.musicbrainz_one_file_steps import sheet_starts
+
+    audio = tmp_path / "Tidewater Hours.flac"
+    audio.write_bytes(b"audio")
+    (tmp_path / "Tidewater Hours.cue").write_bytes(render_release_cue(
+        audio_name=named, album_title="Tidewater Hours", album_artist="Marlow Kite", tracks=LONG_TRACKS[:len(starts)],
+        starts=starts))
+    assert sheet_starts(str(audio), LONG_TRACKS, 90) == (starts if kept else None)
 
 
 def test_the_cue_sheet_is_named_as_its_file():
@@ -290,8 +405,16 @@ def _plan(folder: Path, name="Tidewater Hours.mp3", **extra):
             "tracks": TRACKS, "written": None, **extra}
 
 
+def _measured_six_seconds(_path):
+    from music_app.services.one_file_gaps import Levels
+
+    # The file's stored levels: three 2 s songs, placed at 0, 2 and 4 s.
+    return Levels((bytes([160]) * 140 + bytes(10)) * 3)
+
+
 def _steps(database, **options):
     reconciled = []
+    options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
@@ -308,6 +431,58 @@ def test_the_cue_sheet_is_written_beside_the_file_indexed_and_recorded_with_its_
     assert [step["state"] for step in database.steps.values()] == ["done"]
     assert reconciled[0]["source_path"] == sheet and reconciled[0]["root_id"] == "root-1"
     assert (tmp_path / "Tidewater Hours.mp3").read_bytes() == b"audio"  # The audio is never touched.
+
+
+def _kept_tracks(database):
+    tracks = database.written["tracks"]
+    return tracks if isinstance(tracks, list) else json.loads(tracks)
+
+
+def test_the_written_sheet_keeps_each_songs_start_and_whether_it_is_a_best_guess(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path)) is None
+    kept = _kept_tracks(database)
+    # The measured file has no real gaps: songs 2 and 3 sit where the release's lengths put them, as best guesses.
+    assert [(track["title"], track["start"], track["best_guess"]) for track in kept] == [
+        ("Harbor Gate", 0, False), ("Low Tide: Signal", 150, True), ("Copper Morning", 300, True)]
+
+
+def test_no_sheet_is_written_for_a_file_not_measured_yet_and_its_row_says_why(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database, stored_levels=lambda _path: None)
+    reason = "Tidewater Hours.mp3 has not been measured yet, so its CUE sheet waits."
+    assert steps.write_cue(_plan(tmp_path)) == reason
+    assert not (tmp_path / "Tidewater Hours.cue").exists() and database.written is None and reconciled == []
+    assert [(step["state"], step["reason"]) for step in database.steps.values()] == [("failed", reason)]
+
+
+def test_no_sheet_is_written_when_the_file_changes_while_its_songs_are_placed(tmp_path):
+    audio = tmp_path / "Tidewater Hours.mp3"
+    audio.write_bytes(b"audio")
+    database = _Database()
+
+    def levels_then_changed(path):
+        audio.write_bytes(b"audio, still being copied")
+        return _measured_six_seconds(path)
+
+    steps, reconciled = _steps(database, stored_levels=levels_then_changed)
+    reason = "Tidewater Hours.mp3 changed while its songs were being placed, so its CUE sheet was not written."
+    assert steps.write_cue(_plan(tmp_path)) == reason
+    assert not (tmp_path / "Tidewater Hours.cue").exists() and database.written is None and reconciled == []
+
+
+def test_a_broken_sheet_beside_the_file_is_replaced_with_songs_placed_from_its_levels(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    broken = b'FILE "Tidewater Hours.mp3" MP3\r\n  TRACK 01 AUDIO\r\n    INDEX 01 nonsense\r\n'
+    (tmp_path / "Tidewater Hours.cue").write_bytes(broken)
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), replace=True) is None
+    assert (tmp_path / "Tidewater Hours.cue.inactive").read_bytes() == broken
+    assert [track["start"] for track in _kept_tracks(database)] == [0, 150, 300]
 
 
 def test_an_existing_cue_sheet_is_kept_and_the_row_says_why(tmp_path):
@@ -793,7 +968,8 @@ def test_a_file_with_a_hidden_track_before_its_first_song_is_not_split(one_file_
     from music_app.services import musicbrainz_one_file_steps
 
     lead_in = bytes([160]) * (75 * 2) + bytes(75)
-    monkeypatch.setattr(musicbrainz_one_file_steps, "plan_starts", lambda _plan, _tracks: [225, 300, 375])
+    # The sheet beside the file starts its first song after 3 s.
+    monkeypatch.setattr(musicbrainz_one_file_steps, "sheet_starts", lambda *_args: [225, 300, 375])
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(one_file_album))
@@ -925,16 +1101,12 @@ def test_any_other_approval_keeps_no_plan(tmp_path):
     assert _approve(image, "split", "mp3", rows=[row, {**row, "track_number": 2}]) is None
 
 
-def test_starts_are_one_per_song_from_0_rising_or_worked_out_from_the_lengths():
-    from music_app.services.musicbrainz_one_file import plan_starts, valid_starts
+def test_starts_are_one_per_song_from_0_rising():
+    from music_app.services.musicbrainz_one_file import valid_starts
 
     assert valid_starts([0, 150, 300], 3)
     assert not valid_starts([10, 150, 300], 3) and not valid_starts([0, 300, 150], 3)
     assert not valid_starts([0, 150, 150], 3) and not valid_starts([0, 150], 3) and not valid_starts(None, 3)
-    plan = {"duration_seconds": 6.5}
-    assert plan_starts(plan, TRACKS) == [0, 150, 300]
-    assert plan_starts({**plan, "approved": {"approved_starts": [0, 140, 310]}}, TRACKS) == [0, 140, 310]
-    assert plan_starts({**plan, "approved": {"approved_starts": [0, 310, 140]}}, TRACKS) == [0, 150, 300]
 
 
 @pytest.mark.parametrize("change", ["same", "written", "touched", "gone"])
@@ -1264,3 +1436,39 @@ def test_recovery_puts_back_a_disc_image_split_the_image_survived_whatever_names
     steps.recover(step)
     assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
     assert database.steps[1]["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("copy", ["kept", "edited", "gone", "none recorded"])
+def test_undo_of_corrections_written_into_a_sheet_makes_its_inactive_copy_active_again(tmp_path, copy):
+    """A sheet the Edits Queue wrote corrections into (cue_corrections) is put back byte for byte: its unchanged
+    inactive copy takes the corrected sheet's place in one step; a copy edited by hand stays, and the old bytes from
+    Postgres are written back instead."""
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    old, corrected = b'FILE "Tidewater Hours.flac" WAVE\r\n', b'FILE "Tidewater Hours.flac" WAVE\r\nREM fixed\r\n'
+    sheet.write_bytes(corrected)
+    if copy != "gone":
+        inactive.write_bytes(b"edited by hand" if copy == "edited" else old)
+    steps, _reconciled = _steps(_Database())
+    steps._root_of = lambda _path: None
+    record = {"cue_path": str(sheet), "previous": old, "expected": corrected,
+              "inactive_path": None if copy == "none recorded" else str(inactive)}
+    assert steps.put_back_sheets([record]) is None
+    assert sheet.read_bytes() == old
+    remaining = sorted(path.name for path in tmp_path.iterdir())
+    assert remaining == (["Tidewater Hours.cue"] if copy in ("kept", "gone")
+                         else ["Tidewater Hours.cue", "Tidewater Hours.cue.inactive"])
+    if copy == "edited":
+        assert inactive.read_bytes() == b"edited by hand"
+
+
+def test_undo_of_corrections_keeps_a_sheet_changed_since_and_its_copy(tmp_path):
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    old = b'FILE "Tidewater Hours.flac" WAVE\r\n'
+    sheet.write_bytes(b"changed since")
+    inactive.write_bytes(old)
+    steps, _reconciled = _steps(_Database())
+    steps._root_of = lambda _path: None
+    reason = steps.put_back_sheets([{"cue_path": str(sheet), "previous": old, "expected": b"as written",
+                                     "inactive_path": str(inactive)}])
+    assert reason == "The CUE sheet was changed since it was written, so it was kept."
+    assert (sheet.read_bytes(), inactive.read_bytes()) == (b"changed since", old)

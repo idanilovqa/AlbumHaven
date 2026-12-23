@@ -61,6 +61,11 @@ _TITLED_LENGTH_SHARE = 0.03
 # A title two letters off is the same song only from this many letters, never another part of
 # it ("Anthem, Pt.2" is not "Anthem (pt. I)"); its length decides.
 _TYPO_TITLE_LENGTH = 10
+
+
+def lengths_agree(seconds: float, length: float) -> bool:
+    """Whether a track's length agrees with a release track's, as the matcher compares them: within 3 s or 3 %."""
+    return abs(seconds - length) <= max(_LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
 _JOINED = re.compile(r"\s+/\s+")
 _NOT_LETTERS = re.compile(r"[\W_]+")
 
@@ -459,8 +464,7 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
     named like a joined release track's first song (a hidden track after a silence) pairs with it
     too. A file with a same-titled release track of its own (``titled``) keeps it."""
     def adds_up(seconds: float, length: float) -> bool:
-        return not seconds or not length or abs(seconds - length) <= max(_LENGTH_TOLERANCE_SECONDS,
-                                                                         _TITLED_LENGTH_SHARE * length)
+        return not seconds or not length or lengths_agree(seconds, length)
 
     splits: dict[int, list[int]] = {}
     # A suite's parts against the one track naming it, either way (matcher 12).

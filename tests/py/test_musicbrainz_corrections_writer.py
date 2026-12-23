@@ -231,6 +231,16 @@ class Repository:
     def kinds(self, *, section):
         return [], self.total
 
+    # The CUE sheets' catch-up (test_musicbrainz_one_file_sheets): none here.
+    def sheet_catch_up(self):
+        return None
+
+    def one_file_sheet_albums(self, *, after, limit):
+        return []
+
+    def save_sheet_catch_up(self, *, after, observed_at):
+        pass
+
 
 def _app(*, enabled, scanning=False):
     return SimpleNamespace(state=SimpleNamespace(

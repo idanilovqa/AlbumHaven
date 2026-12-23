@@ -320,15 +320,15 @@ def test_a_track_field_correction_keeps_the_tracks_earlier_corrections_and_saves
 def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_and_the_sheet_written(monkeypatch):
     # MusicBrainz corrections on an album the app plays from its CUE sheet: each track's own fields, and an album
     # field (the sheet's) on every track of its program; then the sheet is written once (no backup file beside the
-    # music: its old bytes kept in Postgres) and the album saved.
+    # music: the sheet as it was kept beside it as its inactive copy, its old bytes in Postgres) and the album saved.
     connection = Connection()
     written, saved = [], []
 
     class Writer:
-        def write_program(self, *, library_id, program_id, backup=True):
-            written.append((library_id, program_id, backup))
+        def write_program(self, *, library_id, program_id, backup=True, written_by_app=None):
+            written.append((library_id, program_id, backup, written_by_app("/music/Album/image.cue", b"old sheet")))
             return {"written_to_tags": True, "program_id": program_id, "path": "/music/Album/image.cue",
-                    "previous": b"old sheet", "content": b"new sheet"}
+                    "previous": b"old sheet", "content": b"new sheet", "inactive": "/music/Album/image.cue.inactive"}
 
     service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
                                    connect=lambda _url: connection, external_writer=Writer(),
@@ -338,21 +338,26 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
         return {"images": ["/music/Album/image.flac"], "before": {"album": "Harbor Light"}}
 
     monkeypatch.setattr(service, "save_sheet_fields_to_image_album", save)
+    # Whether the app wrote the sheet as it is now is asked of this album's own records.
+    asked = []
+    monkeypatch.setattr(service, "_written_by_app", lambda **key: asked.append(key) or False)
 
     writes = service.apply_track_fields(library_id=5, album_key="harbor", account_id=3, fields_by_track={
         41: {"album": "Harbor Lights", "artist": "Fixture Band"}, 42: {"album": "Harbor Lights", "title": "Lantern Song"}})
 
     assert writes == [31]
-    # Its images and each album field it changed there (old and new) are kept for the write's Undo.
-    assert [params[:6] + (params[6].obj,) for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
-        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet", ["/music/Album/image.flac"],
-         {"album": {"old": "Harbor Light", "new": "Harbor Lights"}})]
+    # Its inactive copy, its images and each album field it changed there (old and new) are kept for the write's Undo.
+    assert [params[:7] + (params[7].obj,) for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
+        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet", "/music/Album/image.cue.inactive",
+         ["/music/Album/image.flac"], {"album": {"old": "Harbor Light", "new": "Harbor Lights"}})]
     stored = {params[1]: params[5].obj["fields"] for sql, params in connection.writes if "cue_store_correction" in sql}
     assert stored == {41: {"album": "Harbor Lights", "artist": "Fixture Band"},
                       42: {"title": "Lantern Song", "album": "Harbor Lights"},
                       43: {"album": "Harbor Lights"}}
     assert {params[2] for sql, params in connection.writes if "cue_store_correction" in sql} == {3}  # The run's actor.
-    assert written == [(5, 7, False)]
+    assert written == [(5, 7, False, False)]
+    assert asked == [{"library_id": 5, "album_key": "harbor", "cue_path": "/music/Album/image.cue",
+                      "content": b"old sheet"}]
     assert saved == [{"program_id": 7, "sheet_fields": {"album": "Harbor Lights"}}]
 
 

@@ -14,6 +14,7 @@ from music_app.services.musicbrainz_one_file import CUE_EXISTS
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections, _decide, _medium, _store_release, _credit
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 WHOLE = "00000000-0000-4000-8000-0000000000d3"
 TRACKS = [("Harbor Gate", "Amberline"), ("Low Tide", "Amberline"), ("Copper Morning", "Amberline")]
@@ -310,3 +311,145 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
     with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
         connection.execute("update library.musicbrainz_written_cue_sheets set inactive_path = '' where id = %s",
                            (written["id"],))
+
+
+def test_a_waiting_cue_sheet_row_is_read_for_the_writer_alone_and_never_once_undone(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    repository.refresh(observed_at=NOW)
+    assert [row["field"] for row in repository.album_write(album_key="rel-cedar", picked=True)["rows"]] == ["cue"]
+    # Write to files leaves a waiting row alone.
+    assert repository.album_write(album_key="rel-cedar")["rows"] == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " values (%s, 'rel-cedar', 'cue', 0, 0, %s, '3', 'undone', %s)", (library_id, FLAC, NOW))
+    repository.refresh(observed_at=NOW)
+    assert repository.album_write(album_key="rel-cedar", picked=True)["rows"] == []
+
+
+def test_the_catch_up_pages_the_sheet_rows_by_key_and_keeps_how_far_it_got(monkeypatch):
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
+    repository.refresh(observed_at=NOW)
+    assert repository.one_file_sheet_albums(after="", limit=20) == ["rel-cedar"]
+    assert repository.one_file_sheet_albums(after="rel-cedar", limit=20) == []
+    assert repository.sheet_catch_up() is None
+    repository.save_sheet_catch_up(after="rel-cedar", observed_at=NOW)
+    assert repository.sheet_catch_up() == "rel-cedar"
+    repository.save_sheet_catch_up(after=None, observed_at=NOW)
+    assert repository.sheet_catch_up() is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute("select after_album_key, finished_at from ops.musicbrainz_one_file_sheet_catch_up"
+                                 ).fetchone()
+    assert row["after_album_key"] is None and row["finished_at"] == NOW
+    # The page is an index range of the rows' kind index, not a walk of every row.
+    with isolatedPostgres._connect(setup_url) as connection:
+        from music_app.services.musicbrainz_corrections_postgres import _SHEET_ALBUMS_SQL
+
+        connection.execute("set enable_seqscan = off")
+        plan = "\n".join(str(next(iter(row.values()))) for row in connection.execute(
+            "explain " + _SHEET_ALBUMS_SQL, {"after": "", "limit": 20}).fetchall())
+    assert "local_album_musicbrainz_correction_rows_kind_idx" in plan
+
+
+def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypatch):
+    from music_app.services import one_file_sheet_requests
+
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
+    handed: list[list[str]] = []
+    one_file_sheet_requests.listen(handed.append)
+    try:
+        repository.refresh(observed_at=NOW)  # The marked albums, a batch at a time.
+        _root_id, album_id = _album_ids(setup_url)
+        repository.refresh(album_ids=[album_id], observed_at=NOW)  # A decision's own albums.
+    finally:
+        one_file_sheet_requests.listen(None)
+    assert [keys for keys in handed if keys] == [["rel-cedar"], ["rel-cedar"]]
+
+
+def test_corrections_written_into_a_sheet_record_its_inactive_copy_for_undo(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    from music_app.services import cue_corrections, musicbrainz_history_undo
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    cue_path = "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue"
+    with isolatedPostgres._connect(setup_url) as connection:
+        written = connection.execute(cue_corrections._RECORD_SHEET_WRITE_SQL, (
+            library_id, "rel-cedar", cue_path, b"old sheet", b"corrected sheet", f"{cue_path}.inactive", [],
+            Jsonb({}))).fetchone()
+        # As Log History's load() reads it: by the entry's ids and its undo_ref.
+        read = connection.execute(musicbrainz_history_undo._CUE_TAGS_SQL, {
+            "ids": [written["id"]], "undo_ref": f"cue_tags:{written['id']}"}).fetchone()
+    assert (read["inactive_path"], bytes(read["previous"])) == (f"{cue_path}.inactive", b"old sheet")
+    with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
+        connection.execute("update library.musicbrainz_cue_sheet_writes set inactive_path = '' where id = %s",
+                           (written["id"],))
+
+
+def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    from music_app.services import cue_corrections, musicbrainz_history_undo, musicbrainz_one_file_steps as steps
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    cue_path, other = f"{folder}/Amber Cedar.cue", f"{folder}/Amber Cedar (Disc 2).cue"
+
+    def written_by_app(connection, content, path=cue_path):
+        return connection.execute(cue_corrections._WRITTEN_BY_APP_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": path, "content": content}).fetchone()[
+            "written"]
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert written_by_app(connection, b"the user's own sheet") is False
+        connection.execute(steps._RECORD_CUE_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": cue_path, "audio_path": f"{folder}/{FLAC}",
+            "content": b"app sheet", "sha256": hashlib.sha256(b"app sheet").hexdigest(), "previous": None,
+            "inactive_path": None, "tracks": json.dumps([])})
+        # The one-file album's own sheet, as the app wrote it; not once edited, nor under another name.
+        assert written_by_app(connection, b"app sheet") is True
+        assert written_by_app(connection, b"edited by hand") is False
+        assert written_by_app(connection, b"app sheet", other) is False
+        # Its latest correction counts while not undone; an earlier one no longer does. A write recorded before
+        # 0474 has no copy, and its Undo reads none.
+        record = cue_corrections._RECORD_SHEET_WRITE_SQL
+        first = connection.execute(record, (library_id, "rel-cedar", cue_path, b"app sheet", b"corrected once", None,
+                                            [], Jsonb({}))).fetchone()["id"]
+        latest = connection.execute(record, (library_id, "rel-cedar", cue_path, b"corrected once", b"corrected twice",
+                                             None, [], Jsonb({}))).fetchone()["id"]
+        assert written_by_app(connection, b"corrected twice") is True
+        assert written_by_app(connection, b"corrected once") is False
+        connection.execute("update library.musicbrainz_cue_sheet_writes set undone_at = now() where id = %s",
+                           (latest,))
+        assert written_by_app(connection, b"corrected twice") is False
+        read = connection.execute(musicbrainz_history_undo._CUE_TAGS_SQL, {
+            "ids": [first], "undo_ref": f"cue_tags:{first}"}).fetchone()
+    assert read["inactive_path"] is None and bytes(read["previous"]) == b"app sheet"
+
+
+def test_live_a_sheet_the_app_writes_for_an_image_on_a_disc_keeps_its_tracks_on_that_disc(
+        watcher_repair_inventory, monkeypatch):
+    """The sheet write_cue creates is indexed as a scan indexes it (reconcile_external_cue): each track on the disc
+    of the image it plays."""
+    from pathlib import Path
+
+    from music_app.services import scan_cache_persistence
+    from music_app.services.cue_external_writer import create_external_cue, reconcile_external_cue
+    from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
+    from tests.py.test_cue_image_disc_postgres import _cue_tracks
+
+    fixture = watcher_repair_inventory
+    image = fixture.entry("Harbor Ensemble/Tide Hours/Tide Hours (CD2).flac", album="Tide Hours", artist="Harbor Ensemble")
+    image.update(disc_number=2, duration_seconds=120)
+    fixture.seed(image)
+    sheet = Path(cue_path_for(image["path"]))
+    create_external_cue(sheet, render_release_cue(
+        audio_name=Path(image["path"]).name, album_title="Tide Hours", album_artist="Harbor Ensemble",
+        tracks=[{"disc_number": 2, "track_number": number, "title": title, "artist": "", "length_ms": 60_000}
+                for number, title in enumerate(["Gull", "Heron"], start=1)], starts=[0, 4500]))
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: fixture.adapter)
+    reconcile_external_cue(fixture.config, root_path=Path(fixture.roots[0]["path"]), root_id=fixture.roots[0]["id"],
+                           source_path=sheet, media_durations={image["path"]: 120.0})
+    assert [(row["disc_number"], row["track_number"], row["title"]) for row in _cue_tracks(fixture)] == [
+        (2, 1, "Gull"), (2, 2, "Heron")]

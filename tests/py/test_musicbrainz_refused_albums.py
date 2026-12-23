@@ -5,7 +5,7 @@ from __future__ import annotations
 from urllib.parse import parse_qs, urlsplit
 
 from music_app.services.musicbrainz_enrichment import _fetch_tracks
-from music_app.services.musicbrainz_evidence import _another_work_in_place, album_signals
+from music_app.services.musicbrainz_evidence import _another_work_in_place, album_level, album_signals
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import compare_album
 from music_app.services.musicbrainz_corrections_write import album_updates
@@ -19,7 +19,7 @@ from music_app.services.musicbrainz_release_identity import (
     certainty_marker,
     fold_copies,
 )
-from music_app.services.musicbrainz_track_order import pair_tracks, track_order_proposals
+from music_app.services.musicbrainz_track_order import pair_tracks, release_signals, track_order_proposals
 from music_app.services.tracklist_sections import matchable_tracks, tag_places
 
 GROUP = "5d0f3f0a-7a51-4c7e-8f7c-000000900400"
@@ -431,3 +431,70 @@ def test_the_lengths_agree_when_every_song_fits_the_edition_chosen_after_another
 
     assert chosen({}) == ("fitting", ["durations", "track_count", "track_list"])
     assert "durations" not in chosen({"Slow Ember": 330})[1], "one song is off on every edition"
+
+
+# Songs whose known lengths fit no track of the release --------------------------------------------
+
+_SEASONS = [(f"Harbour Season {name}", length) for name, length in zip(
+    ("One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"),
+    (200, 230, 260, 290, 320, 350, 380, 410, 440, 470, 500, 530))]
+
+
+def _off(songs, changed):
+    """``songs`` with those at the places of ``changed`` lasting that many seconds more, as another performance."""
+    return [(title, seconds + changed.get(number, 0)) for number, (title, seconds) in enumerate(songs, 1)]
+
+
+_OTHER_PERFORMANCE = {number: 700 + 97 * number ** 2 % 311 + 13 * number for number in range(4, 13)}
+
+
+def _compared(files, listed):
+    return release_signals({"title": "Harbour Seasons", "tracks": _files(files)}, {"tracks": _listed(listed)})
+
+
+def test_a_release_is_refused_when_most_songs_of_known_length_fit_none_of_its_tracks():
+    signals = _compared(_off(_SEASONS, _OTHER_PERFORMANCE), _SEASONS)
+    assert {"lengths_refused", "tracks_differ"} <= signals and "track_list" not in signals
+    decision = _decision({"id": 900001, "title": "Harbour Seasons", "tracks": _files(_SEASONS)}, {
+        "title": "exact", "group": {"id": GROUP}, "signals": signals, "level": album_level("exact", signals),
+        "release_id": NEAR, "disc": None})
+    assert (decision["state"], decision["diagnostic"]) == ("unresolved", "tracks_differ")
+    assert decision["signals"] == ["lengths_refused", "lengths_refused:9/12"]
+
+
+def test_songs_off_by_one_common_speed_are_not_refused():
+    slower = [(title, seconds * 1.325) for title, seconds in _SEASONS]
+    slower[4] = (slower[4][0], 900)
+    assert "lengths_refused" not in _compared(slower, _SEASONS)
+
+
+def test_fewer_than_three_known_lengths_refuse_nothing():
+    files = [(title, seconds if number <= 2 else 0) for number, (title, seconds) in enumerate(
+        _off(_SEASONS, {1: 900, 2: 1200}), 1)]
+    assert "lengths_refused" not in _compared(files, _SEASONS)
+
+
+def test_exactly_half_of_the_songs_left_over_is_not_refused():
+    half = {number: _OTHER_PERFORMANCE[number] for number in range(7, 13)}
+    assert "lengths_refused" not in _compared(_off(_SEASONS, half), _SEASONS)
+    assert "lengths_refused" in _compared(_off(_SEASONS, half | {6: 1700}), _SEASONS)
+
+
+def test_a_song_whose_length_fits_a_track_titled_otherwise_is_not_left_over():
+    crossed = [(title, seconds) for (title, _own), (_title, seconds) in zip(_SEASONS, reversed(_SEASONS))]
+    assert "lengths_refused" not in _compared(crossed, _SEASONS)
+
+
+def test_long_works_joining_several_tracks_are_not_refused():
+    parts = [(f"Part {number}", seconds) for number, (_title, seconds) in enumerate(_SEASONS, 1)]
+    whole = [("Harbour Seasons", sum(seconds for _title, seconds in parts))]
+    assert "lengths_refused" not in _compared(whole, parts)
+
+
+def test_another_edition_of_the_group_is_chosen_where_its_lengths_fit():
+    files = _files(_off(_SEASONS, _OTHER_PERFORMANCE))
+    mirror = _Mirror(_listed(_SEASONS), _listed(_off(_SEASONS, _OTHER_PERFORMANCE)))
+    evidence = {"title": "exact", "group": {"id": GROUP}, "remote": {}, "signals": set(), "level": None,
+                "release_id": None}
+    _fetch_tracks(evidence, {"title": "Harbour Seasons", "tracks": files}, mirror)
+    assert evidence["release_id"] == FITTING and "lengths_refused" not in evidence["signals"]

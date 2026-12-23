@@ -29,7 +29,6 @@ from music_app.services.musicbrainz_evidence import (
     alternate_version,
     search_title,
     TITLE_RANK,
-    album_signals,
     group_title_keys,
     ranked_title_matches,
     candidate_name_keys,
@@ -43,7 +42,7 @@ from music_app.services.musicbrainz_evidence import (
     title_keys,
 )
 from music_app.services.musicbrainz_matching import native_name
-from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
+from music_app.services.musicbrainz_track_order import pair_tracks, release_signals, same_track_title
 
 
 APPROVED_TRIGGERS = frozenset(
@@ -1003,7 +1002,7 @@ def _gather_album_evidence(candidate, albums, local_name, mirror, *, pages: int 
             release = {}
         remote = {"first_release_date": (best or {}).get("first_release_date") or release.get("date"),
                   "track_count": release.get("track_count")}
-        signals = album_signals(album, remote) if best_title else set()
+        signals = release_signals(album, remote) if best_title else set()
         candidate["albums"].append({"title": best_title, "group": best, "remote": remote, "signals": signals,
                                     "level": album_level(best_title, signals), "release_id": release.get("id"),
                                     "disc": None, "alternatives": [
@@ -1121,7 +1120,7 @@ def _release_evidence(album, release, title) -> dict[str, object]:
     group = _as_group(release)
     remote = {"first_release_date": group["first_release_date"],
               "track_count": sum(int(disc.get("track_count") or 0) for disc in release.get("discs") or []) or None}
-    signals = album_signals(album, remote)
+    signals = release_signals(album, remote)
     return {"title": title, "group": group, "remote": remote, "signals": signals, "level": album_level(title, signals),
             "release_id": release.get("id"), "disc": None, "alternatives": []}
 
@@ -1316,7 +1315,7 @@ def _release_by_track_titles(album, evidence, artist_mbid, credit, names, mirror
         trial = _release_evidence(album, {**release, "discs": media}, "tracks")
         remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
                                                 for medium in media for track in medium.get("tracks") or []]}
-        signals = album_signals(album, remote)
+        signals = release_signals(album, remote)
         if credit_name and not _CONTAINED_NAME_SIGNALS <= signals:
             continue
         trial.update(remote=remote, signals=signals | ({"artist_differs"} if credit_name else set()),
@@ -1375,7 +1374,7 @@ def _fetch_disc_tracks(evidence: dict[str, object], album: dict[str, object], mi
     if not (medium or {}).get("tracks"):
         return False
     remote = {**evidence["remote"], "tracks": medium["tracks"]}
-    signals = album_signals(album, remote)
+    signals = release_signals(album, remote)
     evidence.update(remote=remote, signals=signals, level=album_level(evidence["title"], signals))
     return True
 
@@ -1404,7 +1403,7 @@ def _certain_editions(album: dict[str, object], trial: dict[str, object], mirror
     for edition in editions:
         remote = {**trial["remote"], "tracks": [track for medium in edition.get("media") or []
                                                 for track in medium.get("tracks") or []]}
-        signals = album_signals(album, remote)
+        signals = release_signals(album, remote)
         found = {**trial, "remote": remote, "signals": signals, "level": album_level(trial["title"], signals),
                  "release_id": edition["id"]}
         if _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals and not _alternate(found, album):
@@ -1465,7 +1464,7 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             break
         if tracks.get("tracks"):
             remote = {**current["remote"], "tracks": tracks["tracks"]}
-            signals = album_signals(album, remote)
+            signals = release_signals(album, remote)
             trial = {**current, "remote": remote, "signals": signals, "level": album_level(current["title"], signals),
                      "release_id": tracks.get("release_id") or current.get("release_id")}
             # Every attempt is kept only if it agrees better: a later release whose tracks
@@ -1544,7 +1543,7 @@ def _every_edition(album: dict[str, object], best: dict[str, object], mirror) ->
                        for index, medium in enumerate(media, start=1)]
         for disc, tracks in trials:
             remote = {**best["remote"], "tracks": tracks}
-            signals = album_signals(album, remote)
+            signals = release_signals(album, remote)
             if not (_CERTAIN_SIGNALS <= signals or signals & _EDITION_IN_ORDER) or "tracks_differ" in signals:
                 continue
             trial = {**best, "remote": remote, "signals": signals, "level": album_level(best["title"], signals),
@@ -1639,7 +1638,7 @@ def _match_box_set_discs(candidate, albums, local_name, mirror) -> None:
                 if not title:
                     continue
                 remote = {"first_release_date": release.get("date"), "track_count": disc.get("track_count")}
-                signals = album_signals(album, remote)
+                signals = release_signals(album, remote)
                 entry = {"title": title, "group": {"id": release.get("release_group_id"), "title": release.get("title"),
                                                    "first_release_date": release.get("date")},
                          "remote": remote, "signals": signals, "level": album_level(title, signals),

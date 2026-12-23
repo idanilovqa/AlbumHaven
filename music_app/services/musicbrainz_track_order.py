@@ -31,6 +31,7 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 
 from music_app.services.musicbrainz_evidence import (
+    album_signals,
     joined_suites,
     _compact,
     _contained_with_its_length,
@@ -53,7 +54,7 @@ from music_app.services.musicbrainz_evidence import (
 )
 from music_app.services.musicbrainz_musical_keys import keys_differ
 from music_app.services.track_transliteration import romaji_reads_as
-from music_app.services.tracklist_sections import local_disc_number, untagged_disc
+from music_app.services.tracklist_sections import local_disc_number, local_discs, untagged_disc
 
 # The matcher's own per-track length agreement (album_signals' "durations").
 _LENGTH_TOLERANCE_SECONDS = 3
@@ -385,6 +386,89 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     cause = _order_cause(local_tracks, remote, pairs) if quality == "reordered" else None
     return {"quality": quality, "aligned": aligned, "unpaired": unpaired, "pairing": pairing, "missing": missing,
             "unconfirmed": sorted(slots) if slots and quality == "order_exact" else [], "cause": cause}
+
+
+# Known lengths refuse a release from this many songs; this share of the songs at one speed is
+# another transfer of it, each within this share of that speed.
+_REFUSING_SONGS = 3
+_ONE_SPEED_SHARE = 0.8
+_ONE_SPEED_AGREEMENT = 0.015
+# One file of a whole release, or long works joining its tracks, are compared by their sums, never song by song.
+# A release whose tracks differ already is no match.
+_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", "long_works_in_place", "tracks_differ"})
+
+
+def release_signals(album: dict[str, object], remote: dict[str, object]) -> set[str]:
+    """``album_signals`` for deciding on a release: one whose lengths refuse it (``refusing_lengths``) shows no
+    tracklist evidence, "tracks_differ" and "lengths_refused" instead, the latter also with its counts
+    ("lengths_refused:8/12": the songs fitting no track of those with a known length)."""
+    signals = album_signals(album, remote)
+    refused = None if signals & _NOT_BY_SONG_LENGTHS else refusing_lengths(
+        album.get("tracks") or [], remote.get("tracks") or [])
+    if refused is None:
+        return signals
+    return (signals - {"track_list", "durations", "superset", "incomplete", "renamed_track", "lengths_proven"}) \
+        | {"tracks_differ", "lengths_refused", "lengths_refused:{}/{}".format(*refused)}
+
+
+def refusing_lengths(local_tracks: list[dict[str, object]],
+                     remote_tracks: list[dict[str, object]]) -> tuple[int, int] | None:
+    """The songs fitting no track of the release and those whose length is known on both sides, where the
+    first are more than half; else None. A song fits none when it is neither paired with one (``pair_tracks``)
+    nor as long as one left over. Unknown lengths count neither way, and songs off by one common speed are the
+    release's."""
+    timed = [track for track in remote_tracks if isinstance(track, dict) and track.get("length") and not is_filler(track)]
+    seconds = [float(track.get("duration_seconds") or 0) for track in local_tracks]
+    known = min(sum(map(bool, seconds)), len(timed))
+    if known < _REFUSING_SONGS or 2 * _as_long(seconds, timed) >= known:
+        return None
+    songs = [track for disc in local_discs(local_tracks) for track in disc]
+    remote = [{**track, "position": place} for place, track in enumerate(
+        (track for track in remote_tracks if isinstance(track, dict) and not is_filler(track)), 1)]
+    if len(local_tracks) == len(remote) and 2 * _as_long(seconds, timed, titled=True) < known:
+        # Even paired by title, song for song, these lengths are too far apart: no title need be compared.
+        return None if _one_speed(songs, remote) else (known - _as_long(seconds, timed), known)
+    paired = pair_tracks(songs, {"media": [{"position": 1, "tracks": remote}]})
+    left = [index for index in paired["unpaired"] if songs[index].get("duration_seconds")]
+    free = [remote[track["release_position"] - 1] for track in paired["missing"]]
+    free = [track for track in free if track.get("length")]
+    both = min(len(left), len(free))
+    known = sum(pair["length_delta_s"] is not None for pair in paired["pairing"]) + both
+    if known < _REFUSING_SONGS:
+        return None
+    unfit = both - _as_long([float(songs[index]["duration_seconds"]) for index in left], free)
+    return (unfit, known) if 2 * unfit > known and not _one_speed(songs, remote) else None
+
+
+def _as_long(seconds: list[float], tracks: list[dict[str, object]], *, titled: bool = False) -> int:
+    """The most files and release tracks, one to one, whose lengths agree; ``titled``: as far apart as a pair
+    of the same title may be."""
+    files, lengths = sorted(filter(None, seconds)), sorted(float(track["length"]) / 1000 for track in tracks)
+    file = track = agreeing = 0
+    while file < len(files) and track < len(lengths):
+        apart = max(_TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * lengths[track]) if titled else _LENGTH_TOLERANCE_SECONDS
+        if abs(files[file] - lengths[track]) <= apart:
+            agreeing, file, track = agreeing + 1, file + 1, track + 1
+        elif files[file] < lengths[track]:
+            file += 1
+        else:
+            track += 1
+    return agreeing
+
+
+def _one_speed(songs: list[dict[str, object]], remote: list[dict[str, object]]) -> bool:
+    """Whether most of the songs last one common ratio of their release track: the one titled alike, the one at
+    their own place before any other."""
+    ratios = []
+    for place, song in enumerate(songs):
+        own = remote[place:place + 1]
+        track = next((track for track in own + remote if same_track_title(song.get("title"), track.get("title"))),
+                     own[0] if own else {})
+        if song.get("duration_seconds") and track.get("length"):
+            ratios.append(float(song["duration_seconds"]) * 1000 / float(track["length"]))
+    middle = sorted(ratios)[len(ratios) // 2] if ratios else 1
+    return len(ratios) >= _REFUSING_SONGS and sum(
+        abs(ratio / middle - 1) <= _ONE_SPEED_AGREEMENT for ratio in ratios) >= _ONE_SPEED_SHARE * len(ratios)
 
 
 def _keeps_order(order: list[int], pairs: dict[int, int]) -> bool:

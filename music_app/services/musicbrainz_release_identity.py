@@ -42,7 +42,6 @@ from music_app.services.musicbrainz_evidence import (
     album_level,
     album_rank,
     fit_rank,
-    album_signals,
     collaboration_participants,
     fold,
     has_non_latin_letters,
@@ -75,6 +74,7 @@ from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHE
 from music_app.services.musicbrainz_track_order import (
     lengths_agree_in_place,
     pair_tracks,
+    release_signals,
     same_track_title,
     same_recordings,
     same_tracklist,
@@ -670,7 +670,7 @@ def _standalone_release(album: dict[str, object], result: dict[str, object], nam
             return None
         if not listed.get("release_id"):
             continue
-        signals = album_signals(album, {"tracks": listed.get("tracks") or []})
+        signals = release_signals(album, {"tracks": listed.get("tracks") or []})
         decided = _decision(album, {"title": agreement, "group": {"id": group_id}, "signals": signals,
                                     "level": album_level(agreement, signals), "release_id": listed["release_id"],
                                     "disc": None})
@@ -849,7 +849,7 @@ def _rival_by_lengths(album: dict[str, object], result: dict[str, object], relea
         other_titles = len(remote) != len(own) or not all(
             same_track_title(title, track.get("title")) for title, track in zip(own, remote))
         if edition["id"] != release["id"] and other_titles \
-                and "lengths_proven" in album_signals({"tracks": tracks}, {"tracks": remote}):
+                and "lengths_proven" in release_signals({"tracks": tracks}, {"tracks": remote}):
             return True
     return False
 
@@ -1008,7 +1008,7 @@ def better_fitting_disc(album: dict[str, object], current: dict[str, object], ed
     for edition in editions:
         media = edition.get("media") or []
         for medium in media if len(media) > 1 else []:
-            signals = album_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
+            signals = release_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
             if not _CERTAIN_SIGNALS <= signals or "tracks_differ" in signals:
                 continue
             disc = {"media": [medium]}
@@ -1072,7 +1072,7 @@ def preferred_release(album: dict[str, object], release: dict[str, object], edit
         remote = [track for part in candidate.get("media") or [] for track in part.get("tracks") or []]
         if abs(len(remote) - len(tracks)) > 1:
             return set()
-        return album_signals({"tracks": tracks}, {"tracks": remote})
+        return release_signals({"tracks": tracks}, {"tracks": remote})
 
     def rank(candidate: dict[str, object]) -> tuple[tuple, float, tuple]:
         """The fit before the median gap, the gap, and what decides between editions fitting alike."""
@@ -1138,7 +1138,7 @@ def named_edition_disc(album: dict[str, object],
         medium = next((part for part in edition.get("media") or [] if int(part.get("position") or 0) == position), None)
         if not medium or not any(name in label for name in names):
             continue
-        signals = album_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
+        signals = release_signals({"tracks": tracks}, {"tracks": medium.get("tracks") or []})
         if _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals:
             fitting.append(edition)
     chosen = min(fitting, default=None, key=lambda edition: (
@@ -1919,7 +1919,7 @@ def _release_or_disc(album: dict[str, object], release: dict[str, object], full:
     best = None
     for disc, tracks in trials:
         remote = {"first_release_date": release.get("date"), "tracks": tracks}
-        signals = album_signals(album, remote)
+        signals = release_signals(album, remote)
         if disc is None and "tracks_differ" not in signals and _names_another_version(album, release):
             return None
         if disc is not None and not _CERTAIN_SIGNALS <= signals:
@@ -2172,7 +2172,7 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
         if not full or not (same_tracklist(tracks, remote) or same_recordings(tracks, remote) or (
                 same_year and _titles_in_place(album, remote) == len(tracks) and lengths_agree_in_place(tracks, remote))):
             continue
-        signals = album_signals(album, {"first_release_date": release.get("date"), "tracks": remote})
+        signals = release_signals(album, {"first_release_date": release.get("date"), "tracks": remote})
         result = _decision(album, {"title": agreement, "group": {"id": release["release_group_id"]},
                                    "signals": signals | {"artist_differs"}
                                               | ({"folder_artist"} if release.get("id") in folder_ids else set()),
@@ -2298,7 +2298,9 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         return _unresolved(album, "no_title_match")
     if "tracks_differ" in signals and level is None:
         malformed = _heading_listed_as_track(album, evidence)
-        return _unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ")
+        # Refused by its songs' lengths alone: kept with the decision, with how many fit none of its tracks.
+        return {**_unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ"),
+                "signals": sorted(signal for signal in signals if signal.startswith("lengths_refused"))}
     whole = bool(signals & {"whole_release_in_one_file", "long_works_in_place"}) and evidence.get("title") == "exact"
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
@@ -2381,7 +2383,7 @@ def _disc_agrees(local_tracks: list[dict[str, object]], medium: dict[str, object
     if not remote["tracks"]:
         remote["track_count"] = medium.get("track_count")
         return bool(local_tracks) and abs(len(local_tracks) - int(medium.get("track_count") or 0)) <= 1
-    signals = album_signals({"tracks": local_tracks}, remote)
+    signals = release_signals({"tracks": local_tracks}, remote)
     return "track_count" in signals and bool(signals & {"track_list", "durations"})
 
 

@@ -26,13 +26,12 @@ from music_app.services.musicbrainz_enrichment import retry_delay
 from music_app.services.musicbrainz_evidence import (
     SPECIAL_PURPOSE_ARTISTS,
     album_level,
-    album_signals,
     candidate_name_keys,
     name_keys,
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks
+from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_tracks, release_signals
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -178,7 +177,7 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
     if len(discs) > 1:
         candidates += [(disc, [track for track in release["tracks"] if track["disc"] == disc]) for disc in discs]
     for disc, tracks in candidates:
-        signals = album_signals(album, {"first_release_date": year, "tracks": tracks})
+        signals = release_signals(album, {"first_release_date": year, "tracks": tracks})
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
             return _found_album(album, release, tracks, disc, signals)
     return None

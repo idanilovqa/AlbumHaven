@@ -4660,6 +4660,24 @@ async function openedThenLibraryChanged({ conditional, card = REOPEN_CARD } = {}
   return { ...loaded, before: context.fetchCalls.length };
 }
 
+test('an album\'s details add the labels of its artist before the album is drawn', async () => {
+  const labels = { split_artists: { 'Avelok (Poland)': 'Poland' } };
+  const { context } = loadHelper({
+    initialAlbums: [REOPEN_CARD],
+    onFetchAlbumDetails: () => ({
+      ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ ok: true, album: reopenDetails(), artist_labels: labels }),
+    }),
+  });
+  context.getAlbumRequestKey = productionAlbumRequestKey;
+  const applied = [];
+  context.applyArtistLabels = received => applied.push([received, context.renderTrackModalReleaseCalls.length]);
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+  assert.deepEqual(applied, [[labels, 0]]);
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+});
+
 test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows at once from memory and asks once with its ETag', async () => {
   let answer = null;
   const { context, before } = await openedThenLibraryChanged({

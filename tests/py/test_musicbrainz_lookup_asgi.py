@@ -6,7 +6,8 @@ import json
 import pytest
 
 from music_app.services.private_route_boundary import private_action_for_route
-from urllib.parse import parse_qsl
+from datetime import datetime, timezone
+from urllib.parse import parse_qsl, quote
 
 from tests.py.asgi_testing import collect_route_paths, decode_json, run_asgi_request
 from tests.py.test_musicbrainz_enrichment_asgi import Service as ArtistService
@@ -117,6 +118,27 @@ def test_an_unknown_album_is_not_found():
     status, _payload = request(app_for(owner(), Service()), "POST", "/api/musicbrainz/lookups",
                                json_body={"target_kind": "album", "mode": "search", "album_key": "missing"})
     assert status == 404
+
+
+def test_the_queue_is_read_a_page_at_a_time_after_the_previous_pages_last_lookup():
+    place = (datetime(2026, 11, 16, 9, 0, tzinfo=timezone.utc), 9)
+
+    class Paged(Service):
+        def list_lookups(self, *, after=None):
+            listed = super().list_lookups()
+            self.calls[-1] = ("list_lookups", {"after": after})
+            return listed if after else {**listed, "queued_next": place}
+
+    service = Paged()
+    app = app_for(owner(), service)
+    _status, first = request(app, "GET", "/api/musicbrainz/lookups")
+    status, last = request(app, "GET", f"/api/musicbrainz/lookups?after={quote(first['queued_next'])}")
+
+    assert status == 200 and [row["request_id"] for row in last["queued"]] == [9]
+    assert set(last) == {"queued"}, "the next page is the queue alone, and the last one names no next"
+    assert service.calls == [("list_lookups", {"after": None}), ("list_lookups", {"after": place})]
+    for malformed in ("9", "x 2026-11-16T09:00:00+00:00", "9 2026-11-16T09:00:00", "9 never"):
+        assert request(app, "GET", f"/api/musicbrainz/lookups?after={quote(malformed)}")[0] == 400
 
 
 def test_the_queue_batches_and_one_batch_return_only_their_safe_fields():

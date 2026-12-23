@@ -482,7 +482,23 @@ def test_correction_only_albums_come_in_pages():
     }
 
 
-@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201"])
+def test_the_next_correction_page_is_read_after_the_previous_pages_last_album():
+    class Paged(Corrections):
+        def list_correction_summaries(self, *, after=None, **page):
+            found = super().list_correction_summaries(**page)
+            self.calls[-1][1]["after"] = after
+            return {**found, "last": ("lumor", "lumor")}
+
+    corrections = Paged([ALBUM, SAMPLE])
+    path = "/api/musicbrainz/corrections/albums?offset={}&limit=1"
+    _status, first = request(app(corrections=corrections), "GET", path.format(0))
+    _status, second = request(app(corrections=corrections), "GET", path.format(1) + "&after=" + quote(first["next_after"]))
+
+    assert json.loads(first["next_after"]) == ["lumor", "lumor"] and "next_after" not in second
+    assert [call[1]["after"] for call in corrections.calls] == [None, ("lumor", "lumor")]
+
+
+@pytest.mark.parametrize("query", ["offset=-1", "limit=0", "limit=201", "after=x"])
 def test_pages_are_bounded(query):
     assert request(app(), "GET", f"/api/musicbrainz/corrections/albums?{query}")[0] == 400
 

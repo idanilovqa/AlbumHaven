@@ -294,10 +294,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
           JSON.stringify(previous.get(key) || null) !== JSON.stringify(next.get(key) || null)
         )))
         : new Set();
-      // A match that changed after the first read can bring a romanized name or split label.
-      if (galleryArtistMusicBrainzStatus.loadedAt > 0 && typeof refreshRomanizedArtistNames === 'function') {
-        void refreshRomanizedArtistNames();
-      }
       galleryArtistMusicBrainzStatus.signature = signature;
       galleryArtistMusicBrainzStatus.byArtist = next;
       galleryArtistMusicBrainzStatus.pending = [...next.values()].some((value) => value.state === 'pending');
@@ -337,41 +333,6 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       galleryArtistMusicBrainzStatus.promise = null;
     });
   return galleryArtistMusicBrainzStatus.promise;
-}
-
-// Romanized artist names change only when MusicBrainz matches an artist: the gallery loads
-// them at start, and a changed artist status asks again, at most every ten minutes. A
-// change redraws the tree and the gallery.
-const ROMANIZED_ARTIST_NAMES_REFRESH_MS = 600000;
-const romanizedArtistNamesLoad = { loadedAt: 0, signature: '{}{}{}', promise: null };
-
-function refreshRomanizedArtistNames() {
-  if (romanizedArtistNamesLoad.promise) return romanizedArtistNamesLoad.promise;
-  if (romanizedArtistNamesLoad.loadedAt && Date.now() - romanizedArtistNamesLoad.loadedAt < ROMANIZED_ARTIST_NAMES_REFRESH_MS) {
-    return Promise.resolve(false);
-  }
-  romanizedArtistNamesLoad.promise = fetch('/api/musicbrainz/artists/romanized-names', { headers: { Accept: 'application/json' } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((payload) => {
-      const names = payload?.names && typeof payload.names === 'object' ? payload.names : null;
-      // Split same-name groups' qualifiers ride along (D2 S2); absent when nothing is split.
-      const splitArtists = payload?.split_artists && typeof payload.split_artists === 'object' ? payload.split_artists : {};
-      const signature = JSON.stringify(names) + JSON.stringify(payload?.languages || {}) + JSON.stringify(splitArtists);
-      if (!names || signature === romanizedArtistNamesLoad.signature) return false;
-      romanizedArtistNamesLoad.signature = signature;
-      setRomanizedArtistNames(names, payload?.languages);
-      if (typeof setSplitArtistQualifiers === 'function') setSplitArtistQualifiers(splitArtists);
-      if (typeof renderSidebar === 'function') renderSidebar();
-      if (typeof virtualGrid !== 'undefined') virtualGrid?.render?.(true);
-      if (typeof updateGalleryMainChrome === 'function') updateGalleryMainChrome();
-      return true;
-    })
-    .catch(() => false)
-    .finally(() => {
-      romanizedArtistNamesLoad.loadedAt = Date.now();
-      romanizedArtistNamesLoad.promise = null;
-    });
-  return romanizedArtistNamesLoad.promise;
 }
 
 function buildGalleryArtistStatusHtml(config = {}) {
@@ -532,8 +493,8 @@ function buildGalleryBarHtml(config = {}) {
 
 // The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
 // "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
-// subheader. All series: "Series" with its totals, like the artist gallery.
-// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// subheader. A series with no albums here is "Series" with its totals.
+// The series' edit icon, on the name line after its i, opens the Series or Featured In
 // menu, for whoever may change a series' type.
 function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
   if (!series) {

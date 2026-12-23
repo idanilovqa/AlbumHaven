@@ -5646,6 +5646,7 @@ def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monke
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     calls = []
+    series = "520f6fcd-251d-46cd-83a9-0bc725d42333"
 
     class FakePostgresBrowseRepository:
         def __init__(self, config):
@@ -5653,17 +5654,17 @@ def test_asgi_series_view_reads_the_postgres_series_payload(app, asgi_app, monke
 
         def build_series_payload(self, *, query_params=None):
             calls.append(query_params.get("series"))
-            return {"selected_series": "all", "artist_groups": [], "album_count": 0}
+            return {"selected_series": series, "artist_groups": [], "album_count": 0}
 
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", _postgres_selection)
 
     status, _headers, body = _run_asgi_request(
-        asgi_app, "GET", "/view-data", query={"series": "all", "surface": "albums"})
+        asgi_app, "GET", "/view-data", query={"series": series, "surface": "albums"})
     assert status == 200
-    assert _decode_json(body) == {"selected_series": "all", "artist_groups": [], "album_count": 0,
+    assert _decode_json(body) == {"selected_series": series, "artist_groups": [], "album_count": 0,
                                   "inventory_mutation_revision": 0}
-    assert calls == ["all"]
+    assert calls == [series]
 
 
 def test_asgi_series_tree_lists_the_series_alone_and_never_a_gallery(app, asgi_app, monkeypatch):

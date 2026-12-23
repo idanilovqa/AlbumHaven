@@ -9,9 +9,7 @@ from typing import Any
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
-from music_app.services.musicbrainz_matching import romanized_name
 from music_app.services.postgres_connections import pooled_connection
-from music_app.services.track_transliteration import latin_form_language
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -967,63 +965,6 @@ class MusicBrainzEnrichmentPostgresRepository:
         result = _review_row(row)
         result["candidates"] = [_candidate_review_row(candidate) for candidate in candidates]
         return result
-
-    def list_romanized_artist_forms(self) -> dict[str, dict[str, str]]:
-        """Each matched original-script local artist name and its Latin form (J3), read from
-        the stored MusicBrainz artist, and the language it is from for Settings "Exclude
-        languages" (D2 row 21; ideographs read by the artist's countries). The pattern only
-        skips names written wholly in Latin or Cyrillic letters; ``romanized_name`` decides the rest."""
-        with self._connect(self._database_url) as connection:
-            rows = connection.execute(_active_library_cte() + r"""
-                select artists.name as local_artist_name, remote.canonical_name, remote.sort_name,
-                       coalesce((
-                         select jsonb_agg(jsonb_build_object(
-                                  'name', aliases.alias_name, 'locale', aliases.locale,
-                                  'primary', aliases.is_primary_for_locale, 'kind', aliases.alias_kind))
-                         from integration.musicbrainz_artist_aliases aliases
-                         where aliases.artist_mbid = remote.mbid
-                       ), '[]'::jsonb) as aliases,
-                       (select string_agg(country.country_code, ' ' order by country.country_code)
-                        from integration.musicbrainz_artist_countries country
-                        where country.artist_mbid = remote.mbid) as countries
-                from active_library
-                join library.local_artists artists on artists.library_id = active_library.library_id
-                join library.local_artist_musicbrainz_matches matches
-                  on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-                 and matches.state = 'matched'
-                join integration.musicbrainz_artists remote on remote.mbid = matches.artist_mbid
-                where artists.name ~ '[^\x01-\u024F\u0400-\u052F\u1E00-\u1EFF]'
-                """).fetchall()
-        names, languages = {}, {}
-        for row in map(_row_mapping, rows):
-            aliases = row.get("aliases")
-            name = str(row["local_artist_name"])
-            romanized = romanized_name(name, {
-                **row, "aliases": json.loads(aliases) if isinstance(aliases, str) else aliases})
-            if romanized:
-                names[name] = romanized
-                languages[name] = latin_form_language(name, evidence=str(row.get("countries") or ""))
-        return {"names": names, "languages": languages}
-
-    def list_split_artist_qualifiers(self) -> dict[str, str]:
-        """Each group label of a name MusicBrainz splits per album (D2 S2) and its qualifier,
-        {"Twin Name (Poland)": "Poland"}, so the tree and gallery dim the qualifier. Display only.
-        It reads the browse queries' narrow split groups, never the whole 0192 view."""
-        from music_app.services.library_browse_postgres import _split_album_groups_cte_sql
-
-        with self._connect(self._database_url) as connection:
-            rows = connection.execute(_active_library_cte() + ", "
-                                      + _split_album_groups_cte_sql("select library_id from active_library") + """
-                select distinct artists.name as local_artist_name, split_album_groups.group_label
-                from split_album_groups
-                join library.local_artists artists on artists.id = split_album_groups.artist_id
-                """).fetchall()
-        qualifiers = {}
-        for row in map(_row_mapping, rows):
-            name, label = str(row["local_artist_name"]), str(row["group_label"])
-            if label.startswith(f"{name} (") and label.endswith(")"):
-                qualifiers[label] = label[len(name) + 2:-1]
-        return qualifiers
 
     def list_accepted_artist_mbids(self) -> list[str]:
         """MBIDs of artists matched automatically or assigned by the owner."""

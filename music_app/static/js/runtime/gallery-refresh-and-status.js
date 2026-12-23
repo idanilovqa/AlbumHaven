@@ -1281,6 +1281,7 @@ async function refreshArtistTreeAfterInventoryMutation(revision) {
   });
   if (!response) return;
   const data = await response.json();
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   const rows = windowed ? data?.artists : data?.artists_sidebar;
   if (!response.ok || !Array.isArray(rows)) {
     throw new Error(data?.error || 'Failed to load the artist tree.');
@@ -1332,6 +1333,7 @@ async function loadDeferredRootArtistTree() {
       return;
     }
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists_sidebar)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -1429,6 +1431,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
     }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
+    if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
     if (!response.ok || !Array.isArray(data?.artists)) {
       throw new Error(data?.error || 'Failed to load the artist tree.');
     }
@@ -1500,6 +1503,7 @@ async function readGalleryResponse(response, ownsResponse) {
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || `View request failed: ${response.status}`);
   }
+  if (typeof applyArtistLabels === 'function') applyArtistLabels(data?.artist_labels);
   // The tree in a response doesn't hold the saves this page is still writing.
   if (Array.isArray(data?.artists_sidebar)) withPendingArtistTreeEditsInView(data);
   return data;

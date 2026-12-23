@@ -57,6 +57,7 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
   bootstrapState.view,
   galleryDisplayPreferenceResolutionOptions,
 );
+if (typeof applyArtistLabels === 'function') applyArtistLabels(resolvedBootstrapView.artist_labels);
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
 // The server was unreachable and this address was never kept: the kept page standing in for it
 // shows this address's view, named and saying why it cannot load, until the server answers.

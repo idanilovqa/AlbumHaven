@@ -9899,8 +9899,8 @@ def test_live_selecting_a_split_row_shows_only_that_artist_and_the_plain_name_ke
 
 
 def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inventory):
+    from music_app.services.artist_labels import attach_artist_labels
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository, _root_sidebar_view_state
-    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
 
     fixture = watcher_repair_inventory
     albums = _seed_same_name_split(fixture)
@@ -9917,8 +9917,11 @@ def test_live_album_details_and_search_carry_the_split_group(watcher_repair_inve
     rows = repository._load_search_rows("Owner", _root_sidebar_view_state({}))
     assert {row["album_title"]: row["artist_name"] for row in rows if row["search_partition"] == "active"} == {
         "Hunt": "Owner (Poland)", "Sol": "Owner (Spain)", "Open": "Owner"}
-    assert MusicBrainzEnrichmentPostgresRepository(fixture.config).list_split_artist_qualifiers() == {
-        "Owner (Poland)": "Poland", "Owner (Spain)": "Spain"}
+    # The tree, the gallery and album details show one label: the group's qualifier, for the named artists only.
+    for named in ({"artists": [{"artist": "Owner (Poland)"}, {"artist": "Owner (Spain)"}, {"artist": "Owner"}]},
+                  {"album": hunt, "artists": [{"artist": "Owner (Spain)"}]}):
+        assert attach_artist_labels(fixture.config, named)["artist_labels"] == {
+            "split_artists": {"Owner (Poland)": "Poland", "Owner (Spain)": "Spain"}}
 
 
 def test_live_every_publication_seeds_missing_ratings_and_never_overwrites_the_app(

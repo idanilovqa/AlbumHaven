@@ -96,20 +96,21 @@ def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repai
     assert edited == complete
 
 
-def test_live_blank_album_credit_edit_refuses_tracks_the_build_splits_into_two_albums(watcher_repair_inventory):
-    """The stored album keeps its key, so its credits come from one built album; a blank-Album edit that also
-    gives the kept track another album artist is refused, and nothing it would have written is stored."""
+def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_credits_both_artists(
+        watcher_repair_inventory):
+    """Membership inference ignores the album artist, so the track stays in "Shared Light" while the build sees
+    its tracks as two albums. The save succeeds (the file is already written): the track is credited to its
+    split artist and the album gains both guests, and no credit of the stored album is removed."""
     fixture = watcher_repair_inventory
     entries, selected, _album = _seeded(fixture, "blank_album_kept")
     fixture.seed(*entries)
     ready(fixture)
-    before = _stored(fixture, selected["path"])
+    _title, _artist, credits_before = _stored(fixture, selected["path"])
     updated = {**selected, "album": "", "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
-    try:
-        result = _edit(fixture, selected, updated)
-    except RuntimeError as error:
-        assert "one album" in str(error)
-        assert _stored(fixture, selected["path"]) == before
-    else:
-        # Not kept in the source album: the build's one-album condition never applied.
-        assert result["retained_album_membership"] is False, result
+    result = _edit(fixture, selected, updated)
+    assert result["retained_album_membership"] is True, result
+    ready(fixture)
+    title, artist, credits = _stored(fixture, selected["path"])
+    assert (title, artist) == ("Shared Light", "Ember Guest")
+    assert credits_before <= credits, (credits_before, credits)
+    assert {("Wick Guest", "featured_track_artist")} <= credits, credits

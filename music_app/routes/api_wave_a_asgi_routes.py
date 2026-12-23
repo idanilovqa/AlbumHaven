@@ -756,27 +756,37 @@ class _TagEditIntentFinalizer:
             self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
 
 
-def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object):
+def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object, logger):
     """The rating question of a save that joins albums: read once, by the edited files, right before the save
-    writes anything (edit_tags_rating_choice)."""
+    writes anything (edit_tags_rating_choice). Only a field that can move a track to another album asks it. A
+    question that cannot be read never fails the save, as a failed fold read does not: the join then carries
+    ratings as it always has."""
     def check(updates):
+        from music_app.services import stray_fold_decision
         from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
         from music_app.services.library_roots import get_library_roots
-        from music_app.services.stray_fold_decision import save_entries
-
+        from music_app.services.rating_choice import RatingChoiceRequired
         from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
 
+        moving_fields = stray_fold_decision._DECIDING_FIELDS - _TARGETED_INVENTORY_EDIT_FIELDS
         # A save that moves no track to another album joins nothing: it reads nothing.
-        if not any(set(values) - _TARGETED_INVENTORY_EDIT_FIELDS for values in updates.values()
-                   if isinstance(values, Mapping)):
+        if not any(moving_fields & set(values) for values in updates.values() if isinstance(values, Mapping)):
             return None
-        entries = save_entries(config, {str(path): values for path, values in updates.items()})
-        if entries is None or not entries[2] - _TARGETED_INVENTORY_EDIT_FIELDS:
+        try:
+            entries = stray_fold_decision.save_entries(config, {str(path): values for path, values in updates.items()})
+            if entries is None or not entries[2] & moving_fields:
+                return None
+            previous, updated, changed_fields = entries
+            return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
+                account_id=account_id, previous_entries=previous, updated_entries=updated,
+                changed_fields=changed_fields, choice=choice)
+        except RatingChoiceRequired:
+            raise
+        except Exception as exc:
+            # The error class only: formatting a traceback reads every frame's source file.
+            logger.warning("The rating question of a save could not be read (%s); its join carries ratings as before.",
+                           type(exc).__name__)
             return None
-        previous, updated, changed_fields = entries
-        return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
-            account_id=account_id, previous_entries=previous, updated_entries=updated,
-            changed_fields=changed_fields, choice=choice)
 
     return check
 
@@ -2755,9 +2765,10 @@ async def _run_edit_tags_payload(
 
         handler_options["validate_proposals"] = validate_proposals
     account_id = getattr(getattr(request.state, "current_actor", None), "account_id", None)
-    if account_id is not None:
+    # Only the Postgres library holds ratings and the albums a save joins.
+    if account_id is not None and _is_selected_postgres_library_browse_request(request):
         handler_options["check_rating_choice"] = _edit_tags_rating_check(
-            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"))
+            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"), logger)
     handler_options["reservation_wait_ms"] = reservation_wait_ms
     handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(

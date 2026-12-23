@@ -698,6 +698,9 @@ class TagVerificationError(RuntimeError):
 
 
 def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[bool, list[str]]:
+    # Ratings live only in the app (edit_tags_album_rating): no save, repair or retry writes a rating tag.
+    if "album_rating" in (repairs or {}):
+        raise ValueError("A rating is never written into a file; it is kept in the app.")
     if MutagenFile is None or not repairs:
         return False, []
 
@@ -720,7 +723,6 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         "year": "date",
         "track_number": "tracknumber",
         "edition": "albumedition",
-        "album_rating": "albumrating",
         "disc_subtitle": "discsubtitle",
         "album_type": "musicbrainz_albumtype",
         "label": "organization",

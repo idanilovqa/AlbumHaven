@@ -157,13 +157,15 @@ def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
             or set(old_values) != set(requested_values)
         ):
             raise ValueError("Tag edit recovery values are incomplete.")
+        # A save journaled before ratings moved into the app may name the rating tag: recovery never writes it.
         changes.append(
             {
                 "path": path,
-                "old_values": {str(key): _text(value) for key, value in old_values.items()},
+                "old_values": {str(key): _text(value) for key, value in old_values.items() if key != "album_rating"},
                 "requested_values": {
                     str(key): _text(value)
                     for key, value in requested_values.items()
+                    if key != "album_rating"
                 },
             }
         )

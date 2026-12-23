@@ -1,6 +1,8 @@
 """The save task carries the checked rating choice into the structural save's transaction."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -76,3 +78,44 @@ def test_a_rating_question_that_cannot_be_read_never_fails_the_save(monkeypatch)
     assert check({"/music/a.flac": {"album": "Other Album"}}) is None
     assert len(reads) == 1
     assert len(warnings) == 1 and "OSError" in warnings[0][0] and "exc_info" not in warnings[0][1]
+
+
+class _Ratings:
+    def __init__(self):
+        self.calls = []
+
+    def write(self, ratings, connection=None):
+        self.calls.append((dict(ratings), connection))
+
+
+def _finalizer_with_ratings(monkeypatch, intent_id=""):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import edit_tags_album_rating
+
+    writer = _Ratings()
+    monkeypatch.setattr(edit_tags_album_rating, "AlbumRatingWriter", lambda config, account_id: writer)
+    options = {"tag_edit_intent_id": intent_id, "album_ratings": {"account_id": 3, "ratings": {"/a.mp3": 8}}}
+    finalizer = routes._TagEditIntentFinalizer.from_save_options({}, options)
+    assert "album_ratings" not in options
+    return finalizer, writer
+
+
+def test_the_save_task_writes_the_typed_rating_in_its_own_transaction_last(monkeypatch):
+    finalizer, writer = _finalizer_with_ratings(monkeypatch)
+
+    finalizer.before_commit("the save's connection")
+
+    assert writer.calls == [({"/a.mp3": 8}, "the save's connection")]
+
+
+def test_a_save_task_completed_outside_a_transaction_still_writes_the_typed_rating_once(monkeypatch):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+
+    monkeypatch.setattr(routes, "PostgresTagEditIntentRepository", lambda config: SimpleNamespace(
+        complete=lambda *_args, **_kwargs: None, complete_in_transaction=lambda *_args, **_kwargs: None))
+    finalizer, writer = _finalizer_with_ratings(monkeypatch, intent_id="intent-1")
+
+    finalizer.complete()
+    finalizer.before_commit("the save's connection")
+
+    assert writer.calls == [({"/a.mp3": 8}, None)]

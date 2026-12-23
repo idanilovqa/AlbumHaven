@@ -941,3 +941,12 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     clock[0] += 30
     assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
     tag_edit_catch_up._WAITING.pop("missing-file-intent", None)
+
+
+def test_recovery_never_writes_the_rating_tag_a_save_journaled_before_ratings_moved_into_the_app():
+    from music_app.services.tag_edit_recovery import _normalized_changes
+
+    changes = _normalized_changes([{"path": "/music/a.mp3", "old_values": {"title": "A", "album_rating": "6"},
+                                    "requested_values": {"title": "B", "album_rating": "8"}}])
+
+    assert changes == [{"path": "/music/a.mp3", "old_values": {"title": "A"}, "requested_values": {"title": "B"}}]

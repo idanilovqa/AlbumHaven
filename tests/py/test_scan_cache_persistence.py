@@ -2534,7 +2534,7 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     monkeypatch.setattr(cache, "_select_runtime_scan_cache_adapter", lambda _config: adapter)
     drained = []
     monkeypatch.setattr(scoped_relation_projection, "ensure_pending_relation_projection_ready",
-                        lambda config, **_kwargs: drained.append(config) or {"initialized": True})
+                        lambda owner, **_kwargs: drained.append(owner) or {"initialized": True})
     monkeypatch.setattr(gallery, "ensure_gallery_projection_ready",
                         lambda *_a, **_k: pytest.fail("a cover save queued a whole-scope gallery rebuild"))
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": f"postgresql://cover-save-owner-{rows}"}
@@ -2544,14 +2544,16 @@ def test_a_cover_look_up_save_hands_its_journaled_album_to_the_relation_owner(mo
     )
 
     assert result == {"album_rows_updated": rows}, "the save returned while its owner is still queued"
-    assert drained == [], "the save does not run the drain itself"
+    assert config not in drained, "the save does not run the drain itself"
     if not rows:
         assert submitted == [], "a save that changed nothing hands nothing to the owner"
         return
     assert len(submitted) == 1, "one owner queued after the commit"
     action, future = submitted[0]
     future.set_result(action())
-    assert drained == [config], "the queued owner drains the journaled album with no browse request"
+    # An earlier test's background owner may still be running and drain its own library here.
+    assert [owner for owner in drained if owner == config] == [config], (
+        "the queued owner drains the journaled album with no browse request")
 
 
 def test_a_cover_save_owner_returns_quietly_before_the_relation_projection_is_initialized(monkeypatch, caplog):

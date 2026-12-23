@@ -19345,10 +19345,10 @@ def test_live_the_compatibility_upsert_returns_the_gallery_context_a_read_after_
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         library_id = gallery_projection_context(connection)['library_id']
         returned = _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'},
-                                              None, gallery_context=True)
+                                              1.0, gallery_context=True)
         assert returned == dict(gallery_projection_context(connection))
         assert returned['incremental_membership'] is True
-        assert _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'}, None) is None
+        assert _store_compatibility_state(connection, library_id, {'source_fingerprint': 'fingerprint'}, 1.0) is None
         connection.rollback()
 
 

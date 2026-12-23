@@ -173,8 +173,8 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
     """Decide, inside the caller's transaction, the albums its own writes queued, so the first state anyone
     reads is the decided one; returns the album keys whose rows changed. Their rows are cleared; a family still
     being matched is set waiting and left to the background pass, and so is a write that queued more than
-    OWN_MARKS_LIMIT albums, and the albums of any library but the first. One indexed read finds the marks and
-    reads their families (_own_families_sql)."""
+    OWN_MARKS_LIMIT albums, and the albums of any library but the first. One indexed read, in a savepoint, finds
+    the marks and reads their families (_own_families_sql)."""
     from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
 
     def rows(sql: str, parameters: Mapping[str, object]) -> list[dict]:
@@ -184,16 +184,16 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
         return [dict(row) if isinstance(row, Mapping) else dict(zip(
             [column.name for column in cursor.description], row)) for row in fetched]
 
-    read = rows(_own_families_sql(), {"limit": OWN_MARKS_LIMIT + 1, **matching_parameters(config)})
-    marks = int(read[0]["own_marks"] or 0) if read else 0
-    if not marks or marks > OWN_MARKS_LIMIT:
-        return ()
-    library_id = int(read[0]["own_library_id"])
     outcome: dict[str, object] = {}
     try:
-        # A savepoint: the write commits whatever happens here, and a failed decision leaves its albums queued
-        # for the background pass.
+        # A savepoint: separation is derived work, and a failed read or decision never fails the write; its
+        # albums stay queued for the background pass.
         with connection.transaction():
+            read = rows(_own_families_sql(), {"limit": OWN_MARKS_LIMIT + 1, **matching_parameters(config)})
+            marks = int(read[0]["own_marks"] or 0) if read else 0
+            if not marks or marks > OWN_MARKS_LIMIT:
+                return ()
+            library_id = int(read[0]["own_library_id"])
             keys = store_album_separation_parts(
                 connection, library_id, [row for row in read if row.get("album_key") is not None], outcome)
             waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items()
@@ -205,7 +205,7 @@ def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tu
             if waiting_ids:
                 connection.execute(_WAIT_OWN_SQL, parameters)
     except Exception:
-        _LOGGER.warning("Album separation is left to the background pass for %s albums.", marks, exc_info=True)
+        _LOGGER.warning("Album separation is left to the background pass for this write's albums.", exc_info=True)
         return ()
     return tuple(sorted(set(keys)))
 
@@ -217,7 +217,7 @@ def _own_families_sql() -> str:
     album when the marks name no album, none of the families' rows past OWN_MARKS_LIMIT marks."""
     from music_app.services.album_separation_postgres import separation_tracks_sql
 
-    families = separation_tracks_sql("(select own.ids from own where own.marks < %(limit)s)").replace(
+    families = separation_tracks_sql("(select own.ids from own where own.marks < %(limit)s)::bigint[]").replace(
         "%(library_id)s", "(select own.library_id from own)")
     return f"""
 with own as materialized (

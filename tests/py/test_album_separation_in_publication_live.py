@@ -136,6 +136,53 @@ def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_
         assert _folders_by_album(connection) == [["Marrowind (North)"], ["Marrowind (South)"]]
 
 
+def test_live_one_statement_finds_no_one_the_limit_and_one_over_the_limit_of_own_marks(
+        watcher_repair_inventory, monkeypatch):
+    """decide_own_marks's single read (_own_families_sql) on PostgreSQL: no marks, one, exactly OWN_MARKS_LIMIT
+    and one more. Up to the limit the marks are decided and cleared; past it they stay queued for the pass."""
+    from music_app.services import album_separation_drain
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*(entry for index in range(3)
+                   for entry in _songs(fixture, f"Limit {index}", f"L{index}", 2, album=f"Limit {index}")))
+    monkeypatch.setattr(album_separation_drain, "OWN_MARKS_LIMIT", 2)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where title like 'Limit %' order by id").fetchall()]
+        assert len(ids) == 3
+        connection.commit()
+        assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
+        assert _due(connection) == []
+        connection.rollback()
+        for count in (1, 2, 3):
+            connection.execute("update library.local_tracks set title = title || ' ' where album_id = any(%s)",
+                               (ids[:count],))
+            assert [row["album_id"] for row in _due(connection)] == ids[:count]
+            assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
+            assert [row["album_id"] for row in _due(connection)] == ([] if count <= 2 else ids), count
+            connection.rollback()
+
+
+def test_live_a_failing_separation_read_leaves_the_write_committed_and_its_albums_queued(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services import album_separation_drain
+
+    fixture = watcher_repair_inventory
+    fixture.seed(*_songs(fixture, "Failing Read", "Failing", 2, album="Failing Read"))
+    monkeypatch.setattr(album_separation_drain, "_own_families_sql", lambda: "select 1 / 0 as own_marks")
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        album_id = connection.execute(
+            "select id from library.local_albums where title = 'Failing Read'").fetchone()["id"]
+        connection.execute("update library.local_tracks set title = title || ' edited' where album_id = %s",
+                           (album_id,))
+        assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
+        connection.commit()
+        assert connection.execute(
+            "select count(*) as edited from library.local_tracks where album_id = %s and title like '%% edited'",
+            (album_id,)).fetchone()["edited"] == 2, "the write committed"
+        assert [row["album_id"] for row in _due(connection)] == [album_id], "queued for the pass"
+
+
 _XACT_ROWS = """select coalesce(sum(seq_tup_read + coalesce(idx_tup_fetch, 0)), 0)::bigint as read,
                          coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint as written
                   from pg_stat_xact_user_tables"""

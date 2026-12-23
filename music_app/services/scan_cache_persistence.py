@@ -7553,6 +7553,11 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     # A track on a separated part's own album (0429) keeps that album when albums are built from the cache.
     if "::part::" in (album_key := str(row_payload.get("album_key") or "")):
         hydrated_entry["album_part_key"] = album_key
+    # A song a bonus-only join put on its main album (album_bonus_joins) stays on it while its tags give the bonus
+    # album (build_albums_from_file_cache).
+    if row_payload.get("album_join_bonus_key"):
+        hydrated_entry["album_join_bonus_key"] = str(row_payload["album_join_bonus_key"])
+        hydrated_entry["album_join_main_key"] = album_key
     return path, hydrated_entry
 
 
@@ -11001,7 +11006,8 @@ def _load_file_entries_sql(
           library.local_albums.metadata ->> 'edition' as edition,
           library.local_albums.metadata ->> 'cover_selection_origin' as cover_selection_origin,
           library.local_albums.metadata ->> 'cover_selection_provenance' as cover_selection_provenance,
-          track_artists.name as track_artist
+          track_artists.name as track_artist,
+          bonus_joins.bonus_album_key as album_join_bonus_key
         from library.local_track_files
         join library.local_tracks on library.local_tracks.id = library.local_track_files.track_id
         join bootstrap_context on bootstrap_context.library_id = library.local_tracks.library_id
@@ -11012,6 +11018,16 @@ def _load_file_entries_sql(
         left join library.local_albums on library.local_albums.id = library.local_tracks.album_id
         left join library.local_artists album_owner on album_owner.id = library.local_albums.artist_id
         left join library.local_artists track_artists on track_artists.id = library.local_tracks.artist_id
+        -- A song a bonus-only join put on its main album (album_bonus_joins): the few joined songs, hashed once.
+        left join (
+          select joins.library_id, joins.main_album_key, joins.bonus_album_key, joined.track_id
+          from library.album_bonus_joins joins
+          cross join lateral unnest(joins.bonus_track_ids) joined(track_id)
+          where joins.state = 'joined'
+        ) bonus_joins
+          on bonus_joins.library_id = library.local_tracks.library_id
+         and bonus_joins.track_id = library.local_tracks.id
+         and bonus_joins.main_album_key = library.local_albums.album_key
         where library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           __TARGETED_ALBUM_FILTER__

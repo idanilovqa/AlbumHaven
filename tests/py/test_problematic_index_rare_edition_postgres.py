@@ -190,3 +190,27 @@ def test_live_an_edition_musicbrainz_lacks_is_labelled_with_where_it_is_known(la
                   " where album_key = %(album_key)s", quiet)
     assert _marked(fixture, quiet)
     assert EDITION_MISSING not in _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
+
+
+def test_live_an_album_with_both_edition_reasons_lists_the_one_label_once_and_counts_once(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _discogs_release(fixture, ["Album"])
+    _discogs_lookup(fixture, quiet)
+    _clear_marks(fixture)
+    _sql(fixture, "update library.local_album_discogs_lookups set mb_needs_update = 'discogs_edition'"
+                  " where album_key = %(album_key)s", quiet)
+    _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                  " reason) values (%(library_id)s, 'album', %(album_key)s, 'automatic',"
+                  " 'musicbrainz_no_matching_edition')", quiet)
+    assert _marked(fixture, quiet)
+
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["problem_reasons"].count(EDITION_MISSING) == 1, item["problem_reasons"]
+    assert "MBID: No matching edition" not in item["problem_reasons"]
+    assert item["musicbrainz_edition_missing"]["source"] == "discogs_edition"
+    counts = _sql(fixture, "select filter_reason, sum(item_count)::integer as items"
+                           " from library.problematic_index_reason_counts"
+                           " where filter_reason in (%(old)s, %(new)s) group by filter_reason",
+                  {"old": "MBID: No matching edition", "new": EDITION_MISSING})
+    assert counts == [{"filter_reason": EDITION_MISSING, "items": 1}], counts

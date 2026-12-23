@@ -4158,8 +4158,10 @@ class PostgresLibraryBrowseRepository:
         track_paths: set[str],
         *,
         missing: bool = False,
+        album_tracks: bool = False,
     ) -> dict[str, dict[str, object]]:
-        """``missing`` returns the last-known entries of files a scan or watcher marked missing."""
+        """``missing`` returns the last-known entries of files a scan or watcher marked missing. ``album_tracks``
+        also returns every other file of the albums holding them, from the same read."""
         normalized_paths = _normalized_track_paths(track_paths)
         if not normalized_paths:
             return {}
@@ -4168,7 +4170,7 @@ class PostgresLibraryBrowseRepository:
         for row in load_rows(normalized_paths):
             row_payload = _row_mapping(row)
             path = str(row_payload.get("file_private_path") or "").strip()
-            if path not in normalized_paths:
+            if not path or (path not in normalized_paths and not album_tracks):
                 continue
             file_entry = dict(_row_json_mapping(row_payload.get("file_entry")))
             album_cover_path = str(row_payload.get("album_cover_path") or "").strip()

@@ -1622,6 +1622,67 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  // Records every Problematic Files list answer (its query, size, paging and which of `albumName`'s albums it
+  // holds) without touching the traffic, and on demand the page's list state: what a failed step needs to
+  // tell an answer that never came from one that came and was not drawn.
+  startListingObservation(albumName) {
+    const page = this.utilityProblematicFilesTab.page;
+    const answers = [];
+    const record = async (response) => {
+      const url = new URL(response.url());
+      if (url.pathname !== '/utilities/problematic-files') return;
+      const entry = { at: new Date().toISOString(), query: url.search, status: response.status() };
+      answers.push(entry);
+      try {
+        const data = await response.json();
+        const items = Array.isArray(data?.items) ? data.items : [];
+        Object.assign(entry, {
+          items: items.length, has_more: data?.has_more, complete: data?.complete,
+          index_revision: data?.index_revision ?? null,
+          owned: items.filter((item) => String(item?.name || '').includes(albumName))
+            .map((item) => ({ name: item.name, reasons: item.problem_reasons || [] })),
+        });
+      } catch (error) {
+        entry.body = String(error?.message || error);
+      }
+    };
+    page.on('response', record);
+    return {
+      stop: () => page.off('response', record),
+      read: async () => ({
+        answers,
+        page: await page.evaluate((name) => {
+          const utility = typeof state === 'undefined' ? {} : (state.utility || {});
+          const owned = (items) => (items || []).filter((item) => String(item?.name || '').includes(name))
+            .map((item) => item.name);
+          const list = document.querySelector('#utility-problematic-list');
+          return {
+            activeTab: utility.activeTab,
+            loading: Boolean(utility.loading),
+            completeLoad: Boolean(utility.completeLoadPromise),
+            pageLoad: Boolean(utility.problematicPageLoadPromise),
+            filesComplete: utility.problematicFilesComplete,
+            hasMore: utility.problematicHasMore,
+            selectedProblemFilters: utility.selectedProblemFilters || [],
+            searchQuery: utility.searchQuery || '',
+            pendingQuery: utility.problematicServerSearchPendingQuery || '',
+            settledQuery: utility.problematicServerSearchSettledQuery || '',
+            cachedQueries: Object.keys(utility.problematicServerSearchCache || {}),
+            summaryToken: utility.problematicSummaryRequestToken,
+            searchToken: utility.problematicServerSearchRequestToken,
+            loadedRows: (utility.problematicFiles || []).length,
+            ownedLoaded: owned(utility.problematicFiles),
+            serverSearchRows: (utility.problematicServerSearchItems || []).length,
+            ownedServerSearch: owned(utility.problematicServerSearchItems),
+            listShown: Boolean(list && list.offsetParent !== null),
+            listRows: list ? list.querySelectorAll('[data-problematic-album-key]').length : null,
+            listText: list ? String(list.innerText || '').slice(0, 300) : null,
+          };
+        }, albumName),
+      }),
+    };
+  }
+
   async isMutationOverlayShown() {
     return (await this.utilityProblematicFilesTab.mutationOverlay.count()) > 0;
   }

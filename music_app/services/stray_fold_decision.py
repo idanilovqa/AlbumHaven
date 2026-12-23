@@ -164,6 +164,42 @@ _DECISION_SQL = """
 """
 
 
+_COMMITTED_FILES_SQL = """
+        with committed_files as materialized (
+          select tracks.library_id, tracks.album_id
+          from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          join library.libraries libraries on libraries.id = tracks.library_id
+          join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+          where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Library'
+            and libraries.library_kind = 'local'
+            and files.private_path = any(%(paths)s::text[]) and files.scan_cache_stale is false
+        ), """
+
+
+def _committed_decision_sql() -> str:
+    """The rule over the committed library, scoped by the saved files' albums as stored: nothing is proposed,
+    so no stored path is replaced. One statement, answering only the albums that fold."""
+    sql = _COMMITTED_FILES_SQL + _DECISION_SQL.split("with ", 1)[1]
+    for parameter, committed in {
+        "%(library_id)s": "(select library_id from committed_files limit 1)",
+        "%(album_ids)s::bigint[]": "array(select distinct album_id from committed_files)",
+        "%(album_id_texts)s::text[]": "array(select distinct album_id::text from committed_files)",
+        "%(albums)s::jsonb": "'[]'::jsonb",
+        "%(proposed_album_ids)s::bigint[]": "'{}'::bigint[]",
+        "%(tracks)s::jsonb": "'[]'::jsonb",
+        "%(edited_paths)s::text[]": "'{}'::text[]",
+    }.items():
+        if parameter not in sql:
+            raise RuntimeError(f"The decision SQL no longer takes {parameter}.")
+        sql = sql.replace(parameter, committed)
+    return sql + """        where owners.paths is not null
+"""
+
+
+_COMMITTED_DECISION_SQL = _committed_decision_sql()
+
+
 def decide_stray_folds(
     connection: Any,
     *,
@@ -182,8 +218,12 @@ def decide_stray_folds(
         return {"inventory_mutation_revision": revision, "albums": []}
     library_id = next(iter(edited.values()))["library_id"]
     paths = sorted(edited)
-    groups, *_rest = saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))
     moves_albums = not set(changed_fields) <= saves._TARGETED_INVENTORY_EDIT_FIELDS
+    # The groups only say where a moved album goes.
+    groups = (
+        saves._structural_tag_edit_groups(connection, paths, previous, updated, set(changed_fields))[0]
+        if moves_albums else ()
+    )
     separate_keys, owner_separate_keys = (
         saves._load_separate_release_key_sets(connection) if moves_albums else (set(), set())
     )
@@ -191,7 +231,7 @@ def decide_stray_folds(
     albums: dict[int, dict[str, object]] = {}
     album_of_path = {path: edited[path]["album_id"] for path in paths}
     new_album_of_key: dict[str, int] = {}
-    for group in groups if moves_albums else ():
+    for group in groups:
         # A track left with a blank Album or an Exception joins no named album (the save's own blank-album
         # persistence keeps it where it is stored), so it neither folds nor takes a destination album.
         group = [path for path in group if str(updated[path].get("album") or "").strip()
@@ -225,24 +265,20 @@ def decide_stray_folds(
     }).fetchall()
     # The albums edited tracks leave. One that still has tracks keeps its card.
     left = {row["album_id"] for path, row in edited.items() if album_of_path[path] != row["album_id"]}
+    return {"inventory_mutation_revision": revision, "albums": [_album_answer(row, left) for row in rows]}
+
+
+def _album_answer(row: Mapping[str, object], left: set[int]) -> dict[str, object]:
     return {
-        "inventory_mutation_revision": revision,
-        "albums": [
-            {
-                "album_key": row["album_key"],
-                "track_paths": row["track_paths"],
-                "folds_into": row["folds_into"],
-                "folds_into_key": row["folds_into_key"],
-                "was_folded_into_key": row["was_folded_into_key"],
-                "was_folded_into": row["was_folded_into"],
-                # The page may hold no card for a folded copy, or for the album a move leaves behind (its
-                # card listed one copy of each track), so both bring their own.
-                "card": (
-                    _card(row) if not row["folds_into"] and (row["was_folded"] or row["id"] in left) else None
-                ),
-            }
-            for row in rows
-        ],
+        "album_key": row["album_key"],
+        "track_paths": row["track_paths"],
+        "folds_into": row["folds_into"],
+        "folds_into_key": row["folds_into_key"],
+        "was_folded_into_key": row["was_folded_into_key"],
+        "was_folded_into": row["was_folded_into"],
+        # The page may hold no card for a folded copy, or for the album a move leaves behind (its
+        # card listed one copy of each track), so both bring their own.
+        "card": _card(row) if not row["folds_into"] and (row["was_folded"] or row["id"] in left) else None,
     }
 
 
@@ -404,23 +440,16 @@ def decide_committed_folds(
     from psycopg import errors
 
     # Only a field the rule reads can make a save fold; any other edit answers without a read.
-    paths = {str(path) for path, values in updates.items()
+    paths = {str(path).strip() for path, values in updates.items()
              if str(path).strip() and isinstance(values, Mapping) and _DECIDING_FIELDS & set(values)}
     if not paths:
         return {"ok": True, "albums": []}
+    # The timeout, then one statement.
     with leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
         connection.execute(f"set local statement_timeout = {DECISION_TIMEOUT_MS}")
-        stored = PostgresLibraryBrowseRepository(config).build_track_file_entries_by_paths(paths)
-        if not stored:
-            return {"ok": True, "albums": []}
         try:
-            # Proposed rows equal to the stored ones: the rule over the committed library. A field the
-            # rule never reads, so the edited albums are laid as they are, not moved.
-            decision = decide_stray_folds(
-                connection, previous_entries=stored, updated_entries=stored, changed_fields={"title"},
-            )
+            rows = connection.execute(_COMMITTED_DECISION_SQL, {"paths": sorted(paths)}).fetchall()
         except (errors.QueryCanceled, errors.LockNotAvailable):
             connection.rollback()
             return {"ok": False, "code": "timed_out"}
-    folds = [album for album in decision["albums"] if album.get("folds_into")]
-    return {"ok": True, "inventory_mutation_revision": decision["inventory_mutation_revision"], "albums": folds}
+    return {"ok": True, "albums": [_album_answer(row, set()) for row in rows]}

@@ -19,6 +19,7 @@ from music_app.services.one_file_gaps import (
     STRONG_DIP_DB,
     LEVEL_SAMPLE_RATE,
     NOT_PLACED,
+    Levels,
     find_cuts,
     levels_from_pcm,
     measure_levels,
@@ -209,6 +210,60 @@ def test_silence_of_more_than_two_seconds_at_the_files_end_is_not_counted_in_the
 
     assert plan.fits, plan.reason
     assert [abs(cut.start_frame - first) <= 2 for cut, first in zip(plan.cuts[1:], firsts[1:4])] == [True] * 3
+
+
+def _music_levels(seconds: float, dips=()):
+    """Levels straight from frames, so long albums are cheap to build: music swelling 4 dB around -14 dB with a
+    breath of 4 frames at -30 dB every 3 s (too short to be a dip), and dips (second, dB under the music) of 0.4 s."""
+    values = bytearray(172 + round(4 * math.sin(2 * math.pi * frame / (3.7 * FRAMES_PER_SECOND)))
+                       for frame in range(round(seconds * FRAMES_PER_SECOND)))
+    for start in range(0, len(values), 3 * FRAMES_PER_SECOND):
+        values[start + 100:start + 104] = bytes([140]) * 4
+    for second, under_db in dips:
+        start = round(second * FRAMES_PER_SECOND) - 15
+        values[start:start + 30] = bytes([172 - round(2 * under_db)]) * 30
+    return Levels(bytes(values))
+
+
+# Four 150 s songs played 0.95 % slower: after the last real start (none here) the end spreads every place, the third
+# boundary from its length place at 450 s to about 454.3 s, more than twice the reach apart.
+_SLOWER = 600 * 1.0095
+_PURE, _SPREAD = 450.0, 450 * 1.0095
+
+
+@pytest.mark.parametrize("dips, near", [
+    ([(_PURE, 12)], _PURE),
+    ([(_SPREAD, 12)], _SPREAD),
+    ([(_PURE, 12), (_SPREAD, 16)], _SPREAD),
+    ([(_PURE, 16), (_SPREAD, 12)], _PURE),
+], ids=["dip at the length place", "dip at the spread place", "deeper at the spread place",
+        "deeper at the length place"])
+def test_a_spread_guess_after_the_last_real_start_takes_the_deeper_dip_near_its_spread_or_its_length_place(dips, near):
+    assert GUESS_REACH_FRAMES * 2 < (_SPREAD - _PURE) * FRAMES_PER_SECOND
+    plan = find_cuts(_music_levels(_SLOWER, dips), _ms([150, 150, 150, 150]))
+
+    assert plan.fits, plan.reason
+    cut = plan.cuts[3]
+    assert (cut.method, cut.uncertain) == ("quietest", True)
+    assert abs(cut.start_frame - near * FRAMES_PER_SECOND) <= 15, cut
+    # Without a dip at either place the spread place stays.
+    plain = find_cuts(_music_levels(_SLOWER), _ms([150, 150, 150, 150])).cuts[3]
+    assert plain.method == "expected" and abs(plain.start_frame - _SPREAD * FRAMES_PER_SECOND) <= 1
+
+
+def test_a_guess_never_reaches_into_the_silence_of_the_next_real_gap():
+    # A short song (3 s) runs on from the first and ends in a 2.5 s gap. The release puts the first boundary 1 s
+    # into it, within reach of that silence: the guess stays before the silence and at least a second before the
+    # gap's cut, so the short song keeps its sound.
+    pcm, firsts = _album([_song(30, frequency=330), _song(3, frequency=440), _gap(2.5), _song(30, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([32, 3.5, 30]))
+
+    assert plan.fits, plan.reason
+    guess, gap = plan.cuts[1], plan.cuts[2]
+    assert gap.method == "silence" and gap.start_frame == firsts[3] - CUT_LEAD_FRAMES
+    assert guess.uncertain and guess.start_frame < firsts[2]
+    assert guess.start_frame <= gap.start_frame - FRAMES_PER_SECOND
 
 
 def test_a_quiet_moment_beyond_the_guess_reach_of_its_length_place_is_never_taken():

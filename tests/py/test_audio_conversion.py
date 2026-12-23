@@ -222,7 +222,7 @@ def test_floating_point_audio_is_refused_with_a_readable_reason_and_nothing_is_w
 
     result = convert_album(_plan(tmp_path, [source], [(0, 0, None)]), ffmpeg_executable=FFMPEG)
 
-    assert (result.ok, result.reason, result.parts) == (False, FLOAT_AUDIO, ())
+    assert (result.ok, result.code, result.reason, result.parts) == (False, "float_audio", FLOAT_AUDIO, ())
     _assert_nothing_written(tmp_path)
 
 
@@ -236,11 +236,14 @@ def test_an_existing_final_path_a_changed_source_or_too_little_space_refuses_bef
     plan.parts[1].final_path.unlink()
 
     full = convert_album(plan, ffmpeg_executable=FFMPEG, disk_usage=lambda _folder: SimpleNamespace(free=1 << 20))
-    assert (full.ok, full.reason) == (False, NOT_ENOUGH_SPACE)
+    assert (full.ok, full.code, full.reason) == (False, "not_enough_space", NOT_ENOUGH_SPACE)
 
     source.write_bytes(source.read_bytes() + b"\0")
     changed = convert_album(plan, ffmpeg_executable=FFMPEG)
-    assert (changed.ok, changed.reason) == (False, SOURCE_CHANGED)
+    # A stable code beside the sentence: the Edits Queue clears the approval on exactly this case.
+    assert (changed.ok, changed.code, changed.reason) == (
+        False, "source_changed", "Saltwind.wv changed after it was approved, so nothing was written. Approve it again.")
+    assert SOURCE_CHANGED == "source_changed"
     _assert_nothing_written(tmp_path)
 
 
@@ -281,9 +284,10 @@ def test_audio_before_the_first_part_or_after_the_last_is_refused_never_left_out
 
 def test_an_album_of_sixty_songs_with_long_tags_is_converted_and_keeps_every_value_of_a_tag(tmp_path):
     # Sixty songs, each with a long comment: far past Windows' 32,767-character command line if they rode on it.
-    source = _encode(tmp_path / "Saltwind.wv", seconds=6, tones=(220, 330, 440, 550, 660, 770, 880, 990, 1100, 1210))
+    # Sixty songs of a fifth of a second each: what costs is a run per song, not the audio's length.
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1.2, tones=(220, 330, 440, 550, 660, 770, 880, 990, 1100, 1210))
     lyrics = "Fen Ash sings of salt and wind. " * 40
-    plan = _plan(tmp_path, [source], [(0, 75 * n, 75 * (n + 1) if n < 59 else None) for n in range(60)], cover=None)
+    plan = _plan(tmp_path, [source], [(0, 15 * n, 15 * (n + 1) if n < 59 else None) for n in range(60)], cover=None)
     plan = ConversionPlan(plan.step_id, plan.target, plan.sources, [
         Part(part.source_index, part.start_frame, part.end_frame, part.final_path,
              {**part.tags, "comment": lyrics, "artist": ["Mara Dune", "Fen Ash"]}) for part in plan.parts])
@@ -359,16 +363,16 @@ def test_ffmpegs_error_messages_never_stall_its_audio_and_a_run_has_a_time_limit
 
 
 def test_a_damaged_source_refuses_even_when_ffmpeg_ends_well(tmp_path):
-    source = _encode(tmp_path / "Saltwind.wv", seconds=4)
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
     damaged = bytearray(source.read_bytes())
     for at in range(len(damaged) // 3, len(damaged) // 3 + 4000):
         damaged[at] ^= 0x5A
     source.write_bytes(bytes(damaged))
 
-    result = convert_album(_plan(tmp_path, [source], [(0, 0, 300), (0, 300, 600), (0, 600, None)], MP3),
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, 75), (0, 75, 150), (0, 150, None)], MP3),
                            ffmpeg_executable=FFMPEG)
 
-    assert (result.ok, result.reason) == (False, DAMAGED_AUDIO)
+    assert (result.ok, result.code, result.reason) == (False, "damaged_audio", DAMAGED_AUDIO)
     _assert_nothing_written(tmp_path)
 
 
@@ -420,7 +424,8 @@ def test_every_ffmpeg_run_is_below_normal_priority(tmp_path, monkeypatch):
 
 
 def test_dsd256_is_refused_for_flac_with_a_readable_reason(tmp_path):
-    source = _dsf(tmp_path / "Saltwind.dsf", seconds=0.05, frequency=1000, amplitude=0.5, rate=11_289_600)
+    # A hundredth of a second is DSD256 all the same: the refusal is decided by its rate.
+    source = _dsf(tmp_path / "Saltwind.dsf", seconds=0.01, frequency=1000, amplitude=0.5, rate=11_289_600)
 
     result = convert_album(_plan(tmp_path, [source], [(0, 0, None)], cover=None), ffmpeg_executable=FFMPEG)
 
@@ -439,3 +444,57 @@ def test_a_dsd_wavpack_disc_image_is_converted_as_dsd_not_refused_as_floating_po
     assert result.ok, result.reason
     assert [(part.sample_rate, part.bit_depth) for part in result.parts] == [(rate, bits)] * 2
     assert all(abs(part.duration_ms - 1000) <= 26 for part in result.parts)
+
+
+# The tags the Edits Queue's split step passes for each song.
+FULL_TAGS = {
+    "title": "Song 1", "artist": ["Mara Dune", "Fen Ash"], "album": "Saltwind", "albumartist": "Kale Ensemble",
+    "tracknumber": "1", "tracktotal": "12", "discnumber": "1/2", "date": "2024-03-01", "originaldate": "1998",
+    "genre": "Folk", "comment": "Recorded at Hollow Pines.", "lyrics": "Salt and wind\nover Steel Gate",
+    "musicbrainz_albumid": "00000000-0000-4000-8000-000000000007",
+    "musicbrainz_releasegroupid": "00000000-0000-4000-8000-000000000008",
+    "musicbrainz_trackid": "00000000-0000-4000-8000-000000000009",
+    "musicbrainz_releasetrackid": "00000000-0000-4000-8000-00000000000a",
+    "musicbrainz_artistid": ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c"],
+    "musicbrainz_albumartistid": "00000000-0000-4000-8000-00000000000d",
+}
+
+
+def _one_song(tmp_path: Path, target: str, tags) -> ConversionPlan:
+    source = _encode(tmp_path / "Saltwind.wv", seconds=0.2, tones=(330,))
+    plan = _plan(tmp_path, [source], [(0, 0, None)], target, cover=None)
+    return ConversionPlan(plan.step_id, target, plan.sources, [Part(0, 0, None, plan.parts[0].final_path, tags)])
+
+
+def test_mp3_parts_keep_the_full_set_of_tags_the_split_step_passes(tmp_path):
+    result = convert_album(_one_song(tmp_path, MP3, FULL_TAGS), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    tags = _tags(result.parts[0].temp_path).tags
+    assert tags["TPE1"].text == ["Mara Dune", "Fen Ash"] and tags["TIT2"].text == ["Song 1"]
+    assert (tags["TRCK"].text, tags["TPOS"].text) == (["1/12"], ["1/2"]), "the totals ride with their numbers"
+    assert (str(tags["TDRC"].text[0]), str(tags["TDOR"].text[0])) == ("2024-03-01", "1998")
+    assert [frame.text for frame in tags.getall("COMM")] == [["Recorded at Hollow Pines."]]
+    assert [frame.text for frame in tags.getall("USLT")] == ["Salt and wind\nover Steel Gate"]
+    assert tags["TXXX:MusicBrainz Album Id"].text == ["00000000-0000-4000-8000-000000000007"]
+    assert tags["TXXX:MusicBrainz Artist Id"].text == ["00000000-0000-4000-8000-00000000000b",
+                                                       "00000000-0000-4000-8000-00000000000c"]
+    assert tags["UFID:http://musicbrainz.org"].data == b"00000000-0000-4000-8000-000000000009"
+    from mutagen.easyid3 import EasyID3
+    assert "comment" not in EasyID3.Get and "lyrics" not in EasyID3.Get, "the app's own EasyID3 keys are unchanged"
+
+
+def test_flac_parts_keep_the_full_set_of_tags_the_split_step_passes(tmp_path):
+    result = convert_album(_one_song(tmp_path, FLAC, FULL_TAGS), ffmpeg_executable=FFMPEG)
+
+    assert result.ok, result.reason
+    tags = _tags(result.parts[0].temp_path)
+    for name, value in FULL_TAGS.items():
+        assert tags[name] == ([value] if isinstance(value, str) else value), name
+
+
+def test_a_tag_a_part_cannot_keep_refuses_with_its_code(tmp_path):
+    result = convert_album(_one_song(tmp_path, MP3, {"title": "Song 1", "no such tag": "x"}), ffmpeg_executable=FFMPEG)
+
+    assert (result.ok, result.code) == (False, "tags_not_kept")
+    _assert_nothing_written(tmp_path)

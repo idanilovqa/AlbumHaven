@@ -504,6 +504,35 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.match(gate, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}[\s\S]*GATE_INPUT: \$\{\{ toJSON\(needs\) \}\}[\s\S]*mode: "fork"/);
 });
 
+// The results come from the step's own text: a job the validator requires but the step does not hand over fails here,
+// as it failed every complete run before 0.12.209 although the job itself had passed.
+test('the workflow hands every result the validator requires to it, so a green run gives a green gate', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8').replace(/\r\n/g, '\n');
+  const gate = workflow.slice(workflow.indexOf('\n  cloud_verification_gate:\n'));
+  const needs = [...gate.match(/\n    needs:\n((?:      - \w+\n)+)/)[1].matchAll(/- (\w+)/g)].map(([, job]) => job);
+  const step = gate.slice(gate.indexOf('- name: Validate trusted cloud conclusion\n')).split('\n      - name: ', 1)[0];
+  const jobOfVariable = new Map([...step.matchAll(/^ {10}(\w+): \$\{\{ needs\.(\w+)\.(?:result|outputs\.\w+_result)\b/gm)]
+    .map(([, variable, job]) => [variable, job]));
+  const handedOver = [...step.match(/jobResults = @\{\n([\s\S]*?)\n {12}\}/)[1].matchAll(/^ +(\w+) = (.+)$/gm)];
+  const jobResults = {};
+  for (const [, key, value] of handedOver) {
+    const jobs = [...value.matchAll(/\$env:(\w+)/g)].map(([, variable]) => jobOfVariable.get(variable));
+    assert.ok(jobs.length > 0 && jobs.every((job) => needs.includes(job)), `${key} must come from a job the gate needs`);
+    jobResults[key] = REVIEW_JOBS.includes(key) ? 'skipped' : 'success';
+  }
+  const input = {
+    ...validInput('trusted', 'none'),
+    selectedJobs: [...validInput().selectedJobs, ...ANDROID_JOBS],
+    jobResults,
+  };
+  assert.deepEqual(validateCloudVerificationGate(input).errors, []);
+  for (const key of Object.keys(jobResults)) {
+    const { [key]: _missing, ...others } = jobResults;
+    assert.equal(validateCloudVerificationGate({ ...input, jobResults: others }).conclusion, 'failure', `${key} is required`);
+  }
+});
+
 test('draft reviews remain inapplicable without authorizing the final cloud gate', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
   assert.equal(validateCloudVerificationGate({ ...validInput('trusted', 'none'), isDraft: true }).conclusion, 'failure');

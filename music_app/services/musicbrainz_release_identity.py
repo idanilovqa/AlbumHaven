@@ -296,8 +296,9 @@ def _resolve(context: dict[str, object], albums: list[dict[str, object]], mirror
         for kept in ("releases", "release_groups", "group_editions", "discogs_links"):
             if larger.get(kept):
                 outcome[kept] = {**(outcome.get(kept) or {}), **larger[kept]}
-    for album, result in zip(folded, outcome.get("albums") or []):
+    for whole, album, result in zip(albums, folded, outcome.get("albums") or []):
         _pair_copies(album, result)
+        _pair_second_copy(whole, result)
     return outcome
 
 
@@ -307,6 +308,8 @@ _WHOLE_ALBUM_SECONDS = 20 * 60
 _WHOLE_ALBUM_AGREEMENT = 0.05
 # Copies of one song differ by a few seconds at most.
 _COPY_SECONDS = 5
+# From this share of an album's songs held twice being copies, the second set is a copy of the first.
+_COPIED_SHARE = 2 / 3
 
 
 def fold_copies(album: dict[str, object]) -> dict[str, object]:
@@ -400,6 +403,40 @@ def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
             pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
                             "disc_number": local_disc_number(copy.get("disc_number"), untagged),
                             **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
+
+
+def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> None:
+    """A second copy ``fold_copies`` left as it is for a song or two ripped or spelled differently: once the
+    release is decided, each file with the title or the length of the paired file at its place takes that
+    song's release track, when enough of the second set's files have both (``_COPIED_SHARE``). It is no other
+    edition of the album then (``editions_aside``)."""
+    pairing = (result.get("edition") or {}).get("track_pairing") or []
+    tracks = {track["id"]: track for track in album.get("tracks") or [] if track.get("id") is not None}
+    named = {entry.get("local_track_id") for entry in pairing}
+
+    def place(track):
+        return int(track.get("disc_number") or 1), int(track.get("track_number") or 0)
+
+    songs = {place(tracks[entry["local_track_id"]]): tracks[entry["local_track_id"]]
+             for entry in pairing if entry.get("local_track_id") in tracks}
+    pairs, both, held_twice = [], 0, 0
+    for track in tracks.values():
+        song = songs.get(place(track))
+        if track["id"] in named or song is None or not place(track)[1]:
+            continue
+        titled = same_track_title(track.get("title"), song.get("title")) \
+            and part_numbers(str(track.get("title") or "")) == part_numbers(str(song.get("title") or ""))
+        timed = abs(float(track.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0)) <= _COPY_SECONDS
+        held_twice, both = held_twice + 1, both + (titled and timed)
+        if titled or timed:
+            pairs.append((track, song))
+    if not both or both < _COPIED_SHARE * held_twice:
+        return
+    _pair_copies({**album, "copies": pairs}, result)
+    copied = {track["id"] for track, _song in pairs}
+    if result.get("editions_aside"):
+        result["editions_aside"] = [left for left in (
+            [track for track in files if track.get("id") not in copied] for files in result["editions_aside"]) if left]
 
 
 def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]], mirror: _Mirror) -> dict[str, object]:

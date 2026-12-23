@@ -13,6 +13,7 @@ from music_app.services.musicbrainz_enrichment import _provider_outcome
 from music_app.services.musicbrainz_release_identity import (
     _decision,
     _pair_copies,
+    _pair_second_copy,
     artistless_decisions,
     certainty_marker,
     fold_copies,
@@ -343,3 +344,29 @@ def test_the_missing_disc_tag_of_an_untagged_copy_is_proposed_for_that_copy():
     assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"])
             for row in track_order_proposals(pairing, one_disc=False, in_order=True)] == [
         ("disc_number", 0, 1, "1"), ("disc_number", 0, 2, "1")]
+
+
+def test_a_second_copy_with_a_song_ripped_or_spelled_differently_is_paired_once_the_release_is_decided():
+    songs = [("Copper Tide", 200), ("Willow Stair", 240), ("North Lantern Road", 254), ("Slow Ember", 305),
+             ("Paper Harbour", 180), ("Glass Field", 210)]
+
+    def paired(*changed):
+        second = [{**track, "id": track["id"] + 50} for track in _files(songs)]
+        for number, change in changed:
+            second[number - 1].update(change)
+        album = {"title": "Tide", "tracks": [*_files(songs), *second]}
+        assert fold_copies(album) is album or not changed, "compared as it is"
+        result = {"editions_aside": [second], "edition": {"track_pairing": pair_tracks(_files(songs), {"media": [
+            {"position": 1, "tracks": _listed(songs)}]})["pairing"]}}
+        _pair_second_copy(album, result)
+        return ([(entry["local_track_id"], entry["release_position"]) for entry in result["edition"]["track_pairing"][6:]],
+                [[track["id"] for track in files] for files in result["editions_aside"]])
+
+    every = [(900150 + number, number) for number in range(1, 7)]
+    assert paired((2, {"duration_seconds": 258.0}), (5, {"title": "05xPaper Harbour"})) == (every, [])
+    # Neither its title nor its length: a song of its own.
+    assert paired((2, {"title": "Night One", "duration_seconds": 99.0})) == (
+        [entry for entry in every if entry[1] != 2], [[900152]])
+    # Half of the lengths differ: another edition, not a copy.
+    longer = [(number, {"duration_seconds": 400.0}) for number in (1, 2, 3)]
+    assert paired(*longer) == ([], [[900150 + number for number in range(1, 7)]])

@@ -19,6 +19,7 @@ const helperSource = fs.readFileSync(helperPath, 'utf8');
 const buttonComponentPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'button-component.js');
 const galleryMainComponentsPath = path.join(path.dirname(helperPath), 'gallery-main-components.js');
 const galleryMainComponentsSource = fs.readFileSync(galleryMainComponentsPath, 'utf8');
+const ratingsAndLoveSource = fs.readFileSync(path.join(path.dirname(helperPath), 'ratings-and-love.js'), 'utf8');
 const albumArtboxSource = fs.readFileSync(path.join(path.dirname(helperPath), 'album-artbox.js'), 'utf8');
 const bootstrapGalleryHandlersSource = fs.readFileSync(
   path.join(path.dirname(helperPath), 'bootstrap-gallery-event-handlers.js'),
@@ -277,6 +278,7 @@ function loadHelper() {
   vm.runInContext(albumTrackTableSource, context, {
     filename: path.join(path.dirname(helperPath), 'album-track-table.js'),
   });
+  vm.runInContext(ratingsAndLoveSource, context);
   vm.runInContext(albumArtboxSource, context, {
     filename: path.join(path.dirname(helperPath), 'album-artbox.js'),
   });
@@ -1823,8 +1825,8 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
   );
   assert.equal((markup.match(/class="album-track-table"/g) || []).length, 1);
   assert.equal((markup.match(/class="album-track-table__total"/g) || []).length, 1);
-  assert.match(markup, /<div class="album-track-table" data-track-path-column /);
-  assert.match(markup, /--cdt-columns: var\(--album-track-table-columns\)/);
+  assert.match(markup, /<div class="album-track-table" data-track-preference-columns data-track-mobile="grouped" data-track-path-column /);
+  assert.match(markup, /--cdt-columns: var\(--album-track-preference-columns\)/);
   assert.doesNotMatch(markup, /data-cdt-column="play"/);
   assert.match(markup, /data-cdt-column="number"/);
   assert.match(markup, /data-cdt-column="title"/);
@@ -1833,7 +1835,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
   assert.match(markup, /data-cdt-column="duration"/);
   assert.match(
     markup,
-    /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
+    /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="rating"[^>]*>Rating<\/div><div role="columnheader" data-cdt-column="love"[^>]*>Love<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
   assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. Guest<\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
@@ -4938,9 +4940,10 @@ test('collection artwork swaps between the compact header add control and body a
   assert.equal(header.innerHTML, '');
 });
 
-test('library-wide Loose Tracks keeps the established lightweight table', () => {
+test('library-wide Loose Tracks shows stars and Love, and no play counts', () => {
   const { context } = loadHelper();
-  context.window.AlbumHavenCapabilities = { isCurrentLibraryOwner: () => true };
+  loadLooseTracksHeaderOwners(context);
+  context.window.AlbumHavenCapabilities = { isCurrentLibraryOwner: () => true, allows: () => true };
   const markup = context.buildNonAlbumTrackSectionsMarkup([{
     path: 'C:/Music/Loose.flac',
     title: 'Loose',
@@ -4949,12 +4952,16 @@ test('library-wide Loose Tracks keeps the established lightweight table', () => 
   }]);
 
   assert.match(markup, />Track</);
-  assert.doesNotMatch(markup, />Rating<|>Popularity<|data-rating-choice/);
+  assert.match(markup, />Rating</);
+  assert.match(markup, /aria-valuenow="4"/);
+  assert.match(markup, /data-love-tier="loved"/);
+  assert.doesNotMatch(markup, />Popularity<|>Plays</);
 });
 
 test('collection detail and All Loose Tracks use the identical supported table columns', () => {
   const { context } = loadHelper();
-  context.window.AlbumHavenCapabilities = { isCurrentLibraryOwner: () => true };
+  loadLooseTracksHeaderOwners(context);
+  context.window.AlbumHavenCapabilities = { isCurrentLibraryOwner: () => true, allows: () => true };
   const track = {
     path: 'C:/Music/Night/a.flac',
     display_path: 'Night/a.flac',
@@ -4971,9 +4978,9 @@ test('collection detail and All Loose Tracks use the identical supported table c
   const collection = context.buildNonAlbumTrackSectionsMarkup([track], { collectionName: 'Night' });
   const looseTracks = context.buildNonAlbumTrackSectionsMarkup([{ ...track, exception_type: '' }]);
   for (const markup of [collection, looseTracks]) {
-    for (const label of ['Track', 'File path', 'Length']) assert.match(markup, new RegExp(`>${label}<`));
-    assert.doesNotMatch(markup, />Rating<|>Popularity<|>Plays<|data-rating-choice|album-track-table__love/);
-    assert.match(markup, /--cdt-mobile-columns: 36px minmax\(0, 1fr\) minmax\(54px, auto\)/);
+    for (const label of ['Track', 'File path', 'Rating', 'Length']) assert.match(markup, new RegExp(`>${label}<`));
+    assert.doesNotMatch(markup, />Popularity<|>Plays</);
+    assert.match(markup, /--cdt-mobile-columns: var\(--album-track-preference-columns\)/);
   }
   const columns = markup => [...markup.matchAll(/data-cdt-column="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(columns(collection), columns(looseTracks));

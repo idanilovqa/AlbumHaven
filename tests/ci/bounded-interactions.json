@@ -8082,6 +8082,106 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/ratings-and-love.js#initRatingsAndLove",
+      "action": "One delegated click, double-click and arrow-key listener for every star and heart; each acts on the one control it hit",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:click",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:dblclick",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#loadTrackPreference",
+      "action": "Read the stars and love of the one song the player shows, when no table has listed it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#loadTrackPreference:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/track-preferences"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#openRatingSheet",
+      "action": "Closing the phone rating panel steps back over its one history entry",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#openRatingSheet:event:close"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#saveTrackPreference",
+      "action": "Save the picked stars and love of one song; picks made during a save send only the last one",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#saveTrackPreference:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/track-preferences"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#setRating",
+      "action": "Save the picked stars of one album",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#setRating:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/album-ratings"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/save-fold-decisions.js#<top-level>",
       "action": "Show another page's save in this page: storage listeners installed by <top-level>",
       "entrypoints": [
@@ -13216,6 +13316,22 @@
       "rollback": "Deadlock part 3's read overlay: the Rules projection lays the pending ignored-repair intents over its rows in its one statement; reading them per rule or per album makes sql_statements grow."
     },
     {
+      "id": "py:routes/api_wave_b_asgi_routes.py#album_rating_write",
+      "action": "Serve POST /album-ratings",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#album_rating_write:route:POST /album-ratings"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/api_wave_b_asgi_routes.py#create_loop_pitch_preview",
       "action": "Serve POST /loops/pitch-preview",
       "entrypoints": [
@@ -13552,6 +13668,22 @@
       "action": "Serve POST /loops/reorder",
       "entrypoints": [
         "py:music_app/routes/api_wave_b_asgi_routes.py#reorder_saved_loops:route:POST /loops/reorder"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#track_preference_read",
+      "action": "Serve GET /track-preferences",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#track_preference_read:route:GET /track-preferences"
       ],
       "owners": [
         "music_app/routes/api_wave_b_asgi_routes.py"

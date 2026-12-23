@@ -22,7 +22,8 @@ LEGACY_CAPABILITY_KEYS = frozenset({
     "library.discovery.read", "library.virtual_discography.read",
     "library.opinions.read", "library.resources.read", "library.playlists.create",
     "library.playlists.manage", "library.playlists.items.manage",
-    "library.track_preferences.manage", "integration.lastfm.scrobbles.submit",
+    "library.track_preferences.manage", "library.album_preferences.manage",
+    "integration.lastfm.scrobbles.submit",
 })
 ASSIGNABLE_CAPABILITY_KEYS = (
     LEGACY_CAPABILITY_KEYS | CAPABILITY_KEYS | frozenset(CAPABILITY_ALIASES) | frozenset().union(*ROLE_PRESETS.values())

@@ -149,6 +149,7 @@ searchInput?.addEventListener('input', () => {
 
 window.addEventListener('popstate', () => {
   if (typeof handleImageLightboxPopState === 'function' && handleImageLightboxPopState()) return;
+  if (typeof handleRatingSheetPopState === 'function' && handleRatingSheetPopState()) return;
   // A phone-width page's own Back restores its parent's exact anchor: the saved place would land beside it.
   if (typeof handleMobilePagePopState === 'function' && handleMobilePagePopState()) return;
   handleGalleryBootstrapPopState();

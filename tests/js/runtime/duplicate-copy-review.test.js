@@ -208,6 +208,8 @@ function loadAlbumComposition() {
     state: { modalReleases: [], modalDuplicateSourceIndices: { release: 1 }, ui: {} },
     document: { documentElement: { getAttribute: () => null } },
     getTrackModalElements: () => els,
+    buildAlbumRatingHtml: () => '',
+    noteTrackPreference: () => ({}),
     ButtonComponent: { renderActionButton: () => '', renderButton: () => '' },
     buildAlbumCoverSourceMarkersHtml: () => '',
     albumHasDisplayCover: () => false,

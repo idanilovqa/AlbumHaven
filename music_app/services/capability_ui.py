@@ -72,6 +72,8 @@ ACTION_SELECTORS = MappingProxyType({
 UI_ACTIONS = tuple(sorted({
     *CAPABILITY_KEYS, *ACTION_SELECTORS, *UTILITY_TAB_ACTIONS.values(),
     *(action for actions in CAPABILITY_ACTIONS.values() for action in actions),
+    # Ratings and Love stay visible without these; the page only stops offering the change.
+    "library.album_preferences.manage", "library.track_preferences.manage",
 }))
 
 

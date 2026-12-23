@@ -98,6 +98,7 @@ function buildAlbumTrackCreditHtml(credit) {
 // credit shares its Play button's height; album-track-table.css).
 function applyAlbumTrackRows(root, trackRows) {
   if (!root?.querySelectorAll || !Array.isArray(trackRows)) return;
+  if (typeof applyTrackPreferences === 'function') applyTrackPreferences(root, trackRows);
   const byPath = new Map(trackRows.map((row) => [String(row?.path || ''), row]));
   let credited = false;
   for (const row of root.querySelectorAll('[data-track-row-path]')) {
@@ -163,6 +164,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     column.key,
     { content: String(column.cell(track, index) || '') },
   ]));
+  const preferenceCells = config.preferences ? {
+    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference) }) },
+  } : {};
   return {
     key: trackIdentity || `${index + 1}`,
     className: classes.join(' '),
@@ -174,6 +179,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     cells: {
       number: { content: `${track.isPlaying ? ALBUM_TRACK_SPECTRUM_HTML : ''}<span class="album-track-table__number-play"><span class="album-track-table__number">${escapeHtml(trackNumber)}</span>${buildAlbumTrackPlayButtonHtml(track)}</span>` },
       title: { content: titleHtml },
+      ...preferenceCells,
       ...optionalCells,
       path: { content: `<span class="album-track-table__path" title="${escapeHtml(displayPath)}">${escapeHtml(displayPath)}</span>` },
       problem: { content: problemHtml },
@@ -252,7 +258,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     ...(showPath ? ['minmax(0, .9fr)'] : []),
     ...(hasProblemColumn ? ['20px'] : []),
     'minmax(54px, auto)',
-  ].join(' ') : 'var(--album-track-table-columns)';
+  ].join(' ') : `var(--album-track-${config.preferences ? 'preference' : 'table'}-columns)`;
   return {
     id: `${idPrefix}-tracks-${groupIndex + 1}`,
     ariaLabel: label ? `${ariaLabel} — ${label}` : ariaLabel,
@@ -263,6 +269,10 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
     columnsConfig: [
       { key: 'number', label: '#' },
       { key: 'title', label: 'Track' },
+      ...(config.preferences ? [
+        { key: 'rating', label: 'Rating' },
+        { key: 'love', label: 'Love' },
+      ] : []),
       ...optionalColumns.map((column) => ({
         key: column.key,
         label: column.label,
@@ -384,7 +394,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

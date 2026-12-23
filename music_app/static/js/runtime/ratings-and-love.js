@@ -1,0 +1,378 @@
+// Star ratings and Love: the controls, and saving what a person picks. Every control for the same album or
+// song on the page changes at once; a save that fails puts the saved value back.
+const LOVE_TIERS = ['off', 'loved', 'obsessed'];
+const LOVE_LABELS = {
+  off: 'Not loved. Love this song',
+  loved: 'Loved. Mark this song as obsessed',
+  obsessed: 'Obsessed. Remove love from this song',
+};
+const LOVE_ICON_SVG = '<svg class="love-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="love-icon__flame" transform="translate(-4 -10.666667) scale(1.333333)"><path d="M12 1c2 4 5 4 4 9 2-1 3-3 3-5 4 5 5 9 2 14-2 3-5 4-9 4S5 22 3 19C0 14 3 10 6 7c-1 3 0 5 2 6-1-5 4-6 4-12Z"/><path class="love-icon__flame-core" d="M12 5c1 4 5 5 3 10 2-1 3-3 3-5 4 6 1 11-6 11-6 0-9-5-5-10 0 3 1 4 3 5-1-4 2-6 2-11Z"/></g><path class="love-icon__heart" d="M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z"/></svg>';
+
+function canManagePreferences(kind) {
+  return window.AlbumHavenCapabilities?.allows?.(`library.${kind}_preferences.manage`) === true;
+}
+
+function preferenceSelector(attribute, value) {
+  return `[${attribute}="${String(value).replace(/["\\]/g, '\\$&')}"]`;
+}
+
+// One save at a time for each album or song. Picks made meanwhile are not queued: only the last one is sent.
+const preferenceSaves = new Map();
+
+function savePreference(key, { previous, next, show, send }) {
+  show(next);
+  const running = preferenceSaves.get(key);
+  if (running) {
+    running.next = next;
+    return running.done;
+  }
+  const save = { next };
+  preferenceSaves.set(key, save);
+  save.done = (async () => {
+    let saved = previous;
+    try {
+      while (save.next !== saved) {
+        const sending = save.next;
+        await send(sending);
+        saved = sending;
+      }
+    } catch (error) {
+      show(saved);
+      showToast(error?.message || 'The change was not saved.', 'error', 3200);
+    } finally {
+      preferenceSaves.delete(key);
+    }
+  })();
+  return save.done;
+}
+
+function preferenceRequest(body) {
+  return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function requireSaved(request) {
+  const response = await request;
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.ok !== true) throw new Error(payload?.error || 'The change was not saved.');
+}
+
+// --- Songs ---------------------------------------------------------------------------------------------------
+
+// What the page knows about each song it has shown: the preference object its payload holds, so a table drawn
+// again from that payload shows the change, and the reference a member saves it by (the owner uses the path).
+const trackPreferences = new Map();
+
+function noteTrackPreference(identity, holder, mediaRef = '') {
+  const key = String(identity || '');
+  if (!key || !holder) return null;
+  const preference = holder.track_preference || holder.track_preference_overlay || {};
+  if (!holder.track_preference) holder.track_preference = preference;
+  // A payload read before a save finished must not put the old value back.
+  Object.assign(preference, preferenceSaves.get(`track:${key}`)?.next);
+  trackPreferences.set(key, {
+    preference,
+    mediaRef: String(mediaRef || '') || trackPreferences.get(key)?.mediaRef || '',
+  });
+  return preference;
+}
+
+function trackLoveTier(preference) {
+  return LOVE_TIERS.includes(preference?.love_tier) ? preference.love_tier : 'off';
+}
+
+function trackRatingValue(preference) {
+  const rating = preference?.rating;
+  return Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : 0;
+}
+
+function trackPreferenceTarget(identity) {
+  const mediaRef = trackPreferences.get(identity)?.mediaRef;
+  if (mediaRef) return { media_ref: mediaRef };
+  return window.AlbumHavenCapabilities?.isCurrentLibraryOwner?.() ? { track_ref: identity } : null;
+}
+
+function canChangeTrackPreference(identity) {
+  return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
+}
+
+function buildLoveButtonHtml({ identity, tier = 'off', className = '' }) {
+  const classes = ['love-button', className].filter(Boolean).join(' ');
+  if (!canChangeTrackPreference(identity)) {
+    const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
+    return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
+  }
+  return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}" aria-label="${LOVE_LABELS[tier]}" title="${LOVE_LABELS[tier]}">${LOVE_ICON_SVG}</button>`;
+}
+
+function buildTrackRatingHtml({ identity, value = 0, title = '' }) {
+  return buildGalleryRatingHtml({
+    value,
+    maximum: 5,
+    label: 'Song rating',
+    className: 'album-track-table__track-rating',
+    interactive: canChangeTrackPreference(identity),
+    dataAttributes: { 'rating-track': identity, 'rating-title': title },
+  });
+}
+
+function showTrackPreference(identity, chosen) {
+  const known = trackPreferences.get(identity);
+  if (known) Object.assign(known.preference, chosen);
+  document.querySelectorAll(preferenceSelector('data-love-track', identity))
+    .forEach((button) => paintLoveButton(button, trackLoveTier(chosen)));
+  document.querySelectorAll(preferenceSelector('data-rating-track', identity))
+    .forEach((row) => paintRating(row, trackRatingValue(chosen)));
+}
+
+// The server stores a song's stars and love together, so they are saved together: two saves at once could each
+// put back what the other changed.
+function saveTrackPreference(identity, change) {
+  const target = trackPreferenceTarget(identity);
+  if (!target) return null;
+  const known = trackPreferences.get(identity)?.preference;
+  const previous = { rating: trackRatingValue(known) || null, love_tier: trackLoveTier(known) };
+  return savePreference(`track:${identity}`, {
+    previous,
+    next: { ...previous, ...change },
+    show: (chosen) => showTrackPreference(identity, chosen),
+    send: (chosen) => requireSaved(fetch('/track-preferences', preferenceRequest({ ...target, track_preference: chosen }))),
+  });
+}
+
+function paintLoveButton(button, tier) {
+  if (button.dataset.loveTier === tier && button.title) return;
+  button.dataset.loveTier = tier;
+  button.setAttribute('aria-label', LOVE_LABELS[tier]);
+  button.title = LOVE_LABELS[tier];
+}
+
+function cycleTrackLove(button) {
+  const tier = LOVE_TIERS[(LOVE_TIERS.indexOf(button.dataset.loveTier) + 1) % LOVE_TIERS.length];
+  return saveTrackPreference(button.dataset.loveTrack, { love_tier: tier });
+}
+
+// Song rows drawn from a gallery copy get their stars and heart when Album Details arrives.
+function applyTrackPreferences(root, trackRows) {
+  for (const row of trackRows) {
+    const identity = String(row?.path || row?.track_ref || '');
+    const preference = noteTrackPreference(identity, row, row?.preference_ref);
+    if (!preference) continue;
+    const element = root.querySelector(preferenceSelector('data-track-row-path', identity));
+    const love = element?.querySelector('[data-cdt-column="love"]');
+    const rating = element?.querySelector('[data-cdt-column="rating"]');
+    if (!love || !rating) continue;
+    const button = love.querySelector('[data-love-track]');
+    if (button) paintLoveButton(button, trackLoveTier(preference));
+    else love.innerHTML = buildLoveButtonHtml({ identity, tier: trackLoveTier(preference) });
+    const stars = rating.querySelector('.rating-row.is-interactive');
+    if (stars) paintRating(stars, trackRatingValue(preference));
+    else rating.innerHTML = buildTrackRatingHtml({ identity, value: trackRatingValue(preference), title: row.title });
+  }
+}
+
+// The player's heart follows the song it shows. A song no table has shown (a restored session) is read once.
+function syncPlayerLove(button, track) {
+  const identity = String(track?.path || '');
+  if (track?.mediaRef && !trackPreferences.has(identity)) noteTrackPreference(identity, {}, track.mediaRef);
+  button.hidden = !canChangeTrackPreference(identity);
+  if (button.hidden) return;
+  if (!button.firstElementChild) button.innerHTML = LOVE_ICON_SVG;
+  const preference = trackPreferences.get(identity)?.preference;
+  paintLoveButton(button, trackLoveTier(preference));
+  if (button.dataset.loveTrack === identity) return;
+  button.dataset.loveTrack = identity;
+  if (!preference?.love_tier) void loadTrackPreference(identity);
+}
+
+async function loadTrackPreference(identity) {
+  try {
+    const query = new URLSearchParams(trackPreferenceTarget(identity));
+    const response = await fetch(`/track-preferences?${query}`, { headers: { Accept: 'application/json' } });
+    const payload = response.ok ? await response.json() : null;
+    if (!payload?.track_preference) return;
+    showTrackPreference(identity, noteTrackPreference(identity, { track_preference: payload.track_preference }));
+  } catch (_error) {
+    // The heart stays as it is; the next song or a table that lists this one brings the value.
+  }
+}
+
+// --- Albums --------------------------------------------------------------------------------------------------
+
+function albumRatingKey(album) {
+  return String(album?.key || '').trim();
+}
+
+function getAlbumCardRating(album) {
+  const rating = album?.album_preference?.rating;
+  return Number.isInteger(rating) && rating >= 1 && rating <= 10 ? rating : null;
+}
+
+function buildAlbumRatingHtml(album, { className = '' } = {}) {
+  const value = getAlbumCardRating(album) || 0;
+  const albumKey = albumRatingKey(album);
+  const interactive = Boolean(albumKey) && canManagePreferences('album');
+  return buildGalleryRatingHtml({
+    value,
+    maximum: 10,
+    label: interactive ? 'Album rating' : value ? `Album rating ${value}/10` : 'Album unrated',
+    className,
+    interactive,
+    dataAttributes: interactive ? { 'rating-album': albumKey, 'rating-title': String(album?.display_name || album?.name || '') } : {},
+  });
+}
+
+function showAlbumRating(albumKey, value) {
+  const held = new Set([
+    ...flattenVisibleAlbums(),
+    ...(state.modalReleases || []),
+    getIndexedAlbum(albumKey),
+    trackModalHydratedAlbumDetails.get(albumKey),
+  ]);
+  for (const album of held) {
+    if (!album || albumRatingKey(album) !== albumKey) continue;
+    album.album_preference = { ...album.album_preference, rating: value || null };
+  }
+  document.querySelectorAll(preferenceSelector('data-rating-album', albumKey)).forEach((row) => {
+    paintRating(row, value);
+    // The card already shows the rating: the next refresh keeps it instead of drawing it again.
+    const card = row.closest('[data-gallery-card-render-key]');
+    const album = card && getIndexedAlbum(albumKey);
+    if (album) card.setAttribute('data-gallery-card-render-key', getAlbumCardRenderKey(album));
+  });
+}
+
+// --- The star control ----------------------------------------------------------------------------------------
+
+function ratingValueText(value, maximum) {
+  return value ? `${value} out of ${maximum}` : 'Not rated';
+}
+
+function paintRating(row, value) {
+  const maximum = Number(row.dataset.ratingMaximum);
+  row.dataset.ratingValue = String(value);
+  row.querySelectorAll('.star').forEach((star, index) => {
+    star.classList.toggle('filled', index < value);
+    star.textContent = index < value ? '\u2605' : '\u2606';
+  });
+  const stars = row.querySelector('.stars');
+  stars.setAttribute('aria-valuenow', String(value));
+  stars.setAttribute('aria-valuetext', ratingValueText(value, maximum));
+  const text = row.querySelector('.rating-text');
+  if (text) text.textContent = value ? `${value}/${maximum}` : '';
+  const open = row.querySelector('[data-open-rating-sheet]');
+  if (open) {
+    open.dataset.ratingShort = value ? `${value}/${maximum}` : '\u2606';
+    open.setAttribute('aria-label', `Change rating. ${ratingValueText(value, maximum)}`);
+  }
+}
+
+function setRating(row, next) {
+  const previous = Number(row.dataset.ratingValue) || 0;
+  const albumKey = row.dataset.ratingAlbum;
+  if (next === previous) return null;
+  if (albumKey) {
+    return savePreference(`album:${albumKey}`, {
+      previous,
+      next,
+      show: (value) => showAlbumRating(albumKey, value),
+      send: (value) => requireSaved(fetch('/album-ratings', preferenceRequest({ album_key: albumKey, rating: value || null }))),
+    });
+  }
+  return saveTrackPreference(row.dataset.ratingTrack, { rating: next || null });
+}
+
+function ratingFromKey(key, value, maximum) {
+  if (key === 'ArrowRight' || key === 'ArrowUp') return Math.min(maximum, value + 1);
+  if (key === 'ArrowLeft' || key === 'ArrowDown') return Math.max(0, value - 1);
+  if (key === 'End') return maximum;
+  if (['Home', 'Delete', 'Backspace', '0'].includes(key)) return 0;
+  return /^[1-9]$/.test(key) && Number(key) <= maximum ? Number(key) : null;
+}
+
+// Back closes the open stars and leaves the page under them as it was.
+let ratingSheetHistoryOpen = false;
+
+function handleRatingSheetPopState() {
+  if (!ratingSheetHistoryOpen) return false;
+  ratingSheetHistoryOpen = false;
+  document.getElementById('rating-sheet').close();
+  return true;
+}
+
+function handleRatingSheetClose() {
+  if (ratingSheetHistoryOpen) window.history.back();
+}
+
+// Phones have no room for stars a finger can hit, so a rating opens large ones at the bottom of the screen.
+function openRatingSheet(row) {
+  let sheet = document.getElementById('rating-sheet');
+  if (!sheet) {
+    document.body.insertAdjacentHTML('beforeend', '<dialog class="rating-sheet" id="rating-sheet" tabindex="-1" aria-labelledby="rating-sheet-title"><h2 class="rating-sheet__title" id="rating-sheet-title"></h2><div class="rating-sheet__stars"></div><div class="rating-sheet__actions"></div></dialog>');
+    sheet = document.getElementById('rating-sheet');
+    sheet.addEventListener('close', handleRatingSheetClose);
+    sheet.querySelector('.rating-sheet__actions').innerHTML = ButtonComponent.renderButton({
+      label: 'Clear rating', attributes: { 'data-clear-rating': '1' },
+    }) + ButtonComponent.renderButton({ label: 'Close', attributes: { 'data-close-rating-sheet': '1' } });
+  }
+  const { ratingAlbum, ratingTrack, ratingTitle } = row.dataset;
+  sheet.querySelector('.rating-sheet__title').textContent = ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating');
+  sheet.querySelector('.rating-sheet__stars').innerHTML = buildGalleryRatingHtml({
+    value: Number(row.dataset.ratingValue) || 0,
+    maximum: Number(row.dataset.ratingMaximum),
+    label: ratingAlbum ? 'Album rating' : 'Song rating',
+    interactive: true,
+    dataAttributes: ratingAlbum ? { 'rating-album': ratingAlbum } : { 'rating-track': ratingTrack },
+  });
+  sheet.showModal();
+  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
+  ratingSheetHistoryOpen = true;
+  sheet.focus();
+}
+
+// Capture phase: a pick must not also open the album, play the song or select its row.
+function handlePreferenceClick(event) {
+  const target = event.target;
+  const love = target.closest?.('button[data-love-track]');
+  const star = target.closest?.('.rating-row.is-interactive [data-rating-choice]');
+  const open = target.closest?.('[data-open-rating-sheet]');
+  const sheet = target.closest?.('#rating-sheet');
+  const row = (star || open)?.closest('.rating-row');
+  if (!love && !row && !sheet) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (love) {
+    cycleTrackLove(love);
+  } else if (open || (star && !sheet && usesMobilePageLayout())) {
+    openRatingSheet(row);
+  } else if (star) {
+    const choice = Number(star.dataset.ratingChoice);
+    setRating(row, choice === Number(row.dataset.ratingValue) ? 0 : choice);
+    sheet?.close();
+  } else if (target.closest('[data-clear-rating]')) {
+    setRating(sheet.querySelector('.rating-row'), 0);
+    sheet.close();
+  } else if (target === sheet || target.closest('[data-close-rating-sheet]')) {
+    sheet.close();
+  }
+}
+
+function handlePreferenceDoubleClick(event) {
+  if (event.target.closest?.('.rating-row.is-interactive, [data-love-track]')) event.stopPropagation();
+}
+
+function handlePreferenceKeydown(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const row = event.target.closest?.('.stars[role="slider"]')?.closest('.rating-row');
+  if (!row) return;
+  const next = ratingFromKey(event.key, Number(row.dataset.ratingValue) || 0, Number(row.dataset.ratingMaximum));
+  if (next === null) return;
+  event.preventDefault();
+  event.stopPropagation();
+  setRating(row, next);
+}
+
+function initRatingsAndLove() {
+  document.addEventListener('click', handlePreferenceClick, true);
+  document.addEventListener('dblclick', handlePreferenceDoubleClick, true);
+  document.addEventListener('keydown', handlePreferenceKeydown, true);
+}

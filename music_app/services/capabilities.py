@@ -94,7 +94,7 @@ _OWNER_ADDITIONAL_ACTIONS = frozenset({
     "library.playlists.settings.manage", "library.playlists.access.manage",
     "library.refresh", "library.refresh.cancel", "library.relations.retry",
     "library.refresh.read", "library.settings.read", "library.settings.manage",
-    "library.tasks.read", "library.track_preferences.manage",
+    "library.tasks.read", "library.track_preferences.manage", "library.album_preferences.manage",
 })
 ROLE_PRESETS = MappingProxyType({
     "viewer": frozenset({"capability.view"}),

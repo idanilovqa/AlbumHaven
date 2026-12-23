@@ -80,6 +80,7 @@
           "tests/components/looseTracksTableDensity.spec.js",
           "tests/components/problemExclusionRuleOrder.spec.js",
           "tests/components/problemFilterMenuScroll.spec.js",
+          "tests/components/ratingsAndLove.spec.js",
           "tests/components/secondArtboxDuplicatePicture.spec.js",
           "tests/components/sharedSpinner.spec.js",
           "tests/components/sourceBadgeUnified.spec.js",

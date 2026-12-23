@@ -248,6 +248,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/playlists/{playlist_ref}/default-sort"): "library.playlists.settings.manage",
     ("POST", "/playlists/{playlist_ref}/playback-settings"): "library.playlists.settings.manage",
     ("POST", "/track-preferences"): "library.track_preferences.manage",
+    ("GET", "/track-preferences"): "library.track_preferences.manage",
+    ("POST", "/album-ratings"): "library.album_preferences.manage",
 }
 # The app shell's addresses: signed out, each opens the sign-in page.
 _APP_SHELL_PATHS = frozenset({"/", "/albums", "/loose-tracks"})

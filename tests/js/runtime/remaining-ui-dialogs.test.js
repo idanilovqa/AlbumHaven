@@ -81,7 +81,7 @@ test('Album Details supplies mock-approved cover actions to AlbumArtbox', () => 
   assert.match(css, /\.track-modal-dialog:has\([^}]*editorial_canvas[^}]*\)\s*\{[^}]*grid-template-columns:\s*minmax\(228px,\s*288px\) minmax\(0,\s*1fr\)/s);
   assert.match(css, /\.track-modal-cover-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)[^}]*position:\s*relative/s);
   assert.doesNotMatch(css, /\.track-modal-cover-shell\s*\{[^}]*38px/s);
-  assert.match(css, /@media \(min-width:\s*721px\)[\s\S]*\.track-modal-cover-shell\s*\{[^}]*width:\s*auto[^}]*height:\s*min\(100%,\s*100cqw\)[^}]*aspect-ratio:\s*1/s);
+  assert.match(css, /@media \(min-width:\s*721px\)[\s\S]*\.track-modal-cover-shell\s*\{[^}]*width:\s*auto[^}]*height:\s*min\(calc\(100% - 36px\),\s*100cqw\)[^}]*aspect-ratio:\s*1/s);
   assert.doesNotMatch(css, /@media \(min-width:\s*721px\)[\s\S]*\.track-modal-cover-shell\s*\{[^}]*height:\s*100%/s);
   assert.doesNotMatch(renderer, /<div class="track-modal-cover-tools">/);
 });

@@ -27,6 +27,7 @@
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
       "js/runtime/gallery-main-components.js",
+      "js/runtime/ratings-and-love.js",
       "js/runtime/gallery-main-state.js",
       "js/runtime/gallery-card-component.js",
       "js/runtime/album-details-components.js",
@@ -536,10 +537,28 @@
         "UnfoldingActionButton"
       ]
     },
+    "LoveButton": {
+      "templates": [
+        "index.html"
+      ],
+      "modules": [
+        "js/runtime/ratings-and-love.js"
+      ],
+      "selectors": [
+        "love-button"
+      ],
+      "css": [
+        "css/runtime/non-album-and-player.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
     "Rating": {
       "templates": [],
       "modules": [
-        "js/runtime/gallery-main-components.js"
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/ratings-and-love.js"
       ],
       "selectors": [
         "rating-row"
@@ -818,6 +837,21 @@
       ],
       "hostReads": []
     },
+    "js/runtime/ratings-and-love.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/tag-editor-and-optimistic-updates.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/gallery-main-state.js": {
       "requires": [
         "js/runtime/mobile-navigation.js"
@@ -1059,6 +1093,7 @@
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1260,6 +1295,7 @@
         "js/runtime/mobile-navigation.js",
         "js/runtime/player-loop-playback.js",
         "js/runtime/player-track-source.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/running-line.js"
       ],
       "hostReads": []
@@ -1575,6 +1611,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/player-track-source.js",
         "js/runtime/problem-exclusion-mutations.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/save-fold-decisions.js",
         "js/runtime/session-csrf-fetch.js",
@@ -1674,6 +1711,7 @@
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/player-and-waveform.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/startup-metrics-helpers.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1700,6 +1738,7 @@
         "js/runtime/player-state-persistence-helpers.js",
         "js/runtime/player-streaming-engine.js",
         "js/runtime/player-waveform-peaks.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/running-line.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
@@ -1866,6 +1905,7 @@
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/gallery-return-place.js",
         "js/runtime/mobile-navigation.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/track-modal-lightbox-helpers.js"
       ],
@@ -1902,6 +1942,7 @@
         "js/runtime/player-state-persistence-helpers.js",
         "js/runtime/player-streaming-engine.js",
         "js/runtime/preview-move-attention.js",
+        "js/runtime/ratings-and-love.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/shell-navigation-drawer.js",
         "js/runtime/startup-metrics-helpers.js",

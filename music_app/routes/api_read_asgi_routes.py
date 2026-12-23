@@ -221,10 +221,97 @@ def _project_album_payload_for_request(
     request: Request, payload: object, *, include_duplicate_copy_review: bool = False,
 ) -> object:
     payload = project_ordered_covers_for_request(request, payload)
+    payload = _project_member_preferences_for_request(request, payload)
     payload = _project_non_album_tracks_for_request(request, payload)
     return _project_missing_album_actions_for_request(
         request, payload, include_duplicate_copy_review=include_duplicate_copy_review,
     )
+
+
+# Projected separately, with their references, by _project_non_album_tracks_for_request.
+_LOOSE_TRACK_LIST_KEYS = frozenset({"non_album_tracks", "library_non_album_tracks"})
+
+
+def _project_member_preferences_for_request(request: Request, payload: object) -> object:
+    """Library payloads carry the owner's ratings and loves. Another member gets a copy with their own
+    instead: one keyed read for the payload's albums and one for its tracks. The payload itself may be a
+    shared cache entry, so it is never changed here."""
+    actor = request.state.current_actor
+    if is_current_library_owner(actor):
+        return payload
+    track_fields = ("track_preference", "track_preference_overlay")
+    album_keys: set[str] = set()
+    track_refs: set[str] = set()
+
+    def album_key_of(album: dict[str, object]) -> str:
+        return str(album.get("key") or album.get("album_ref") or "").strip()
+
+    def track_ref_of(track: dict[str, object]) -> str:
+        return str(track.get("path") or track.get("track_ref") or "").strip()
+
+    def collect(value: object) -> None:
+        if isinstance(value, list):
+            for nested in value:
+                collect(nested)
+        elif isinstance(value, dict):
+            if "album_preference" in value:
+                album_keys.add(album_key_of(value))
+            if any(field in value for field in track_fields):
+                track_refs.add(track_ref_of(value))
+            for key, nested in value.items():
+                if key not in _LOOSE_TRACK_LIST_KEYS:
+                    collect(nested)
+
+    collect(payload)
+    album_keys.discard("")
+    track_refs.discard("")
+    config = _app_config(request)
+    scope = {"account_id": actor.account_id, "library_id": actor.current_library_id}
+    ratings = PostgresAlbumRatingsService(config).load_account_album_ratings(
+        sorted(album_keys), **scope,
+    ) if album_keys else {}
+    preferences = build_track_preference_overlay_lookup(
+        config, actor_id=str(actor.account_id), track_refs=sorted(track_refs), **scope,
+    ) if track_refs else {}
+    # Only an open album's songs can be loved or rated, and a member may not name a song by its file path.
+    references: dict[str, str] = {}
+    if track_refs and isinstance(payload, dict) and isinstance(payload.get("track_rows"), list):
+        if allowed_actions_for_request(
+            request, ("library.track_preferences.manage",),
+        ).as_payload().get("library.track_preferences.manage") is True:
+            try:
+                _expires_at, issued = PlaybackReferenceService({
+                    **request.app.state.config, **request.app.state.auth_policy_config,
+                }).issue_for_listing(actor, sorted(track_refs))
+            except PlaybackContractError as error:
+                raise HTTPException(error.status_code, str(error)) from None
+            references = {path: item["resumeToken"] for path, item in issued.items()}
+
+    def project(value: object, album_overlay: dict[str, object] | None = None) -> object:
+        if isinstance(value, list):
+            nested = [project(item, album_overlay) for item in value]
+            return nested if any(a is not b for a, b in zip(nested, value)) else value
+        if not isinstance(value, dict):
+            return value
+        if "album_preference" in value and (album_key_of(value) or album_overlay is None):
+            album_overlay = default_album_preference_overlay()
+            album_overlay.update(ratings.get(album_key_of(value), {}))
+        changes: dict[str, object] = {
+            key: projected for key, item in value.items()
+            if isinstance(item, (dict, list)) and key not in _LOOSE_TRACK_LIST_KEYS
+            and (projected := project(item, album_overlay)) is not item
+        }
+        if "album_preference" in value:
+            changes["album_preference"] = dict(album_overlay)
+        track_ref = track_ref_of(value)
+        for field in track_fields:
+            if field in value:
+                changes[field] = dict(preferences.get(track_ref) or default_track_preference_overlay())
+                if track_ref in references:
+                    changes["preference_ref"] = references[track_ref]
+        return {**value, **changes} if changes else value
+
+    return project(payload)
 
 
 def _attach_local_cover_sources_for_request(request: Request, payload: object) -> object:
@@ -253,7 +340,7 @@ def _project_non_album_tracks_for_request(request: Request, payload: object) -> 
     if is_current_library_owner(actor):
         return payload
 
-    track_list_keys = frozenset({"non_album_tracks", "library_non_album_tracks"})
+    track_list_keys = _LOOSE_TRACK_LIST_KEYS
     paths: list[str] = []
     seen_paths: set[str] = set()
 

@@ -68,22 +68,28 @@ test('GalleryCardInfo keeps artist and year together with ten-point rating, trac
   assert.equal((infoHtml.match(/<span class="star(?: filled)?">/g) || []).length, 10);
 });
 
-test('shared rating renderer optionally exposes accessible star buttons', () => {
+test('an interactive rating is one keyboard stop that names its value', () => {
   const context = loadGalleryCard();
   const html = context.buildGalleryRatingHtml({
     value: 2,
     maximum: 5,
-    label: 'Track rating',
+    label: 'Song rating',
     interactive: true,
-    dataAttributes: { 'track-ref': 'C:/Music/a&b.flac' },
+    dataAttributes: { 'rating-track': 'C:/Music/a&b.flac' },
   });
 
-  assert.match(html, /class="stars" role="group" aria-label="Track rating"/);
-  assert.equal((html.match(/<button class="star-button star/g) || []).length, 5);
-  assert.equal((html.match(/aria-pressed="true"/g) || []).length, 2);
-  assert.equal((html.match(/aria-pressed="false"/g) || []).length, 3);
-  assert.match(html, /data-rating-choice="3" aria-label="Rate 3 out of 5"/);
-  assert.match(html, /data-track-ref="C:\/Music\/a&amp;b\.flac"/);
+  assert.match(html, /^<div class="rating-row is-interactive" [^>]*data-rating-track="C:\/Music\/a&amp;b\.flac"/);
+  assert.match(html, /class="stars" role="slider" tabindex="0" aria-label="Song rating" aria-valuemin="0" aria-valuemax="5" aria-valuenow="2" aria-valuetext="2 out of 5"/);
+  assert.equal((html.match(/data-rating-choice="/g) || []).length, 5);
+  assert.equal((html.match(/class="star filled"/g) || []).length, 2);
+  assert.equal((html.match(/<button/g) || []).length, 1, 'only the button that opens the large stars');
+});
+
+test('a rating the viewer cannot change stays a labelled picture', () => {
+  const html = loadGalleryCard().buildGalleryRatingHtml({ value: 8, maximum: 10, label: 'Album rating 8/10' });
+
+  assert.match(html, /class="stars" role="img" aria-label="Album rating 8\/10"/);
+  assert.doesNotMatch(html, /data-rating-choice|<button|tabindex/);
 });
 
 test('GalleryCardInfo keeps release year outside the artist motion text', () => {

@@ -78,6 +78,7 @@ _CAPABILITY_GROUPS = (
             ("library.playlists.manage", "Edit own playlists"),
             ("library.playlists.items.manage", "Manage playlist items"),
             ("library.track_preferences.manage", "Track preferences"),
+            ("library.album_preferences.manage", "Rate albums"),
             ("library.discovery.read", "Discovery and listening views"),
             ("library.loops.read", "View saved loops"),
             ("library.loops.media.read", "Play saved loop media"),

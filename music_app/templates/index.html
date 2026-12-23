@@ -311,6 +311,7 @@
         {% call ui_button(variant='icon', size='small', action='player-collapse', class_name='player-collapse-button', aria_label='Collapse player', title='Collapse player') %}‹{% endcall %}
         <button class="player-cover-button" type="button" id="player-cover-button" aria-label="Open album details" hidden></button>
         {{ playback_control_cluster('expanded-player', owner_id='global-player') }}
+        <button class="love-button player-love" type="button" id="player-love" data-love-tier="off" hidden></button>
       </div>
       <div class="player-main">
         <div class="player-meta">

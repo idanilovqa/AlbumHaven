@@ -830,7 +830,9 @@ _ALBUM_WRITE_FILES_SQL = _active_library_cte() + f"""
            -- A track a CUE sheet plays: its corrections go into the sheet (by the segments' key).
            exists (select 1 from library.cue_track_segments segment where segment.track_id = tracks.id) as cue,
            -- A moved found track is named by its title as the app shows it.
-           coalesce(tracks.corrected_title, tracks.title) as title
+           coalesce(tracks.corrected_title, tracks.title) as title,
+           -- The folder rule's lengths: one song under another title in two folders.
+           tracks.duration_seconds
     from library.local_albums local
     join active_library on active_library.library_id = local.library_id
     join library.local_tracks tracks on tracks.album_id = local.id

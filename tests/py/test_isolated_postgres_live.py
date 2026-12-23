@@ -520,6 +520,9 @@ def watcher_repair_inventory(monkeypatch, tmp_path):
             # the gallery build itself seeds without it.
             if startup_baseline:
                 _finish_live_startup(config)
+                # As after a first build: the albums it queued for separation (0464), by the background pass.
+                from music_app.services.album_separation_drain import drain
+                drain(config, connect=isolatedPostgres._connect)
 
         yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, config=config, roots=roots, adapter=adapter, entry=entry, seed=seed)
     finally:

@@ -14,13 +14,27 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
+def _length(title):
+    """A song's length, from its title: different songs differ, the same song keeps its length. Folders whose
+    songs are equally long at every shared position stay one album (the same songs, b8ee73fae)."""
+    return 150 + sum(map(ord, title)) % 200
+
+
 def _songs(fixture, folder, prefix, count):
     entries = []
     for number in range(1, count + 1):
         entry = fixture.entry(f"Library/{folder}/{number:02}.flac", album="Solenium")
-        entry.update(title=f"{prefix} song {number}", track_number=number)
+        entry.update(title=f"{prefix} song {number}", track_number=number,
+                     duration_seconds=_length(f"{prefix} song {number}"))
         entries.append(entry)
     return entries
+
+
+def _separate(fixture):
+    """The album separation pass (0464), which the app runs in the background after a publication."""
+    from music_app.services.album_separation_drain import drain
+
+    drain(fixture.config, connect=isolatedPostgres._connect)
 
 
 def _persist(fixture, entries):
@@ -29,6 +43,7 @@ def _persist(fixture, entries):
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={entry["path"]: entry for entry in entries})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
 
 
 def _albums(connection):
@@ -71,7 +86,8 @@ def _rate(connection, library_id, album_key, rating):
     account_id = connection.execute("select id from app.accounts order by id limit 1").fetchone()["id"]
     connection.execute(
         """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
-           values (%(account)s, %(library)s, %(key)s, %(rating)s, 'user')""",
+           values (%(account)s, %(library)s, %(key)s, %(rating)s, 'user')
+           on conflict (account_id, library_id, album_key) do update set rating = excluded.rating""",
         {"account": account_id, "library": library_id, "key": album_key, "rating": rating})
 
 
@@ -82,7 +98,8 @@ def _ratings(connection, library_id):
 
 
 def _rejoin(fixture, offset):
-    _persist(fixture, [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + offset}
+    _persist(fixture, [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + offset,
+                        "duration_seconds": _length(f"Tampa song {entry['track_number']}")}
                        for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)])
 
 
@@ -95,6 +112,7 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
     fixture = watcher_repair_inventory
     tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
     fixture.seed(*tampa)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         before = _albums(connection)
     assert len(before) == 1
@@ -126,7 +144,8 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
 
     # The second folder's songs become the first folder's: one album again, under the key. The part album held
     # nothing chosen, so it is retired.
-    same = [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + 1}
+    same = [{**entry, "title": f"Tampa song {entry['track_number']}", "mtime": entry["mtime"] + 1,
+             "duration_seconds": _length(f"Tampa song {entry['track_number']}")}
             for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)]
     _persist(fixture, same)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -143,6 +162,7 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
 
 def _split_with_library(fixture):
     fixture.seed(*_songs(fixture, "Solenium (Tampa)", "Tampa", 3))
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         (key, (album_id, _folders)), = _albums(connection).items()
         library_id = connection.execute(
@@ -150,7 +170,7 @@ def _split_with_library(fixture):
         return key, library_id
 
 
-def test_live_an_album_rating_stays_on_the_key_when_the_album_separates(watcher_repair_inventory):
+def test_live_an_album_rating_goes_to_every_part_when_the_album_separates(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     key, library_id = _split_with_library(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -159,12 +179,12 @@ def test_live_an_album_rating_stays_on_the_key_when_the_album_separates(watcher_
 
     _persist(fixture, _songs(fixture, "Solenium (Polish)", "Polish", 4))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert len(_albums(connection)) == 2
-        assert _ratings(connection, library_id) == [(key, 8)], (
-            "an album-level choice stays with the part that keeps the key; carry-over (16) copies it")
+        (part_key,) = set(_albums(connection)) - {key}
+        assert _ratings(connection, library_id) == sorted([(key, 8), (part_key, 8)]), (
+            "the album's rating goes to every part, and the key's album keeps it")
 
 
-def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_own(watcher_repair_inventory):
+def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_another(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     key, library_id = _split_with_library(fixture)
     _persist(fixture, _songs(fixture, "Solenium (Polish)", "Polish", 4))
@@ -179,7 +199,8 @@ def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_ow
         assert _ratings(connection, library_id) == [(key, 6)]
         assert _album_rows(connection, part_key) == 0
 
-    # Separate again, rate the part differently from the key: on rejoin the part keeps its row and its rating.
+    # Separate again, rate the part differently from the key: the app does not join them by itself. Both albums
+    # stay, each with its tracks and its own rating, until the user combines them; no empty row is kept.
     _persist(fixture, [{**entry, "mtime": entry["mtime"] + 2} for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)])
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert part_key in _albums(connection)
@@ -187,9 +208,9 @@ def test_live_a_parts_rating_joins_the_key_on_rejoin_unless_the_key_holds_its_ow
         connection.commit()
     _rejoin(fixture, 3)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert set(_albums(connection)) == {key}
+        assert set(_albums(connection)) == {key, part_key}, "differently rated parts stay two albums"
+        assert all(folders for _album_id, folders in _albums(connection).values()), "each keeps its tracks"
         assert _ratings(connection, library_id) == sorted([(key, 6), (part_key, 9)]), "nothing chosen is dropped"
-        assert _album_rows(connection, part_key) == 1
 
 
 def test_live_a_tracks_musicbrainz_tag_exception_follows_its_track_to_its_part(watcher_repair_inventory):
@@ -239,6 +260,7 @@ def test_live_applying_0429_to_an_existing_library_rewrites_no_album_and_rebuild
 
     fixture = watcher_repair_inventory
     fixture.seed(*_songs(fixture, "Solenium (Tampa)", "Tampa", 3))
+    _separate(fixture)
     migration = (Path(__file__).resolve().parents[2] / "migrations/postgres/0429_part_album_semantic_identity.sql")
 
     def state(connection):
@@ -277,6 +299,7 @@ def test_live_an_edit_tags_move_takes_a_part_track_to_its_new_album(watcher_repa
         changed_paths={moved["path"]}, previous_file_entries={moved["path"]: polish[0]},
         updated_file_entries={moved["path"]: moved}, changed_field_names={"album"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection)
         elsewhere = connection.execute(
@@ -300,6 +323,7 @@ def test_live_an_edit_tags_save_that_makes_the_folders_one_album_rejoins_the_par
         changed_paths=set(retitled), previous_file_entries={entry["path"]: entry for entry in polish},
         updated_file_entries=retitled, changed_field_names={"title"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection)
         retired = _album_rows(connection, part_key)
@@ -329,6 +353,7 @@ def _merge_by_edit_tags(fixture, entries, album, account_id):
             changed_paths=set(updated), previous_file_entries={entry["path"]: entry for entry in entries},
             updated_file_entries=updated, changed_field_names={"album"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     return list(updated.values())
 
 
@@ -338,6 +363,7 @@ def _two_clashing_albums(fixture):
     tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
     polish = [{**entry, "album": "Polonaise"} for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)]
     fixture.seed(*tampa, *polish)
+    _separate(fixture)
     return tampa, polish
 
 
@@ -392,7 +418,7 @@ def _band(fixture, folder, titles):
     entries = []
     for number, title in enumerate(titles, 1):
         entry = fixture.entry(f"Library/{folder}/{number:02} - {title}.flac", artist="Halcyon Drift", album="Halcyon Drift")
-        entry.update(album_artist="", title=title, track_number=number)
+        entry.update(album_artist="", title=title, track_number=number, duration_seconds=_length(title))
         entries.append(entry)
     return entries
 
@@ -413,6 +439,7 @@ def test_live_two_same_name_bands_self_titled_albums_stored_as_one_row_become_tw
                   ["Together We Stand", "Believe Again", "Marigold", "Come Home", "Almost Heaven",
                    "Hold the Line", "Gabriel", "Let You Go", "Unbroken"])
     fixture.seed(*synth, *metal)
+    _separate(fixture)
 
     def albums():
         with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -444,3 +471,33 @@ def test_live_two_same_name_bands_self_titled_albums_stored_as_one_row_become_tw
         refresh_album_separation_parts(connection, stored[0]["library_id"], [album_id for album_id, _f in split.values()])
         connection.commit()
     assert albums() == split
+
+
+def test_live_a_family_joined_by_one_release_stays_one_album_when_its_files_are_published_again(
+        watcher_repair_inventory):
+    """The relation pass's full publish over a joined family: the same files persisted again keep the family one
+    album under its key, and its join record stays, though the key's decision now pairs only its own folder."""
+    from music_app.services.album_separation_drain import drain
+    from tests.py.test_album_separation_release_order_postgres import _musicbrainz_release
+
+    fixture = watcher_repair_inventory
+    key, library_id = _split_with_library(fixture)
+    polish = _songs(fixture, "Solenium (Polish)", "Polish", 4)
+    _persist(fixture, polish)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (part_key,) = set(_albums(connection)) - {key}
+        _musicbrainz_release(connection, library_id, {key: 3, part_key: 4})
+        connection.commit()
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        joined = _albums(connection)
+        assert list(joined) == [key] and joined[key][1] == ["solenium (polish)", "solenium (tampa)"]
+        records = connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s",
+                                     (library_id,)).fetchone()["n"]
+        assert records == 1
+
+    _persist(fixture, [{**entry, "mtime": entry["mtime"] + 1} for entry in polish])
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _albums(connection) == joined, "the publish keeps the family one album"
+        assert connection.execute("select count(*) as n from library.album_separation_joins where library_id = %s",
+                                  (library_id,)).fetchone()["n"] == 1, "the join record stays"

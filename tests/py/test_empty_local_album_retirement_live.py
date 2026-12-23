@@ -340,6 +340,53 @@ def test_live_a_successor_s_own_rating_wins_and_the_emptied_album_is_retired(wat
     assert _ratings(fixture) == [(successor_key, 3, "explicit_import")]
 
 
+def _dropped(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [row["payload"]["message"] for row in connection.execute(
+            "select payload from ops.log_history_events where payload ->> 'event_type' = 'album_rating_dropped'"
+            " order by revision").fetchall()]
+
+
+def test_live_a_rating_dropped_for_the_successor_s_own_is_written_to_log_history(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    first, second = _edition_entries(fixture, "")
+    fixture.seed(*_edition_entries(fixture, "Bonus EP")[:1], second)
+    successor_key = _successor_key(fixture, source)
+    _rate(fixture, source["album_key"], 8, "explicit_import")
+    _rate(fixture, successor_key, 3, "explicit_import")
+
+    fixture.seed(first, second)
+
+    assert _dropped(fixture) == ["Rating 8 dropped: 3 stayed on the album its files joined."]
+
+
+def test_live_a_rating_dropped_for_a_row_left_not_rated_is_written_to_log_history(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    first, second = _edition_entries(fixture, "")
+    fixture.seed(*_edition_entries(fixture, "Bonus EP")[:1], second)
+    successor_key = _successor_key(fixture, source)
+    _rate(fixture, source["album_key"], 8, "explicit_import")
+    _rate(fixture, successor_key, None, "explicit_import")
+
+    fixture.seed(first, second)
+
+    assert _ratings(fixture) == [(successor_key, None, "explicit_import")]
+    assert _dropped(fixture) == ["Rating 8 dropped: the album its files joined is marked not rated."]
+
+
+def test_live_a_rating_no_single_album_could_take_is_written_to_log_history(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    _rate_disc(fixture, source["album_key"], "bonus disc", 6, "explicit_import")
+    first, second = _edition_entries(fixture, "")
+
+    fixture.seed(first, {**second, "edition": "Live"})
+
+    assert _dropped(fixture) == ["Disc bonus disc rating 6 dropped: no single album took its files."]
+
+
 def test_live_split_move_without_user_state_retires_emptied_album(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)

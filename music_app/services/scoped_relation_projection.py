@@ -783,7 +783,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    from music_app.services.album_separation_postgres import store_album_separation_parts
+    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
     from music_app.services.copy_folder_links import COPY_LINK_CTES
 
     # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
@@ -801,7 +801,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
         union all
         select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
-         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0)}).fetchall()
+         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
+         **matching_parameters(config)}).fetchall()
     old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
            for row in rows if row['copy_linked_ids'] is None]
     last = next(row for row in rows if row['copy_linked_ids'] is not None)

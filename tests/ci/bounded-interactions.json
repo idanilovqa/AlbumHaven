@@ -18524,6 +18524,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/album_separation_drain.py#_drain_in_process",
+      "action": "The album separation pass in this process: the albums 0464's triggers queued, a keyed batch per transaction, stepping aside between batches",
+      "entrypoints": [
+        "py:music_app/services/album_separation_drain.py#_drain_in_process:background:executor"
+      ],
+      "owners": [
+        "music_app/services/album_separation_drain.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/album_separation_drain.py#run_drain_job",
+      "action": "The album separation pass on the worker's projections lane: the queued albums, a keyed batch per transaction",
+      "entrypoints": [
+        "py:music_app/services/album_separation_drain.py#run_drain_job:worker:job:job dynamic"
+      ],
+      "owners": [
+        "music_app/services/album_separation_drain.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/album_separation_postgres.py#refresh_album_separation_parts",
       "action": "Decide and store the separation parts of the given albums only: one keyed track read, a drop and an upsert",
       "entrypoints": [

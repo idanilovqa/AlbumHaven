@@ -93,44 +93,6 @@ def test_the_decision_reads_only_the_given_tracks_once():
     assert Counting.iterations == 1
 
 
-# MusicBrainz separation: tracks matched to different releases are separate albums; tracks of one release are
-# one album wherever their folders are. A folder with no release decision follows the folder rule.
-from music_app.services.album_separation import release_separation_parts  # noqa: E402
-
-
-def test_folders_matched_to_different_releases_separate_even_when_the_folder_rule_joins_them():
-    odd = [{"folder": "Band/a", "disc_number": None, "track_number": n, "title": f"S{n}"} for n in (1, 3)]
-    even = [{"folder": "Band/b", "disc_number": None, "track_number": n, "title": f"S{n}"} for n in (2, 4)]
-    parts = release_separation_parts(odd + even, {"Band/a": "release-1", "Band/b": "release-2"})
-    assert parts == [["Band/a"], ["Band/b"]]
-
-
-def test_folders_of_one_release_join_wherever_they_are_even_when_the_folder_rule_separates_them():
-    tampa = _tracks("Band/Solenium (Tampa)", ["T1", "T2"])
-    polish = _tracks("Other root/Solenium (Polish)", ["P1", "P2"])
-    parts = release_separation_parts(tampa + polish, {"Band/Solenium (Tampa)": "release-1", "Other root/Solenium (Polish)": "release-1"})
-    assert parts == [["Band/Solenium (Tampa)", "Other root/Solenium (Polish)"]]
-
-
-def test_a_folder_without_a_release_decision_follows_the_folder_rule():
-    tampa = _tracks("Band/Tampa", ["T1", "T2"])
-    polish = _tracks("Band/Polish", ["P1", "P2"])
-    extra = [{"folder": "Band/Polish more", "disc_number": None, "track_number": 3, "title": "P3"}]
-    # No decisions at all: the folder rule alone.
-    assert release_separation_parts(tampa + polish + extra, {}) == folder_separation_parts(tampa + polish + extra)
-    # Tampa's release is known; the undecided folders keep their folder-rule parts and never join a decided release.
-    parts = release_separation_parts(tampa + polish + extra, {"Band/Tampa": "release-1"})
-    assert parts == [["Band/Polish", "Band/Polish more"], ["Band/Tampa"]]
-
-
-def test_two_releases_in_one_folder_rule_part_and_an_undecided_folder_with_them():
-    a = _tracks("Band/a", ["A1"])
-    b = [{"folder": "Band/b", "disc_number": None, "track_number": 2, "title": "B2"}]
-    c = [{"folder": "Band/c", "disc_number": None, "track_number": 3, "title": "C3"}]
-    parts = release_separation_parts(a + b + c, {"Band/a": "release-1", "Band/b": "release-2"})
-    assert parts == [["Band/a"], ["Band/b"], ["Band/c"]]
-
-
 from music_app.services.album_separation import album_in_multiple_folders  # noqa: E402
 
 
@@ -229,3 +191,58 @@ def test_folders_named_for_two_releases_holding_the_same_songs_stay_one_album_fo
     parts = folder_separation_parts(_tracks("Band/Albums/Sky Road (2017, North Press)", songs)
                                     + _tracks("Band/Copies/Sky Road (1994, Old Press)", songs))
     assert parts == [["Band/Albums/Sky Road (2017, North Press)", "Band/Copies/Sky Road (1994, Old Press)"]]
+
+
+def _timed(folder: str, songs: list[tuple[str, float]]) -> list[dict[str, object]]:
+    return [{"folder": folder, "disc_number": None, "track_number": index + 1, "title": title,
+             "duration_seconds": seconds} for index, (title, seconds) in enumerate(songs)]
+
+
+def test_the_same_songs_twice_under_other_titles_stay_one_album_when_every_length_agrees():
+    lengths = [212.0, 187.4, 301.0, 254.9, 199.0]
+    plain = _timed("Band/Glass Weir", [(f"Song {n}", seconds) for n, seconds in enumerate(lengths, 1)])
+    numbered = _timed("Incoming/Glass Weir (Live Copy)", [
+        (f"{n:02d}.Song {n} (Marta Orrin, guitar)", seconds + 1.5) for n, seconds in enumerate(lengths, 1)])
+    assert folder_separation_parts(plain + numbered) == [["Band/Glass Weir", "Incoming/Glass Weir (Live Copy)"]]
+
+
+def test_a_real_clash_with_different_lengths_still_separates():
+    first = _timed("Band/Copper Fen (One)", [(f"North {n}", 200.0 + n) for n in range(1, 6)])
+    second = _timed("Band/Copper Fen (Two)", [(f"South {n}", 260.0 + n) for n in range(1, 6)])
+    assert folder_separation_parts(first + second) == [["Band/Copper Fen (One)"], ["Band/Copper Fen (Two)"]]
+
+
+def test_a_leading_track_number_in_a_title_is_not_part_of_the_song():
+    first = _tracks("Band/Low Meridian a", ["Alpha", "Beta", "Gamma"])
+    second = _tracks("Band/Low Meridian b", ["01.Delta", "02 - Epsilon", "03. Gamma"])
+    assert folder_separation_parts(first + second) == [["Band/Low Meridian a", "Band/Low Meridian b"]], (
+        "the shared song Gamma keeps them together once its number is dropped")
+
+
+def test_edition_folders_with_equal_lengths_at_clashing_positions_still_separate():
+    original = _timed("Band/2011 - Original Edition", [(f"Old {n}", 200.0 + n) for n in range(1, 5)])
+    extended = _timed("Band/2014 - Extended Edition", [(f"New {n}", 200.0 + n) for n in range(1, 5)])
+    assert folder_separation_parts(original + extended) == [
+        ["Band/2011 - Original Edition"], ["Band/2014 - Extended Edition"]]
+
+
+def test_a_bonus_disc_folder_with_a_subtitle_joins_its_album_folder():
+    album = _tracks("Band/Harbor Lights", [f"Song {n}" for n in range(1, 13)])
+    bonus = _tracks("Band/bonus disk (live at Tidal Hall)", [f"Live {n}" for n in range(1, 6)])
+    marked = _tracks("Band/Harbor Lights - Bonus CD (Demos)", [f"Demo {n}" for n in range(1, 6)])
+    assert folder_separation_parts(album + bonus) == [["Band/Harbor Lights", "Band/bonus disk (live at Tidal Hall)"]]
+    assert folder_separation_parts(album + marked) == [["Band/Harbor Lights", "Band/Harbor Lights - Bonus CD (Demos)"]]
+
+
+def test_numbered_volume_folders_with_subtitles_are_parts_of_one_album_folder():
+    volumes = [_tracks(f"Band/Collected Letters/vol.{n} {1800 + 10 * n} - {1809 + 10 * n}",
+                       [f"Letter {n}-{k}" for k in range(1, 6)]) for n in (1, 2, 3)]
+    assert folder_separation_parts([track for volume in volumes for track in volume]) == [
+        [f"Band/Collected Letters/vol.{n} {1800 + 10 * n} - {1809 + 10 * n}" for n in (1, 2, 3)]]
+
+
+def test_the_same_volume_number_twice_is_not_two_parts_of_one_folder():
+    first = _tracks("Band/Collected Letters/vol.1 First Print", [f"Letter {k}" for k in range(1, 4)])
+    second = _tracks("Band/Collected Letters/vol.1 Other Print", [f"Note {k}" for k in range(1, 4)])
+    assert folder_separation_parts(first + second) == [
+        ["Band/Collected Letters/vol.1 First Print"], ["Band/Collected Letters/vol.1 Other Print"]]

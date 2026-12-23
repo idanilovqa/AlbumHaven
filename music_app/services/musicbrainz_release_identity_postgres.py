@@ -27,6 +27,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.album_local_extras import write_album_leftovers
+from music_app.services.album_local_membership import album_tracks_sql
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
@@ -75,8 +76,8 @@ def _job_albums_sql(job: str) -> str:
 
 
 # An album with no local artist is compared only with two songs or more.
-_TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
-                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id) >= 2"""
+_TWO_SONGS_SQL = """(select count(*) from """ + album_tracks_sql("albums") + """
+                    where tracks.library_id = albums.library_id) >= 2"""
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 # A track the matcher compares (``tracks``). Not one whose files are all gone (rows kept, marked stale): an
 # album with no such track is left out, and its stored decision stays for when the files return. Not a
@@ -111,8 +112,8 @@ _ARTIST_WITH_IDENTITY_SQL = """
         on identities.library_id = albums.library_id and identities.album_key = albums.album_key
       where albums.library_id = artists.library_id and albums.artist_id = artists.id
         and """ + _COMPARED_ALBUM_SQL + """
-        and exists (select 1 from library.local_tracks tracks
-                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+        and exists (select 1 from """ + album_tracks_sql("albums") + """
+                    where tracks.library_id = albums.library_id)
     )
 """
 

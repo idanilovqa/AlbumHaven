@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 
@@ -79,10 +80,12 @@ class PostgresMissingAlbumRemovalService:
                             _missing_album_root_ids_sql(), {"album_key": normalized_key},
                         ).fetchall()
                     ]
-                row = connection.execute(
+                # The function and the triggers its deletes fire look rows up by key; on a small library the
+                # planner would scan whole tables for each.
+                row = read_without_sequential_scans(connection, lambda: connection.execute(
                     _confirm_missing_album_removal_sql(),
                     {"album_key": normalized_key},
-                ).fetchone()
+                ).fetchone())
                 result = _row_mapping(row)
                 if not result.get("album_found"):
                     raise MissingAlbumNotFound()

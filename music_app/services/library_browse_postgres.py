@@ -2969,7 +2969,9 @@ class PostgresLibraryBrowseRepository:
         _annotate_album_payload_problematic_tracks(
             [detail_album], rows, duplicate_results=stored[0] if stored is not None else None,
         )
-        _annotate_album_tracks_with_outside_copies(connection, detail_album)
+        _annotate_album_tracks_with_outside_copies(
+            connection, detail_album, library_id=first_row_payload.get("album_library_id"),
+            album_id=first_row_payload.get("album_id"))
         detail_album["poor_art_quality"] = (
             "Poor art quality" in _problematic_album_reasons(detail_album)
         )
@@ -6580,15 +6582,10 @@ _OUTSIDE_COPIES_SQL = """
       coalesce(nullif(copies.metadata #>> '{scan_cache,file_entry,artist}', ''),
                copies.metadata #>> '{scan_cache,file_entry,album_artist}') as artist,
       tracks.duration_seconds
-    from (select distinct tracks.library_id, tracks.album_id
-          from library.local_track_files files
-          join library.local_tracks tracks on tracks.id = files.track_id
-          where files.private_path = any(%(paths)s::text[]) and files.scan_cache_stale is false
-            and tracks.album_id is not null) owners
-    cross join lateral (
+    from (
       select linked.id from library.local_albums linked
-      where linked.library_id = owners.library_id
-        and linked.metadata #>> '{incomplete_copy_of,album_id}' = owners.album_id::text
+      where linked.library_id = %(library_id)s::bigint
+        and linked.metadata #>> '{incomplete_copy_of,album_id}' = %(album_id)s::bigint::text
       offset 0
     ) linked
     join library.local_tracks tracks on tracks.album_id = linked.id
@@ -6612,7 +6609,8 @@ _ALBUM_DETAIL_STRICT_FOLDERS_SQL = strict_multi_album_folders_sql(
 )
 
 
-def _annotate_album_tracks_with_outside_copies(connection: Any, album: dict[str, object]) -> None:
+def _annotate_album_tracks_with_outside_copies(connection: Any, album: dict[str, object], *, library_id: object,
+                                               album_id: object) -> None:
     """Owner (2026-11-24): an album track with a copy outside the album folder shows the Problematic Files
     icon, and it leads to the copy's entry. Matched by the membership rule's own track signature."""
     from music_app.services.album_local_membership import _duration, _text
@@ -6623,6 +6621,7 @@ def _annotate_album_tracks_with_outside_copies(connection: Any, album: dict[str,
     copies: dict[tuple[str, str, int], str] = {}
     for row in connection.execute(_OUTSIDE_COPIES_SQL, {
         "paths": [str(track["path"]) for track in tracks], "reason": _OUTSIDE_COPY_REASON,
+        "library_id": library_id, "album_id": album_id,
     }).fetchall():
         payload = _row_mapping(row)
         signature = (_text(payload.get("title")), _text(payload.get("artist")), _duration(payload.get("duration_seconds")))
@@ -7177,22 +7176,15 @@ def _duplicate_candidate_album_ids_for_keys_sql(*, pg17: bool | None = None) -> 
                 then (requested_albums.metadata #>> array[links.name, 'album_id'])::bigint end
             offset 0
           ) linked on true
-          union
-          select stray.id, false
-          from requested_albums
-          join lateral (
-            select stray.id from library.local_albums stray
-            where stray.library_id = requested_albums.library_id
-              and stray.metadata #>> '{{stray_duplicate_of,album_id}}' = requested_albums.album_id::text
-            offset 0
-          ) stray on true
+          where requested_albums.metadata #>> array[links.name, 'album_id'] is not null
           union
           select copied.id, false
           from requested_albums
           join lateral (
             select copied.id from library.local_albums copied
             where copied.library_id = requested_albums.library_id
-              and copied.metadata #>> '{{incomplete_copy_of,album_id}}' = requested_albums.album_id::text
+              and (copied.metadata #>> '{{stray_duplicate_of,album_id}}' = requested_albums.album_id::text
+                   or copied.metadata #>> '{{incomplete_copy_of,album_id}}' = requested_albums.album_id::text)
             offset 0
           ) copied on true
         )
@@ -11616,16 +11608,23 @@ _ALBUM_RELEASE_COLUMN = """(
 # the matched release's one-artist track credits, keyed as local_inventory_identity_key keys them.
 _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
       select jsonb_object_agg(artists.artist_key, artists.name)
-      from library.local_artists artists
-      where artists.library_id = album.library_id
-        and (artists.artist_key = any(%(credit_keys)s::text[]) or artists.artist_key in (
+      from (select array(
+              select unnest(%(credit_keys)s::text[])
+              union
               select lower(regexp_replace(btrim(item ->> 'artist'), '\s+', ' ', 'g'))
               from library.local_album_musicbrainz_releases decision
               cross join lateral jsonb_array_elements(case when jsonb_typeof(decision.track_artists) = 'array'
                                                            then decision.track_artists else '[]' end) item
               where decision.library_id = album.library_id and decision.album_key = album.album_key
-                and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1))
-        and exists (select 1 from library.local_albums owned where owned.artist_id = artists.id))"""
+                and decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
+            ) as keys offset 0) credited
+      -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
+      cross join lateral (
+        select keyed.artist_key, keyed.name from library.local_artists keyed
+        where cardinality(credited.keys) > 0
+          and keyed.library_id = album.library_id and keyed.artist_key = any(credited.keys)
+          and exists (select 1 from library.local_albums owned where owned.artist_id = keyed.id offset 0)
+        offset 0) artists)"""
 _ALBUM_PAGES_COLUMN = f"""(
       select case when decision.state in ('release', 'release_group') or discogs.discogs_release_id is not null
                        or leftovers.rows <> '[]'::jsonb then jsonb_build_object(
@@ -13095,7 +13094,9 @@ def _split_album_groups_cte_sql(
                  proven.artist_mbid
           from proven
           join qualified on qualified.artist_id = proven.artist_id and qualified.artist_mbid = proven.artist_mbid
-          join library.local_artists split_artist on split_artist.id = proven.artist_id
+          -- By key: joined, the planner may read every artist, although most libraries split none.
+          cross join lateral (select keyed.name from library.local_artists keyed
+                              where keyed.id = proven.artist_id offset 0) split_artist
         )
     """.strip()
 
@@ -13209,12 +13210,15 @@ def _artist_musicbrainz_projection_joins_sql(
     """.strip()
 
 
-def _album_genre_sql(album_id: str) -> str:
+def _album_genre_sql(album_id: str, *, album: str = "") -> str:
     """The gallery card's genre pills (A2): the matched MusicBrainz release group's genres,
     most-voted first (as stored), then its other tags that a stored class (0412) calls a genre, by votes, under
     the genre they name (moods, junk and unclassified tags never show); each name once, at most
     20. Else the album artist's first MusicBrainz genre. Keyed lookups per album (the classes by primary key); the
-    artist lookup runs only when the release group has none."""
+    artist lookup runs only when the release group has none. ``album`` names the caller's own local_albums row,
+    which is then not read again."""
+    genre_album = (f"(select {album}.library_id, {album}.album_key, {album}.artist_id) genre_album" if album
+                   else f"library.local_albums genre_album where genre_album.id = {album_id}")
     return f"""(
           select coalesce(
             (
@@ -13269,8 +13273,7 @@ def _album_genre_sql(album_id: str) -> str:
                 and genre_match.state = 'matched'
             )
           )
-          from library.local_albums genre_album
-          where genre_album.id = {album_id}
+          from {genre_album}
         ) as album_genres"""
 
 
@@ -13490,7 +13493,7 @@ def _selected_artist_sql() -> str:
             library.local_albums.cover_path as album_cover_path,
             library.local_albums.library_id as album_library_id,
             library.local_albums.metadata as album_metadata,
-            {_album_genre_sql("library.local_albums.id")}
+            {_album_genre_sql("library.local_albums.id", album="library.local_albums")}
           from target_artists
           join library.local_album_featured_artists
             on library.local_album_featured_artists.library_id = target_artists.library_id
@@ -13942,7 +13945,7 @@ def _album_detail_sql() -> str:
     ).replace(
         # The gallery card's genre, which the Album Details header shows too.
         "__ALBUM_GENRE__",
-        _album_genre_sql("library.local_albums.id"),
+        _album_genre_sql("library.local_albums.id", album="library.local_albums"),
     ).replace(
         "__ARTIST_MUSICBRAINZ_COLUMNS__",
         _artist_musicbrainz_projection_columns_sql(),

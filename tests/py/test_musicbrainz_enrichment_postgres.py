@@ -438,8 +438,6 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
             FakeCursor(),
             FakeCursor(),
             FakeCursor(),
-            FakeCursor(),
-            FakeCursor(),
             FakeCursor(row={"assigned": True}),
         ]
     )

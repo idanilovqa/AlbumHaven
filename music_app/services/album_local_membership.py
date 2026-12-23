@@ -224,6 +224,13 @@ def physical_album_folder_sql(path_expression: str) -> str:
     return f"regexp_replace({path}, '/[^/]*$', '')"
 
 
+def album_tracks_sql(album: str) -> str:
+    """The from item `tracks`: every column of the tracks of the album row `album`, found by album_id alone. Check
+    their library on the row, outside it: with library_id in the lookup, a plan without statistics also reads the
+    library_id index, one entry for every track of the library."""
+    return f"(select tracks.* from library.local_tracks tracks where tracks.album_id = {album}.id offset 0) tracks"
+
+
 def physical_album_folder_display_sql(path_expression: str) -> str:
     """``physical_album_folder_sql``'s folder in the path's own letter case: shown, never compared or grouped."""
     path = f"""case when library.local_path_style({path_expression}) = 'windows'

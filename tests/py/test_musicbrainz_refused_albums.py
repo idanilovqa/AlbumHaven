@@ -12,6 +12,7 @@ from music_app.services.musicbrainz_corrections_write import album_updates
 from music_app.services.musicbrainz_enrichment import _provider_outcome
 from music_app.services.musicbrainz_release_identity import (
     _decision,
+    _choose_edition,
     _pair_copies,
     _pair_second_copy,
     artistless_decisions,
@@ -405,3 +406,28 @@ def test_titles_said_twice_pair_at_their_places_when_another_transfer_shifts_the
     # A length far off its place is another song under that name.
     far = pair_tracks(_files([(title, length) for (title, _), length in zip(listed, [287, 187, 700, 293, 187, 268])]), release)
     assert len(far["pairing"]) < 6
+
+
+def test_the_lengths_agree_when_every_song_fits_the_edition_chosen_after_another_was_compared():
+    songs = [("Copper Tide", 200), ("Willow Stair", 240), ("Slow Ember", 305)]
+    editions = {edition: {"id": edition, "status": "Official", "date": "1987", "media": [
+        {"position": 1, "format": "CD", "tracks": _listed([(title, seconds + off) for title, seconds in songs])}]}
+        for edition, off in (("first", 9), ("fitting", 0))}
+
+    class Mirror:
+        remaining = 100
+
+        def call(self, method, *args, **_kwargs):
+            if method == "release_group_editions":
+                return {"classification": "complete", "releases": list(editions.values())}
+            assert method == "lookup_release_tracklist", method
+            return {"release": editions[args[0]]}
+
+    def chosen(seconds):
+        album = {"id": 900001, "title": "Tide", "tracks": _files([(title, seconds.get(title, length)) for title, length in songs])}
+        result = {"release_group_mbid": "group", "release_mbid": "first", "signals": ["track_count", "track_list"]}
+        _choose_edition(album, result, editions["first"], Mirror(), {}, {}, ("Mira Solane",))
+        return result["release_mbid"], result["signals"]
+
+    assert chosen({}) == ("fitting", ["durations", "track_count", "track_list"])
+    assert "durations" not in chosen({"Slow Ember": 330})[1], "one song is off on every edition"

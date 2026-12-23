@@ -1195,6 +1195,9 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
+    if _every_song_fits(album, result):
+        # The signals are the group's first release's; the edition chosen may fit where that one did not.
+        result["signals"] = sorted(set(result["signals"]) - {"lengths_differ", "lengths_unknown"} | {"durations"})
     return best_release
 
 
@@ -2219,8 +2222,7 @@ def _every_song_fits(album: dict[str, object], result: dict[str, object]) -> boo
     pairing = edition.get("track_pairing") or []
     return edition.get("match_quality") == "order_exact" and len(album.get("tracks") or ()) == len(pairing) >= 3 \
         and not edition.get("unpaired_release_positions") and all(
-            entry.get("length_delta_s") is not None and abs(entry["length_delta_s"]) <= 3 and not entry.get("joined")
-            for entry in pairing)
+            entry.get("length_delta_s") is not None and abs(entry["length_delta_s"]) <= 3 for entry in pairing)
 
 
 def _sides_credited(local_name: str, sides: list[str], release: dict[str, object], signals: set[str],

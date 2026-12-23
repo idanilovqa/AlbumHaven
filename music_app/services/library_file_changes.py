@@ -25,7 +25,7 @@ Nothing here is library-wide: every statement is keyed by the change's tracks, p
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -41,7 +41,9 @@ class FileChange:
     ``gone``: the paths whose file rows go (the image, the original).
     ``moves``: moved or renamed files, each {old_path, new_path, relative_path, root_id, track_id}.
     ``album_id``: the album a split or conversion keeps; moved files' albums are found by their paths.
-    ``message``: the step's Log History entry, when the step does not write its own."""
+    ``message``: the step's Log History entry, when the step does not write its own.
+    ``step_id``: the step whose handoff (``hand_off``) this applies: its 'new' rows go, and its gone paths are
+    handed off as 'original' until ``release_originals``."""
 
     action: str
     album_id: int | None = None
@@ -50,6 +52,7 @@ class FileChange:
     tracks: tuple[tuple[int, str, float], ...] = ()
     gone: tuple[str, ...] = ()
     message: str = ""
+    step_id: int | None = None
 
 
 # A new path some other track already has as its key or plays: refused, never taken over. Each path is looked up
@@ -111,10 +114,68 @@ _REBASE_LOOPS_SQL = """
 """
 _DELETE_GONE_SQL = "delete from library.local_track_files where private_path = any(%(gone)s::text[])"
 
+# The handoff (0468, library.track_file_handoffs), keyed by library and path, and by step.
+_HAND_OFF_SQL = """
+    insert into library.track_file_handoffs (library_id, path_key, path, kind, step_id, album_id, track_id,
+                                             offset_seconds, original_path)
+    select %(library_id)s, library.local_path_key(handed.path), handed.path, 'new', %(step_id)s, %(album_id)s,
+           handed.track_id, handed.offset_seconds, handed.original_path
+    from unnest(%(track_ids)s::bigint[], %(paths)s::text[], %(offsets)s::numeric[], %(originals)s::text[])
+      as handed(track_id, path, offset_seconds, original_path)
+    on conflict (library_id, path_key) do update
+      set path = excluded.path, album_id = excluded.album_id, track_id = excluded.track_id,
+          offset_seconds = excluded.offset_seconds, original_path = excluded.original_path, proven = false,
+          created_at = now()
+      where track_file_handoffs.kind = 'new' and track_file_handoffs.step_id = excluded.step_id
+"""
+_PROVE_SQL = """
+    update library.track_file_handoffs set proven = true
+    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
+"""
+_TAKE_OVER_SQL = """
+    delete from library.track_file_handoffs
+    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
+"""
+_ORIGINALS_SQL = """
+    insert into library.track_file_handoffs (library_id, path_key, path, kind, step_id, album_id)
+    select %(library_id)s, library.local_path_key(gone.path), gone.path, 'original', %(step_id)s, %(album_id)s
+    from unnest(%(gone)s::text[]) as gone(path)
+    on conflict (library_id, path_key) do update
+      set kind = 'original', step_id = excluded.step_id, album_id = excluded.album_id, track_id = null,
+          offset_seconds = 0, original_path = null, proven = false, created_at = now()
+"""
+# A step that failed, or whose recovery took its written files away: its paths are scanned again.
+_RELEASE_STEP_SQL = """
+    delete from library.track_file_handoffs
+    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
+"""
+_RELEASE_SQL = """
+    delete from library.track_file_handoffs
+    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'original'
+"""
+_STEP_SQL = """
+    select path, album_id, track_id, offset_seconds, original_path, proven from library.track_file_handoffs
+    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new' order by path
+"""
+# Every handed-off path of the active library: rows only while a step runs or waits for its recovery.
+_HANDED_OFF_SQL = """
+    select handoffs.library_id, handoffs.path_key, handoffs.path, handoffs.kind, handoffs.step_id, handoffs.proven,
+           library.local_path_key(handoffs.original_path) as original_key
+    from library.track_file_handoffs handoffs
+    where handoffs.library_id = (
+      select libraries.id from app.bootstrap_owners owners
+      join library.libraries libraries on libraries.owner_account_id = owners.account_id
+      where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Library'
+        and libraries.library_kind = 'local'
+      limit 1)
+"""
 
-def apply_file_change(connection: Any, library_id: int, change: FileChange, *, config=None) -> dict[str, object]:
+
+def apply_file_change(connection: Any, library_id: int, change: FileChange, *, config=None,
+                      locks_held: bool = False) -> dict[str, object]:
     """Publish ``change`` in the caller's transaction (see the module); returns what it did. The caller holds the
-    inventory publication lock and commits."""
+    inventory publication lock and commits. ``locks_held``: the caller also took the relation projection lock
+    (after the inventory lock, as everywhere), so this takes neither."""
     from music_app.services.log_history_postgres import append_many
     from music_app.services.moved_track_files import repoint_track_files
     from music_app.services.musicbrainz_file_steps import record_moved_paths
@@ -126,7 +187,8 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
 
     library_id = int(library_id)
     # The publication below needs both locks; the caller holds the inventory lock, taken first as everywhere.
-    connection.execute(relation_projection_advisory_lock_sql())
+    if not locks_held:
+        connection.execute(relation_projection_advisory_lock_sql())
     moved = repoint_track_files(connection, change.moves) if change.moves else 0
     track_ids = [int(track_id) for track_id, _path, _offset in change.tracks]
     paths = [str(path) for _track_id, path, _offset in change.tracks]
@@ -142,6 +204,11 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
     gone = sorted({str(path) for path in change.gone} - set(paths))
     clipped, outside = [], []
     named = {str(move["old_path"]): int(move["track_id"]) for move in change.moves if move.get("track_id") is not None}
+    if change.step_id is not None:
+        handed = {"library_id": library_id, "step_id": int(change.step_id)}
+        connection.execute(_TAKE_OVER_SQL, handed)
+        if gone:
+            connection.execute(_ORIGINALS_SQL, {**handed, "album_id": change.album_id, "gone": gone})
     if gone:
         named.update(_old_paths_named(connection, gone, change.tracks))
         rebased = connection.execute(_REBASE_LOOPS_SQL, {
@@ -168,6 +235,106 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
     return {"moved": moved, "tracks": len(track_ids), "files": len(rows), "gone": len(gone),
             "loops_clipped": len(clipped), "loops_outside": len(outside),
             "publication": publication}
+
+
+def hand_off(connection: Any, library_id: int, step_id: int, album_id: int | None,
+             tracks: Sequence[tuple[int, str, float, str]]) -> None:
+    """Record, in the transaction that records the step and before any file is written, the files it will
+    write: (track id, new path, the song's start in the original, the original's path). Until the step applies
+    them, a scan or watcher pass leaves these paths alone. A path another step has handed off raises
+    FileChangeConflict, before any file is written; the caller rolls back."""
+    handed = connection.execute(_HAND_OFF_SQL, {
+        "library_id": int(library_id), "step_id": int(step_id), "album_id": album_id,
+        "track_ids": [int(track[0]) for track in tracks], "paths": [str(track[1]) for track in tracks],
+        "offsets": [float(track[2]) for track in tracks], "originals": [str(track[3]) for track in tracks]})
+    if handed.rowcount != len(tracks):
+        raise FileChangeConflict(f"{len(tracks) - handed.rowcount} file(s) belong to another running step.")
+
+
+def release_step(connection: Any, library_id: int, step_id: int) -> None:
+    """The step failed before its apply, or its recovery took its written files away: scans read its paths
+    again."""
+    connection.execute(_RELEASE_STEP_SQL, {"library_id": int(library_id), "step_id": int(step_id)})
+
+
+def prove_handoff(connection: Any, library_id: int, step_id: int) -> None:
+    """Every file of the step is written and measured: from now on a scan that finds all of them may apply the
+    step (``apply_handed_off``) as its recovery would."""
+    connection.execute(_PROVE_SQL, {"library_id": int(library_id), "step_id": int(step_id)})
+
+
+def release_originals(connection: Any, library_id: int, step_id: int) -> None:
+    """The step's originals are in the Recycle Bin: scans may read their paths again."""
+    connection.execute(_RELEASE_SQL, {"library_id": int(library_id), "step_id": int(step_id)})
+
+
+def apply_handed_off(connection: Any, library_id: int, step_id: int, entries: Mapping[str, Mapping[str, object]],
+                     *, action: str = "Recovered", config=None) -> dict[str, object] | None:
+    """Apply a proven step from its handoff rows and the scan entries of its files (``entries`` by path), all
+    at once; None, applying nothing, while the step is not proven or one of its files is missing. The step's
+    recovery and a scan that reads its files first both call this under the publication lock: whichever comes
+    first applies it, and the other finds no rows."""
+    rows = connection.execute(_STEP_SQL, {"library_id": int(library_id), "step_id": int(step_id)}).fetchall()
+    rows = [dict(row) if isinstance(row, Mapping) else dict(zip(
+        ("path", "album_id", "track_id", "offset_seconds", "original_path", "proven"), row)) for row in rows]
+    if not rows or not all(row["proven"] for row in rows) or any(str(row["path"]) not in entries for row in rows):
+        return None
+    return apply_file_change(connection, library_id, FileChange(
+        action=action, album_id=rows[0]["album_id"], step_id=int(step_id),
+        files=tuple(entries[str(row["path"])] for row in rows),
+        tracks=tuple((int(row["track_id"]), str(row["path"]), float(row["offset_seconds"])) for row in rows),
+        gone=tuple(sorted({str(row["original_path"]) for row in rows}))), config=config)
+
+
+@dataclass(frozen=True)
+class HandedOff:
+    """What a scan or watcher pass does with handed-off paths: ``skip`` them, and apply each ``ready`` step
+    (its library, id and its files' entries) under the publication lock, keeping those files in."""
+
+    skip: frozenset[str] = frozenset()
+    ready: tuple[tuple[int, int, dict[str, Mapping[str, object]]], ...] = ()
+
+    def same(self, other: "HandedOff") -> bool:
+        """The same paths skipped and the same steps ready: a pass built from one may publish under the other."""
+        return self.skip == other.skip and [step[:2] for step in self.ready] == [step[:2] for step in other.ready]
+
+
+def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]]) -> HandedOff:
+    """Sort a scan's or watcher pass's file entries against the active library's handoff rows (one keyed read;
+    rows exist only while a step runs or waits for its recovery). A proven step whose files are all here is
+    ready, and its originals are skipped; every other handed-off path, written or replaced, is skipped: no new
+    track, nothing marked missing."""
+    handed = [dict(row) if isinstance(row, Mapping) else dict(zip(
+        ("library_id", "path_key", "path", "kind", "step_id", "proven", "original_key"), row))
+        for row in connection.execute(_HANDED_OFF_SQL).fetchall()]
+    if not handed:
+        return HandedOff()
+    from music_app.services.file_lock_keys import local_path_key
+
+    by_key = {local_path_key(path): path for path in entries}
+    skip: set[str] = set()
+    ready = []
+    steps = sorted({(int(row["library_id"]), int(row["step_id"])) for row in handed if row["kind"] == "new"})
+    for library_id, step_id in steps:
+        mine = [row for row in handed
+                if (int(row["library_id"]), int(row["step_id"])) == (library_id, step_id) and row["kind"] == "new"]
+        found = [by_key.get(str(row["path_key"])) for row in mine]
+        if None not in found and all(row["proven"] for row in mine):
+            ready.append((library_id, step_id, {str(row["path"]): entries[path] for row, path in zip(mine, found)}))
+            # Its originals are still on disk until the Recycle Bin: the apply removes their rows, and this pass
+            # must not write them back.
+            skip.update(by_key[str(row["original_key"])] for row in mine if str(row["original_key"]) in by_key)
+        else:
+            skip.update(path for path in found if path is not None)
+    skip.update(by_key[str(row["path_key"])] for row in handed
+                if row["kind"] == "original" and str(row["path_key"]) in by_key)
+    return HandedOff(frozenset(skip), tuple(ready))
+
+
+def apply_ready(connection: Any, handed: HandedOff, *, config=None) -> None:
+    """Apply the ready steps (see ``handed_off``) in the caller's transaction, under its publication lock."""
+    for library_id, step_id, files in handed.ready:
+        apply_handed_off(connection, library_id, step_id, files, action="Recovered by a scan", config=config)
 
 
 def _old_paths_named(connection: Any, gone: list[str], tracks) -> dict[str, int]:

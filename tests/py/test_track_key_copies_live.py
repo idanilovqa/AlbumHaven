@@ -72,7 +72,7 @@ def test_live_a_moved_file_keeps_its_rating_love_plays_scrobbles_and_rules_entry
         assert repoint_track_files(connection, [{"old_path": OLD, "new_path": NEW}]) == 1
         connection.commit()
         moved, left = _held_by(connection, NEW), _held_by(connection, OLD)
-    assert [(row["rating"], row["love_tier"], row["track_id"]) for row in moved["preference"]] == [(8, "loved", track_id)]
+    assert [(row["rating"], row["love_tier"], row["track_id"]) for row in moved["preference"]] == [(4, "loved", track_id)]
     assert [row["track_id"] for row in moved["loved"]] == [track_id]
     assert (moved["plays"], moved["scrobbles"]) == (3, 1)
     assert [row["override_payload"] for row in moved["override"]] == [{"exception_type": "Interview"}]

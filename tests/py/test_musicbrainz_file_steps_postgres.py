@@ -302,7 +302,7 @@ def test_a_rename_that_fails_after_its_files_moved_keeps_its_step_and_recovery_r
     service = _steps_service(setup_url, tmp_path, [], None)
     before = [(track_id, str(path), f"Swap\\{path.name}", str(path)) for track_id, path in zip(ids, sources)]
 
-    def fails(_connection, _moves):
+    def fails(_connection, _moves, **_options):
         raise RuntimeError("repoint failed")
 
     monkeypatch.setattr(steps, "repoint_renamed", fails)

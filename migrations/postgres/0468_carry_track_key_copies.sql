@@ -152,3 +152,46 @@ begin
   end if;
 end
 $privileges$;
+
+-- A file step's handoff (library_file_changes): one row per path it hands over. A 'new' row names a file the
+-- step wrote and the existing track it plays, from the step's record until apply_file_change takes it over; an
+-- 'original' row names the file it replaced, from the apply until that file is in the Recycle Bin. A scan or
+-- watcher pass skips every handed-off path, and applies a step's 'new' rows all at once only when the step is
+-- proven and all of its files are there. No expiry by the clock: a step's recovery or its completion removes
+-- them. One row per library and path.
+create table if not exists library.track_file_handoffs (
+  library_id bigint not null references library.libraries (id) on delete cascade,
+  path_key text not null,
+  path text not null,
+  kind text not null check (kind in ('new', 'original')),
+  step_id bigint not null,
+  album_id bigint,
+  track_id bigint references library.local_tracks (id) on delete cascade,
+  offset_seconds numeric(12, 3) not null default 0 check (offset_seconds >= 0),
+  original_path text,
+  proven boolean not null default false,
+  created_at timestamptz not null default now(),
+  primary key (library_id, path_key),
+  check ((kind = 'new') = (track_id is not null and original_path is not null))
+);
+create index if not exists track_file_handoffs_step_idx on library.track_file_handoffs (library_id, step_id);
+create index if not exists track_file_handoffs_track_idx on library.track_file_handoffs (track_id);
+
+comment on table library.track_file_handoffs is
+  'File steps'' handed-over paths: written files waiting for their apply, replaced files waiting for the Recycle Bin.';
+
+revoke all on table library.track_file_handoffs from public;
+
+do $privileges$
+begin
+  if pg_catalog.to_regrole('album_haven_app') is not null then
+    grant select, insert, update, delete on table library.track_file_handoffs to album_haven_app;
+  end if;
+  if pg_catalog.to_regrole('album_haven_readonly') is not null then
+    grant select on table library.track_file_handoffs to album_haven_readonly;
+  end if;
+  if pg_catalog.to_regrole('album_haven_migrator') is not null then
+    grant all privileges on table library.track_file_handoffs to album_haven_migrator;
+  end if;
+end
+$privileges$;

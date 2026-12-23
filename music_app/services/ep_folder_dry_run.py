@@ -120,8 +120,11 @@ def _same_songs(songs: Sequence[Mapping[str, object]], release_tracks: Sequence[
     agree (a length missing or off), else None."""
     if len(songs) != len(release_tracks):
         return None
-    wanted = sorted((_title_key(song["title"]), song["seconds"]) for song in songs)
-    found = sorted((_title_key(track.get("title")), _seconds(track.get("length"))) for track in release_tracks)
+    # By title, then length, a missing length last: two songs of one title never compare None with a length.
+    order = lambda pair: (pair[0], pair[1] is None, pair[1] or 0.0)
+    wanted = sorted(((_title_key(song["title"]), song["seconds"]) for song in songs), key=order)
+    found = sorted(((_title_key(track.get("title")), _seconds(track.get("length"))) for track in release_tracks),
+                   key=order)
     if [title for title, _ in wanted] != [title for title, _ in found]:
         return None
     lengths_agree = all(mine is not None and theirs is not None and abs(mine - theirs) <= LENGTH_TOLERANCE_SECONDS

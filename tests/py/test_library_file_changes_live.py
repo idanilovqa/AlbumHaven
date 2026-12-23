@@ -217,3 +217,40 @@ def test_live_a_relocated_file_is_published_in_its_step_and_keeps_its_file_row(w
     assert after["id"] == before["id"] and kept_file == file_id, "the same track and file row"
     assert journal == 0, "published in the step's own transaction"
     assert moved_path == before["id"], "the old path still names its track"
+
+
+def test_live_a_caller_that_took_both_locks_publishes_without_another_lock_statement(watcher_repair_inventory):
+    from music_app.services.library_file_changes import FileChange, apply_file_change
+    from music_app.services.relation_projection_postgres import (
+        inventory_publication_advisory_lock_sql, relation_projection_advisory_lock_sql)
+
+    fixture = watcher_repair_inventory
+    files = _album(fixture, "Loose", 1)
+    fixture.seed(*files)
+    target = fixture.entry("Tessaly Drift/Quiet Lantern/01.flac", album="Quiet Lantern")["path"]
+    relation_lock = relation_projection_advisory_lock_sql().strip()
+
+    class Counting:
+        def __init__(self, connection):
+            self.connection, self.relation_locks = connection, 0
+
+        def execute(self, sql, *args, **kwargs):
+            self.relation_locks += str(sql).strip() == relation_lock
+            return self.connection.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        before = _track(connection, files[0]["path"])
+        library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(relation_projection_advisory_lock_sql())
+        counting = Counting(connection)
+        apply_file_change(counting, library_id, FileChange(action="Moved", moves=(
+            {"old_path": files[0]["path"], "new_path": target, "relative_path": "Tessaly Drift/Quiet Lantern/01.flac"},
+        )), config=fixture.config, locks_held=True)
+        connection.commit()
+        after = _track(connection, target)
+    assert counting.relation_locks == 0
+    assert after["id"] == before["id"], "published as without the keyword"

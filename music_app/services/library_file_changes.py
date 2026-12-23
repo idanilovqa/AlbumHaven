@@ -164,9 +164,11 @@ _HANDED_OFF_SQL = """
 """
 
 
-def apply_file_change(connection: Any, library_id: int, change: FileChange, *, config=None) -> dict[str, object]:
+def apply_file_change(connection: Any, library_id: int, change: FileChange, *, config=None,
+                      locks_held: bool = False) -> dict[str, object]:
     """Publish ``change`` in the caller's transaction (see the module); returns what it did. The caller holds the
-    inventory publication lock and commits."""
+    inventory publication lock and commits. ``locks_held``: the caller also took the relation projection lock
+    (after the inventory lock, as everywhere), so this takes neither."""
     from music_app.services.log_history_postgres import append_many
     from music_app.services.moved_track_files import repoint_track_files
     from music_app.services.musicbrainz_file_steps import record_moved_paths
@@ -178,7 +180,8 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
 
     library_id = int(library_id)
     # The publication below needs both locks; the caller holds the inventory lock, taken first as everywhere.
-    connection.execute(relation_projection_advisory_lock_sql())
+    if not locks_held:
+        connection.execute(relation_projection_advisory_lock_sql())
     moved = repoint_track_files(connection, change.moves) if change.moves else 0
     track_ids = [int(track_id) for track_id, _path, _offset in change.tracks]
     paths = [str(path) for _track_id, path, _offset in change.tracks]

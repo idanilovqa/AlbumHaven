@@ -80,8 +80,12 @@ def test_live_only_albums_the_save_empties_into_one_album_are_joined(watcher_rep
 
 def _account(fixture, name="Second Listener"):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        return connection.execute("insert into app.accounts (display_name, account_kind) values (%s, 'user')"
-                                  " returning id", (name,)).fetchone()["id"]
+        handle = name.lower().replace(" ", "-")
+        return connection.execute(
+            """insert into app.accounts (display_name, account_kind, username_display, username_normalized,
+                   contact_email, contact_email_normalized)
+               values (%s, 'managed_user', %s, %s, %s, %s) returning id""",
+            (name, handle, handle, f"{handle}@example.test", f"{handle}@example.test")).fetchone()["id"]
 
 
 @pytest.fixture
@@ -361,3 +365,26 @@ def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(wa
     assert ratings[k1] == (8, CHOSEN_PROVENANCE) and j1 not in ratings
     assert (ratings[k2], ratings[j2]) == ((3, "file_tag_scan"), (9, "file_tag_scan"))
     assert len(_chosen_entries(joined)) == 1
+
+
+def test_live_a_join_with_disc_ratings_not_made_after_all_leaves_every_disc_row_as_it_was(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    kept, joining = _joining_two_tracks(fixture)
+    fixture.seed(*kept, *joining)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
+                             account_id=owner["account_id"], library_id=owner["id"],
+                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    discs = {(joined.kept, "1"): 7, (joined.joining, "1"): 9, (joined.joining, "2"): 4}
+    _rate_discs(joined, discs)
+    _payload, plan = _choose(joined, joined.joining)
+
+    _save(joined, plan, unsaved={joining[1]["path"]})
+
+    assert _disc_ratings(joined) == discs, "a disc row changed or was added for a join that was not made"
+    assert _ratings(joined) == {joined.kept: (6, "file_tag_scan"), joined.joining: (8, "file_tag_scan")}
+    assert _chosen_entries(joined) == []

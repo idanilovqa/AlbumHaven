@@ -50,12 +50,12 @@ _DISCS_SQL = """
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
     order by id for update
 """
+# Only disc rows that exist take the kept rating: the join carries an emptied album's disc row to an album without
+# one, and the app may not delete disc rows, so nothing is added that a put-back would have to remove.
 _WRITE_DISC_SQL = """
-    insert into app.album_disc_ratings (account_id, library_id, album_key, disc_key, rating, provenance)
-    select %(account_id)s, %(library_id)s, album_key, %(disc_key)s, %(rating)s, %(provenance)s
-    from unnest(%(album_keys)s::text[]) as chosen(album_key)
-    on conflict (account_id, library_id, album_key, disc_key)
-    do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()
+    update app.album_disc_ratings set rating = %(rating)s, provenance = %(provenance)s, updated_at = now()
+    where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
+      and disc_key = %(disc_key)s and rating is distinct from %(rating)s
 """
 
 
@@ -181,7 +181,7 @@ _PUT_BACK_SQL = """
 """
 _PUT_BACK_DISCS_SQL = _PUT_BACK_SQL.replace("app.album_ratings", "app.album_disc_ratings")
 _ADDED_SQL = """
-    delete from {table} where account_id = %(account_id)s and library_id = %(library_id)s
+    delete from app.album_ratings where account_id = %(account_id)s and library_id = %(library_id)s
       and album_key = any(%(album_keys)s::text[]) and provenance = %(provenance)s and not (id = any(%(held)s::bigint[]))
 """
 
@@ -207,10 +207,9 @@ def confirm_in_transaction(connection, plan: Mapping[str, object], written) -> N
         if remaining == 0 and albums == 1:
             continue
         restore = {**base, "album_keys": join["album_keys"], "provenance": CHOSEN_PROVENANCE}
-        for table, held, sql in (("app.album_ratings", join["held"], _PUT_BACK_SQL),
-                                 ("app.album_disc_ratings", record["discs"], _PUT_BACK_DISCS_SQL)):
+        for held, sql in ((join["held"], _PUT_BACK_SQL), (record["discs"], _PUT_BACK_DISCS_SQL)):
             connection.execute(sql, {"rows": Jsonb([{"id": row_id, "rating": values[2], "provenance": values[3]}
                                                     for row_id, values in held.items()])})
-            connection.execute(_ADDED_SQL.format(table=table), {**restore, "held": sorted(held)})
+        connection.execute(_ADDED_SQL, {**restore, "held": sorted(join["held"])})
         connection.execute("delete from ops.log_history_events where library_id = %s and event_id = %s",
                            (int(plan["library_id"]), record["log_event_id"]))

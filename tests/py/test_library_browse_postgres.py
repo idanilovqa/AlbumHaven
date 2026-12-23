@@ -20215,9 +20215,10 @@ def test_visible_album_clause_and_membership_sql_keep_their_exact_default_text()
     # CUE logical tracks (no file row) are eligible through an active CUE program and media source, and
     # their media source's root decides whether they are shown. Both membership forms file a split name's
     # proven albums under their labels (MusicBrainz D2 S2), and carry each album's eligible track count and duration.
-    assert digest(browse._root_gallery_membership_sql())[:12] == "af2f76ed5d45"
+    # A split name's artist is read by its key.
+    assert digest(browse._root_gallery_membership_sql())[:12] == "2ea25ebe9d87"
     # 12-09: the candidate albums' tracks are read by album alone, never beside a library_id predicate.
-    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "6fbc04cbeb13"
+    assert digest(browse._root_gallery_membership_sql(candidate_albums_only=True))[:12] == "4415cf56dfa5"
 
 
 def test_rules_projection_marks_rules_whose_target_is_gone_and_names_failed_changes():

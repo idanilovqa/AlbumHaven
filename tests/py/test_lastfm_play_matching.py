@@ -260,6 +260,14 @@ def test_an_album_spelled_differently_is_the_same_album(held, sent):
     assert _learned(songs, _sent_as("Artist", ["Overture", "Second Song"], sent)) == [("album", 1), ("album", 2)]
 
 
+@pytest.mark.parametrize("title, album", [("Right Song", "Right Album"), ("Wrng Sg", "Quite Another Name")])
+def test_a_corrected_song_is_found_by_its_corrected_names_and_by_the_files(title, album):
+    song = LocalSong(1, 10, ("Artist",), "Right Song", "Right Album", 1, 1, 200.0,
+                     tag_title="Wrng Sg", tag_album="Quite Another Name")
+    [match] = _match([song], (T, "Artist", title, album))
+    assert (match.evidence, match.song_id) == ("album", 1)
+
+
 def test_another_part_is_another_album():
     songs = _album(1, 10, "The Return Part 1", ["Overture", "Second Song"])
     assert _learned(songs, _sent_as("Artist", ["Overture", "New", "Newer"], "The Return Part 2"))[0] == (

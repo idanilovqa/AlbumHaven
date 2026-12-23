@@ -53,6 +53,8 @@ _SHORT_WORDS = {"pt": "part", "pts": "parts", "vol": "volume"}
 
 @dataclass(frozen=True)
 class LocalSong:
+    """A library song under its corrected names. `tag_title` and `tag_album` are the file's names where a
+    correction differs: plays were sent under those before it."""
     id: int
     album_id: int | None
     artists: tuple[str, ...]
@@ -62,6 +64,8 @@ class LocalSong:
     number: int | None = None
     duration: float | None = None
     mbid: str = ""
+    tag_title: str = ""
+    tag_album: str = ""
 
 
 @dataclass(frozen=True)
@@ -144,11 +148,15 @@ class PlayMatcher:
         self._by_name: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
         self._by_mbid: dict[str, list[LocalSong]] = defaultdict(list)
         self._title_uses: Counter[tuple[int | None, str]] = Counter()
+        # Each song's album, corrected name first.
+        self._album_keys = {song.id: tuple(dict.fromkeys(album_key(name) for name in (song.album, song.tag_album) if name))
+                            for song in self._songs.values()}
         for song in sorted(self._songs.values(), key=lambda item: item.id):
             title = title_key(song.title)
             self._title_uses[song.album_id, title] += 1
             for artist in dict.fromkeys(artist_key(name) for name in song.artists if name):
-                self._by_name[artist, title].append(song)
+                for name in dict.fromkeys((title, title_key(song.tag_title) if song.tag_title else title)):
+                    self._by_name[artist, name].append(song)
             if song.mbid:
                 self._by_mbid[song.mbid.casefold()].append(song)
         # Albums stored twice, as a second copy or another edition: some track number is taken twice.
@@ -191,7 +199,8 @@ class PlayMatcher:
             repeated = set()
             for title in titles:
                 for song in self._songs_named(artist, title):
-                    held[album_key(song.album)].add(title)
+                    for name in self._album_keys[song.id]:
+                        held[name].add(title)
                     if not self._is_other_recording(song):
                         repeated.add(title)
             if album in held:
@@ -239,8 +248,8 @@ class PlayMatcher:
         holders: dict[tuple[str, str], set[str]] = defaultdict(set)
         for (artist, title), songs in self._by_name.items():
             for song in songs:
-                if song.album:
-                    holders[album_key(song.album), title].add(artist)
+                for name in self._album_keys[song.id]:
+                    holders[name, title].add(artist)
         unplaced: dict[str, set[tuple[str, str]]] = defaultdict(set)
         for play in plays:
             artist, song = artist_key(play.artist), (album_key(play.album), title_key(play.title))
@@ -291,7 +300,7 @@ class PlayMatcher:
         return recordings
 
     def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
-        if not song.album or album_key(song.album) != album_key(other.album):
+        if not song.album or self._album_keys[song.id][:1] != self._album_keys[other.id][:1]:
             return False
         alike = not (song.duration and other.duration) or abs(song.duration - other.duration) < SAME_RECORDING_SECONDS
         if (song.disc or 1, song.number) == (other.disc or 1, other.number) and song.number:
@@ -409,9 +418,9 @@ class PlayMatcher:
         if play.album:
             sent = artist_key(play.artist), album_key(play.album)
             wanted = self._album_names.get(sent, sent[1])
-            on_album = [song for song in named if album_key(song.album) == wanted]
+            on_album = [song for song in named if wanted in self._album_keys[song.id]]
             # Of several editions, the one the play names in full.
-            in_full = [song for song in on_album if name_key(song.album) == name_key(play.album)]
+            in_full = [song for song in on_album if name_key(play.album) in (name_key(song.album), name_key(song.tag_album))]
             on_album = self._distinct(in_full or on_album)
             repeats = [] if on_album or sent not in self._repeating_albums else [
                 song for song in named if not self._is_other_recording(song)

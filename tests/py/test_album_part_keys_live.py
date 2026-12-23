@@ -23,12 +23,20 @@ def _songs(fixture, folder, prefix, count):
     return entries
 
 
+def _separate(fixture):
+    """The album separation pass (0464), which the app runs in the background after a publication."""
+    from music_app.services.album_separation_drain import drain
+
+    drain(fixture.config, connect=isolatedPostgres._connect)
+
+
 def _persist(fixture, entries):
     from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={entry["path"]: entry for entry in entries})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
 
 
 def _albums(connection):
@@ -95,6 +103,7 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
     fixture = watcher_repair_inventory
     tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
     fixture.seed(*tampa)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         before = _albums(connection)
     assert len(before) == 1
@@ -143,6 +152,7 @@ def test_live_a_separated_album_gives_its_other_part_an_album_and_keeps_its_own_
 
 def _split_with_library(fixture):
     fixture.seed(*_songs(fixture, "Solenium (Tampa)", "Tampa", 3))
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         (key, (album_id, _folders)), = _albums(connection).items()
         library_id = connection.execute(
@@ -240,6 +250,7 @@ def test_live_applying_0429_to_an_existing_library_rewrites_no_album_and_rebuild
 
     fixture = watcher_repair_inventory
     fixture.seed(*_songs(fixture, "Solenium (Tampa)", "Tampa", 3))
+    _separate(fixture)
     migration = (Path(__file__).resolve().parents[2] / "migrations/postgres/0429_part_album_semantic_identity.sql")
 
     def state(connection):
@@ -278,6 +289,7 @@ def test_live_an_edit_tags_move_takes_a_part_track_to_its_new_album(watcher_repa
         changed_paths={moved["path"]}, previous_file_entries={moved["path"]: polish[0]},
         updated_file_entries={moved["path"]: moved}, changed_field_names={"album"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection)
         elsewhere = connection.execute(
@@ -301,6 +313,7 @@ def test_live_an_edit_tags_save_that_makes_the_folders_one_album_rejoins_the_par
         changed_paths=set(retitled), previous_file_entries={entry["path"]: entry for entry in polish},
         updated_file_entries=retitled, changed_field_names={"title"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         albums = _albums(connection)
         retired = _album_rows(connection, part_key)
@@ -330,6 +343,7 @@ def _merge_by_edit_tags(fixture, entries, album, account_id):
             changed_paths=set(updated), previous_file_entries={entry["path"]: entry for entry in entries},
             updated_file_entries=updated, changed_field_names={"album"})
     drain_journaled_relations(fixture.config)
+    _separate(fixture)
     return list(updated.values())
 
 
@@ -339,6 +353,7 @@ def _two_clashing_albums(fixture):
     tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
     polish = [{**entry, "album": "Polonaise"} for entry in _songs(fixture, "Solenium (Polish)", "Polish", 4)]
     fixture.seed(*tampa, *polish)
+    _separate(fixture)
     return tampa, polish
 
 
@@ -414,6 +429,7 @@ def test_live_two_same_name_bands_self_titled_albums_stored_as_one_row_become_tw
                   ["Together We Stand", "Believe Again", "Marigold", "Come Home", "Almost Heaven",
                    "Hold the Line", "Gabriel", "Let You Go", "Unbroken"])
     fixture.seed(*synth, *metal)
+    _separate(fixture)
 
     def albums():
         with isolatedPostgres._connect(fixture.runtime_url) as connection:

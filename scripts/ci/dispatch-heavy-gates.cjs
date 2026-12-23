@@ -24,7 +24,9 @@
 // Plan replay: --plan <run-id> --job <shard> runs one performance job of that PR Gates run's plan
 // (its ci-plan artifact, scripts/ci/plan-ci.cjs) as focused targets: the same units, a split
 // target's piece included, in the plan's order (run-regression-gate.ps1 orders them by profile, as
-// the planner does). It is used to diagnose a flake.
+// the planner does). It is used to diagnose a flake. --job <functional-job-N> names a functional job
+// instead: the focused gate downloads that run's plan and runs each of the job's lanes from it, with
+// their cases, order and neighbours (run-regression-gate.ps1 -Plan -PlanJob).
 
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -69,7 +71,9 @@ function approvedFunctionalTitles(ref) {
   const contract = JSON.parse(execFileSync('git', ['show', `${ref}:tests/ci/functional-shards.json`], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   }));
-  return contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases.map(({ case: title }) => title)));
+  // The case registry; a commit from before it lists its cases only in its shards.
+  const cases = contract.cases || contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases));
+  return cases.map(({ case: title }) => title);
 }
 
 // Lists are comma-separated, so a title that contains a comma arrives in pieces; each piece must
@@ -83,12 +87,13 @@ function checkFocusedCases(cases, titles) {
   }
 }
 
-function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1, installed = '' }) {
+function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1, installed = '', planRun = '', planJob = '' }) {
   const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort(), repeat, installed };
+  if (planJob) Object.assign(selection, { planRun, planJob });
   const requested = splitList(gates);
   const unknown = requested.filter((gate) => !GATES.includes(gate));
   if (unknown.length > 0) throw new Error(`Unknown gate: ${unknown.join(', ')}. Allowed: ${GATES.join(', ')}`);
-  const focusedSelection = selection.cases.length > 0 || selection.targets.length > 0;
+  const focusedSelection = selection.cases.length > 0 || selection.targets.length > 0 || Boolean(planJob);
   if (focusedSelection) requested.push('focused');
   else if (requested.includes('focused')) throw new Error('The focused gate needs --cases or --targets.');
   if (requested.length === 0) throw new Error('Name at least one gate, case or target.');
@@ -102,20 +107,23 @@ function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1,
 }
 
 // Must stay identical to run-name in heavy-gates.yml (tests/js/dispatch-heavy-gates.test.js).
-function runName({ ref, gates, cases, targets, repeat, installed }) {
+function runName({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
   return `Heavy gates ${JSON.stringify(gates)} on ${ref}`
     + (cases.length > 0 ? ` cases ${cases.join(',')}` : '')
     + (targets.length > 0 ? ` targets ${targets.join(',')}` : '')
     + (repeat > 1 ? ` repeat ${repeat}` : '')
-    + (installed ? ` installed ${installed}` : '');
+    + (installed ? ` installed ${installed}` : '')
+    + (planJob ? ` plan ${planRun} job ${planJob}` : '');
 }
 
-// repeat and installed are sent only when set, so a workflow ref from before them still accepts the dispatch.
-function workflowInputs({ ref, gates, cases, targets, repeat, installed }) {
+// repeat, installed and the replayed plan are sent only when set, so a workflow ref from before them still accepts
+// the dispatch.
+function workflowInputs({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
   return {
     ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(','),
     ...(repeat > 1 ? { repeat: String(repeat) } : {}),
     ...(installed ? { installed } : {}),
+    ...(planJob ? { plan_run: planRun, plan_job: planJob } : {}),
   };
 }
 
@@ -192,8 +200,15 @@ function main(argv, {
 } = {}) {
   const options = parseArgs(argv);
   if (options.plan) {
-    options.targets.push(planJobTargets(readPlan(options.plan), options.plan, options.job).join(','));
-    log(`Plan replay: replaying ${options.job} of run ${options.plan}`);
+    const plan = readPlan(options.plan);
+    const functional = (plan.jobs || []).find((entry) => entry.suite === 'functional' && entry.name === options.job);
+    if (functional) {
+      Object.assign(options, { planRun: options.plan, planJob: options.job });
+      log(`Plan replay: replaying ${options.job} (lanes ${functional.lanes.map((lane) => lane.name).join(', ')}) of run ${options.plan}`);
+    } else {
+      options.targets.push(planJobTargets(plan, options.plan, options.job).join(','));
+      log(`Plan replay: replaying ${options.job} of run ${options.plan}`);
+    }
   }
   // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
   const selection = buildSelection({

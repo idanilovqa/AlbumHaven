@@ -142,7 +142,8 @@ test('the workflow names each run exactly as the helper does, so duplicates are 
   const expression = (input, label, unset = "''") => `\\$\\{\\{ inputs\\.${input} != ${unset} && format\\(' ${label} \\{0\\}', inputs\\.${input}\\) \\|\\| '' \\}\\}`;
   assert.match(workflow, new RegExp('^run-name: "Heavy gates \\$\\{\\{ inputs\\.gates \\}\\} on \\$\\{\\{ inputs\\.ref \\}\\}'
     + expression('cases', 'cases') + expression('targets', 'targets') + expression('repeat', 'repeat', "'1'")
-    + expression('installed', 'installed') + '"$', 'm'));
+    + expression('installed', 'installed')
+    + "\\$\\{\\{ inputs\\.plan_job != '' && format\\(' plan \\{0\\} job \\{1\\}', inputs\\.plan_run, inputs\\.plan_job\\) \\|\\| '' \\}\\}" + '"$', 'm'));
   assert.match(workflow, /repeat:\n {8}description: [^\n]+\n {8}required: false\n {8}default: "1"/);
 });
 
@@ -181,6 +182,13 @@ test('the workflow validator accepts what the helper dispatches and rejects the 
   assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', '0'), 0);
   assert.notEqual(validate('["focused"]', 'FTC-TAGS-015', '', String(MAX_REPEAT + 1)), 0);
   assert.notEqual(validate('["search"]', '', '', '1', 'abc'), 0, 'installed goes with android-update');
+  const replay = (gates, planRun, planJob) => spawnSync(process.execPath, ['-e', script], {
+    env: { ...process.env, GATES: gates, CASES: '', TARGETS: '', REPEAT: '1', INSTALLED: '', PLAN_RUN: planRun, PLAN_JOB: planJob },
+    encoding: 'utf8',
+  }).status;
+  assert.equal(replay('["focused"]', '8765', 'functional-job-3'), 0, 'a replayed functional job is a focused selection');
+  assert.notEqual(replay('["search"]', '8765', 'functional-job-3'), 0, 'a replayed plan goes with the focused gate');
+  assert.notEqual(replay('["focused"]', '8765', ''), 0, 'plan_run and plan_job go together');
 });
 
 test('android-update runs in its own emulator job, validated first, and starts no Windows job alone', () => {
@@ -322,4 +330,31 @@ test('--plan <run> --job <shard> replays one planned performance job: its units,
   }), /run 8765's plan has no performance job 1;/);
   assert.throws(() => main(['--ref', SHA, '--plan', '8765'], { gh, resolveCommit: () => SHA, log: () => {}, readPlan: () => plan }),
     /--plan and --job go together/);
+});
+
+test('--plan <run> --job <name> also replays one planned functional job exactly: the focused gate gets the run and the job', () => {
+  const plan = { schemaVersion: 1, jobs: [
+    { id: 'functional:functional-job-3', suite: 'functional', name: 'functional-job-3', lanes: [{ name: 'functional-5' }, { name: 'functional-9' }] },
+    { id: 'performance:scan-library', suite: 'performance', shard: 'scan-library', targets: [{ name: 'scan-cold', groups: null }] },
+  ] };
+  const { gh, calls } = fakeGh([]);
+  const lines = [];
+  const exitCode = main(['--ref', SHA, '--plan', '8765', '--job', 'functional-job-3'], {
+    gh, resolveCommit: () => SHA, log: (line) => lines.push(line), approvedTitles: () => TITLES, readPlan: () => plan,
+  });
+  assert.equal(exitCode, 0);
+  const sent = calls.at(-1);
+  assert.ok(sent.includes('inputs[plan_run]=8765') && sent.includes('inputs[plan_job]=functional-job-3'), sent.join(' '));
+  assert.ok(sent.includes('inputs[gates]=["focused"]') && sent.includes('inputs[cases]=') && sent.includes('inputs[targets]='));
+  assert.match(lines.join('\n'), /replaying functional-job-3 \(lanes functional-5, functional-9\) of run 8765/);
+  const selection = buildSelection({ ref: SHA, planRun: '8765', planJob: 'functional-job-3' });
+  assert.equal(runName(selection), `Heavy gates ["focused"] on ${SHA} plan 8765 job functional-job-3`);
+  assert.deepEqual(workflowInputs(buildSelection({ ref: SHA, cases: ['FTC-TAGS-015'] })),
+    { ref: SHA, gates: '["focused"]', cases: 'FTC-TAGS-015', targets: '' }, 'a dispatch without a plan sends the inputs it always sent');
+  // The workflow names the run the same way, and runs each of the job's lanes from that run's plan.
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'heavy-gates.yml'), 'utf8');
+  assert.ok(workflow.includes("${{ inputs.plan_job != '' && format(' plan {0} job {1}', inputs.plan_run, inputs.plan_job) || '' }}"));
+  assert.match(workflow, /run-id: \$\{\{ inputs\.plan_run \}\}/);
+  // Only a replay passes -Plan and -PlanJob, so a ref whose gate runner predates them still takes the others.
+  assert.match(workflow, /if \(\$env:PLAN_JOB\) \{ \$selection\.Plan = \$env:REPLAYED_PLAN; \$selection\.PlanJob = \$env:PLAN_JOB \}/);
 });

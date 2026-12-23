@@ -375,7 +375,7 @@ This rule outranks convenience and applies to every agent, chat, and change.
   artist-tree filtering or selection, pagination, or search-related rendering.
 - The command is the complete local search gate: PostgreSQL/API contracts,
   JavaScript and component tests, every `gallery-search-visual` functional
-  E2E suite case (on whichever shards the measured assignment places them),
+  E2E suite case (planned into lanes from the case registry, each run exactly once),
   and the measured `artist-family`, `search-all-artists`, and
   `search-browse` performance targets. Do not replace it with a narrower test
   selection. Keep the timed cold duplicate-projection cache-miss test in this

@@ -1,0 +1,251 @@
+"""A file step's handoff (0468, library_file_changes) on real isolated PostgreSQL. While a step runs, a scan
+leaves the files it hands off alone: no new track for a written file, nothing for a replaced one. A scan that
+finds every file of a proven step applies it whole, as the step's recovery would, once: the tracks keep their
+ids. Until the originals are in the Recycle Bin, a scan does not add them back."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+
+STEP = 4101
+
+
+def _album(fixture, extension):
+    entries = []
+    for number in range(1, 3):
+        entry = fixture.entry(f"Orrin Vale/Glasswork/{number:02}.{extension}", album="Glasswork")
+        entry.update(title=f"Glass song {number}", track_number=number, duration_seconds=190 + number)
+        entries.append(entry)
+    return entries
+
+
+def _scan(fixture, *entries):
+    fixture.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
+                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+
+
+def _tracks(connection):
+    return [(row["id"], row["track_key"].rsplit("/", 1)[-1].rsplit("\\", 1)[-1]) for row in connection.execute(
+        "select id, track_key from library.local_tracks where lower(title) like 'glass song%%' order by id")]
+
+
+def _handoffs(connection):
+    return sorted((row["kind"], row["path"].rsplit(".", 1)[-1]) for row in connection.execute(
+        "select kind, path from library.track_file_handoffs"))
+
+
+def _hand_off(fixture, flac, opus, *, proven):
+    from music_app.services import library_file_changes as changes
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+        ids = {row["track_key"]: row["id"] for row in connection.execute(
+            "select id, track_key from library.local_tracks where track_key = any(%s)",
+            ([entry["path"] for entry in flac],))}
+        album_id = connection.execute("select album_id from library.local_tracks where id = %s",
+                                      (ids[flac[0]["path"]],)).fetchone()["album_id"]
+        changes.hand_off(connection, library_id, STEP, album_id,
+                         [(ids[old["path"]], new["path"], 0.0, old["path"]) for old, new in zip(flac, opus)])
+        if proven:
+            changes.prove_handoff(connection, library_id, STEP)
+        connection.commit()
+    return library_id, album_id
+
+
+def test_live_a_scan_leaves_a_running_step_s_files_alone_until_the_step_is_proven(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        before = _tracks(connection)
+    _hand_off(fixture, flac, opus, proven=False)
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == before, "no track for a written file of a step not proven"
+        assert _handoffs(connection) == [("new", "opus"), ("new", "opus")]
+
+
+def test_live_a_scan_that_finds_every_file_of_a_proven_step_applies_it_whole_once(watcher_repair_inventory):
+    from music_app.services import library_file_changes as changes
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    library_id, _album_id = _hand_off(fixture, flac, opus, proven=True)
+
+    # One file of the step is not there yet: nothing is applied, both are left alone.
+    _scan(fixture, *flac, opus[0])
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert [name for _id, name in _tracks(connection)] == ["01.flac", "02.flac"]
+
+    # All there: applied whole, the same tracks on their new files.
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+        assert _handoffs(connection) == [("original", "flac"), ("original", "flac")]
+        assert changes.apply_handed_off(connection, library_id, STEP, {}) is None, "never applied twice"
+
+    # The originals still on disk are not added back until they are in the Recycle Bin.
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert [name for _id, name in _tracks(connection)] == ["01.opus", "02.opus"]
+        changes.release_originals(connection, library_id, STEP)
+        connection.commit()
+        assert _handoffs(connection) == []
+    _scan(fixture, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")], "the next scan changes nothing"
+
+
+def test_live_the_step_s_own_apply_takes_its_handoff_over(watcher_repair_inventory):
+    from music_app.services.library_file_changes import FileChange, apply_file_change
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=True)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+        connection.execute(inventory_publication_advisory_lock_sql())
+        apply_file_change(connection, library_id, FileChange(
+            action="Converted", album_id=album_id, step_id=STEP, files=tuple(opus),
+            tracks=tuple((track_id, entry["path"], 0.0) for track_id, entry in zip(ids, opus)),
+            gone=tuple(entry["path"] for entry in flac)), config=fixture.config)
+        connection.commit()
+        assert _handoffs(connection) == [("original", "flac"), ("original", "flac")]
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+
+
+def test_live_a_scan_whose_step_applied_itself_between_its_reads_builds_from_the_handoff_under_the_lock(
+        watcher_repair_inventory, monkeypatch):
+    from music_app.services import library_file_changes as changes
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=False)
+    first_read = changes.handed_off
+    reads = []
+
+    def step_applies_after_the_first_read(connection, entries):
+        handed = first_read(connection, entries)
+        reads.append(handed)
+        if len(reads) == 1:
+            # The step's own apply commits while the scan builds its rows, before the scan takes the lock.
+            with isolatedPostgres._connect(fixture.runtime_url) as step:
+                step.execute(inventory_publication_advisory_lock_sql())
+                changes.apply_file_change(step, library_id, changes.FileChange(
+                    action="Converted", album_id=album_id, step_id=STEP, files=tuple(opus),
+                    tracks=tuple((track_id, entry["path"], 0.0) for track_id, entry in zip(ids, opus)),
+                    gone=tuple(entry["path"] for entry in flac)), config=fixture.config)
+                step.commit()
+        return handed
+
+    monkeypatch.setattr(changes, "handed_off", step_applies_after_the_first_read)
+    _scan(fixture, *flac, *opus)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert len(reads) == 2 and not reads[1].same(reads[0])
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")], (
+            "the applied files kept, the originals not written back")
+        assert connection.execute("select count(*) as count from library.local_track_files"
+                                  " where private_path = any(%s)",
+                                  ([entry["path"] for entry in opus],)).fetchone()["count"] == 2
+
+
+def test_live_another_step_cannot_take_over_a_handed_off_path(watcher_repair_inventory):
+    from music_app.services import library_file_changes as changes
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=False)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        track_id = _tracks(connection)[0][0]
+        try:
+            changes.hand_off(connection, library_id, STEP + 1, album_id,
+                             [(track_id, opus[0]["path"], 0.0, flac[0]["path"])])
+        except changes.FileChangeConflict:
+            connection.rollback()
+        else:
+            raise AssertionError("a path another step handed off is refused")
+        # The same step may hand its own path off again.
+        changes.hand_off(connection, library_id, STEP, album_id, [(track_id, opus[0]["path"], 0.0, flac[0]["path"])])
+        connection.commit()
+        assert {row["step_id"] for row in connection.execute("select step_id from library.track_file_handoffs")} == {
+            STEP}
+
+
+def test_live_a_failed_step_s_release_lets_scans_read_its_paths_again(watcher_repair_inventory):
+    from music_app.services import library_file_changes as changes
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    library_id, _album_id = _hand_off(fixture, flac, opus, proven=False)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        changes.release_step(connection, library_id, STEP)
+        connection.commit()
+        assert _handoffs(connection) == []
+    # One written file the failed step left: the next scan reads it as any file.
+    _scan(fixture, *flac, opus[0])
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert sorted(name for _id, name in _tracks(connection)) == ["01.flac", "01.opus", "02.flac"]
+
+
+def test_live_a_scan_that_listed_the_disk_before_a_whole_step_saves_the_step_s_files_not_its_originals(
+        watcher_repair_inventory):
+    import time
+
+    from music_app.services import library_file_changes as changes
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+    from music_app.services.scan_cache_persistence import ScanCacheInventorySuperseded
+    from music_app.services.scan_state import _merge_newer_published_inventory
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    # The scan starts and lists the disk: the originals, none of the step's files.
+    started_at, revision = time.time() - 1, fixture.adapter.load_inventory_mutation_revision()
+    listed = {entry["path"]: entry for entry in flac}
+
+    # A whole step runs meanwhile: handed off, written, applied, originals recycled and released.
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=True)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute(inventory_publication_advisory_lock_sql())
+        changes.apply_file_change(connection, library_id, changes.FileChange(
+            action="Converted", album_id=album_id, step_id=STEP, files=tuple(opus),
+            tracks=tuple((track_id, entry["path"], 0.0) for track_id, entry in zip(ids, opus)),
+            gone=tuple(entry["path"] for entry in flac)), config=fixture.config)
+        connection.commit()
+        for entry in flac:
+            Path(entry["path"]).unlink()
+        changes.release_originals(connection, library_id, STEP)
+        connection.commit()
+
+    options = dict(observed_library_root_ids={root["id"] for root in fixture.roots})
+    try:
+        fixture.adapter.save_snapshot(listed, "watcher-repair", 2.0, expected_inventory_mutation_revision=revision,
+                                      **options)
+    except ScanCacheInventorySuperseded:
+        pass
+    else:
+        raise AssertionError("the step superseded the scan's listing")
+    # The full scan's retry: the rows published since it started, the originals gone from library and disk.
+    state = {"file_cache": dict(listed)}
+    revision = _merge_newer_published_inventory(fixture.adapter, state, since=started_at, separate_release_keys=set())
+    assert sorted(state["file_cache"]) == sorted(entry["path"] for entry in opus)
+    fixture.adapter.save_snapshot(state["file_cache"], "watcher-repair", 2.0,
+                                  expected_inventory_mutation_revision=revision, **options)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+        assert _handoffs(connection) == []

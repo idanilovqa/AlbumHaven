@@ -1351,6 +1351,17 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             lap("targeted.locks")
+            from music_app.services import library_file_changes
+
+            # A file step's handed-off paths (0468): skipped, or its proven step applied whole.
+            handed = library_file_changes.handed_off(connection, file_cache)
+            expected_inventory_mutation_revision = library_file_changes.apply_ready(
+                connection, handed, expected_inventory_mutation_revision, config=self._config)
+            if handed.skip:
+                file_cache = {path: entry for path, entry in file_cache.items() if path not in handed.skip}
+                incoming_track_paths = set(file_cache)
+                for paths in active_paths_by_root.values():
+                    paths.difference_update(handed.skip)
             from music_app.services.gallery_projection_postgres import gallery_projection_context
             gallery_context_before = gallery_projection_context(connection)
             if gallery_context_before is None:
@@ -3702,7 +3713,14 @@ class PostgresScanCacheAdapter:
             def unchanged_file_rows(rows: list[dict[str, object]]) -> set[str]:
                 return _unchanged_row_fingerprints(connection, _unchanged_local_track_file_rows_sql(), rows)
 
-            snapshot_file_cache = file_cache
+            from music_app.services import library_file_changes
+
+            # A file step's handed-off paths (0468) are not this scan's: skipped, unless its proven step is
+            # applied whole under the lock below (its files then stay in, as the rows the apply wrote).
+            scanned_file_cache = file_cache
+            handed = library_file_changes.handed_off(connection, scanned_file_cache)
+            snapshot_file_cache = file_cache = {
+                path: entry for path, entry in scanned_file_cache.items() if path not in handed.skip}
             albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
                 inventory_rows(snapshot_file_cache)
             )
@@ -3711,6 +3729,17 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
+            handed_now = library_file_changes.handed_off(connection, scanned_file_cache)
+            if not handed_now.same(handed):
+                # A step handed off, applied or released its files since the first read: build from what holds
+                # under the lock, as for newer covers below.
+                snapshot_file_cache = {
+                    path: entry for path, entry in scanned_file_cache.items() if path not in handed_now.skip}
+                albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows,
+                                     track_file_rows) = inventory_rows(snapshot_file_cache)
+                unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+            prepared_inventory_mutation_revision = library_file_changes.apply_ready(
+                connection, handed_now, prepared_inventory_mutation_revision, config=self._config)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
                 # Covers were saved while this scan ran (the cover lookup runs during
                 # scans). Keep the scan and take those newer covers instead of
@@ -4573,18 +4602,24 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
     select incoming.album_key, existing.album_key as existing_album_key
     from incoming
     join bootstrap_context on true
-    join library.local_artists as artists
-      on artists.library_id = bootstrap_context.library_id
-     and artists.artist_key = incoming.artist_key
-    join library.local_albums as existing
-      on existing.library_id = bootstrap_context.library_id
-     and existing.artist_id = artists.id
-     and lower(btrim(existing.title)) = lower(btrim(incoming.title))
-     and existing.release_year is not distinct from incoming.release_year
-     and lower(btrim(coalesce(existing.metadata ->> 'edition', '')))
-         = lower(btrim(coalesce(incoming.edition, '')))
-     and existing.semantic_identity_discriminator = ''
-     and existing.album_key <> incoming.album_key
+    -- Keyed per incoming album (offset 0): without statistics the planner read every album of the library.
+    cross join lateral (
+      select artists.id from library.local_artists as artists
+      where artists.library_id = bootstrap_context.library_id
+        and artists.artist_key = incoming.artist_key offset 0
+    ) as artists
+    cross join lateral (
+      select albums.album_key from library.local_albums as albums
+      where albums.library_id = bootstrap_context.library_id
+        and albums.artist_id = artists.id
+        and nullif(btrim(albums.title), '') is not null
+        and lower(btrim(albums.title)) = lower(btrim(incoming.title))
+        and albums.release_year is not distinct from incoming.release_year
+        and lower(btrim(coalesce(albums.metadata ->> 'edition', '')))
+            = lower(btrim(coalesce(incoming.edition, '')))
+        and albums.semantic_identity_discriminator = ''
+        and albums.album_key <> incoming.album_key offset 0
+    ) as existing
     where nullif(btrim(incoming.title), '') is not null
 """
 
@@ -7136,28 +7171,7 @@ def _inventory_rows_from_albums(
                     ),
                 }
             )
-            track_file_rows.append(
-                {
-                    "track_key": track_key,
-                    "private_path": private_path,
-                    "relative_path": None,
-                    "file_size_bytes": safe_int(file_entry.get("size")),
-                    "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
-                    **_file_identity_columns(file_entry),
-                    "metadata": _jsonb(
-                        {
-                            "source": _SOURCE,
-                            "library_root_id": file_entry.get("library_root_id"),
-                            "library_root_category": file_entry.get("library_root_category"),
-                            "scan_cache": {
-                                "source": _SOURCE,
-                                "stale": False,
-                                "file_entry": serialize_file_entry(file_entry),
-                            },
-                        }
-                    ),
-                }
-            )
+            track_file_rows.append(file_row_for_entry(private_path, file_entry, track_key=track_key))
         album_rows[-1]["metadata"] = _jsonb(
             {
                 "source": _SOURCE,
@@ -7276,29 +7290,7 @@ def _inventory_rows_from_albums(
                 ),
             }
         )
-        track_file_rows.append(
-            {
-                "track_key": track_key,
-                "private_path": private_path,
-                "relative_path": None,
-                "file_size_bytes": safe_int(file_entry.get("size")),
-                "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
-                **_file_identity_columns(file_entry),
-                "metadata": _jsonb(
-                    {
-                        "source": _SOURCE,
-                        "library_root_id": file_entry.get("library_root_id"),
-                        "library_root_category": file_entry.get("library_root_category"),
-                        "scan_cache": {
-                            "source": _SOURCE,
-                            "stale": False,
-                            "file_entry": serialize_file_entry(file_entry),
-                            "cache_only": True,
-                        },
-                    }
-                ),
-            }
-        )
+        track_file_rows.append(file_row_for_entry(private_path, file_entry, track_key=track_key, cache_only=True))
 
     return (
         sorted(artists.values(), key=lambda row: str(row["artist_key"])),
@@ -7454,6 +7446,29 @@ def _identities(entries: Iterable[Mapping[str, object]]) -> list[tuple[str, obje
          entry.get("file_object_id"))
         for entry in entries
     ]
+
+
+def file_row_for_entry(private_path: str, file_entry: Mapping[str, object], *, track_key: str | None = None,
+                       cache_only: bool = False) -> dict[str, object]:
+    """The local_track_files row a publication writes for a file and its scan entry, onto the track keyed
+    ``track_key`` (its path when not given)."""
+    scan_cache = {"source": _SOURCE, "stale": False, "file_entry": serialize_file_entry(dict(file_entry))}
+    if cache_only:
+        scan_cache["cache_only"] = True
+    return {
+        "track_key": private_path if track_key is None else track_key,
+        "private_path": private_path,
+        "relative_path": None,
+        "file_size_bytes": safe_int(file_entry.get("size")),
+        "modified_at_epoch": _float_or_zero(file_entry.get("mtime")),
+        **_file_identity_columns(dict(file_entry)),
+        "metadata": _jsonb({
+            "source": _SOURCE,
+            "library_root_id": file_entry.get("library_root_id"),
+            "library_root_category": file_entry.get("library_root_category"),
+            "scan_cache": scan_cache,
+        }),
+    }
 
 
 def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:
@@ -7692,6 +7707,20 @@ def _retire_placeholder_albums_sql() -> str:
     """
 
 
+# The library row's metadata with its inventory revision one higher: every statement that moves the revision.
+NEXT_INVENTORY_REVISION_METADATA_SQL = """coalesce(library.libraries.metadata, '{}'::jsonb)
+                   || jsonb_build_object(
+                        'inventory_mutation_revision',
+                        coalesce(
+                          nullif(
+                            library.libraries.metadata ->> 'inventory_mutation_revision',
+                            ''
+                          )::bigint,
+                          0
+                        ) + 1
+                      )"""
+
+
 def _increment_inventory_mutation_revision_sql() -> str:
     return """
         with bootstrap_context as (
@@ -7709,17 +7738,7 @@ def _increment_inventory_mutation_revision_sql() -> str:
              -- The same transaction publishes relations before it commits, so
              -- it never marks them stale: a loose-track-only change has no
              -- album journal rows to justify a stale status.
-             set metadata = coalesce(library.libraries.metadata, '{}'::jsonb)
-                   || jsonb_build_object(
-                        'inventory_mutation_revision',
-                        coalesce(
-                          nullif(
-                            library.libraries.metadata ->> 'inventory_mutation_revision',
-                            ''
-                          )::bigint,
-                          0
-                        ) + 1
-                      ),
+             set metadata = """ + NEXT_INVENTORY_REVISION_METADATA_SQL + """,
                  updated_at = now()
           from bootstrap_context
           where library.libraries.id = bootstrap_context.library_id

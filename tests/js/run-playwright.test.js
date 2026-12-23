@@ -3721,6 +3721,8 @@ test('functional fixture background idle waits for every one-time start-up backf
     { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false, empty_album_retirement_backfill: { checked: 0 } },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, grouping_passes: 'Regrouped 250 of 900 albums' },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false },
   ];
   let reads = 0;
@@ -3730,7 +3732,7 @@ test('functional fixture background idle waits for every one-time start-up backf
     stablePollCount: 2,
   });
   // Idle only on two reads in a row with none running (a missing field is an app without that backfill).
-  assert.equal(reads, 7);
+  assert.equal(reads, 9);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';

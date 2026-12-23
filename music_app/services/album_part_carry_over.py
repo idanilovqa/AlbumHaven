@@ -360,3 +360,77 @@ def carry_on_join(connection, moves: Iterable[tuple[int, str, int, int | None]])
     parameters = {"album_ids": [album_id for album_id, _key in pairs], "base_keys": [key for _id, key in pairs]}
     for statement in _JOIN_STATEMENTS:
         connection.execute(statement, parameters)
+
+
+# --- The one-time pass (one_time_grouping_passes, 'carry') ----------------------------------------------------
+
+# A new version runs the pass once more: raise it only when what a part takes from its album changes.
+PASS_VERSION = 1
+PASS = "carry"
+PASS_BATCH_ALBUMS = 500
+_PASS_ALBUM_COUNT_SQL = "select count(*) as total from library.local_albums where library_id = %(library_id)s"
+# The next albums by id (the primary key), with the part albums among them.
+_PASS_BATCH_SQL = """
+    select id, album_key, position('::part::' in album_key) > 0 as is_part,
+           split_part(album_key, '::part::', 1) as base_key
+    from library.local_albums where library_id = %(library_id)s and id > %(after)s order by id limit %(limit)s
+"""
+
+
+def carry_pass(connection, config, *, report, batch_albums: int = PASS_BATCH_ALBUMS, publish=None,
+               stopped=lambda: False) -> dict[str, object]:
+    """The worker's run of the repair: the library's albums in keyed batches by id, each batch one transaction
+    under the publication locks; its parts take what is proven (as ``repair_earlier_splits`` with ``apply``),
+    the parts that took something are published, what is not proven is reported, and the pass's row moves its
+    resume point in the same commit. A stopped run resumes after its last committed batch."""
+    from music_app.services import one_time_grouping_passes as passes
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services.scoped_relation_projection import (
+        _CONTEXT, _first_row, publish_affected_relation_projection)
+
+    publish = publish or publish_affected_relation_projection
+    while True:
+        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.relation_projection_advisory_lock_sql())
+        context = _first_row(connection.execute(_CONTEXT))
+        if context is None:
+            raise RuntimeError("The library is not set up yet. Start the app once, then run the pass.")
+        library_id = int(context["library_id"])
+        state = passes.state(connection, library_id, PASS, PASS_VERSION, lambda: int(connection.execute(
+            _PASS_ALBUM_COUNT_SQL, {"library_id": library_id}).fetchone()["total"]))
+        result = {"done": int(state["done"]), "total": int(state["total"]), "changed": int(state["changed"])}
+        if state["status"] == "ready":
+            connection.commit()
+            return {**result, "ready": True}
+        if stopped():
+            connection.rollback()
+            return {**result, "ready": False}
+        batch = connection.execute(_PASS_BATCH_SQL, {"library_id": library_id, "after": int(state["resume_after"]),
+                                                     "limit": batch_albums}).fetchall()
+        if not batch:
+            passes.mark_ready(connection, library_id, PASS)
+            connection.commit()
+            report(f"Done: {result['changed']} part albums took what their album held; the pass is marked ready.")
+            return {**result, "ready": True}
+        parts = {str(row["album_key"]): (str(row["base_key"]), int(row["id"])) for row in batch if row["is_part"]}
+        pairs = [(base, part) for part, (base, _id) in parts.items()]
+        took: set[str] = set()
+        if pairs:
+            lacking = connection.execute(LACKING_SQL, {
+                "library_id": library_id, "base_keys": [base for base, _part in pairs],
+                "part_keys": [part for _base, part in pairs]}).fetchall()
+            for item in lacking:
+                if item["proven"]:
+                    took.add(str(item["part_key"]))
+                else:
+                    report(f"not copied, not proven: {item['kind']} {item['value']} of {item['base_key']} "
+                           f"-> {item['part_key']}")
+            carry_to_parts(connection, library_id, pairs, proven_only=True)
+            if took:
+                publish(connection, album_ids=sorted(parts[key][1] for key in took), album_keys=sorted(took),
+                        reason="album_part_carry_pass", config=config, context=context)
+        progress = passes.advance(connection, library_id, PASS, resume_after=int(batch[-1]["id"]),
+                                  done=len(batch), changed=len(took))
+        connection.commit()
+        report(f"Carried over {int(progress['done'])} of {int(progress['total'])} albums "
+               f"({len(took)} parts took something in this batch)")

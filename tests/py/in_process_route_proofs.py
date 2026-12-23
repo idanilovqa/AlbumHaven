@@ -79,6 +79,16 @@ _PROOFS = {
         {"pool_leases": 1, "sql_statements": 3, "candidate_rows": 102},
         "candidate_rows",
     ),
+    _A + "utilities_combine_album_folders": (
+        (20, 1000),
+        {"pool_leases": 3, "sql_statements": 11, "transactions": 5, "filesystem_enumerations": 4, "stat_calls": 59, "path_resolves": 7, "open_calls": 3, "builder_calls": 0},
+        "stat_calls",
+    ),
+    _C + "undo_written_cue": (
+        (20, 14000),
+        {"pool_leases": 3, "sql_statements": 4, "filesystem_enumerations": 0, "stat_calls": 2, "path_resolves": 3, "open_calls": 1, "media_parses": 0},
+        "stat_calls",
+    ),
 }
 
 

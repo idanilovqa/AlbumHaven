@@ -33,7 +33,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("delete from library.album_regroup_backfill_state where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where library_id = %s and pass = 'regroup'", (library_id,))
         changed_artist = connection.execute("select artist_id from library.local_albums where id = %s",
                                             (solenium["id"],)).fetchone()["artist_id"]
         connection.execute("""insert into library.local_artist_musicbrainz_matches
@@ -48,7 +48,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
         assert [(plan["album_id"], [part["folders"] for part in plan["parts"]]) for plan in ours] == [
             (solenium["id"], [["Solenium (Polish)"], ["Solenium (Tampa)"]])]
         assert len(_family(connection, library_id, solenium["album_key"])) == 1, "the dry run moved nothing"
-        assert connection.execute("select count(*) as n from library.album_regroup_backfill_state where library_id = %s",
+        assert connection.execute("select count(*) as n from library.one_time_grouping_passes where library_id = %s",
                                   (library_id,)).fetchone()["n"] == 0, "the dry run writes no state"
 
         published, batches = [], []
@@ -67,15 +67,15 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
                            publish=publish)
         except KeyboardInterrupt:
             connection.rollback()
-        state = connection.execute("select * from library.album_regroup_backfill_state where library_id = %s",
+        state = connection.execute("select * from library.one_time_grouping_passes where library_id = %s and pass = 'regroup'",
                                    (library_id,)).fetchone()
-        assert state["status"] == "building" and state["last_album_id"] == batches[1][-1], "resume point committed"
+        assert state["status"] == "building" and state["resume_after"] == batches[1][-1], "resume point committed"
 
         resumed = []
         backfill.apply(connection, {}, report=lambda _line: None, batch_albums=50, publish=publish,
                        refresh=lambda c, lib, ids, config: resumed.append(ids) or refresh_album_separation_parts(c, lib, ids, config))
         assert resumed[0][0] > batches[1][-1], "the stopped run resumes after its last committed batch"
-        state = connection.execute("select * from library.album_regroup_backfill_state where library_id = %s",
+        state = connection.execute("select * from library.one_time_grouping_passes where library_id = %s and pass = 'regroup'",
                                    (library_id,)).fetchone()
         assert (state["status"], state["version"], state["done"]) == ("ready", backfill.VERSION, state["total"])
 
@@ -90,5 +90,5 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
         lines = []
         backfill.apply(connection, {}, report=lines.append)
         assert lines == ["The regroup backfill already finished; nothing to do."]
-        connection.execute("delete from library.album_regroup_backfill_state where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where library_id = %s and pass = 'regroup'", (library_id,))
         connection.commit()

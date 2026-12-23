@@ -49,16 +49,17 @@ class Connection:
             return Rows([row for row in self.tracks if row["album_id"] in params["album_ids"]])
         if "from library.album_separation_parts" in text:
             return Rows([])
-        if "album_regroup_backfill_state where" in text and text.startswith("select"):
+        if "from library.one_time_grouping_passes where" in text and text.startswith("select"):
             return Rows([dict(self.state)] if self.state else [])
-        if text.startswith("insert into library.album_regroup_backfill_state"):
-            self.state = {"library_id": 1, "version": params["version"], "status": "building", "last_album_id": 0,
-                          "done": 0, "total": params["total"]}
+        if text.startswith("insert into library.one_time_grouping_passes"):
+            self.state = {"library_id": 1, "pass": params["pass"], "version": params["version"],
+                          "status": "building", "resume_after": 0, "done": 0, "changed": 0, "total": params["total"]}
             return Rows([dict(self.state)])
-        if "set last_album_id" in text:
-            done = self.state["done"] + params["albums"]
-            self.state.update(last_album_id=params["last_album_id"], done=done, total=max(self.state["total"], done))
-            return Rows([{"done": done, "total": self.state["total"]}])
+        if "set resume_after" in text:
+            done = self.state["done"] + params["done"]
+            self.state.update(resume_after=params["resume_after"], done=done, total=max(self.state["total"], done),
+                              changed=self.state["changed"] + params["changed"])
+            return Rows([dict(self.state)])
         if "set status = 'ready'" in text:
             self.state["status"] = "ready"
             return Rows([])
@@ -126,8 +127,8 @@ def test_applying_stores_the_split_publishes_and_queues_only_the_changed_albums_
     assert [(values["album_ids"], values["album_keys"]) for values in published] == [
         ([5, 900], [BASE, BASE + "::part::abc"])], "only the batch whose albums changed is published"
     assert queued == [[5, 900]], "matching is queued again for the changed albums only"
-    assert connection.state == {"library_id": 1, "version": backfill.VERSION, "status": "ready", "last_album_id": 6,
-                                "done": 2, "total": 2}
+    assert connection.state == {"library_id": 1, "pass": "regroup", "version": backfill.VERSION, "status": "ready",
+                                "resume_after": 6, "done": 2, "changed": 2, "total": 2}
     assert connection.commits == 3, "each batch commits with its resume point, then the marker"
     assert result == {"done": 2, "total": 2, "changed": 2, "ready": True}
     assert lines[0] == "Regrouped 1 of 2 albums (2 changed in this batch)"
@@ -135,7 +136,7 @@ def test_applying_stores_the_split_publishes_and_queues_only_the_changed_albums_
 
 def test_a_stopped_run_resumes_after_its_last_committed_batch():
     connection = Connection([5, 6, 7], state={"library_id": 1, "version": backfill.VERSION, "status": "building",
-                                              "last_album_id": 5, "done": 1, "total": 3})
+                                              "pass": "regroup", "resume_after": 5, "done": 1, "changed": 0, "total": 3})
     refreshed = []
     backfill.apply(connection, {}, report=lambda _line: None, batch_albums=1,
                    refresh=lambda _c, _library, ids, _config: refreshed.append(list(ids)) or (),
@@ -147,13 +148,13 @@ def test_a_stopped_run_resumes_after_its_last_committed_batch():
 
 def test_a_ready_backfill_does_nothing_and_an_older_version_starts_again():
     ready = Connection([5], state={"library_id": 1, "version": backfill.VERSION, "status": "ready",
-                                   "last_album_id": 5, "done": 1, "total": 1})
+                                   "pass": "regroup", "resume_after": 5, "done": 1, "changed": 0, "total": 1})
     lines = []
     backfill.apply(ready, {}, report=lines.append, refresh=lambda *_a: pytest.fail("ready: no batch"))
     assert lines == ["The regroup backfill already finished; nothing to do."] and _writes(ready) == []
 
     older = Connection([5], state={"library_id": 1, "version": backfill.VERSION - 1, "status": "ready",
-                                   "last_album_id": 5, "done": 1, "total": 1})
+                                   "pass": "regroup", "resume_after": 5, "done": 1, "changed": 0, "total": 1})
     refreshed = []
     backfill.apply(older, {}, report=lambda _line: None, refresh=lambda _c, _l, ids, _config: refreshed.append(ids) or ())
     assert refreshed == [[5]] and older.state["version"] == backfill.VERSION

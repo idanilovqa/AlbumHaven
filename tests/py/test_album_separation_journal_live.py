@@ -7,11 +7,12 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 
-def _songs(fixture, folder, prefix, count):
+def _songs(fixture, folder, prefix, count, seconds):
+    # Lengths of their own: songs of one length at one position are one song under other titles.
     entries = []
     for number in range(1, count + 1):
         entry = fixture.entry(f"Library/{folder}/{number:02}.flac", album="Solenium")
-        entry.update(title=f"{prefix} song {number}", track_number=number)
+        entry.update(title=f"{prefix} song {number}", track_number=number, duration_seconds=seconds + 10 * number)
         entries.append(entry)
     return entries
 
@@ -28,11 +29,11 @@ def test_live_a_watcher_change_stores_and_drops_an_albums_separation_parts(watch
     from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
     fixture = watcher_repair_inventory
-    tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3)
+    tampa = _songs(fixture, "Solenium (Tampa)", "Tampa", 3, 100)
     fixture.seed(*tampa)
     assert _parts(fixture) == []
 
-    polish = _songs(fixture, "Solenium (Polish)", "Polish", 4)
+    polish = _songs(fixture, "Solenium (Polish)", "Polish", 4, 200)
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={entry["path"]: entry for entry in polish})
     drain_journaled_relations(fixture.config)

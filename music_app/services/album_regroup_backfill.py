@@ -2,12 +2,12 @@
 again by the folder rule, the albums that separate or join again are published, and only those are queued for
 MusicBrainz matching again.
 
-It runs only from ``scripts/regroup_albums_once.py``, never at startup, on a request or in a watcher pass. The
-library's albums go in keyed batches by album id. Each batch is one short transaction under the inventory and
+It runs once per library from the grouping passes' worker job (one_time_grouping_passes), or by hand from
+``scripts/regroup_albums_once.py``; never on a request or in a watcher pass. The library's albums go in keyed batches by album id. Each batch is one short transaction under the inventory and
 relation publication locks (as the journal replay takes them): the batch's families are decided and stored by
 album_separation_postgres, the albums whose parts changed are published by publish_affected_relation_projection,
-their matching is queued, and the backfill's row moves its resume point (``last_album_id``) in the same
-commit. A stopped run resumes after the last committed batch; a row of the current version with status
+their matching is queued, and the pass's row (library.one_time_grouping_passes, 'regroup') moves its resume
+point in the same commit. A stopped run resumes after the last committed batch; a row of the current version with status
 'ready' is the completion marker. The dry run reads the same batches and writes nothing.
 """
 from __future__ import annotations
@@ -16,10 +16,12 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 import re
 
-# A new version re-runs the backfill once more: raise it only when the grouping rules change again.
-VERSION = 1
+# A new version re-runs the backfill once more: raise it only when the grouping rules change again. 2: the
+# same-length rule, joins that hold, and user choices that keep parts apart (0464).
+VERSION = 2
 BATCH_ALBUMS = 250
 REASON = "album_regroup_backfill"
+PASS = "regroup"
 
 _ACTIVE_LIBRARY_SQL = """
     select libraries.id as library_id from app.bootstrap_owners owners
@@ -28,33 +30,9 @@ _ACTIVE_LIBRARY_SQL = """
       and libraries.library_kind = 'local'
     limit 1
 """
-_STATE_SQL = "select * from library.album_regroup_backfill_state where library_id = %(library_id)s for update"
 _ALBUM_COUNT_SQL = "select count(*) as total from library.local_albums where library_id = %(library_id)s"
-# A new run, or a run of an older version started again from the beginning; a run of this version resumes.
-_START_SQL = """
-    insert into library.album_regroup_backfill_state (library_id, version, status, last_album_id, done, total)
-    values (%(library_id)s, %(version)s, 'building', 0, 0, %(total)s)
-    on conflict (library_id) do update
-      set version = excluded.version, status = 'building', last_album_id = 0, done = 0, total = excluded.total,
-          updated_at = now()
-      where album_regroup_backfill_state.version <> excluded.version
-    returning *
-"""
 _BATCH_SQL = """
     select id from library.local_albums where library_id = %(library_id)s and id > %(after)s order by id limit %(limit)s
-"""
-# A split's new part albums take later ids, so later batches read them too: the total grows with them, and the
-# progress never shows more albums done than in all.
-_ADVANCE_SQL = """
-    update library.album_regroup_backfill_state
-    set last_album_id = %(last_album_id)s, done = done + %(albums)s, total = greatest(total, done + %(albums)s),
-        updated_at = now()
-    where library_id = %(library_id)s
-    returning done, total
-"""
-_READY_SQL = """
-    update library.album_regroup_backfill_state set status = 'ready', updated_at = now()
-    where library_id = %(library_id)s
 """
 _STORED_PARTS_SQL = """
     select album_key, folder, part_index, part_count, decided_by from library.album_separation_parts
@@ -182,9 +160,12 @@ def queue_matching(connection, library_id: int, albums: Iterable[Mapping[str, ob
 
 
 def apply(connection, config, *, report: Callable[[str], None], batch_albums: int = BATCH_ALBUMS,
-          refresh=None, publish=None, queue=None, now: Callable[[], datetime] | None = None) -> dict[str, object]:
-    """Run or resume the backfill. ``connection`` is a connection of its own: each batch commits on it."""
+          refresh=None, publish=None, queue=None, now: Callable[[], datetime] | None = None,
+          stopped: Callable[[], bool] = lambda: False) -> dict[str, object]:
+    """Run or resume the backfill. ``connection`` is a connection of its own: each batch commits on it; a
+    ``stopped`` run ends after its last committed batch."""
     from music_app.services import relation_projection_postgres as relations
+    from music_app.services import one_time_grouping_passes as passes
     from music_app.services.album_separation_postgres import refresh_album_separation_parts
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
@@ -201,23 +182,23 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
         if context is None:
             raise RuntimeError("The library is not set up yet. Start the app once, then run the backfill.")
         library_id = int(context["library_id"])
-        state = connection.execute(_STATE_SQL, {"library_id": library_id}).fetchone()
-        if state is None or int(state["version"]) != VERSION:
-            total = int(connection.execute(_ALBUM_COUNT_SQL, {"library_id": library_id}).fetchone()["total"])
-            state = connection.execute(_START_SQL, {"library_id": library_id, "version": VERSION,
-                                                    "total": total}).fetchone()
+        state = passes.state(connection, library_id, PASS, VERSION, lambda: int(connection.execute(
+            _ALBUM_COUNT_SQL, {"library_id": library_id}).fetchone()["total"]))
+        result = {"done": int(state["done"]), "total": int(state["total"]), "changed": changed_total}
         if state["status"] == "ready":
             connection.commit()
             report("The regroup backfill already finished; nothing to do.")
-            return {"done": int(state["done"]), "total": int(state["total"]), "changed": 0, "ready": True}
+            return {**result, "ready": True}
+        if stopped():
+            connection.rollback()
+            return {**result, "ready": False}
         ids = [int(row["id"]) for row in connection.execute(_BATCH_SQL, {
-            "library_id": library_id, "after": int(state["last_album_id"]), "limit": batch_albums}).fetchall()]
+            "library_id": library_id, "after": int(state["resume_after"]), "limit": batch_albums}).fetchall()]
         if not ids:
-            connection.execute(_READY_SQL, {"library_id": library_id})
+            passes.mark_ready(connection, library_id, PASS)
             connection.commit()
             report(f"Done: {changed_total} albums changed; the backfill is marked ready.")
-            return {"done": int(state["done"]), "total": int(state["total"]), "changed": changed_total,
-                    "ready": True}
+            return {**result, "ready": True}
         changed = refresh(connection, library_id, ids, config)
         if changed:
             albums = connection.execute(_CHANGED_ALBUMS_SQL, {"library_id": library_id,
@@ -226,8 +207,8 @@ def apply(connection, config, *, report: Callable[[str], None], batch_albums: in
                     reason=REASON, config=config, context=context)
             queue(connection, library_id, albums, now())
             changed_total += len(changed)
-        progress = connection.execute(_ADVANCE_SQL, {"library_id": library_id, "last_album_id": ids[-1],
-                                                     "albums": len(ids)}).fetchone()
+        progress = passes.advance(connection, library_id, PASS, resume_after=ids[-1], done=len(ids),
+                                  changed=len(changed))
         connection.commit()
         report(f"Regrouped {int(progress['done'])} of {int(progress['total'])} albums "
                f"({len(changed)} changed in this batch)")

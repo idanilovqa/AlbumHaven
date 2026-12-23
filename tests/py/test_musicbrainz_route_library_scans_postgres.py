@@ -280,6 +280,8 @@ def _claim(library) -> None:
     library.execute("delete from integration.listen_history where account_id = %s and measurement_version is not null",
                     library.actor.account_id)
     library.execute("delete from app.playback_claims where account_id = %s", library.actor.account_id)
+    # So is what they logged: each request also looks for one expired log row.
+    library.execute("delete from ops.log_history_events where library_id = %s", library.actor.current_library_id)
     issued = library.json("POST", "/playback/refs", json_body={
         "protocol": 1, "prepare": False, "tracks": [{"clientKey": "1", "path": library.track_paths[0]}]})
     reference = issued["tracks"][0]["playbackRef"]
@@ -432,8 +434,11 @@ def _save_identity(library) -> None:
 
 
 def _linked(library) -> None:
+    """The album is linked, and its few identity and artist rows have statistics at both sizes: the planner's own
+    index lookups for them are counted too."""
     _unlinked(library)
     _save_identity(library)
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
 
 
 def _verify_identity(library) -> None:

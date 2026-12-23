@@ -177,14 +177,70 @@ _COMMITTED_FILES_SQL = """
         ), """
 
 
+# The rule's reads, each keyed by how it is written: a value the saved files' scope computes is one the planner
+# cannot see, and with it the plain joins read every album and artist (2,514 rows at 1,000 albums, run 51353201199).
+_COMMITTED_KEYED_READS = {
+    # The saved files' albums and the copies linked to them.
+    """          select albums.id, library.duplicate_identity_text(albums.title) as title_identity
+          from library.local_albums albums
+          where albums.library_id=%(library_id)s
+            and (
+              albums.id=any(%(album_ids)s::bigint[])
+              or albums.metadata #>> '{stray_duplicate_of,album_id}'
+                   = any(%(album_id_texts)s::text[])
+            )
+""": """          select seeded.id, seeded.title_identity
+          from (select distinct library_id, album_id from committed_files) saved
+          cross join lateral (
+            (select albums.id, library.duplicate_identity_text(albums.title) as title_identity
+              from library.local_albums albums
+              where albums.id = saved.album_id and albums.library_id = saved.library_id offset 0)
+            union
+            (select albums.id, library.duplicate_identity_text(albums.title)
+              from library.local_albums albums
+              where albums.library_id = saved.library_id
+                and albums.metadata #>> '{stray_duplicate_of,album_id}' = saved.album_id::text offset 0)
+          ) seeded
+""",
+    # The albums sharing a folded title, by the title index (0269), and their artists.
+    """          from library.local_albums albums
+          left join library.local_artists artists on artists.id=albums.artist_id
+          join title_identities
+            on title_identities.title_identity=library.duplicate_identity_text(albums.title)
+          where albums.library_id=%(library_id)s
+            and (albums.artist_id""": """          from title_identities
+          cross join lateral (
+            select albums.* from library.local_albums albums
+            where albums.library_id=%(library_id)s
+              and library.duplicate_identity_text(albums.title)=title_identities.title_identity
+            offset 0) albums
+          left join lateral (
+            select artists.name from library.local_artists artists where artists.id=albums.artist_id offset 0
+          ) artists on true
+          where (albums.artist_id""",
+    # The answered albums as stored, and their artists.
+    """        left join library.local_albums stored on stored.id=desired.id
+""": """        left join lateral (
+          select stored.* from library.local_albums stored where stored.id=desired.id offset 0) stored on true
+""",
+    """        left join library.local_artists artists on artists.id=stored.artist_id
+""": """        left join lateral (
+          select artists.name from library.local_artists artists where artists.id=stored.artist_id offset 0
+        ) artists on true
+""",
+}
+
+
 def _committed_decision_sql() -> str:
     """The rule over the committed library, scoped by the saved files' albums as stored: nothing is proposed,
     so no stored path is replaced. One statement, answering only the albums that fold."""
     sql = _COMMITTED_FILES_SQL + _DECISION_SQL.split("with ", 1)[1]
+    for read, keyed in _COMMITTED_KEYED_READS.items():
+        if sql.count(read) != 1:
+            raise RuntimeError(f"The decision SQL no longer reads {read.strip().splitlines()[0]!r} once.")
+        sql = sql.replace(read, keyed)
     for parameter, committed in {
         "%(library_id)s": "(select library_id from committed_files limit 1)",
-        "%(album_ids)s::bigint[]": "array(select distinct album_id from committed_files)",
-        "%(album_id_texts)s::text[]": "array(select distinct album_id::text from committed_files)",
         "%(albums)s::jsonb": "'[]'::jsonb",
         "%(proposed_album_ids)s::bigint[]": "'{}'::bigint[]",
         "%(tracks)s::jsonb": "'[]'::jsonb",

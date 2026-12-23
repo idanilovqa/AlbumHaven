@@ -27,7 +27,7 @@ from music_app.services.cue_external_writer import (
     replace_external_cue)
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
-    SOURCE_CHANGED, ConversionPlan, Part, SourceFile, convert_album, temp_path)
+    SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
@@ -139,12 +139,6 @@ def changed_since_approval(source: str) -> ApprovalOutdated:
                             "Approve it again.")
 
 
-# A split's part tags by mutagen's easy names (the converter's, and EasyID3's for MP3), as the app's tag writer
-# names those it writes on an MP3's cut parts.
-_APP_TAG_NAMES = {"title": "title", "artist": "artist", "album": "album", "albumartist": "album_artist",
-                  "tracknumber": "track_number", "date": "year", "genre": "genre",
-                  "musicbrainz_albumid": "musicbrainz_release_id",
-                  "musicbrainz_releasegroupid": "musicbrainz_release_group_id"}
 # The original's tags that hold for the whole album and go to every part, by mutagen's easy name, with the other
 # names a file may store them under. Any other tag goes along under its own name too, unless it belongs to one track
 # or is wrong after the split (``_NOT_CARRIED``), or the release sets it (``part_tags``).
@@ -186,7 +180,27 @@ def album_tags(source: str) -> dict[str, list[str]]:
         values = [str(item) for item in ([value] if isinstance(value, str) else value or [])]
         if values := [item for item in values if item.strip()]:
             found.setdefault(aliases.get(key, key), []).extend(values)
+    if source.casefold().endswith(".mp3"):
+        found.update({key: values for key, values in _id3_extra_tags(source).items() if key not in found})
     return found
+
+
+def _id3_extra_tags(source: str) -> dict[str, list[str]]:
+    """An MP3's comments and custom TXXX tags, which mutagen's easy names leave out."""
+    from mutagen.id3 import ID3, ID3NoHeaderError
+
+    try:
+        frames = ID3(source)
+    except (ID3NoHeaderError, OSError):
+        return {}
+    found: dict[str, list[str]] = {}
+    for frame in frames.getall("COMM"):
+        found.setdefault("comment", []).extend(str(text) for text in frame.text if str(text).strip())
+    for frame in frames.getall("TXXX"):
+        key = str(frame.desc).casefold()
+        if key and key not in _NOT_CARRIED and not key.startswith(_NOT_CARRIED_PREFIXES):
+            found.setdefault(key, []).extend(str(text) for text in frame.text if str(text).strip())
+    return {key: values for key, values in found.items() if values}
 
 
 def part_tags(plan: Mapping[str, object], track: Mapping[str, object], discs: set[int],
@@ -213,12 +227,6 @@ def embedded_cover(source: str) -> bytes | None:
         return apev2_front_cover(Path(source))
     except OSError:
         return None
-
-
-def _flush(path: str) -> None:
-    """A part on the disk before its original goes."""
-    with open(path, "rb+") as written:
-        os.fsync(written.fileno())
 
 
 def approved_identity(plan: Mapping[str, object]) -> dict[str, int] | None:
@@ -249,18 +257,12 @@ def decoded_length(path: str) -> float:
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
-def write_part_tags(path: str, tags: dict[str, str]) -> None:
-    from music_app.services.metadata import apply_text_repairs_to_file
-
-    apply_text_repairs_to_file(Path(path), tags)
-
-
 class OneFileSteps:
     """The writer's CUE sheet and split steps for one album; run only by its own task (and Undo's route)."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
-                 cut=cut_mp3, convert=None, length=decoded_length, tag=write_part_tags, remove_original=None,
+                 cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags, remove_original=None,
                  today=None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
@@ -518,11 +520,6 @@ class OneFileSteps:
         name = file_name(source)
         discs = {int(track["disc_number"]) for track in tracks}
         carried = album_tags(source)
-        if made == "mp3":
-            # An MP3 holds only the tags EasyID3 names; any other falls away rather than refuse the album.
-            from mutagen.easyid3 import EasyID3
-
-            carried = {key: values for key, values in carried.items() if key in EasyID3.valid_keys}
         if how == "copy":
             for part, track in zip(parts, tracks):
                 try:
@@ -536,15 +533,13 @@ class OneFileSteps:
                 if abs(length - float(part["length"])) > _LENGTH_TOLERANCE_SECONDS:
                     raise FileStepFailed(f"A part of {name} came out {length:.0f} s long instead of "
                                          f"{float(part['length']):.0f} s, so {name} was not split.")
-                tags = part_tags(plan, track, discs, carried)
-                written = {_APP_TAG_NAMES[key]: value if isinstance(value, str) else value[0]
-                           for key, value in tags.items() if key in _APP_TAG_NAMES}
-                if "discnumber" in tags:
-                    written["disc_number"], written["total_discs"] = str(tags["discnumber"]).split("/")
+                # Tagged and flushed by the converter's own writer, so every part of a split is tagged alike.
                 try:
-                    self._tag(str(part["temp"]), written)
-                    _flush(str(part["temp"]))
-                except Exception as error:
+                    self._tag(Path(str(part["temp"])), part_tags(plan, track, discs, carried))
+                    flush(Path(str(part["temp"])))
+                except ConversionRefused as refusal:
+                    raise FileStepFailed(str(refusal)) from refusal
+                except OSError as error:
                     raise FileStepFailed(f"A part of {name} could not be tagged: {error}.") from error
         else:
             # The converter writes the tags and the cover, reads them back and flushes the parts: nothing writes to

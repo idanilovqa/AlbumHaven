@@ -509,6 +509,31 @@ def test_an_mp3_cut_into_its_tracks_keeps_its_embedded_cover_on_every_part(one_f
         assert [bytes(frame.data) for frame in ID3(part).getall("APIC")] == [made_cover.getvalue()]
 
 
+def test_an_mp3_cut_into_its_tracks_carries_its_album_tags_with_every_value(one_file_album):
+    from mutagen.easyid3 import EasyID3
+    from mutagen.id3 import ID3, TXXX
+
+    source = one_file_album / "Tidewater Hours.mp3"
+    tags = EasyID3(source)
+    tags.update({"genre": ["Ambient", "Field Recording"], "organization": "Tidal Records", "composer": "Ines Varga",
+                 "isrc": "XX0000000001"})
+    tags.save()
+    frames = ID3(source)
+    frames.add(TXXX(encoding=3, desc="discogs_release_id", text=["4471"]))
+    frames.save(source)
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    assert steps.split(_plan(one_file_album)) is None
+    parts = sorted(one_file_album.glob("*.mp3"))
+    assert len(parts) == 3
+    for part in parts:
+        easy = EasyID3(part)
+        assert easy["genre"] == ["Ambient", "Field Recording"] and easy["organization"] == ["Tidal Records"]
+        assert easy["composer"] == ["Ines Varga"] and "isrc" not in easy
+        assert ID3(part).getall("TXXX:discogs_release_id")[0].text == ["4471"]
+
+
 def test_a_part_of_the_wrong_length_stops_the_split_and_keeps_the_original(one_file_album):
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
@@ -791,8 +816,12 @@ def test_a_converted_disc_images_parts_carry_its_album_tags_and_cover_and_nothin
         assert (easy["albumartistsort"], easy["media"]) == (["Kite, Marlow"], ["CD"])
         assert "isrc" not in easy and "lyrics" not in easy and not any(key.startswith("replaygain") for key in easy)
         if made == "flac":
-            # Vorbis comments hold any name: the custom tag and the comment go along.
             assert easy["comment"] == ["Recorded at the harbor"] and easy["discogs_release_id"] == ["4471"]
+        else:
+            # An MP3 holds them too: the comment as COMM, the custom tag as a TXXX frame of its name.
+            frames = MutagenFile(part).tags
+            assert [str(text) for frame in frames.getall("COMM") for text in frame.text] == ["Recorded at the harbor"]
+            assert frames.getall("TXXX:discogs_release_id")[0].text == ["4471"]
         full = MutagenFile(part)
         pictures = full.pictures if made == "flac" else full.tags.getall("APIC")
         assert [bytes(picture.data) for picture in pictures] == [cover], "the original's cover on every part"

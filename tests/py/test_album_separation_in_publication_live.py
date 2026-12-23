@@ -117,16 +117,21 @@ def test_live_a_write_that_queued_more_albums_than_the_limit_leaves_them_to_the_
     from music_app.services import album_separation_drain
 
     fixture = watcher_repair_inventory
-    ostrava = _songs(fixture, "Ostrava Lights", "Ostrava", 2, album="Ostrava Lights")
-    fixture.seed(*ostrava)
+    fixture.seed(*_songs(fixture, "Marrowind (North)", "North", 3), *_songs(fixture, "Marrowind (South)", "South", 4))
     monkeypatch.setattr(album_separation_drain, "OWN_MARKS_LIMIT", 1)
-    _scan(fixture, *ostrava, *_songs(fixture, "Marrowind (North)", "North", 3),
-          *_songs(fixture, "Marrowind (South)", "South", 4))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _folders_by_album(connection) == [["Marrowind (North)", "Marrowind (South)"]]
-        assert _due(connection), "left queued for the pass"
+        album_ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where lower(title) = 'marrowind' order by id").fetchall()]
+        assert len(album_ids) == 2
+        # A write that marks both albums: more than the limit, so it decides none of them itself.
+        connection.execute("update library.local_tracks set title = rtrim(title) where album_id = any(%s)",
+                           (album_ids,))
+        assert album_separation_drain.decide_own_marks(connection, fixture.config) == ()
+        connection.commit()
+        assert [row["album_id"] for row in _due(connection)] == album_ids, "left queued for the pass"
     album_separation_drain.drain(fixture.config, connect=isolatedPostgres._connect)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _due(connection) == [], "the pass decided them"
         assert _folders_by_album(connection) == [["Marrowind (North)"], ["Marrowind (South)"]]
 
 

@@ -3023,7 +3023,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",
@@ -3031,7 +3032,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-037 A copy that a save unfolds gets its own card at Save",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",
@@ -3039,7 +3041,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",
@@ -3047,7 +3050,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",
@@ -3055,7 +3059,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",
@@ -3063,7 +3068,8 @@
       "test": "tests/e2e/specs/saveCards.spec.js",
       "case": "FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them",
       "area": "tag-edit",
-      "suite": "metadata-mutations"
+      "suite": "metadata-mutations",
+      "runnerExclusive": true
     },
     {
       "config": "playwright.config.js",

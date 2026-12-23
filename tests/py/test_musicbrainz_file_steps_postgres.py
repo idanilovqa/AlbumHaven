@@ -366,7 +366,7 @@ def test_the_apps_own_sheet_is_read_by_its_files_path_and_its_record_follows_the
         carried = carry_sheets(moves[0]["sheets"])
         for entry in carried:
             entry["album_key"] = "rel-cedar"
-        record_moved_sheets({}, connection, library_id, (carried, []))
+        record_moved_sheets({}, connection, library_id, (carried, [], []))
         row = connection.execute("select cue_path, audio_path, content from library.musicbrainz_written_cue_sheets"
                                  " where album_key = 'rel-cedar'").fetchone()
     assert (row["cue_path"], row["audio_path"], bytes(row["content"])) == (

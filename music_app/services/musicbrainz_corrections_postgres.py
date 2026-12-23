@@ -371,6 +371,10 @@ _SEVERAL_FILES_INPUT_SQL = f"""(
       where track_id = tracks.id and scan_cache_stale is false order by id limit 1
     ) file on true)"""
 
+# The release group's title, by the release's group (its key), for a release title that only puts a series heading
+# before it (musicbrainz_correction_kinds.album_title_target).
+_RELEASE_GROUP_TITLE_SQL = """(select release_groups.title from integration.musicbrainz_release_groups release_groups
+     where release_groups.mbid = releases.release_group_mbid)"""
 # Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
 # The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
 _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
@@ -444,7 +448,12 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
              {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
              -- Null unless the album is several files of its release, so other signatures hold.
-             {_SEVERAL_FILES_INPUT_SQL}::text)) as signature,
+             {_SEVERAL_FILES_INPUT_SQL}::text,
+             -- Null unless the release's title ends with its group's (a heading before it), so other signatures hold.
+             case when length(releases.title) > length({_RELEASE_GROUP_TITLE_SQL})
+                   and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))
+                       = lower({_RELEASE_GROUP_TITLE_SQL})
+                  then 'group-title:' || {_RELEASE_GROUP_TITLE_SQL} end)) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -470,7 +479,8 @@ _APPROVED_SQL = """
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            {_ARTIST_MBID_SQL} as artist_mbid,
-           releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
+           releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
+           releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
@@ -1484,7 +1494,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                                if proposal.get("field") == "year"]}
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
-                  "media": _json(row.get("media"))}
+                  "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
         local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),

@@ -784,6 +784,40 @@ def test_an_album_title_is_proposed_as_the_release_has_it_series_words_or_not():
     assert _titled("A Rock Opera Episode 3: Harbor Lght", "Episode III: Harbor Light") == ["Episode III: Harbor Light"]
 
 
+def _grouped(local, release, group, *, modes=True):
+    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release,
+                   release_group_title=group)
+    return [(row[2], row[4]) if modes else row[2] for row in _rows(album) if row[0] == "album"]
+
+
+def test_a_release_title_that_puts_a_series_heading_before_its_groups_title_is_compared_as_the_groups_title():
+    """The release only puts a series heading before its group's title: an album tagged with that title, or a near
+    spelling of it, compares with the group's title, and never takes the heading."""
+    release = "Lantern Collection, XV: Quiet Harbour"
+    assert _grouped("Quiet Harbor", release, "Quiet Harbour") == [("Quiet Harbour", "auto")]
+    assert _grouped("Quiet Harbour", release, "Quiet Harbour") == []
+    assert _grouped("quiet harbour", "Lantern Collection - Quiet Harbour", "Quiet Harbour") == [("Quiet Harbour", "auto")]
+
+
+def test_a_tag_with_the_heading_or_far_from_the_groups_title_compares_with_the_release_title_as_before():
+    # The tag carries the heading: the release's title, as before.
+    assert _grouped("Lantern Collection XV: Quiet Harbour", "Lantern Collection, XV: Quiet Harbour",
+                    "Quiet Harbour", modes=False) == _titled("Lantern Collection XV: Quiet Harbour",
+                                                             "Lantern Collection, XV: Quiet Harbour")
+    # The tag is the part before the colon, not the group's title: the release's title, as before.
+    assert _grouped("Fifty Gates", "Fifty Gates: Hill Songs", "Hill Songs", modes=False) == \
+        _titled("Fifty Gates", "Fifty Gates: Hill Songs") == ["Fifty Gates: Hill Songs"]
+    # A release title that is its group's title, or another one, is compared as before.
+    assert _grouped("Quiet Harbor", "Quiet Harbour", "Quiet Harbour") == [("Quiet Harbour", "auto")]
+    assert _grouped("Quiet Harbor", "Quiet Harbour (Deluxe)", "Quiet Harbour", modes=False) == \
+        _titled("Quiet Harbor", "Quiet Harbour (Deluxe)")
+
+
+@pytest.mark.parametrize("group", ["\u03a8", "\u25bc"])
+def test_a_symbol_as_the_groups_title_against_a_spelled_out_tag_proposes_nothing(group):
+    assert _grouped("Downward", f"Lantern Collection, XV: {group}", group) == []
+
+
 @pytest.mark.parametrize("local,release", [("Volume 2", "Volume II"), ("Part IV", "Part 4"), ("Suite No. 3", "Suite No. III")])
 def test_a_roman_or_arabic_numeral_is_no_title_change(local, release):
     assert _titled(local, release) == []

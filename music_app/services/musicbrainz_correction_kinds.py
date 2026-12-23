@@ -752,6 +752,28 @@ def mark_foreign_folders(tracks: list[dict[str, object]]) -> None:
             track["foreign_folder"] = int(count) - own[folder] > own[folder]
 
 
+_HEADING_END = re.compile(r"[:\-\u2013\u2014,/|.]\s*$")
+
+
+def album_title_target(tag: object, release_title: object, group_title: object) -> object:
+    """The title an album's tag is compared with: the release's, unless the release's title only puts a series
+    heading before its release group's title ("Collection, XV: Quiet Harbour", group "Quiet Harbour") and the tag
+    is the group's title or a near spelling of it, without the heading: then the group's. A symbol as the group's
+    title ("\u25bc") against a spelled-out tag: the tag itself, so nothing is proposed."""
+    release, group = comparable(release_title).strip(), comparable(group_title).strip()
+    if not group or len(release) <= len(group) or not release.casefold().endswith(group.casefold()):
+        return release_title
+    heading = plain_letters(_HEADING_END.sub("", release[:len(release) - len(group)]))
+    if not heading or not _HEADING_END.search(release[:len(release) - len(group)]):
+        return release_title
+    local, wanted = plain_letters(comparable(tag)), plain_letters(group)
+    if len(wanted) < 2 and len(local) >= 2:
+        return tag  # A symbol, which a spelled-out tag is not a spelling of.
+    if heading in local or not (local == wanted or _close(local, wanted)):
+        return release_title
+    return str(group_title)
+
+
 def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     """Every difference between an album's tags and its certain release, classified.
 
@@ -822,7 +844,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     disc_title = None if album.get("other_discs_local") else next(
         (disc["name"] for disc in musicbrainz_disc_names({"media": album.get("media")})
          if disc["position"] == int(album.get("disc_position") or 0)), None)
-    add("album", 0, 0, album.get("title"), disc_title or album.get("release_title"))
+    add("album", 0, 0, album.get("title"), disc_title or album_title_target(
+        album.get("title"), album.get("release_title"), album.get("release_group_title")))
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if not (_credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
             or _other_name_of(album.get("artist_name"), album.get("release_credit_parts") or [],

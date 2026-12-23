@@ -1947,3 +1947,39 @@ def test_a_bonus_only_join_decision_is_stored_by_album_key_and_outlives_the_bonu
     assert processor.process_next(worker_id="w")["state"] == "succeeded"
     with isolatedPostgres._connect(setup_url) as connection:
         assert [row["bonus_album_key"] for row in connection.execute(read)] == ["rel-harbor"]
+
+
+def test_only_artists_with_a_bonus_join_candidate_are_decided_again(monkeypatch):
+    """After a full matching run, the join decisions come from a re-decide of those artists alone."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+    monkeypatch.setattr(module, "resolve_album_releases", lambda context, client: _outcome(context))
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    assert repository.enqueue(reason="test", observed_at=NOW) == 2
+    while processor.process_next(worker_id="w").get("processed", True):
+        pass
+    assert repository.enqueue_bonus_join_candidates(observed_at=NOW) == 0, "no two albums share a group yet"
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        # Harbor Field (two songs) and a third song on Amber Cedar: both in Amber Cedar's group.
+        connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s"
+                           " where album_key = 'rel-harbor'", (GROUP,))
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, duration_seconds, metadata) select library_id, id, artist_id, 'rel-cedar-3', 'Song 3',"
+            " 1, 3, 200, '{}'::jsonb from library.local_albums where id = %s", (albums["cedar"],))
+        # Another artist's album in the same group is never a candidate.
+        connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s,"
+                           " state = 'release' where album_key = 'rel-else'", (GROUP,))
+    assert repository.enqueue_bonus_join_candidates(observed_at=NOW) == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        queued = connection.execute("select local_artist_id from ops.metadata_enrichment_jobs where job_kind = %s"
+                                    " and state = 'queued'", (JOB_KIND,)).fetchall()
+        assert [row["local_artist_id"] for row in queued] == [ids["amber"]]
+        # Once decided, the pair is no candidate any more.
+        connection.execute(
+            "insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, bonus_track_ids,"
+            " bonus_signature) select library_id, album_key, 'apart', 'songs_overlap', '{}', 'x'"
+            " from library.local_albums where id = %s", (albums["harbor"],))
+        connection.execute("delete from ops.metadata_enrichment_jobs where job_kind = %s", (JOB_KIND,))
+    assert repository.enqueue_bonus_join_candidates(observed_at=NOW) == 0

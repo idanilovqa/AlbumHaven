@@ -123,6 +123,8 @@ def test_the_matcher_s_outcome_carries_each_decision_with_both_sides_songs():
     # Each side's songs in any order give one signature; a retagged song another.
     assert songs_signature(list(reversed(BONUS))) == songs_signature(BONUS)
     assert songs_signature([{**BONUS[0], "title": "Retitled"}, *BONUS[1:]]) != songs_signature(BONUS)
+    assert songs_signature([{**song, "folder": "Orrin Vale/Moved"} for song in BONUS]) == songs_signature(BONUS), (
+        "a move or rename keeps the songs")
 
     failed = {"classification": "retry", "albums": []}
     add_bonus_joins([main, bonus], failed)

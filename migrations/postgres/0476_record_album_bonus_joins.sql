@@ -4,8 +4,9 @@
 --
 -- No foreign key on the albums: once joined, the bonus album's row is empty and retired as empty albums are,
 -- and the decision outlives it. A row names both albums by key and the bonus songs by track id, with the
--- signature (files_signature) of each side's songs as decided. A changed signature on either side ends the
--- join only through a new decision; the main album renamed or gone ends it as well.
+-- signature of each side's songs as decided (songs_signature: track id, title, disc, number and length, no
+-- path). A changed signature on either side ends the join only through a new decision; the main album renamed
+-- or gone ends it as well.
 create table if not exists library.album_bonus_joins (
   library_id bigint not null references library.libraries (id) on delete cascade,
   bonus_album_key text not null,

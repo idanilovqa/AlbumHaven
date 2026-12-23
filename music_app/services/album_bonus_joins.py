@@ -19,7 +19,10 @@ Each B with a larger album in its group gets one decision: ``joined`` (with M an
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
+from decimal import Decimal
 
 from music_app.services.musicbrainz_track_order import pair_tracks, same_track_title
 
@@ -109,7 +112,7 @@ def _recordings(edition: Mapping[str, object]) -> dict[tuple[int, int], object]:
 
 def add_bonus_joins(albums: list[Mapping[str, object]], outcome: dict[str, object]) -> None:
     """The matcher's outcome for one artist gets ``bonus_joins``: each decision with the bonus songs' track ids
-    and the signature (files_signature) of each side's songs as decided, which the separation pass compares."""
+    and the signature (songs_signature) of each side's songs as decided, which the separation pass compares."""
     if outcome.get("classification") != "complete":
         return
     by_id = {album.get("id"): album for album in albums}
@@ -123,10 +126,17 @@ def add_bonus_joins(albums: list[Mapping[str, object]], outcome: dict[str, objec
 
 
 def songs_signature(tracks) -> str:
-    """One side's songs as separation reads them (files_signature), from the matcher's track objects."""
-    from music_app.services.album_separation_postgres import files_signature
+    """One side's songs as decided: each song's track id, title, disc, number and length (whole milliseconds), in
+    one canonical form whatever order or read they come in. No path or folder: a rename or move by the app keeps
+    the same songs, and so the decision."""
+    def canonical(track) -> str:
+        length = track.get("duration_seconds")
+        milliseconds = None if length is None else int((Decimal(str(length)) * 1000).to_integral_value())
+        return json.dumps([_whole(track.get("id", track.get("track_id"))), str(track.get("title") or ""),
+                           _whole(track.get("disc_number")), _whole(track.get("track_number")), milliseconds])
 
-    return files_signature({"track_id": track.get("id"), "folder": track.get("folder"),
-                            "disc_number": track.get("disc_number"), "track_number": track.get("track_number"),
-                            "title": track.get("title"), "duration_seconds": track.get("duration_seconds")}
-                           for track in tracks)
+    return hashlib.sha1("\n".join(sorted(map(canonical, tracks))).encode("utf-8")).hexdigest()
+
+
+def _whole(value: object) -> int | None:
+    return None if value is None else int(value)

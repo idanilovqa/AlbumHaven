@@ -197,6 +197,19 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                                  local_artist_ids=None if local_artist_id is None else [local_artist_id])
         return int(self._one(_ENQUEUE_ALBUMS, params).get("enqueued") or 0)
 
+    def enqueue_bonus_join_candidates(self, *, observed_at: datetime) -> int:
+        """Re-decide only the artists with a bonus-only join candidate (album_bonus_joins): an album of the artist
+        with a smaller album of theirs in the same release group that has no decision yet. One read and one
+        enqueue of those artists; never the whole library's matching again."""
+        with self._connect(self._database_url) as connection:
+            artists = [int(_row_mapping(row)["local_artist_id"])
+                       for row in connection.execute(_BONUS_JOIN_CANDIDATE_ARTISTS).fetchall()]
+            if not artists:
+                return 0
+            return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+                reason="bonus_join_candidates", observed_at=observed_at, force=True,
+                local_artist_ids=artists)).fetchone()).get("enqueued") or 0)
+
     def artistless_progress(self) -> tuple[int, int]:
         """How many albums with no local artist are compared and how many still wait."""
         row = self._one(_ARTISTLESS_PROGRESS, {})
@@ -1348,6 +1361,29 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
                                           for track in medium.get("tracks") or [])]
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
 
+
+# Artists with a bonus-only join candidate and no decision for it yet: two albums of the artist decided into one
+# release group, one with more songs. Album rows by their group's decisions, songs counted per album by key.
+_BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
+    , grouped as (
+      select albums.id, albums.artist_id, albums.album_key, decisions.release_group_mbid,
+             (select count(*) from library.local_tracks tracks where tracks.album_id = albums.id) as songs
+      from active_library
+      join library.local_album_musicbrainz_releases decisions on decisions.library_id = active_library.library_id
+      join library.local_albums albums
+        on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+      where decisions.release_group_mbid is not null and albums.artist_id is not null
+    )
+    select distinct small.artist_id as local_artist_id
+    from grouped small
+    join grouped large
+      on large.artist_id = small.artist_id and large.release_group_mbid = small.release_group_mbid
+     and large.id <> small.id and large.songs > small.songs
+    where small.songs > 0
+      and not exists (select 1 from library.album_bonus_joins joins cross join active_library
+                      where joins.library_id = active_library.library_id and joins.bonus_album_key = small.album_key)
+    order by 1
+"""
 
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
 # album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the

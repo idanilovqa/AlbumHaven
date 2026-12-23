@@ -60373,17 +60373,30 @@ const EDITS_QUEUE_SPLIT_FORMATS = {
   mp3: 'as MP3 files (320 kbps), with some quality loss',
 };
 
+// The rows an album's Split dialog decides: the row alone, or of an album held as several files (each row's track
+// number its file's part) the same kind of row of each listed file, in file order.
+function editsQueueSplitRows(row) {
+  if (!(Number(row.track_number) > 0)) return [row];
+  return editsQueueListedRows().filter((other) => other.kind === row.kind && other.album_key === row.album_key
+    && other.section === row.section && Number(other.track_number) > 0)
+    .sort((left, right) => Number(left.track_number) - Number(right.track_number));
+}
+
 async function confirmEditsQueueSplit(row) {
-  let plan;
+  const rows = editsQueueSplitRows(row);
+  let plans;
   try {
-    // Of an album held as several files, the row's file: its track number is the file's part.
-    const part = Number(row.track_number) > 0 ? `&part=${Number(row.track_number)}` : '';
-    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}${part}`);
+    // One read per file, each of that file alone: an album holds a few.
+    plans = await Promise.all(rows.map((file) => {
+      const part = Number(file.track_number) > 0 ? `&part=${Number(file.track_number)}` : '';
+      return readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(file.album_key)}${part}`);
+    }));
   } catch (error) {
     showToast(error?.message || 'The split could not be read.', 'error', 3200);
     return;
   }
   const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const [plan] = plans;
   // A file the app does not cut stays whole: its CUE sheet plays it as the release's tracks.
   const part = plan.cue ? 'Track' : 'New file';
   // Where each song starts in the file (CUE frames, 75 a second), as its sheet or split places it; a cut where no
@@ -60392,29 +60405,47 @@ async function confirmEditsQueueSplit(row) {
     ? escapeHtml(length(Math.floor(part.start / 75)))
       + (part.note === 'best_guess' ? ` ${buildStatusBadgeHtml({ label: 'Best guess', size: 'small' })}` : '')
     : '');
-  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files',
+  const several = plans.length > 1;
+  let number = 0;
+  // Several files: one table each, under its file name; the release's tracks numbered on across them.
+  const table = plans.map((file, index) => buildCompactDataTable({
+    id: several ? `edits-queue-split-files-${index + 1}` : 'edits-queue-split-files',
+    ariaLabel: several ? file.file_name : (plan.cue ? 'Tracks' : 'New files'),
     columns: '40px minmax(0,1fr) max-content 70px',
     columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'start', label: 'Start' },
       { key: 'length', label: 'Length' }],
     // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
     headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped',
     mobileColumns: '28px minmax(0,1fr) max-content 44px',
-    rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
-      file: escapeHtml(part.name), start: start(part), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
+    rows: [...(several ? [{ key: 'file', ariaLabel: file.file_name, fullSpanContent: escapeHtml(file.file_name) }] : []),
+      ...file.parts.map((part) => {
+        number += 1;
+        return { key: String(number), cells: { number: escapeHtml(String(number)), file: escapeHtml(part.name),
+          start: start(part), length: escapeHtml(length(Number(part.length_seconds) || 0)) } };
+      })] })).join('');
   const approved = row.state === 'approved';
+  const count = plans.reduce((total, file) => total + file.parts.length, 0);
+  const names = several ? `${plans.slice(0, -1).map((file) => file.file_name).join(', ')} and ${plans.at(-1).file_name}`
+    : plan.file_name;
   const description = plan.cue
-    ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
-      + 'tracks, each with its track\'s title.'
-    : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
+    ? `${names} ${several ? 'stay' : 'stays'} as ${several ? 'they are' : 'it is'}. `
+      + `${several ? 'CUE sheets written beside them play them' : 'A CUE sheet written beside it plays it'} `
+      + `as the release's ${count} tracks, each with its track's title.`
+    : `${names} ${several ? 'are' : 'is'} cut into the release's ${count} tracks `
       + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
         || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
-      + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
-  const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
+      + `gets its track's tags. ${several ? 'Each original file is' : 'The original file is'} removed only after `
+      + 'every new file is written and checked.';
+  const decided = await showAppFormDialog({ title: `Split into ${count} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is later.
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members,
-    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
+  if (!decided) return;
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is
+  // later; each file's approval keeps its own file's plan, so each file is decided on its own.
+  for (const file of rows) {
+    await decideEditsQueueRows(approved ? 'unapprove' : 'approve', file.members || [file],
+      { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
+  }
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.

@@ -54,7 +54,7 @@ def test_only_a_no_title_match_raises_the_flag_and_the_owner_sees_that_album(mon
     _run(monkeypatch, repository, ids, _outcome)
 
     # Amber Cedar resolved and Harbor Field's tracks differ: neither is "missing from MusicBrainz". A release
-    # titled like Harbor Field with other tracks is never matched, and flags "No matching edition".
+    # titled like Harbor Field with other tracks is never matched, and flags "Edition missing on MusicBrainz".
     assert _flags(setup_url) == [("rel-else", "automatic", "missing_from_musicbrainz"),
                                  ("rel-harbor", "automatic", "musicbrainz_no_matching_edition")]
     enrichment = MusicBrainzEnrichmentPostgresRepository(

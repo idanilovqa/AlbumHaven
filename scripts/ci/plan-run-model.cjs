@@ -61,7 +61,8 @@ function simulate(waves, random, model = MODEL, factorById = {}) {
   const machines = model.machines.flatMap(({ model: name, jobs }) => Array(jobs).fill(ciTimes.cpuFactor(name)));
   const prelude = pick(random, model.preludeMinutes);
   const tail = pick(random, model.tailMinutes);
-  const batches = waves.filter((wave) => wave.length).map((wave) => {
+  // An empty wave keeps its place: its start job still runs, so the next wave is created as late as in the workflow.
+  const batches = waves.map((wave) => {
     const drawn = wave.map((job) => ({
       functional: job.suite === 'functional',
       minutes: job.planned
@@ -105,12 +106,13 @@ function summarize(waves, { draws = MODEL.draws, seed = MODEL.seed, model = MODE
   };
 }
 
-// The plan's waves and what the model predicts for it: wave two's size is the one with the shortest p90.
+// The plan's waves and what the model predicts for it: wave two's size, searched in steps of two, is the one with the
+// shortest p90 on a quarter of the draws; the prediction is then made on all of them.
 function predictRun(plan, model = MODEL) {
   const jobs = runJobs(plan, model);
   const rest = Math.max(0, jobs.length - (model.slots - model.reservedSlots));
   let best = null;
-  for (let second = 0; second <= rest; second += 1) {
+  for (let second = 0; second <= rest; second += 2) {
     const waves = wavesOf(jobs, second, model);
     const predicted = summarize(waves, { draws: Math.ceil(model.draws / 4), model });
     if (!best || predicted.p90Minutes < best.predicted.p90Minutes) best = { second, waves, predicted };

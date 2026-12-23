@@ -211,7 +211,7 @@ def test_external_write_service_reconciles_then_rebases_only_unwritten_fields(tm
     assert Path(f"{source}.inactive").read_bytes() == SOURCE
 
 
-def test_a_corrected_sheet_that_is_refused_or_not_indexed_leaves_no_inactive_copy(tmp_path):
+def test_a_corrected_sheet_that_is_refused_or_not_indexed_leaves_no_inactive_copy(tmp_path, monkeypatch):
     from music_app.services.cue_external_writer import (
         CueExternalWriteConflict,
         CueExternalWritePlan,
@@ -239,6 +239,23 @@ def test_a_corrected_sheet_that_is_refused_or_not_indexed_leaves_no_inactive_cop
     with pytest.raises(CueExternalWriteConflict, match="Reconciliation failed"):
         service.write_program(library_id=5, program_id=7, backup=False)
     assert source.read_bytes() == SOURCE and sorted(path.name for path in tmp_path.iterdir()) == ["album.cue"]
+    # And when its old bytes cannot be put back either, the copy is all that holds them: it stays.
+    import os
+
+    real_replace, onto_sheet = os.replace, []
+
+    def no_replace(source_path, target):
+        if Path(target) == source:
+            onto_sheet.append(1)
+            if len(onto_sheet) > 1:  # The corrected sheet is written; putting the old one back fails.
+                raise OSError("locked")
+        return real_replace(source_path, target)
+
+    monkeypatch.setattr(os, "replace", no_replace)
+    source.write_bytes(SOURCE)
+    with pytest.raises(OSError, match="locked"):
+        service.write_program(library_id=5, program_id=7, backup=False)
+    assert Path(f"{source}.inactive").read_bytes() == SOURCE
 
 
 def test_external_write_service_restores_source_when_reconciliation_fails(tmp_path):

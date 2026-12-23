@@ -204,7 +204,9 @@ class MusicBrainzCorrectionsWriter:
         """The CUE sheets handed over, then one page of the catch-up; while it has more, the task comes back for it
         after anything else asked for meanwhile."""
         if not file_writes_enabled(self._config):
-            return  # Kept: the catch-up of the next start with writing on finds them.
+            with self._sheets_lock:
+                self._sheets.clear()  # The catch-up of the next start with writing on finds them.
+            return
         while True:
             with self._sheets_lock:
                 if not self._sheets:

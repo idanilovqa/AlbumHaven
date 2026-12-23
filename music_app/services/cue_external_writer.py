@@ -616,8 +616,6 @@ class CueExternalWriteService:
         try:
             new_program_id = self._reconcile(plan)
         except Exception as error:
-            if not backup:
-                Path(inactive).unlink(missing_ok=True)
             replacement_stat = plan.source_path.stat()
             temporary = _temporary_file(
                 plan.source_path,
@@ -628,6 +626,8 @@ class CueExternalWriteService:
                 os.replace(temporary, plan.source_path)
             finally:
                 temporary.unlink(missing_ok=True)
+            if not backup:
+                Path(inactive).unlink(missing_ok=True)  # Only once the sheet holds its old bytes again.
             if isinstance(error, CueExternalWriteConflict):
                 raise
             raise CueExternalWriteConflict("The corrected CUE program could not be reconciled.") from error

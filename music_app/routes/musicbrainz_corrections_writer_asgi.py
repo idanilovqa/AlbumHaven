@@ -396,13 +396,25 @@ class MusicBrainzCorrectionsWriter:
         return None
 
     def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
+        from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-        plan = _repository(self._config).one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
+        repository = _repository(self._config)
+        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
         if plan is None:
             return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)
-        if any(row["kind"] == SPLIT_KIND for row in rows):
+        splitting = any(row["kind"] == SPLIT_KIND for row in rows)
+        outdated = steps.outdated(plan, SPLIT_STEP if splitting else CUE_STEP)
+        if outdated:
+            # The file differs from the one the dialog showed: its approval goes, and the row waits again.
+            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
+                              observed_at=datetime.now(timezone.utc),
+                              rows=[{"album_key": album_key, **{key: row[key] for key in (
+                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
+                                    for row in rows])
+            return outdated
+        if splitting:
             return steps.split(plan)
         return steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows), recorded=recorded)
 

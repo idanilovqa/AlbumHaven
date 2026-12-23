@@ -41417,6 +41417,7 @@ function normalizeLibrarySettingsPayload(raw) {
   normalized.move_policy.preferred_main_write_root = String(movePolicy.preferred_main_write_root || '').trim();
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
   normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
+  normalized.rare_lossless_format = source.rare_lossless_format === 'mp3' ? 'mp3' : 'flac';
   return normalized;
 }
 
@@ -41561,11 +41562,17 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format]')) { event.preventDefault(); return true; }
   const correctionMode = event.target.closest('[data-library-metadata-corrections]');
   if (correctionMode) {
     if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
     getLibrarySettingsDraft().metadata_corrections = correctionMode.getAttribute('data-library-metadata-corrections');
+    return true;
+  }
+  const rareFormat = event.target.closest('[data-library-rare-lossless-format]');
+  if (rareFormat) {
+    if (rareFormat.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
+    getLibrarySettingsDraft().rare_lossless_format = rareFormat.getAttribute('data-library-rare-lossless-format');
     return true;
   }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
@@ -41837,6 +41844,26 @@ function buildLibraryDataCorrectionsSection(draft) {
   </section>`;
 }
 
+const LIBRARY_RARE_LOSSLESS_FORMATS = [
+  { value: 'flac', label: 'FLAC' },
+  { value: 'mp3', label: 'MP3 (quality loss)' },
+];
+
+// The format a split writes a disc image's songs in (musicbrainz_one_file_steps); FLAC and MP3 files are never converted.
+function buildLibraryRareLosslessFormatSection(draft) {
+  const actions = ensureLibrarySettingsState().allowedActions || {};
+  const disabled = librarySettingsReadOnlyClient() || actions['library.settings.manage'] !== true;
+  const options = LIBRARY_RARE_LOSSLESS_FORMATS.map(format => `<label class="appearance-option ui-radio-option">
+      <input type="radio" name="library-rare-lossless-format" value="${format.value}" data-library-rare-lossless-format="${format.value}"
+        ${draft.rare_lossless_format === format.value ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${format.label}</span>
+    </label>`).join('');
+  return `<section class="library-settings-section" aria-labelledby="library-rare-lossless-format-heading">
+    ${buildUtilitySectionHeading('Convert rare lossless formats to', 'library-rare-lossless-format-heading')}
+    <p class="library-settings-section-description">Used when you approve converting or splitting .wv, .iso.wv, .ape, .tta, .dsf or .mdf files. FLAC, WAV, MP3, M4A, OGG and Opus files are never converted.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-rare-lossless-format-heading">${options}</div>
+  </section>`;
+}
+
 // A root that is another root's folder under another path (a mapped drive and its share, a link) is neither
 // scanned nor watched until one of the two is removed (design 2026-12-08, section 6).
 function buildHeldLibraryRootAlerts(librarySettingsState) {
@@ -41884,6 +41911,7 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
+      ${buildLibraryRareLosslessFormatSection(draft)}
     </div>
   `;
 }
@@ -59724,7 +59752,8 @@ function editsQueueWithWholeOrders(rows) {
     && orders.has(row.album_key) && !ids.has(row.id))];
 }
 
-async function decideEditsQueueRows(action, picked = null) {
+// `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeOrders(picked);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -59739,7 +59768,8 @@ async function decideEditsQueueRows(action, picked = null) {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))),
+        ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
   if (!bodies.length) {
@@ -59788,6 +59818,14 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
 // on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+// How a split makes its new files, as its dialog says: an MP3 cut as it is, or a converted file in the library's
+// "Convert rare lossless formats to" choice.
+const EDITS_QUEUE_SPLIT_FORMATS = {
+  copy: 'without re-encoding',
+  flac: 'as FLAC files, without quality loss',
+  mp3: 'as MP3 files (320 kbps), with some quality loss',
+};
+
 async function confirmEditsQueueSplit(row) {
   let plan;
   try {
@@ -59810,12 +59848,14 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as MP3 files (320 kbps)' : 'without re-encoding'}. Each new file `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.format] || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is later.
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members,
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.

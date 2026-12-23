@@ -28,11 +28,15 @@ SPLIT_FIELD = "split"
 FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
 # (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a WavPack stream
-# (".iso.wv", PCM or DSD) is encoded to MP3 at 320 kbps. Either way every part is an MP3 file. FLAC, WAV, other
-# WavPack, TTA and APE stay whole.
-SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "mp3"}
-# Every split's parts end in it: their names, their temporary names and the check for a file already there.
-PART_SUFFIX = ".mp3"
+# (".iso.wv", PCM or DSD) is converted, its parts written in the library's "Convert rare lossless formats to" choice
+# (FLAC or MP3). FLAC, WAV, other WavPack, TTA and APE stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert"}
+
+
+def part_format(how: str, chosen: str | None) -> str:
+    """The format of a split's parts, "flac" or "mp3": an MP3 cut as it is stays MP3; a converted file takes the
+    format its approval kept (or the setting's, ``chosen``), FLAC when none is given."""
+    return "mp3" if how == "copy" else "mp3" if chosen == "mp3" else "flac"
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
@@ -114,6 +118,23 @@ def track_starts(tracks: list[Mapping[str, object]], duration_seconds: float) ->
     return starts if starts and starts[-1] < limit else []
 
 
+def valid_starts(starts: object, count: int) -> bool:
+    """Whether ``starts`` are a start in CUE frames for each of ``count`` songs: from 0, rising (0467 checks the
+    first; this checks the order, which SQL does not express simply)."""
+    return (isinstance(starts, (list, tuple)) and len(starts) == count > 0 and starts[0] == 0
+            and all(isinstance(start, int) for start in starts)
+            and all(earlier < later for earlier, later in zip(starts, starts[1:])))
+
+
+def plan_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]]) -> list[int]:
+    """The songs' starts in CUE frames: those the approval kept (as its dialog showed them), else worked out from the
+    release's track lengths (``track_starts``); empty when neither fits."""
+    kept = (plan.get("approved") or {}).get("approved_starts")
+    if kept is not None and valid_starts(list(kept), len(tracks)):
+        return list(kept)
+    return track_starts(tracks, float(plan.get("duration_seconds") or 0))
+
+
 def _quoted(value: object) -> str:
     # A CUE value is one quoted line: quotes and line breaks cannot be held, so they become plain characters.
     return '"' + " ".join(str(value or "").replace('"', "'").split()) + '"'
@@ -155,12 +176,13 @@ def cue_path_for(audio_path: str) -> str:
     return path.replace("/", "\\") if "\\" in str(audio_path) else path
 
 
-def part_names(tracks: list[Mapping[str, object]]) -> list[str]:
+def part_names(tracks: list[Mapping[str, object]], suffix: str) -> list[str]:
     """Each part's file name, as Combine names a moved file ("07 - Title.mp3"; "2-07 - Title.mp3" on a multi-disc
-    release), made safe for the file system. Every part is an MP3 file (PART_SUFFIX), whatever the split file is."""
+    release), made safe for the file system. ``suffix`` is the parts' format (".mp3", ".flac"), whatever the split
+    file is."""
     from music_app.services.album_folder_combine import combined_file_name
 
     multi_disc = len({int(track["disc_number"]) for track in tracks}) > 1
-    return [combined_file_name({"path": f"part{PART_SUFFIX}", "title": track["title"],
+    return [combined_file_name({"path": f"part{suffix}", "title": track["title"],
                                 "track_number": track["track_number"], "disc_number": track["disc_number"]},
                                (2, " - "), multi_disc=multi_disc) for track in tracks]

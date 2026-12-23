@@ -5,7 +5,8 @@ Each is a recorded file step (0433's table, kinds 'cue' and 'split'), so a crash
 with its exact bytes (0459); Undo removes it only while it still holds them.
 
 A split cuts the file into the release's tracks under hidden temporary names in its folder, through the app's ffmpeg (an
-MP3's frames copied without re-encoding; a WavPack disc image, PCM or DSD, encoded to MP3 at 320 kbps), decodes
+MP3's frames copied without re-encoding; a WavPack disc image, PCM or DSD, converted to FLAC or MP3: the format its
+approval kept), decodes
 each part to check its length, writes its tags through the Edit Tags tag writer, gives the parts
 their names, and only then moves the original to the Recycle Bin (or its root's trash folder). Any failure before
 that removes the parts and leaves the original as it was. The keyed library reconcile publishes the new files.
@@ -15,7 +16,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import subprocess
 from collections.abc import Callable, Mapping
 from datetime import date
@@ -26,13 +26,15 @@ from music_app.services.cue_external_writer import (
     CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
     replace_external_cue)
 from music_app.services import musicbrainz_history as history
+from music_app.services.audio_conversion import ConversionPlan, Part, SourceFile, convert_album, temp_path
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
+from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue,
-    PART_SUFFIX, split_format, track_starts)
+    part_format, plan_starts, split_format)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -82,55 +84,31 @@ def _mapping(row: object) -> Mapping[str, object]:
     return row if isinstance(row, Mapping) else {str(key): row[key] for key in row.keys()}
 
 
-def _cut(ffmpeg: str, source: str, target: str, start: float, end: float | None, codec: list[str]) -> None:
-    """One part of ``source`` from ``start`` to ``end`` (s; None: its end) into ``target``; never over a file."""
+def _cut(ffmpeg: str, source: str, target: str, arguments: list[str]) -> None:
+    """One part of ``source`` into ``target`` (its window and encoding in ``arguments``); never over a file."""
     from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
     from music_app.services.playback_own_lossless import ffmpeg_input
 
     command = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", ffmpeg_input(Path(source)),
-               "-ss", f"{start:.3f}", *(["-to", f"{end:.3f}"] if end is not None else []),
-               "-map", "0:a:0", *codec, "-map_metadata", "-1", target]
+               "-map", "0:a:0", *arguments, "-map_metadata", "-1", target]
     subprocess.run(command, check=True, capture_output=True, timeout=_CUT_TIMEOUT_SECONDS,
                    creationflags=hidden_subprocess_creation_flags())
 
 
-def cut_part(how: str, ffmpeg: str, source: str, target: str, start: float, end: float | None) -> None:
-    """One part, as SPLIT_FORMATS says: an MP3's frames copied as they are, or a WavPack stream inside a disc image
-    encoded to MP3 (``mp3_encoding``)."""
-    codec = ["-c", "copy", "-f", "mp3"] if how == "copy" else mp3_encoding(ffmpeg, source)
-    _cut(ffmpeg, source, target, start, end, codec)
+def cut_mp3(ffmpeg: str, source: str, target: str, start: float, end: float | None) -> None:
+    """One part of an MP3 from ``start`` to ``end`` (s; None: the file's end): its frames copied as they are, cut at
+    the nearest frame, never encoded again. A converted file's parts come from ``audio_conversion.convert_album``."""
+    _cut(ffmpeg, source, target, ["-ss", f"{start:.3f}", *(["-to", f"{end:.3f}"] if end is not None else []),
+                                  "-c", "copy", "-f", "mp3"])
 
 
-def mp3_rate(rate: int) -> int:
-    """An MP3 part's sample rate for its source's: 32, 44.1 and 48 kHz stay, the MPEG-1 rates 320 kbps is made at;
-    any other goes to its family's, 44.1 kHz (22.05, 88.2 and 176.4 kHz, and DSD) or 48 kHz (24, 96 and 192 kHz)."""
-    return rate if rate in (32000, 44100, 48000) else 44100 if rate % 11025 == 0 else 48000
-
-
-def mp3_encoding(ffmpeg: str, source: str) -> list[str]:
-    """The encoder arguments of an MP3 part: libmp3lame at 320 kbps, stereo, at ``mp3_rate``. DSD is low-passed
-    before it is resampled, against its high-frequency noise. Unlike the playback encoder it keeps the Xing/LAME
-    header, so players know each part's exact length and parts that run together play without an added gap."""
-    rate = source_rate(ffmpeg, source)
-    if not rate:
-        raise OSError(f"the sample rate of {file_name(source)} could not be read")
-    target = mp3_rate(rate)
-    filters = [*(["lowpass=f=20000"] if _holds_dsd(source) else []),
-               *([f"aresample={target}"] if target != rate else [])]
-    return [*(["-af", ",".join(filters)] if filters else []), "-c:a", "libmp3lame", "-b:a", "320k", "-ac", "2",
-            "-ar", str(target), "-write_xing", "1", "-f", "mp3"]
-
-
-def source_rate(ffmpeg: str, source: str) -> int:
-    """The sample rate ffmpeg decodes ``source`` at (a DSD stream's is its bit rate / 8), or 0 when it reads none."""
-    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-    from music_app.services.playback_own_lossless import ffmpeg_input
-
-    report = subprocess.run([ffmpeg, "-hide_banner", "-nostdin", "-i", ffmpeg_input(Path(source))],
-                            check=False, capture_output=True, timeout=_CUT_TIMEOUT_SECONDS,
-                            creationflags=hidden_subprocess_creation_flags())
-    found = re.search(r"Audio: [^\n]*?, (\d+) Hz", report.stderr.decode(errors="replace"))
-    return int(found.group(1)) if found else 0
+def approved_identity(plan: Mapping[str, object]) -> dict[str, int] | None:
+    """The file as its approval saw it (0467), in ``one_file_levels_postgres.file_identity``'s keys; None for an
+    approval made before plans were kept."""
+    approved = plan.get("approved") or {}
+    if approved.get("file_size_bytes") is None or approved.get("file_mtime_ns") is None:
+        return None
+    return {"file_size_bytes": int(approved["file_size_bytes"]), "modified_at_ns": int(approved["file_mtime_ns"])}
 
 
 def decoded_length(path: str) -> float:
@@ -163,7 +141,8 @@ class OneFileSteps:
 
     def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
-                 cut=cut_part, length=decoded_length, tag=write_part_tags, remove_original=None, today=None) -> None:
+                 cut=cut_mp3, convert=None, length=decoded_length, tag=write_part_tags, remove_original=None,
+                 today=None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -173,8 +152,23 @@ class OneFileSteps:
         self._queue_reconcile = queue_reconcile
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
+        self._convert = convert or convert_album
         self._remove_original = remove_original
         self._today = today or date.today
+
+    def outdated(self, plan: Mapping[str, object], kind: str) -> str | None:
+        """Why an approval no longer holds, or None: the file its plan was made for (0467: size and modification time)
+        is different now, so nothing is written and the row waits for approval again. Recorded as a failed step of
+        ``kind`` (CUE_STEP or SPLIT_STEP), so its row shows why."""
+        identity = approved_identity(plan)
+        source = str(plan["path"])
+        if identity is None or unchanged_since(Path(source), identity):
+            return None
+        reason = f"{file_name(source)} changed after it was approved, so nothing was written. Approve it again."
+        return self._failed(self._record(int(plan["library_id"]), str(plan["album_key"]), kind,
+                                         [{"source": source, "parts": []} if kind == SPLIT_STEP
+                                          else {"source": source, "target": cue_path_for(source), "sha256": None}]),
+                            reason)
 
     # -- The CUE sheet ------------------------------------------------------------------------------------------
 
@@ -186,7 +180,7 @@ class OneFileSteps:
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)
-        starts = track_starts(tracks, float(plan.get("duration_seconds") or 0))
+        starts = plan_starts(plan, tracks)
         try:
             payload = render_release_cue(audio_name=file_name(audio), album_title=str(plan.get("album_title") or ""),
                                          album_artist=str(plan.get("album_artist") or ""), tracks=tracks,
@@ -324,7 +318,8 @@ class OneFileSteps:
 
     def split(self, plan: Mapping[str, object]) -> str | None:
         """Cut the album's file into its release's tracks; the readable reason it was not, or None. A refusal is a
-        failed step too, so its row shows why."""
+        failed step too, so its row shows why. A converted file's parts are in ``plan["format"]`` ("flac" or "mp3"),
+        the format its approval kept; the step records it, so recovery never reads the setting."""
         library_id, album_key, source = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         name = file_name(source)
         how = split_format(source)
@@ -332,9 +327,10 @@ class OneFileSteps:
             return f"{name} is not a file the app can split."
         written = plan.get("written") or None
         tracks = list((written or {}).get("tracks") or plan["tracks"])
-        starts = track_starts(tracks, float(plan.get("duration_seconds") or 0))
+        starts = plan_starts(plan, tracks)
         folder = os.path.dirname(source)
-        names = part_names(tracks)
+        made = part_format(how, plan.get("format"))
+        names = part_names(tracks, f".{made}")
         targets = [os.path.join(folder, part) for part in names]
         ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
         clash = next((part for part, target in zip(names, targets)
@@ -345,12 +341,16 @@ class OneFileSteps:
                    else f"{clash} already exists, so {name} was not split." if clash is not None
                    else f"{name} is not in a library folder, so it was not split." if root is None else None)
         if refused:
-            return self._failed(self._record(library_id, album_key, SPLIT_STEP, [{"source": source, "parts": []}]),
-                                refused)
+            return self._failed(self._record(library_id, album_key, SPLIT_STEP,
+                                             [{"source": source, "format": made, "parts": []}]), refused)
         seconds = [start / _FRAMES for start in starts]
         total = float(plan.get("duration_seconds") or 0)
-        parts = [{"temp": os.path.join(folder, f"{_SPLIT_PREFIX}{uuid4().hex}{PART_SUFFIX}"),
-                  "target": target, "start": seconds[index],
+        # A converted file's parts are written by the shared converter under its temporary names, by this split's id.
+        conversion = uuid4().hex
+        parts = [{"temp": os.path.join(folder, f"{_SPLIT_PREFIX}{uuid4().hex}.{made}") if how == "copy"
+                  else str(temp_path(conversion, index + 1, Path(target))),
+                  "target": target, "start": seconds[index], "start_frame": starts[index],
+                  "end_frame": starts[index + 1] if index + 1 < len(starts) else None,
                   "end": seconds[index + 1] if index + 1 < len(seconds) else None,
                   "length": (seconds[index + 1] if index + 1 < len(seconds) else total) - seconds[index]}
                  for index, target in enumerate(targets)]
@@ -358,7 +358,7 @@ class OneFileSteps:
 
         removal = plan_removal(source, root[1], today=self._today())
         step = self._record(library_id, album_key, SPLIT_STEP, [{
-            "source": source, "parts": parts, "removal": removal,
+            "source": source, "format": made, "parts": parts, "removal": removal,
             "cue": {"path": str(written["cue_path"]), "sha256": digest(bytes(written["content"]))} if written else None}])
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
@@ -371,7 +371,7 @@ class OneFileSteps:
         try:
             with suppress_library_watch_events(paths):
                 try:
-                    self._write_parts(how, ffmpeg, parts, tracks, plan)
+                    self._write_parts(how, made, ffmpeg, parts, tracks, plan, conversion)
                     self._original_removed(removal)
                 except FileStepFailed as error:
                     _remove_parts(parts)
@@ -389,25 +389,36 @@ class OneFileSteps:
             self._queue(path)
         return None
 
-    def _write_parts(self, how: str, ffmpeg: str, parts: list[dict[str, object]], tracks: list[Mapping[str, object]],
-                     plan: Mapping[str, object]) -> None:
-        """Every part cut, checked and tagged under its temporary name, then given its name (marked ``named``);
-        FileStepFailed says why not (the caller removes the parts)."""
+    def _write_parts(self, how: str, made: str, ffmpeg: str, parts: list[dict[str, object]],
+                     tracks: list[Mapping[str, object]], plan: Mapping[str, object], conversion: str) -> None:
+        """Every part written, checked and tagged under its temporary name, then given its name (marked ``named``);
+        FileStepFailed says why not (the caller removes the parts). An MP3's parts are cut from its frames here; a
+        converted file's are written and proven against it by ``convert_album``, all or none."""
         source = str(plan["path"])
         name = file_name(source)
         discs = {int(track["disc_number"]) for track in tracks}
+        if how == "copy":
+            for part in parts:
+                try:
+                    self._cut(ffmpeg, source, str(part["temp"]), float(part["start"]), part["end"])
+                except (OSError, subprocess.SubprocessError) as error:
+                    raise FileStepFailed(f"{name} could not be cut: {error}.") from error
+                try:
+                    length = self._length(str(part["temp"]))
+                except Exception:
+                    length = 0.0
+                if abs(length - float(part["length"])) > _LENGTH_TOLERANCE_SECONDS:
+                    raise FileStepFailed(f"A part of {name} came out {length:.0f} s long instead of "
+                                         f"{float(part['length']):.0f} s, so {name} was not split.")
+        else:
+            result = self._convert(ConversionPlan(
+                step_id=conversion, target=made,
+                sources=[SourceFile(Path(source), approved_identity(plan) or file_identity(Path(source)))],
+                parts=[Part(0, int(part["start_frame"]), part["end_frame"], Path(str(part["target"])))
+                       for part in parts]), ffmpeg_executable=ffmpeg)
+            if not result.ok:
+                raise FileStepFailed(result.reason or f"{name} could not be converted.")
         for part, track in zip(parts, tracks):
-            try:
-                self._cut(how, ffmpeg, source, str(part["temp"]), float(part["start"]), part["end"])
-            except (OSError, subprocess.SubprocessError) as error:
-                raise FileStepFailed(f"{name} could not be cut: {error}.") from error
-            try:
-                length = self._length(str(part["temp"]))
-            except Exception:
-                length = 0.0
-            if abs(length - float(part["length"])) > _LENGTH_TOLERANCE_SECONDS:
-                raise FileStepFailed(f"A part of {name} came out {length:.0f} s long instead of "
-                                     f"{float(part['length']):.0f} s, so {name} was not split.")
             tags = {"title": str(track["title"]), "artist": str(track.get("artist") or plan.get("album_artist") or ""),
                     "album": str(plan.get("album_title") or ""), "album_artist": str(plan.get("album_artist") or ""),
                     "track_number": str(track["track_number"]), "year": str(plan.get("year") or ""),
@@ -503,16 +514,6 @@ class OneFileSteps:
 
         if save_tasks._media_write_reconcile is not None:
             save_tasks._media_write_reconcile(path)
-
-
-def _holds_dsd(path: str) -> bool:
-    """Whether a WavPack stream (also one inside a disc image) holds DSD: its MP3 parts are low-passed first."""
-    from music_app.services.playback_own_lossless import wavpack_holds_dsd
-
-    try:
-        return wavpack_holds_dsd(Path(path))
-    except OSError:
-        return False
 
 
 def _resolve_ffmpeg() -> str | None:

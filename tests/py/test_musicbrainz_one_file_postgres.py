@@ -57,6 +57,53 @@ def test_an_mp3_in_one_file_gets_one_split_waiting(monkeypatch):
     assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
 
 
+def test_the_split_plan_carries_the_librarys_convert_rare_lossless_formats_choice(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] is None, "nothing stored: FLAC"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.library_root_settings (library_id, settings_payload) values (%s, %s::jsonb)"
+            " on conflict (library_id) do update set settings_payload ="
+            " library.library_root_settings.settings_payload || excluded.settings_payload",
+            (library_id, json.dumps({"rare_lossless_format": "mp3"})))
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] == "mp3"
+
+
+def test_a_one_file_approval_keeps_its_plan_until_unapproved_and_a_new_approval_keeps_the_new_one(monkeypatch):
+    import psycopg
+
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name="Amber Cedar.iso.wv")
+    repository.refresh(observed_at=NOW)
+    split = {"album_key": "rel-cedar", "field": "split", "disc_number": 0, "track_number": 0,
+             "current_value": "Amber Cedar.iso.wv", "proposed_value": "3"}
+
+    def decide(decision, states, plan=None):
+        return repository.decide(decision=decision, from_states=states, rows=[split], actor_account_id=None,
+                                 observed_at=NOW, plan=plan)
+
+    def kept():
+        found = repository.one_file_plan(library_id=None, album_key="rel-cedar")
+        return found["format"], found["approved"]
+
+    mtime = 1_700_000_000_123_456_789
+    assert decide("approved", ("pending",), {"split_format": "mp3", "approved_starts": [0, 15000, 30000],
+                                             "file_size_bytes": 1234, "file_mtime_ns": mtime}) == 1
+    assert kept() == ("mp3", {"approved_starts": [0, 15000, 30000], "file_size_bytes": 1234, "file_mtime_ns": mtime})
+    assert decide(None, ("approved",)) == 1
+    assert kept() == (None, None), "unapproved: its plan went with it"
+    assert decide("approved", ("pending",), {"split_format": "flac", "approved_starts": None,
+                                             "file_size_bytes": 99, "file_mtime_ns": 5}) == 1
+    assert kept() == ("flac", {"approved_starts": None, "file_size_bytes": 99, "file_mtime_ns": 5})
+
+    # What 0467 refuses: another format, starts not from 0, starts without their file, half a file.
+    for change in ("split_format = 'wav'", "approved_starts = array[5, 150]",
+                   "approved_starts = array[0, 150], file_size_bytes = null, file_mtime_ns = null",
+                   "file_mtime_ns = null"):
+        with isolatedPostgres._connect(setup_url) as connection, pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(f"update library.local_album_musicbrainz_correction_decisions set {change}"
+                               " where album_key = 'rel-cedar' and field = 'split'")
+
+
 def test_a_flac_in_one_file_gets_its_cue_sheet_waiting(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     repository.refresh(observed_at=NOW)

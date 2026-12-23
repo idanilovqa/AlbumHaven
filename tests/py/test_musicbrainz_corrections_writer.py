@@ -975,3 +975,49 @@ def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatc
     assert [event[1]["source"] for event in steps.events if event[0] == "relocate"] == [
         "X:/Inbox/Ember extra/04 - Song 4.flac", "X:/Inbox/Ember extra/CD2/05 - Song 5.flac"]
     assert writer.progress()["failed"] == 0
+
+
+@pytest.mark.parametrize(("field", "kind", "step"), [("split", "one_file_split", "split"), ("cue", "one_file_cue", "cue")])
+def test_an_approval_whose_file_changed_writes_nothing_and_its_row_waits_for_approval_again(monkeypatch, field, kind,
+                                                                                            step):
+    from music_app.services import musicbrainz_one_file_steps
+
+    class Repository:
+        decided = []
+
+        def one_file_plan(self, *, library_id, album_key):
+            return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
+
+        def decide(self, **kwargs):
+            self.decided.append(kwargs)
+            return 1
+
+    checked = []
+
+    class ChangedFileSteps:
+        def __init__(self, _config):
+            pass
+
+        def outdated(self, plan, kind):
+            checked.append(kind)
+            return "Harbor Lights.iso.wv changed after it was approved, so nothing was written. Approve it again."
+
+        def split(self, plan):
+            raise AssertionError("nothing is split")
+
+        def write_cue(self, plan, **_kwargs):
+            raise AssertionError("no CUE sheet is written")
+
+    repository = Repository()
+    writer = _writer(monkeypatch, repository)
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", ChangedFileSteps)
+    row = {"kind": kind, "field": field, "disc_number": 0, "track_number": 0, "current_value": "Harbor Lights.iso.wv",
+           "proposed_value": "3"}
+
+    reason = writer._write_one_file({"library_id": 7}, "harbor", [row])
+
+    assert reason.endswith("Approve it again.") and checked == [step]
+    [decided] = repository.decided
+    assert (decided["decision"], decided["from_states"]) == (None, ("approved",)), "its approval is cleared"
+    assert decided["rows"] == [{"album_key": "harbor", "field": field, "disc_number": 0, "track_number": 0,
+                                "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}]

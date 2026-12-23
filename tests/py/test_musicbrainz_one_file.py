@@ -74,8 +74,8 @@ def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_waiting_for_approv
     assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "review")]
 
 
-def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_encoded_to_mp3():
-    assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "mp3"}
+def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_converted():
+    assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "convert"}
     assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
                                                  source="musicbrainz", exceptions={})] == [SPLIT_KIND]
 
@@ -121,26 +121,31 @@ def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
 
 
 class _PlanRepository:
-    def __init__(self, path):
-        self.path = path
+    def __init__(self, path, made=None):
+        self.path, self.made = path, made
 
     def one_file_plan(self, *, library_id, album_key):
-        return {"path": self.path, "tracks": TRACKS, "written": None}
+        return {"path": self.path, "tracks": TRACKS, "written": None, "format": self.made, "duration_seconds": 6.5}
 
 
 def test_the_split_dialog_of_a_file_the_app_cuts_lists_its_new_files_and_of_any_other_its_cue_sheets_tracks():
     from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 
     split = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.mp3")).split_plan(album_key="a")
-    assert (split["cue"], split["reencoded"], [part["name"] for part in split["parts"]]) == (
-        False, False, part_names(TRACKS))
+    assert (split["cue"], split["format"], [part["name"] for part in split["parts"]]) == (
+        False, "copy", part_names(TRACKS, ".mp3"))
     image = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.iso.wv")).split_plan(album_key="a")
-    assert (image["cue"], image["reencoded"], [part["name"] for part in image["parts"]]) == (
-        False, True, ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"])
+    # A converted file's parts are in the library's choice: FLAC when none is stored, else what it says.
+    assert (image["cue"], image["format"], [part["name"] for part in image["parts"]]) == (
+        False, "flac", ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac", "03 - Copper Morning.flac"])
+    mp3 = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.iso.wv", "mp3")).split_plan(album_key="a")
+    assert (mp3["format"], mp3["parts"][0]["name"]) == ("mp3", "01 - Harbor Gate.mp3")
     cue = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac")).split_plan(album_key="a")
-    assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "reencoded": False,
-                   "parts": [{"name": "Harbor Gate", "length_seconds": 2}, {"name": "Low Tide: Signal", "length_seconds": 2},
-                             {"name": "Copper Morning", "length_seconds": 2}]}
+    assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "format": None,
+                   # Each song's start in CUE frames, worked out from the lengths; no note on any.
+                   "parts": [{"name": "Harbor Gate", "length_seconds": 2, "start": 0, "note": None},
+                             {"name": "Low Tide: Signal", "length_seconds": 2, "start": 150, "note": None},
+                             {"name": "Copper Morning", "length_seconds": 2, "start": 300, "note": None}]}
 
 
 def test_the_rows_write_no_tags():
@@ -431,9 +436,9 @@ def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
 # -- The split -------------------------------------------------------------------------------------------------------
 
 def test_parts_are_named_as_combine_names_them():
-    assert part_names(TRACKS) == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
+    assert part_names(TRACKS, ".mp3") == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
     two_discs = [TRACKS[0], {**TRACKS[1], "disc_number": 2, "track_number": 1}]
-    assert part_names(two_discs) == ["1-01 - Harbor Gate.mp3", "2-01 - Low Tide Signal.mp3"]
+    assert part_names(two_discs, ".flac") == ["1-01 - Harbor Gate.flac", "2-01 - Low Tide Signal.flac"]
 
 
 @pytest.fixture
@@ -528,6 +533,100 @@ def test_recovery_puts_back_a_split_the_original_survived(one_file_album):
     assert database.steps[1]["state"] == "cancelled"
 
 
+
+# -- An approval keeps the plan its dialog showed (0467) ---------------------------------------------------------------
+
+class _ApprovingRepository:
+    def __init__(self, path, setting=None):
+        self.path, self.setting, self.decided = path, setting, []
+
+    def one_file_plan(self, *, library_id, album_key):
+        return {"path": str(self.path), "tracks": TRACKS, "written": None, "format": self.setting}
+
+    def decide(self, **kwargs):
+        self.decided.append(kwargs)
+        return 1
+
+
+def _approve(path, field, chosen, setting=None, rows=None):
+    from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+
+    repository = _ApprovingRepository(path, setting)
+    picked = rows or [{"album_key": "a", "field": field, "disc_number": 0, "track_number": 0,
+                       "current_value": "One file", "proposed_value": "3"}]
+    MusicBrainzCorrectionService(repository).decide_rows(action="approve", section="review", rows=picked,
+                                                         actor_account_id=3, split_format=chosen)
+    return repository.decided[0]["plan"]
+
+
+@pytest.mark.parametrize(("chosen", "setting", "kept"), [
+    ("mp3", None, "mp3"), ("flac", "mp3", "flac"),
+    # Nothing but the two formats is trusted; an older client sends none: the library's choice, FLAC by default.
+    ("wav", "mp3", "mp3"), (None, "mp3", "mp3"), (None, None, "flac")])
+def test_a_disc_images_approval_keeps_its_format_and_the_file_it_was_made_for(tmp_path, chosen, setting, kept):
+    image = tmp_path / "Tidewater Hours.iso.wv"
+    image.write_bytes(b"image")
+    stat = image.stat()
+    assert _approve(image, "split", chosen, setting) == {
+        "split_format": kept, "approved_starts": None, "file_size_bytes": 5, "file_mtime_ns": stat.st_mtime_ns}
+
+
+@pytest.mark.parametrize(("name", "field"), [("Tidewater Hours.mp3", "split"), ("Tidewater Hours.flac", "cue"),
+                                             ("Tidewater Hours.iso.wv", "cue")])
+def test_an_mp3_only_cut_and_a_cue_sheet_keep_no_format_but_their_file(tmp_path, name, field):
+    audio = tmp_path / name
+    audio.write_bytes(b"audio!")
+    plan = _approve(audio, field, "mp3")
+    assert (plan["split_format"], plan["file_size_bytes"]) == (None, 6)
+
+
+def test_any_other_approval_keeps_no_plan(tmp_path):
+    image = tmp_path / "Tidewater Hours.iso.wv"
+    image.write_bytes(b"image")
+    row = {"album_key": "a", "field": "title", "disc_number": 1, "track_number": 1, "current_value": "x",
+           "proposed_value": "X"}
+    assert _approve(image, "split", "mp3", rows=[row]) is None
+    assert _approve(image, "split", "mp3", rows=[row, {**row, "track_number": 2}]) is None
+
+
+def test_starts_are_one_per_song_from_0_rising_or_worked_out_from_the_lengths():
+    from music_app.services.musicbrainz_one_file import plan_starts, valid_starts
+
+    assert valid_starts([0, 150, 300], 3)
+    assert not valid_starts([10, 150, 300], 3) and not valid_starts([0, 300, 150], 3)
+    assert not valid_starts([0, 150, 150], 3) and not valid_starts([0, 150], 3) and not valid_starts(None, 3)
+    plan = {"duration_seconds": 6.5}
+    assert plan_starts(plan, TRACKS) == [0, 150, 300]
+    assert plan_starts({**plan, "approved": {"approved_starts": [0, 140, 310]}}, TRACKS) == [0, 140, 310]
+    assert plan_starts({**plan, "approved": {"approved_starts": [0, 310, 140]}}, TRACKS) == [0, 150, 300]
+
+
+@pytest.mark.parametrize("change", ["same", "written", "touched", "gone"])
+def test_a_file_changed_after_its_approval_is_not_written_and_its_row_says_why(tmp_path, change):
+    import os
+
+    image = tmp_path / "Tidewater Hours.iso.wv"
+    image.write_bytes(b"image")
+    stat = image.stat()
+    if change == "written":
+        image.write_bytes(b"other bytes")
+    elif change == "touched":
+        os.utime(image, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    elif change == "gone":
+        image.unlink()
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    plan = _plan(tmp_path, name=image.name, approved={"approved_starts": None, "file_size_bytes": stat.st_size,
+                                                      "file_mtime_ns": stat.st_mtime_ns})
+    reason = steps.outdated(plan, "split")
+    if change == "same":
+        assert reason is None and database.steps == {}
+        return
+    assert reason == "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again."
+    assert [(step["kind"], step["state"], step["reason"]) for step in database.steps.values()] == [
+        ("split", "failed", reason)], "its row shows why"
+    assert steps.outdated({**plan, "approved": None}, "split") is None, "an approval that kept no file is not checked"
+
 # -- A WavPack disc image (".iso.wv"), PCM or DSD: its parts are MP3 files at 320 kbps -------------------------------
 
 def _image_album(folder: Path, stream: Path) -> Path:
@@ -541,12 +640,14 @@ def disc_image_album(tmp_path):
     return _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={}))
 
 
-def _split_image(folder: Path) -> list[Path]:
+def _split_image(folder: Path, made: str) -> list[Path]:
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(folder))
-    assert steps.split(_plan(folder, name="Tidewater Hours.iso.wv")) is None
+    assert steps.split(_plan(folder, name="Tidewater Hours.iso.wv", format=made)) is None
     assert len(removed) == 1 and [step["state"] for step in database.steps.values()] == ["done"]
+    # The step records the format its parts were made in: recovery never reads the setting.
+    assert [move["format"] for step in database.steps.values() for move in step["moves"]] == [made]
     return sorted(folder.iterdir())
 
 
@@ -555,15 +656,70 @@ def _samples(path: Path, rate: int) -> list[int]:
     import array
     import subprocess
 
-    from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
-
     decoded = subprocess.run([resolve_ffmpeg_executable(), "-v", "error", "-i", str(path), "-ac", "1", "-ar", str(rate),
                               "-f", "s16le", "-"], check=True, capture_output=True, timeout=60)
     return list(array.array("h", decoded.stdout))
 
 
+def _pcm(path: str, sample_format: str) -> bytes:
+    """Every sample of ``path`` as ffmpeg decodes it, at its own rate and channels."""
+    import subprocess
+
+    return subprocess.run([resolve_ffmpeg_executable(), "-v", "error", "-i", path, "-f", sample_format, "-"],
+                          check=True, capture_output=True, timeout=60).stdout
+
+
 def _rms(samples: list[int]) -> float:
     return (sum(sample * sample for sample in samples) / len(samples)) ** 0.5
+
+
+def _tone_pitch(samples: list[int], rate: int) -> float:
+    crossings = sum(1 for before, after in zip(samples, samples[1:]) if (before < 0) != (after < 0))
+    return crossings / 2 / (len(samples) / rate)
+
+
+# A converted file's parts are FLAC by default: without loss, at the source's sample rate and bits per sample.
+@pytest.mark.parametrize(("rate", "depth", "pcm", "bits"),
+                         [(44100, (), "s16le", 16),
+                          (96000, ("-sample_fmt", "s32p", "-bits_per_raw_sample", "24"), "s32le", 24),
+                          (48000, ("-sample_fmt", "s32p"), "s32le", 32)])
+def test_a_pcm_wavpack_disc_image_splits_into_flac_files_that_joined_are_its_every_sample(tmp_path, rate, depth, pcm,
+                                                                                        bits):
+    from mutagen.flac import FLAC
+
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+
+    folder = _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={}, sample_rate=rate,
+                                                       encoder_args=depth))
+    image = str(folder / "Tidewater Hours.iso.wv")
+    from music_app.services.playback_own_lossless import ffmpeg_input
+
+    samples = _pcm(ffmpeg_input(Path(image)), pcm)
+    parts = _split_image(folder, "flac")
+    assert [part.name for part in parts] == ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac",
+                                             "03 - Copper Morning.flac"]
+    for number, part in enumerate(parts, start=1):
+        audio = FLAC(part)
+        assert (audio.info.sample_rate, audio.info.bits_per_sample, audio.info.channels) == (rate, bits, 2)
+        assert abs(decoded_length(str(part)) - 2.0) <= 0.05
+        assert audio["title"] == [TRACKS[number - 1]["title"]] and audio["tracknumber"] == [str(number)]
+        assert audio["album"] == ["Tidewater Hours"] and audio["artist"] == ["Marlow Kite"]
+    # No loss: the parts decoded one after another are the image's samples, every one, none repeated.
+    assert b"".join(_pcm(str(part), pcm) for part in parts) == samples
+
+
+def test_a_disc_image_of_floating_point_audio_is_not_split_into_flac_and_is_kept(tmp_path):
+    from music_app.services.audio_conversion import FLOAT_AUDIO
+
+    folder = _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={},
+                                                       encoder_args=("-sample_fmt", "fltp")))
+    image = (folder / "Tidewater Hours.iso.wv").read_bytes()
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(folder))
+    assert steps.split(_plan(folder, name="Tidewater Hours.iso.wv", format="flac")) == FLOAT_AUDIO
+    assert [path.name for path in folder.iterdir()] == ["Tidewater Hours.iso.wv"]
+    assert (folder / "Tidewater Hours.iso.wv").read_bytes() == image and removed == []
 
 
 def test_a_pcm_wavpack_disc_image_is_split_into_mp3_files_at_320_kbps_each_decoded_and_tagged(disc_image_album):
@@ -571,7 +727,7 @@ def test_a_pcm_wavpack_disc_image_is_split_into_mp3_files_at_320_kbps_each_decod
 
     from music_app.services.musicbrainz_one_file_steps import decoded_length
 
-    parts = _split_image(disc_image_album)
+    parts = _split_image(disc_image_album, "mp3")
     assert [part.name for part in parts] == ["01 - Harbor Gate.mp3", "02 - Low Tide Signal.mp3", "03 - Copper Morning.mp3"]
     for number, part in enumerate(parts, start=1):
         audio = MP3(part)
@@ -582,7 +738,7 @@ def test_a_pcm_wavpack_disc_image_is_split_into_mp3_files_at_320_kbps_each_decod
 
 
 def test_mp3_parts_that_follow_each_other_play_on_without_an_added_gap(disc_image_album):
-    first, second = (_samples(part, 44100) for part in _split_image(disc_image_album)[:2])
+    first, second = (_samples(part, 44100) for part in _split_image(disc_image_album, "mp3")[:2])
     # Each decodes to exactly its slot: the encoder's delay and padding are in the LAME header, not in the audio.
     assert [len(first), len(second)] == [88200, 88200]
     # Across the join the tone runs on: no 5 ms stretch near it is quieter than half the tone.
@@ -598,52 +754,56 @@ def test_a_high_sample_rate_disc_image_makes_mp3_parts_at_its_familys_rate(tmp_p
 
     folder = _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={},
                                                       sample_rate=source_rate))
-    for part in _split_image(folder):
+    for part in _split_image(folder, "mp3"):
         assert (MP3(part).info.sample_rate, MP3(part).info.bitrate) == (part_rate, 320000)
         assert abs(decoded_length(str(part)) - 2.0) <= 0.05
 
 
-def test_a_dsd_wavpack_disc_image_is_decoded_at_its_speed_low_passed_and_split_into_mp3_files(tmp_path):
-    from mutagen.mp3 import MP3
+@pytest.mark.parametrize("made", ["flac", "mp3"])
+def test_a_dsd_wavpack_disc_image_is_decoded_at_its_speed_and_split(tmp_path, made):
+    from mutagen import File as MutagenFile
 
-    from music_app.services.musicbrainz_one_file_steps import decoded_length, mp3_encoding, source_rate
-    from music_app.services.playback_own_lossless import wavpack_holds_dsd
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
     from tests.py.lossless_formats_testing import DSD_TONE_HZ, write_dsd_wavpack
 
     folder = _image_album(tmp_path, write_dsd_wavpack(tmp_path / "stream.wv", seconds=6))
-    image = str(folder / "Tidewater Hours.iso.wv")
-    ffmpeg = resolve_ffmpeg_executable()
-    # A real DSD stream, decoded at its own rate (DSD64 / 8), low-passed and resampled to 44.1 kHz.
-    assert wavpack_holds_dsd(Path(image)) and source_rate(ffmpeg, image) == 352800
-    assert mp3_encoding(ffmpeg, image)[:2] == ["-af", "lowpass=f=20000,aresample=44100"]
-    for part in _split_image(folder):
-        assert (MP3(part).info.sample_rate, MP3(part).info.bitrate) == (44100, 320000)
+    # A real DSD64 stream through the shared converter: 24-bit PCM at 176.4 kHz for FLAC (DSD has no PCM form to
+    # keep), 44.1 kHz for MP3.
+    rate, bits = (176400, 24) if made == "flac" else (44100, None)
+    for part in _split_image(folder, made):
+        info = MutagenFile(part).info
+        assert (info.sample_rate, getattr(info, "bits_per_sample", None)) == (rate, bits)
         assert abs(decoded_length(str(part)) - 2.0) <= 0.05, "decoded at its speed: as long as its slot"
-        middle = _samples(part, 44100)[11025:-11025]
-        crossings = sum(1 for before, after in zip(middle, middle[1:]) if (before < 0) != (after < 0))
-        assert abs(crossings / 2 / (len(middle) / 44100) - DSD_TONE_HZ) < 2, "the tone at its own pitch"
+        assert abs(_tone_pitch(_samples(part, 44100)[11025:-11025], 44100) - DSD_TONE_HZ) < 2, "the tone at its pitch"
 
 
-def test_a_part_that_does_not_decode_to_its_length_deletes_every_part_and_keeps_the_image(disc_image_album):
+@pytest.mark.parametrize("made", ["flac", "mp3"])
+def test_a_conversion_that_is_not_proven_keeps_the_image_and_says_why(disc_image_album, made):
+    from music_app.services.audio_conversion import NOT_PROVEN, ConversionResult
+
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(disc_image_album))
-    from music_app.services.musicbrainz_one_file_steps import decoded_length
-
-    lengths = iter([2.0, 0.0])
-    steps._length = lambda path: next(lengths, decoded_length(path))
+    asked = []
+    steps._convert = lambda plan, **_kwargs: (asked.append(plan), ConversionResult(False, NOT_PROVEN))[1]
     image = (disc_image_album / "Tidewater Hours.iso.wv").read_bytes()
-    reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv"))
-    assert reason == "A part of Tidewater Hours.iso.wv came out 0 s long instead of 2 s, so Tidewater Hours.iso.wv was " \
-                     "not split."
+    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format=made)) == NOT_PROVEN
+    # One call for the album: every part, cut at the plan's CUE frames, of the approved file.
+    [plan] = asked
+    assert plan.target == made and [part.start_frame for part in plan.parts] == [0, 150, 300]
+    assert [part.end_frame for part in plan.parts] == [150, 300, None]
+    assert [part.final_path.name for part in plan.parts] == [f"01 - Harbor Gate.{made}", f"02 - Low Tide Signal.{made}",
+                                                             f"03 - Copper Morning.{made}"]
     assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
     assert (disc_image_album / "Tidewater Hours.iso.wv").read_bytes() == image and removed == []
+    assert database.steps[max(database.steps)]["state"] == "failed"
 
 
-@pytest.mark.parametrize("suffix", [".mp3", ".wv"])
+@pytest.mark.parametrize("suffix", [".flac", ".mp3", ".wv"])
 def test_recovery_finishes_a_disc_image_split_past_its_last_check_whatever_names_it_planned(disc_image_album, suffix):
-    # A crash after the image went to the Recycle Bin: its parts are named, and recovery finishes the step. A split
-    # planned before its parts became MP3 files recorded WavPack names (".wv"); recovery goes by the recorded names.
+    # A crash after the image went to the Recycle Bin: its parts are named, and recovery finishes the step. Recovery
+    # goes by the names the step recorded, so a split planned with WavPack names (".wv"), before its parts became
+    # FLAC or MP3 files, finishes too.
     database = _Database()
     steps, reconciled = _steps(database)
     image = disc_image_album / "Tidewater Hours.iso.wv"
@@ -659,7 +819,7 @@ def test_recovery_finishes_a_disc_image_split_past_its_last_check_whatever_names
     assert [entry["queued"] for entry in reconciled] == [str(image), str(part)]
 
 
-@pytest.mark.parametrize("suffix", [".mp3", ".wv"])
+@pytest.mark.parametrize("suffix", [".flac", ".mp3", ".wv"])
 def test_recovery_puts_back_a_disc_image_split_the_image_survived_whatever_names_it_planned(disc_image_album, suffix):
     database = _Database()
     steps, _reconciled = _steps(database)

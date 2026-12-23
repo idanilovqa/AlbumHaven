@@ -20463,6 +20463,42 @@
       "proof": "static"
     },
     {
+      "id": "py:services/preview_inventory_recorder.py#PreviewInventoryRecorder._run",
+      "action": "Write the inventory row of each queued new cover preview, one at a time, after its cover answered",
+      "entrypoints": [
+        "py:music_app/services/preview_inventory_recorder.py#PreviewInventoryRecorder._run:background:thread"
+      ],
+      "owners": [
+        "music_app/services/generated_preview_storage.py",
+        "music_app/services/preview_inventory_recorder.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 1000
+      },
+      "budgets": {
+        "sql_statements": 1,
+        "pool_leases": 1,
+        "filesystem_enumerations": 0,
+        "stat_calls": 1,
+        "open_calls": 1,
+        "media_parses": 0
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_cover_worker_bounded_contracts.py::test_preview_recorder_contract_writes_each_queued_preview_once_with_fixed_work_at_queue_capacity",
+      "testIdentity": "test_preview_recorder_contract_writes_each_queued_preview_once_with_fixed_work_at_queue_capacity",
+      "rollback": "Record previews in the request again; a cover then waits for its own row's commit and for the storage row another recording holds."
+    },
+    {
       "id": "py:services/private_route_boundary.py#_PrivateCachePolicy.__call__",
       "action": "Set the cache policy on each private answer's headers from its own Cache-Control and its address, reading no body",
       "entrypoints": [

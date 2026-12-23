@@ -26,8 +26,13 @@ STEP_ASIDE_MAX_SECONDS = 0.25
 SLOW_REQUEST_LOG_SECONDS = 1.0
 # The request's step times (perf_counter), shared with its threadpool work, which inherits the context.
 _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps", default=None)
-# The steps in order; each logged duration runs from the step before that was reached.
-_STEPS = ("authenticated", "threadpool_queued", "handler_started", "handler_finished")
+# The steps in order; each logged duration runs from the step before that was reached. The two cover steps say
+# whether a slow /cover waited for its source file or for its preview (run 51244957368: one waited for neither
+# a commit nor a lock, and nothing said where).
+_STEPS = (
+    "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
+    "handler_finished",
+)
 
 
 def mark_request_step(step: str) -> None:

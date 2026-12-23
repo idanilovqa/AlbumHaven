@@ -48,6 +48,8 @@ async function mountAlbumDetails(page, { mainCovers, secondCovers, phone = false
     'js/runtime/album-artbox.js',
     'js/runtime/album-details-components.js',
     'js/runtime/album-additional-artbox.js',
+    'js/runtime/gallery-main-components.js',
+    'js/runtime/ratings-and-love.js',
     'js/runtime/tag-editor-and-optimistic-updates.js',
     'js/runtime/bootstrap-gallery-event-handlers.js',
   ]) await page.addScriptTag({ path: path.join(staticRoot, script) });

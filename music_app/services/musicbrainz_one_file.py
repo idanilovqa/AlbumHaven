@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 
 from music_app.services.cue_program import parse_cue_program
 
@@ -105,19 +106,6 @@ def release_tracks(media: object) -> list[dict[str, object]]:
     return tracks
 
 
-def track_starts(tracks: list[Mapping[str, object]], duration_seconds: float) -> list[int]:
-    """Each track's start in CUE frames: the release lengths summed, every start kept inside the file. None when a
-    length is unknown or the starts do not fit the file."""
-    starts, at = [], 0
-    limit = int(float(duration_seconds or 0) * _FRAMES)
-    for track in tracks:
-        if int(track["length_ms"]) <= 0:
-            return []
-        starts.append(at)
-        at += round(int(track["length_ms"]) * _FRAMES / 1000)
-    return starts if starts and starts[-1] < limit else []
-
-
 def valid_starts(starts: object, count: int) -> bool:
     """Whether ``starts`` are a start in CUE frames for each of ``count`` songs: from 0, rising (0467 checks the
     first; this checks the order, which SQL does not express simply)."""
@@ -126,13 +114,53 @@ def valid_starts(starts: object, count: int) -> bool:
             and all(earlier < later for earlier, later in zip(starts, starts[1:])))
 
 
-def plan_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]]) -> list[int]:
-    """The songs' starts in CUE frames: those the approval kept (as its dialog showed them), else worked out from the
-    release's track lengths (``track_starts``); empty when neither fits."""
+@dataclass(frozen=True)
+class SongStarts:
+    """Each song's start in CUE frames (empty when none fits) and, per song, whether it is a best guess: a cut where
+    no gap was found. ``refusal`` is HIDDEN_TRACK or NOT_MEASURED when that is why there are none."""
+
+    starts: list[int]
+    best_guess: list[bool]
+    refusal: str | None = None
+
+
+def song_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]], *,
+                sheet: Callable[[], list[int] | None], levels: Callable[[], object | None]) -> SongStarts:
+    """Where the album's songs start, for its CUE sheet, its split and its Split dialog alike, the first that fits:
+    the starts its approval kept (as its dialog showed them); those of the sheet the app wrote; the INDEX 01 starts
+    of a sheet already beside the file (``sheet``), the audio before the first song joining it (``first_song_starts``);
+    the release's songs fitted to the file's measured loudness (``levels``, one_file_gaps.find_cuts), whose cuts where
+    no gap was found are best guesses. ``levels`` is asked at most once."""
+    from music_app.services.one_file_gaps import find_cuts
+
+    count = len(tracks)
     kept = (plan.get("approved") or {}).get("approved_starts")
-    if kept is not None and valid_starts(list(kept), len(tracks)):
-        return list(kept)
-    return track_starts(tracks, float(plan.get("duration_seconds") or 0))
+    if kept is not None and valid_starts(list(kept), count):
+        return SongStarts(list(kept), [False] * count)
+    written = list((plan.get("written") or {}).get("tracks") or [])
+    if len(written) == count and valid_starts([track.get("start") for track in written], count):
+        return SongStarts([int(track["start"]) for track in written], [bool(track.get("best_guess")) for track in written])
+    measured: list[object] = []
+
+    def measured_once():
+        if not measured:
+            measured.append(levels())
+        return measured[0]
+
+    found = sheet()
+    if found is not None and len(found) == count:
+        joined = first_song_starts(found, measured_once)
+        if joined == HIDDEN_TRACK:
+            return SongStarts([], [], HIDDEN_TRACK)
+        if not isinstance(joined, str) and valid_starts(joined, count):
+            return SongStarts(joined, [False] * count)
+    if (fitted := measured_once()) is None:
+        return SongStarts([], [], NOT_MEASURED)
+    cuts = find_cuts(fitted, [int(track.get("length_ms") or 0) for track in tracks])
+    starts = [cut.start_frame for cut in cuts.cuts]
+    if not cuts.fits or not valid_starts(starts, count):
+        return SongStarts([], [])
+    return SongStarts(starts, [cut.uncertain for cut in cuts.cuts])
 
 
 # Audio this short before the first song's INDEX 01 is no song of its own (CUE frames: 2 s).

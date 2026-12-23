@@ -1644,8 +1644,11 @@ test('a CUE sheet already there that the app does not play waits in review as it
 
 test('a FLAC image in one file waits as one CUE sheet row with Split, its dialog listing the tracks', async () => {
   const flac = { ...CUE_ROW, current_value: 'Harbor Lights.flac', mode: 'review', state: 'pending' };
-  const plan = { file_name: 'Harbor Lights.flac', cue: true, format: null, parts: [{ name: 'Harbor Gate', length_seconds: 185 },
-    { name: 'Low Tide', length_seconds: 62 }, { name: 'Copper Morning', length_seconds: 240 }] };
+  // Each part's start in CUE frames (75 a second), where its sheet puts it; a cut with no gap found is a best guess.
+  const plan = { file_name: 'Harbor Lights.flac', cue: true, format: null, parts: [
+    { name: 'Harbor Gate', length_seconds: 185, start: 0, note: null },
+    { name: 'Low Tide', length_seconds: 62, start: 185 * 75, note: 'best_guess' },
+    { name: 'Copper Morning', length_seconds: 240, start: 247 * 75 + 40, note: null }] };
   const { context, detail, requests } = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
       kinds: [{ kind: 'one_file_cue', albums: 1, rows: 1 }],
@@ -1664,9 +1667,33 @@ test('a FLAC image in one file waits as one CUE sheet row with Split, its dialog
     'data-edits-queue-row-id': row.id }), preventDefault() {} });
   for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(dialogs[0].title, 'Split into 3 tracks?');
-  assert.match(text(dialogs[0].contentHtml), /Track .*Harbor Gate 3:05 .*Low Tide 1:02 .*Copper Morning 4:00/);
+  assert.match(text(dialogs[0].contentHtml),
+    /Track Start Length .*Harbor Gate 0:00 3:05 .*Low Tide 3:05 Best guess 1:02 .*Copper Morning 4:07 4:00/);
+  assert.match(dialogs[0].contentHtml, /ui-status-badge[^>]*>Best guess</, 'the shared status badge');
+  assert.equal((dialogs[0].contentHtml.match(/Best guess/g) || []).length, 1);
   assert.deepEqual(requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
     .map(([, , body]) => body.rows.map((entry) => entry.field)), [['cue']]);
+});
+
+test('a Split dialog whose songs cannot be placed yet shows no starts', async () => {
+  const flac = { ...CUE_ROW, current_value: 'Harbor Lights.flac', mode: 'review', state: 'pending' };
+  const plan = { file_name: 'Harbor Lights.flac', cue: true, format: null, parts: [
+    { name: 'Harbor Gate', length_seconds: 185, start: null, note: null },
+    { name: 'Low Tide', length_seconds: 62, start: null, note: null }] };
+  const { context } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_cue', albums: 1, rows: 1 }],
+      pages: { one_file_cue: { albums: [{ ...ONE_FILE_ALBUM, rows: [flac] }], next_after: null } } } },
+    [SPLIT_PLAN_URL]: { status: 200, body: plan } }, { allowed: ['library.files.edit_tags'] });
+  const dialogs = [];
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return false; };
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.match(text(dialogs[0].contentHtml), /Harbor Gate 3:05 .*Low Tide 1:02/);
+  assert.doesNotMatch(text(dialogs[0].contentHtml), /0:00|Best guess/);
 });
 
 test('Clear applied sits beside Undo, enabled only with applied changes, and clears them as one request', async () => {

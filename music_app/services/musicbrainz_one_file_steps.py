@@ -34,8 +34,8 @@ from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_ste
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
 from music_app.services.musicbrainz_one_file import (
-    CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, SPLIT_STEP, cue_path_for, digest, file_name, first_song_starts,
-    part_format, part_names, plan_starts, render_release_cue, split_format)
+    CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
+    file_name, part_format, part_names, render_release_cue, song_starts, split_format)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -138,6 +138,32 @@ def changed_since_approval(source: str) -> ApprovalOutdated:
     """Why nothing was written for a file that is not the one its approval saw."""
     return ApprovalOutdated(f"{file_name(source)} changed after it was approved, so nothing was written. "
                             "Approve it again.")
+
+
+def not_measured_yet(source: str) -> str:
+    return f"{file_name(source)} has not been measured yet, so its CUE sheet waits."
+
+
+def changed_while_placed(source: str) -> str:
+    return f"{file_name(source)} changed while its songs were being placed, so its CUE sheet was not written."
+
+
+def sheet_starts(audio: str) -> list[int] | None:
+    """The INDEX 01 starts (CUE frames) of the sheet beside ``audio`` under its name, when it is a sheet of that file
+    alone that reads without a problem; None otherwise (none there, broken, or another file's)."""
+    from music_app.services.cue_program import decode_cue_text, index_one_frame, parse_cue_program
+
+    try:
+        source = read_external_cue(Path(cue_path_for(audio)))
+    except OSError:
+        return None
+    if source is None:
+        return None
+    program = parse_cue_program(decode_cue_text(source), source_name=file_name(cue_path_for(audio)))
+    if program.problems or [name.casefold() for name in program.files] != [file_name(audio).casefold()]:
+        return None
+    starts = [index_one_frame(track) for track in program.tracks]
+    return None if None in starts else starts  # type: ignore[return-value]
 
 
 # The original's tags that hold for the whole album and go to every part, by mutagen's easy name, with the other
@@ -264,7 +290,7 @@ class OneFileSteps:
     def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
                  cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags, remove_original=None,
-                 today=None) -> None:
+                 today=None, stored_levels: Callable[[Path], object | None] | None = None) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -277,6 +303,7 @@ class OneFileSteps:
         self._convert = convert or convert_album
         self._remove_original = remove_original
         self._today = today or date.today
+        self._stored_levels = stored_levels
 
     def outdated(self, plan: Mapping[str, object], kind: str) -> str | None:
         """Why an approval no longer holds, or None: the file its plan was made for (0467: size and modification time)
@@ -303,11 +330,16 @@ class OneFileSteps:
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)
-        starts = plan_starts(plan, tracks)
+        # The file as its levels were read for: nothing is written once it is another.
+        try:
+            identity: Mapping[str, object] | None = file_identity(Path(audio))
+        except OSError:
+            identity = None
+        found = self.song_starts(plan, tracks)
         try:
             payload = render_release_cue(audio_name=file_name(audio), album_title=str(plan.get("album_title") or ""),
                                          album_artist=str(plan.get("album_artist") or ""), tracks=tracks,
-                                         starts=starts) if starts else None
+                                         starts=found.starts) if found.starts else None
         except ValueError:
             payload = None
         inactive = inactive_copy(cue_path) if replace and os.path.lexists(cue_path) else None
@@ -315,7 +347,9 @@ class OneFileSteps:
                                                                "sha256": digest(payload) if payload else None,
                                                                **({"inactive": inactive} if inactive else {})}])
         if payload is None:
-            return self._failed(step, CUE_FAILED)
+            return self._failed(step, not_measured_yet(audio) if found.refusal == NOT_MEASURED else CUE_FAILED)
+        if identity is None or not unchanged_since(Path(audio), identity):
+            return self._failed(step, changed_while_placed(audio))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         previous = None
@@ -350,7 +384,8 @@ class OneFileSteps:
                 "library_id": library_id, "album_key": album_key, "cue_path": cue_path, "audio_path": audio,
                 "content": payload, "sha256": digest(payload), "previous": previous,
                 "inactive_path": inactive if previous is not None else None,
-                "tracks": json.dumps(tracks)}).fetchone()
+                "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
+                                      for track, start, guess in zip(tracks, found.starts, found.best_guess)])}).fetchone()
             finish_step(connection, step, "done")
         if recorded is not None and found is not None:
             recorded.append(int(_mapping(found)["id"]))
@@ -457,12 +492,10 @@ class OneFileSteps:
             return f"{name} is not a file the app can split."
         written = plan.get("written") or None
         tracks = list((written or {}).get("tracks") or plan["tracks"])
-        starts = plan_starts(plan, tracks)
         folder = os.path.dirname(source)
         ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
-        # A first song from a sheet's INDEX 01 after 0: the audio before it joins it, unless it is a hidden track.
-        joined = first_song_starts(starts, lambda: self._levels(source, ffmpeg))
-        lead_in, starts = (joined, []) if isinstance(joined, str) else (None, joined)
+        found = self.song_starts(plan, tracks, measure_with=ffmpeg)
+        lead_in, starts = found.refusal, found.starts
         made = part_format(how, plan.get("format"))
         names = part_names(tracks, f".{made}")
         targets = [os.path.join(folder, part) for part in names]
@@ -639,13 +672,23 @@ class OneFileSteps:
 
     # -- Shared -------------------------------------------------------------------------------------------------
 
+    def song_starts(self, plan: Mapping[str, object], tracks: list[Mapping[str, object]], *,
+                    measure_with: str | None = None) -> SongStarts:
+        """Where the album's songs start (musicbrainz_one_file.song_starts), from its sheet beside the file and its
+        stored levels; with ``measure_with`` (ffmpeg) a file not measured yet is measured now (a split)."""
+        audio = str(plan["path"])
+        return song_starts(plan, tracks, sheet=lambda: sheet_starts(audio),
+                           levels=lambda: self._levels(audio, measure_with))
+
     def _levels(self, source: str, ffmpeg: str | None):
-        """The file's loudness: as measured for its gaps while the file is unchanged, else measured now."""
+        """The file's loudness: as measured for its gaps while the file is unchanged, else measured now with
+        ``ffmpeg`` (None: not measured here)."""
         from music_app.services.one_file_gaps import measure_levels
         from music_app.services.one_file_levels_postgres import PostgresOneFileLevels
 
         with contextlib.suppress(Exception):
-            if (stored := PostgresOneFileLevels(self._config, connect=self._connect).get(Path(source))) is not None:
+            stored = (self._stored_levels or PostgresOneFileLevels(self._config, connect=self._connect).get)(Path(source))
+            if stored is not None:
                 return stored
         if not ffmpeg:
             return None

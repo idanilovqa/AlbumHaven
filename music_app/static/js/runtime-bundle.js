@@ -60307,12 +60307,21 @@ async function confirmEditsQueueSplit(row) {
   const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   // A file the app does not cut stays whole: its CUE sheet plays it as the release's tracks.
   const part = plan.cue ? 'Track' : 'New file';
-  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files', columns: '40px minmax(0,1fr) 70px',
-    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'length', label: 'Length' }],
+  // Where each song starts in the file (CUE frames, 75 a second), as its sheet or split places it; a cut where no
+  // gap was found is marked. None placed yet: no starts.
+  const start = (part) => (Number.isInteger(part.start)
+    ? escapeHtml(length(Math.floor(part.start / 75)))
+      + (part.note === 'best_guess' ? ` ${buildStatusBadgeHtml({ label: 'Best guess', size: 'small' })}` : '')
+    : '');
+  const table = buildCompactDataTable({ id: 'edits-queue-split-files', ariaLabel: plan.cue ? 'Tracks' : 'New files',
+    columns: '40px minmax(0,1fr) max-content 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: part }, { key: 'start', label: 'Start' },
+      { key: 'length', label: 'Length' }],
     // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
-    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) 44px',
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped',
+    mobileColumns: '28px minmax(0,1fr) max-content 44px',
     rows: plan.parts.map((part, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
-      file: escapeHtml(part.name), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
+      file: escapeHtml(part.name), start: start(part), length: escapeHtml(length(Number(part.length_seconds) || 0)) } })) });
   const approved = row.state === 'approved';
   const description = plan.cue
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `

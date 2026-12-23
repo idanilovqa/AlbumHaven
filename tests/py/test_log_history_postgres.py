@@ -207,7 +207,7 @@ def test_combine_moves_and_tag_saves_are_found_by_type_date_and_a_changed_value(
     def found(**fields): return ids(history.load_log_history_snapshot(config,scope=scope,query={**window,**fields}))
     assert found(event_types=['Combine moved files'])==[moved['id']]
     assert found(event_types=['Combine wrote tags'])==[tagged['id']]
-    assert found(text='01 - South Reef.flac')==[moved['id']], 'the old file name'
+    assert found(text='Tidal Atlas (CD 2)/01 - South Reef.flac')==[moved['id']], 'the old file path'
     assert found(text='Tidal Atlas (CD 2)" →')==[tagged['id']], 'an old tag value'
     assert found(text='Disc "1" → "2"')==[tagged['id']], 'a changed value, old to new'
     assert found(text='Hoard')==[], 'no folder of a path'

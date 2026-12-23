@@ -86,7 +86,8 @@ def _rate(connection, library_id, album_key, rating):
     account_id = connection.execute("select id from app.accounts order by id limit 1").fetchone()["id"]
     connection.execute(
         """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
-           values (%(account)s, %(library)s, %(key)s, %(rating)s, 'user')""",
+           values (%(account)s, %(library)s, %(key)s, %(rating)s, 'user')
+           on conflict (account_id, library_id, album_key) do update set rating = excluded.rating""",
         {"account": account_id, "library": library_id, "key": album_key, "rating": rating})
 
 

@@ -43,7 +43,7 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
         connection.commit()
 
         lines = []
-        planned = backfill.dry_run(connection, report=lines.append, batch_albums=50)
+        planned = backfill.dry_run(connection, report=lines.append, batch_albums=50, config={})
         ours = [plan for plan in planned["changed"] if plan["album_key"] in {album["album_key"] for album in albums.values()}]
         assert [(plan["album_id"], [part["folders"] for part in plan["parts"]]) for plan in ours] == [
             (solenium["id"], [["Solenium (Polish)"], ["Solenium (Tampa)"]])]

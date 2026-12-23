@@ -57,8 +57,8 @@ _COMMAND_LIMIT = 30_000
 _FLAC_DSD_RATE_LIMIT = 352_800
 _CHUNK = 1 << 20
 _BLOCK_SAMPLES = 4096
-# Lines FFmpeg reports when a source's audio itself is bad (its demuxer or decoder), whatever its exit code.
 _LOG = logging.getLogger(__name__)
+# Lines FFmpeg reports when a source's audio itself is bad (its demuxer or decoder), whatever its exit code.
 _DECODE_ERROR = re.compile(rb"\[(?:dec|in#)|Error during demuxing|Invalid data found|Decoding error")
 # FFmpeg's DSD decoders give PCM at a DSD stream's bit rate / 8 (352.8 kHz for DSD64); its 24-bit PCM is at half that.
 _DSD_CODEC = re.compile(r"^dsd_")

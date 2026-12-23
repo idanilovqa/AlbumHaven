@@ -1840,6 +1840,23 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
 });
 
+test('a file of several names its part to the Undo of its CUE sheet and to its Split dialog', async () => {
+  const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
+  const planUrl = 'GET /api/musicbrainz/corrections/split-plan?album_key=harbor&part=2';
+  const sideB = { ...CUE_ROW, track_number: 2, current_value: 'Side B.mp3' };
+  const { context, requests } = oneFileQueue({ cue: sideB, extra: { [url]: { status: 200, body: { undone: true } },
+    [planUrl]: { status: 404, body: { detail: 'This album has no file to split.' } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
+    [{ album_key: 'harbor', part: 2 }]);
+  await context.confirmEditsQueueSplit(row);
+  assert.ok(requests.some(([method, path]) => `${method} ${path}` === planUrl), 'the dialog reads that file alone');
+});
+
 test('an undo from Log History reads the queue again: at once while it is shown, else when it is next opened', async () => {
   const { context, requests } = queueContext();
   await context.loadUtilityEditsQueue(true);

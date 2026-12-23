@@ -127,8 +127,8 @@ class Corrections:
             raise RuntimeError("database unavailable")
         return target["album_key"] == "lumor" and target["local_track_id"] == 41
 
-    def split_plan(self, *, album_key):
-        self.calls.append(("split_plan", {"album_key": album_key}))
+    def split_plan(self, *, album_key, part=0):
+        self.calls.append(("split_plan", {"album_key": album_key, "part": part}))
         return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
             if album_key == "harbor" else None
 
@@ -724,15 +724,22 @@ def test_the_split_dialog_reads_the_new_files_of_that_album_alone():
                               "/api/musicbrainz/corrections/split-plan?album_key=harbor")
     assert status == 200
     assert payload == {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]}
-    assert corrections.calls == [("split_plan", {"album_key": "harbor"})]
+    assert corrections.calls == [("split_plan", {"album_key": "harbor", "part": 0})]
     status, _payload = request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/split-plan?album_key=lumor")
     assert status == 404
+    # Of an album held as several files, the one file its row names.
+    request(app(corrections=corrections), "GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor&part=2")
+    assert corrections.calls[-1] == ("split_plan", {"album_key": "harbor", "part": 2})
+    for part in ("-1", "501", "x"):
+        status, _payload = request(app(corrections=corrections), "GET",
+                                   f"/api/musicbrainz/corrections/split-plan?album_key=harbor&part={part}")
+        assert status in (400, 422)
 
 
 def _undo_app(monkeypatch, *, enabled=True, reason=None):
     undone = []
     monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi._undo_written_cue",
-                        lambda config, album_key, actor: undone.append((album_key, actor)) or reason)
+                        lambda config, album_key, actor, part=0: undone.append((album_key, actor, part)) or reason)
     # On the web, writing files takes the administrator capability besides Edit tags (capability presets).
     built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
                            "capability.admin"))
@@ -831,7 +838,10 @@ def test_undo_of_a_written_cue_sheet_removes_it_for_the_session_actor(monkeypatc
     status, payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
                               json_body={"album_key": "harbor"})
     assert (status, payload) == (200, {"undone": True})
-    assert undone == [("harbor", 7)]
+    assert undone == [("harbor", 7, 0)]
+    # Of an album held as several files, the sheet of the file its row names.
+    request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body={"album_key": "harbor", "part": 2})
+    assert undone[-1] == ("harbor", 7, 2)
 
 
 def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returned(monkeypatch):
@@ -842,7 +852,9 @@ def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returne
     assert payload["detail"] == "The CUE sheet was changed since it was written, so it was kept."
 
 
-@pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"}])
+@pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"},
+                                  {"album_key": "harbor", "part": "2"}, {"album_key": "harbor", "part": -1},
+                                  {"album_key": "harbor", "part": True}, {"album_key": "harbor", "part": 501}])
 def test_undo_names_one_album_and_nothing_else(monkeypatch, body):
     built, undone = _undo_app(monkeypatch)
     status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body=body)

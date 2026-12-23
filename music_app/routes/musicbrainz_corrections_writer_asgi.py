@@ -115,7 +115,7 @@ class MusicBrainzCorrectionsWriter:
         self._catch_up_retry_at: datetime | None = None
         # What each album's sheet was last tried for (its row and file): a refresh after a failed try hands the
         # album over again, and it is not tried again until one of them changes.
-        self._sheet_tried: dict[str, tuple] = {}
+        self._sheet_tried: dict[tuple[str, int], tuple] = {}
 
     @property
     def _config(self):
@@ -261,9 +261,9 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.warning("A CUE sheet of an album in one file was not written: %s.", type(error).__name__)
 
     def _sheet_rows(self, album_key: str) -> list[Mapping[str, object]]:
-        """The album's CUE sheet row to write now, or none: no such row, its songs cannot be placed yet (not
-        measured, or the release's lengths do not fit the file), which leaves it waiting without a failure, or it
-        was tried as it is now."""
+        """The album's CUE sheet rows to write now, one per file (an album held as several files has one each): none
+        for a file whose songs cannot be placed yet (not measured, or the release's lengths do not fit the file),
+        which leaves it waiting without a failure, or that was tried as it is now."""
         from pathlib import Path
 
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
@@ -271,20 +271,23 @@ class MusicBrainzCorrectionsWriter:
 
         repository = _repository(self._config)
         album = repository.album_write(album_key=album_key, picked=True)
-        rows = [row for row in album["rows"] if row.get("kind") == CUE_KIND][:1]
-        if not rows:
-            return []
-        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
-        if plan is None or not OneFileSteps(self._config).song_starts(plan, list(plan["tracks"])).starts:
-            return []
-        try:
-            identity = tuple(file_identity(Path(str(plan["path"]))).values())
-        except OSError:
-            return []
-        tried = (row_identity(rows[0]), identity)
-        if self._sheet_tried.get(album_key) == tried:
-            return []
-        self._sheet_tried[album_key] = tried
+        rows = []
+        for row in album["rows"]:
+            if row.get("kind") != CUE_KIND:
+                continue
+            part = int(row.get("track_number") or 0)
+            plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key, part=part)
+            if plan is None or not OneFileSteps(self._config).song_starts(plan, list(plan["tracks"])).starts:
+                continue
+            try:
+                identity = tuple(file_identity(Path(str(plan["path"]))).values())
+            except OSError:
+                continue
+            tried = (row_identity(row), identity)
+            if self._sheet_tried.get((album_key, part)) == tried:
+                continue
+            self._sheet_tried[(album_key, part)] = tried
+            rows.append(row)
         return rows
 
     async def _write_tag_job(self, job, actor_account_id: int, library_id: int, albums) -> None:
@@ -478,15 +481,17 @@ class MusicBrainzCorrectionsWriter:
                 rows=[row for row in album["rows"] if row["field"] == "folder"
                       and (wanted is None or row_identity(row) in wanted)])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
-        if one_file:
+        # Of several files, each file on its own (its rows' track number), one Log History entry each.
+        for part in sorted({int(row.get("track_number") or 0) for row in one_file}):
+            file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
             written_sheets: list[int] = []
-            reason = await run_in_threadpool(self._write_one_file, album, album_key, one_file, written_sheets)
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections could not write an album in one file: %s", reason)
                 refused.append(reason)
             else:
-                removed += len(one_file)
-                row = one_file[0]
+                removed += len(file_rows)
+                row = file_rows[0]
                 event = ("file_split" if row["kind"] == SPLIT_KIND
                          else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
                 # A split's original is gone: it has no Undo.
@@ -518,7 +523,8 @@ class MusicBrainzCorrectionsWriter:
         from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated, OneFileSteps
 
         repository = _repository(self._config)
-        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key)
+        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
+                                        part=int(rows[0].get("track_number") or 0))
         if plan is None:
             return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)

@@ -60376,7 +60376,9 @@ const EDITS_QUEUE_SPLIT_FORMATS = {
 async function confirmEditsQueueSplit(row) {
   let plan;
   try {
-    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}`);
+    // Of an album held as several files, the row's file: its track number is the file's part.
+    const part = Number(row.track_number) > 0 ? `&part=${Number(row.track_number)}` : '';
+    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(row.album_key)}${part}`);
   } catch (error) {
     showToast(error?.message || 'The split could not be read.', 'error', 3200);
     return;
@@ -60418,7 +60420,8 @@ async function confirmEditsQueueSplit(row) {
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
 async function undoEditsQueueWrittenCue(row) {
   const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
-    body: JSON.stringify({ album_key: row.album_key }) }, 'The CUE sheet could not be removed.');
+    body: JSON.stringify({ album_key: row.album_key, ...(Number(row.track_number) > 0 ? { part: Number(row.track_number) } : {}) }) },
+    'The CUE sheet could not be removed.');
   if (undone) await loadUtilityEditsQueue(true);
   else renderUtilityEditsQueue();
 }

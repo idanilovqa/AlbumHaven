@@ -1001,7 +1001,7 @@ def test_an_approval_whose_file_changed_writes_nothing_and_its_row_waits_for_app
     class Repository:
         decided = []
 
-        def one_file_plan(self, *, library_id, album_key):
+        def one_file_plan(self, *, library_id, album_key, part=0):
             return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
 
         def decide(self, **kwargs):
@@ -1047,7 +1047,7 @@ def test_a_split_that_fails_for_another_reason_keeps_its_approval(monkeypatch):
     class Repository:
         decided = []
 
-        def one_file_plan(self, *, library_id, album_key):
+        def one_file_plan(self, *, library_id, album_key, part=0):
             return {"library_id": library_id, "album_key": album_key, "path": "X:/Album/Harbor Lights.iso.wv"}
 
         def decide(self, **kwargs):

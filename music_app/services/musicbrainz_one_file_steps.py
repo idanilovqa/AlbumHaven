@@ -45,37 +45,42 @@ _CUT_TIMEOUT_SECONDS = 600
 
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
-      (library_id, album_key, cue_path, audio_path, content, content_sha256, previous_content, inactive_path, tracks,
-       written_at)
-    values (%(library_id)s, %(album_key)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s, %(previous)s,
-            %(inactive_path)s, %(tracks)s::jsonb, now())
+      (library_id, album_key, part, cue_path, audio_path, content, content_sha256, previous_content, inactive_path,
+       tracks, written_at)
+    values (%(library_id)s, %(album_key)s, %(part)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s,
+            %(previous)s, %(inactive_path)s, %(tracks)s::jsonb, now())
     returning id
 """
-# The primary key answers both.
+# The primary key's album answers both; an album's sheets are one per file.
 _WRITTEN_CUE_SQL = """
     select cue_path, audio_path, content, tracks from library.musicbrainz_written_cue_sheets
-    where library_id = %(library_id)s and album_key = %(album_key)s
+    where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
 """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
-    select written.id, written.library_id, written.album_key, written.cue_path, written.audio_path, written.content,
+    select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
+           written.content,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
     left join library.local_albums albums
       on albums.library_id = written.library_id and albums.album_key = written.album_key
     where written.library_id = (select library_id from active_library) and written.album_key = %(album_key)s
+      and written.part = %(part)s
 """
 _FORGET_CUE_SQL = """
-    delete from library.musicbrainz_written_cue_sheets where library_id = %(library_id)s and album_key = %(album_key)s
+    delete from library.musicbrainz_written_cue_sheets
+    where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
 """
 # Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry and
 # the write's undone mark are written by the same statement, so there is no undo without its entry.
 _UNDONE_CUE_SQL = f"""
     with {APPEND_CTE}, {UNDONE_MARK_CTE}
     insert into library.local_album_musicbrainz_correction_decisions
-      (library_id, album_key, field, current_value, proposed_value, decision, decided_by_account_id, decided_at)
-    values (%(library_id)s, %(album_key)s, %(field)s, %(current)s, %(proposed)s, 'undone', %(actor)s, now())
+      (library_id, album_key, field, track_number, current_value, proposed_value, decision, decided_by_account_id,
+       decided_at)
+    values (%(library_id)s, %(album_key)s, %(field)s, %(part)s, %(current)s, %(proposed)s, 'undone', %(actor)s,
+            now())
     on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
     do update set decision = 'undone', decided_by_account_id = excluded.decided_by_account_id,
                   decided_at = excluded.decided_at
@@ -400,7 +405,8 @@ class OneFileSteps:
                 return self._failed(step, CUE_FAILED)
         with self._connect(self._database_url) as connection:
             found = connection.execute(_RECORD_CUE_SQL, {
-                "library_id": library_id, "album_key": album_key, "cue_path": cue_path, "audio_path": audio,
+                "library_id": library_id, "album_key": album_key, "part": int(plan.get("part") or 0),
+                "cue_path": cue_path, "audio_path": audio,
                 "content": payload, "sha256": digest(payload), "previous": previous,
                 "inactive_path": inactive if previous is not None else None,
                 "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
@@ -410,12 +416,12 @@ class OneFileSteps:
             recorded.append(int(_mapping(found)["id"]))
         return None
 
-    def undo_cue(self, *, album_key: str, actor_account_id: int | None) -> str | None:
-        """Remove the CUE sheet the app wrote for the album (its key, in the active library), or put back the sheet it
-        replaced, byte for byte, only while it is as written, and index it again; the readable reason it stayed, or
-        None."""
+    def undo_cue(self, *, album_key: str, actor_account_id: int | None, part: int = 0) -> str | None:
+        """Remove the CUE sheet the app wrote for the album (its key, in the active library; of several files, the
+        file of ``part``), or put back the sheet it replaced, byte for byte, only while it is as written, and index it
+        again; the readable reason it stayed, or None."""
         with self._connect(self._database_url) as connection:
-            row = connection.execute(_ACTIVE_WRITTEN_CUE_SQL, {"album_key": album_key}).fetchone()
+            row = connection.execute(_ACTIVE_WRITTEN_CUE_SQL, {"album_key": album_key, "part": int(part)}).fetchone()
         if row is None:
             return None
         written = _mapping(row)
@@ -466,8 +472,10 @@ class OneFileSteps:
                     self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
                                         media_durations={}, checked=False)
         with self._connect(self._database_url) as connection:
-            connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key})
+            connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                 "cue_path": cue_path})
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                 "part": int(written.get("part") or 0),
                                                  "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
                                                  "current": file_name(audio),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id,
@@ -576,7 +584,8 @@ class OneFileSteps:
                 remove_external_cue(Path(str(written["cue_path"])), expected_source=bytes(written["content"]))
         with self._connect(self._database_url) as connection:
             if written:
-                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key})
+                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                     "cue_path": str(written["cue_path"])})
             finish_step(connection, step, "done")
         for path in (source, *targets, *([str(written["cue_path"])] if written else [])):
             self._queue(path)
@@ -657,8 +666,8 @@ class OneFileSteps:
         library_id, album_key = int(step["library_id"]), str(step["album_key"])
         if step["kind"] == CUE_STEP:
             with self._connect(self._database_url) as connection:
-                recorded = connection.execute(_WRITTEN_CUE_SQL, {"library_id": library_id,
-                                                                 "album_key": album_key}).fetchone()
+                recorded = connection.execute(_WRITTEN_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                                 "cue_path": str(move["target"])}).fetchone()
             if recorded is None and move.get("sha256") and os.path.lexists(str(move["target"])):
                 with contextlib.suppress(OSError):
                     if digest(Path(str(move["target"])).read_bytes()) == move["sha256"]:
@@ -685,7 +694,8 @@ class OneFileSteps:
                 if digest(Path(str(cue["path"])).read_bytes()) == cue["sha256"]:
                     os.remove(str(cue["path"]))
             with self._connect(self._database_url) as connection:
-                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key})
+                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                     "cue_path": str(cue["path"])})
         self._finish(int(step["id"]), "done")
         for path in (str(move["source"]), *(str(part["target"]) for part in move["parts"])):
             self._queue(path)

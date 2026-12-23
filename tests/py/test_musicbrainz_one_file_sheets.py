@@ -31,7 +31,7 @@ class SheetRepository(Repository):
         self.catch_up, self.saved, self.pages = None, [], []
         self.rows_after = rows_after
 
-    def one_file_plan(self, *, library_id, album_key):
+    def one_file_plan(self, *, library_id, album_key, part=0):
         return {"path": f"X:/{album_key}/Harbor Lights.flac", "tracks": [{}, {}, {}]}
 
     def sheet_catch_up(self):
@@ -87,6 +87,41 @@ def test_a_measured_album_gets_its_cue_sheet_written_as_write_to_files_writes_it
     assert written == [("harbor", ["cue"], None)]
     # Its read took the waiting sheet row as a picked one.
     assert repository.picked[0] is True
+
+
+def test_each_file_of_several_gets_its_sheet_and_a_file_not_placed_yet_waits_alone(monkeypatch, placed):
+    side_a = {**_row("cue", "9", track=1, current="Side A.mp3"), "kind": "one_file_cue"}
+    side_b = {**_row("cue", "4", track=2, current="Side B.mp3"), "kind": "one_file_cue"}
+    repository = SheetRepository({"harbor": _album(rows=(side_a, side_b))})
+    asked = []
+    plan = repository.one_file_plan
+
+    def one_file_plan(*, library_id, album_key, part=0):
+        asked.append(part)
+        return plan(library_id=library_id, album_key=album_key, part=part)
+
+    repository.one_file_plan = one_file_plan
+    unplaced = {2}
+    monkeypatch.setattr(OneFileSteps, "song_starts", lambda self, plan, tracks, **_options: SongStarts([], [])
+                        if plan.get("part") in unplaced else placed["starts"])
+    original = repository.one_file_plan
+    repository.one_file_plan = lambda **key: {**original(**key), "part": key.get("part", 0)}
+    parts = []
+
+    async def write_album(self, album_key, picked, actor_account_id):
+        parts.append([row["track_number"] for row in picked])
+        return 1
+
+    monkeypatch.setattr(writer_module.MusicBrainzCorrectionsWriter, "_write_album", write_album)
+    writer = _writer(monkeypatch, repository)
+    writer._catching_up = False  # The hand-over alone.
+    _drain(writer, "harbor")
+    # Each file is read as its own part; the one placed is written, the other waits without a failure.
+    assert asked == [1, 2] and parts == [[1]]
+    # Once the second can be placed it is written alone: the first, tried as it is, is not written again.
+    unplaced.clear()
+    _drain(writer, "harbor")
+    assert asked == [1, 2, 1, 2] and parts == [[1], [2]]
 
 
 def test_a_replacement_row_is_written_too_and_an_album_without_a_sheet_row_is_left_alone(

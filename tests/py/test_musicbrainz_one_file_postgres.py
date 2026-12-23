@@ -453,3 +453,61 @@ def test_live_a_sheet_the_app_writes_for_an_image_on_a_disc_keeps_its_tracks_on_
                            source_path=sheet, media_durations={image["path"]: 120.0})
     assert [(row["disc_number"], row["track_number"], row["title"]) for row in _cue_tracks(fixture)] == [
         (2, 1, "Gull"), (2, 2, "Heron")]
+
+
+def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per_file(monkeypatch):
+    """Two MP3s of 2038 s and 905 s, each a run of a 13-song release (9 songs of 226 s, 4 of 225.75 s): a split row
+    per file under its part, each file's plan its own run, and each file's written sheet kept under its part."""
+    from music_app.services import musicbrainz_one_file_steps as steps
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
+                                        ).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/fixture-library', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        ids = {}
+        for key, name, seconds in (("rel-cedar-1", "Side A.mp3", 2038), ("rel-cedar-2", "Side B.mp3", 905)):
+            ids[name] = connection.execute(
+                "update library.local_tracks set duration_seconds = %s where track_key = %s returning id",
+                (seconds, key)).fetchone()["id"]
+            connection.execute("insert into library.local_track_files (track_id, library_root_id, private_path)"
+                               " values (%s, %s, %s)", (ids[name], root_id, f"{folder}/{name}"))
+        songs = [(f"Lantern Suite {n}", "Amberline") for n in range(1, 10)] + \
+                [(f"Ferry Song {n}", "Amberline") for n in range(1, 5)]
+        media = [_medium(1, *songs)]
+        for index, track in enumerate(media[0]["tracks"]):
+            track["length"] = 226_000 if index < 9 else 225_750
+        _store_release(connection, WHOLE, "Amber Cedar", _credit("Amberline"), media)
+        _decide(connection, "rel-cedar", release=WHOLE, signals=("durations", "release_in_several_files"))
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set file_runs = %s where album_key = 'rel-cedar'",
+            (json.dumps([{"local_track_id": ids["Side A.mp3"], "release_disc": 1, "release_position": 1, "count": 9},
+                         {"local_track_id": ids["Side B.mp3"], "release_disc": 1, "release_position": 10,
+                          "count": 4}]),))
+    repository.refresh(observed_at=NOW)
+
+    rows = [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"])
+            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
+    assert rows == [("one_file_split", 1, "Side A.mp3", "9"), ("one_file_split", 2, "Side B.mp3", "4")]
+    plan = repository.one_file_plan(library_id=None, album_key="rel-cedar", part=2)
+    assert (plan["path"], plan["part"], [track["title"] for track in plan["tracks"]]) == (
+        f"{folder}/Side B.mp3", 2, ["Ferry Song 1", "Ferry Song 2", "Ferry Song 3", "Ferry Song 4"])
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=3) is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        for part, name in ((1, "Side A"), (2, "Side B")):
+            content = f'FILE "{name}.mp3" MP3\r\n'.encode()
+            connection.execute(steps._RECORD_CUE_SQL, {
+                "library_id": library_id, "album_key": "rel-cedar", "part": part, "cue_path": f"{folder}/{name}.cue",
+                "audio_path": f"{folder}/{name}.mp3", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
+                "previous": None, "inactive_path": None, "tracks": json.dumps([])})
+        second = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar", "part": 2}).fetchone()
+        assert (second["part"], second["cue_path"]) == (2, f"{folder}/Side B.cue")
+        connection.execute(steps._FORGET_CUE_SQL, {"library_id": library_id, "album_key": "rel-cedar",
+                                                   "cue_path": f"{folder}/Side B.cue"})
+        left = connection.execute("select part from library.musicbrainz_written_cue_sheets"
+                                  " where album_key = 'rel-cedar'").fetchall()
+    assert [row["part"] for row in left] == [1]

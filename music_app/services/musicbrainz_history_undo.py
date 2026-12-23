@@ -244,8 +244,9 @@ _TRACK_PATHS_SQL = """
     order by files.track_id, files.id
 """
 _CUE_SHEET_SQL = _active_library_cte() + f"""
-    select written.id, written.library_id, written.album_key, written.cue_path, written.audio_path, written.content,
-           written.previous_content as previous, written.inactive_path, written.tracks, {_album_sql("written")}
+    select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
+           written.content, written.previous_content as previous, written.inactive_path, written.tracks,
+           {_album_sql("written")}
     from library.musicbrainz_written_cue_sheets written
     join active_library on active_library.library_id = written.library_id
     where written.id = %(ids)s[1]

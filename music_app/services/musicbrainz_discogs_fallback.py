@@ -348,8 +348,8 @@ def search_certain_release(album: dict[str, object], *, artist_name: str, barcod
     return {"classification": "not_found"}
 
 
-def search_album_alone(album: dict[str, object], *, artist_name: str,
-                       discogs: DiscogsMetadataClient) -> dict[str, object]:
+def search_album_alone(album: dict[str, object], *, artist_name: str, discogs: DiscogsMetadataClient,
+                       fetched: list | None = None) -> dict[str, object]:
     """The Discogs release of an album whose artist neither MusicBrainz nor Discogs found (G8): one search of its
     title, then one of its title and the local artist name, two releases from each. Under any credit (Discogs may
     spell the artist otherwise), a release counts only when its title, track titles, track count and lengths all
@@ -366,6 +366,8 @@ def search_album_alone(album: dict[str, object], *, artist_name: str,
                     continue
                 asked.add(candidate["id"])
                 release = (_call(budget, discogs.release, candidate["id"]) or {}).get("release")
+                if release and fetched is not None:
+                    fetched.append(("artist" if search.get("artist") else "title", release))
                 agreement = release and _agreement(local_title, release["title"], (artist_name,))
                 certain = agreement and _certain_album(album, agreement, release, release.get("year"))
                 if certain and "durations" in certain["signals"]:

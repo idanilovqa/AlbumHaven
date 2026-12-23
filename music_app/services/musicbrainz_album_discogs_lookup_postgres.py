@@ -36,7 +36,8 @@ _ASK_AGAIN_AFTER = "30 days"
 
 # How a lookup searches; a not-found answer of an earlier search is asked again once (0438). 2: a free-text
 # search after the fielded ones (matcher 12). 3: a title search, then title and artist, by track count and lengths (G8).
-SEARCH_VERSION = 3
+# 4: headings, karaoke copies, a master's editions, a song's title and the artist's discography (discogs_album_search).
+SEARCH_VERSION = 4
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
@@ -56,7 +57,7 @@ SEARCH_VERSION = 3
 # Discogs did not find either has each album searched alone, once until it changes (``no_artist_found``, G8).
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
-           remote.canonical_name, asked.reason, asked.order_differs, searched.signature, searched.tracks,
+           remote.canonical_name, asked.reason, asked.order_differs, asked.tracks_over_or_missing, searched.signature, searched.tracks,
            decision.state as mb_state,
            case when stored.state = 'found' and stored.searched_signature = searched.signature
                 then stored.discogs_release_id end as known_release_id
@@ -115,7 +116,15 @@ _DUE_ALBUMS = f"""
                        then jsonb_array_length(decision.track_pairing) end between 1 and searched.track_count - 1)
           then 'musicbrainz_tracks_missing'
         when decision.state = 'release' and decision.match_quality = 'reordered' then 'order_differs'
+        -- Any other automatic match that falls short of certain.
+        when decision.state = 'release' and cardinality(decision.uncertain_evidence) > 0 then 'musicbrainz_tracks_missing'
       end as reason,
+      coalesce(decision.state = 'release' and (decision.no_matching_edition
+        or jsonb_array_length(decision.unpaired_release_positions) > 0
+        or 'bonus_extras' = any(decision.uncertain_evidence)
+        or case when jsonb_typeof(decision.track_pairing) = 'array'
+                then jsonb_array_length(decision.track_pairing) end between 1 and searched.track_count - 1), false)
+        as tracks_over_or_missing,
       decision.decision_source = 'automatic' and artists.id is not null and decision.state = 'release'
         and decision.match_quality = 'reordered' as order_differs
     ) asked
@@ -125,11 +134,10 @@ _DUE_ALBUMS = f"""
     where asked.reason is not null and named.local_name is not null
       and (stored.album_key is null
            or stored.searched_signature <> searched.signature
-           -- An unfound artist's album keeps its answer until the album changes (G8).
+           -- An unfound artist's album keeps its answer until the album or the search changes (G8).
            or (stored.observed_at < %(observed_at)s - interval '{_ASK_AGAIN_AFTER}'
                and asked.reason <> 'no_artist_found')
-           or (stored.state = 'not_found' and stored.search_version < %(search_version)s
-               and asked.reason <> 'no_artist_found')
+           or (stored.state = 'not_found' and stored.search_version < %(search_version)s)
            or (stored.state = 'found'
                and (stored.match_quality is null or stored_release.details_version < %(details_version)s))
            or (asked.order_differs and not stored.order_checked))

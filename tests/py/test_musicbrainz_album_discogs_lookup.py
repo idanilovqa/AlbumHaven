@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from music_app.services.discogs_album_search import MAX_FURTHER_REQUESTS
 from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_discogs_lookup import (
     MAX_ALBUMS_PER_JOB,
@@ -103,15 +104,24 @@ def test_one_name_is_never_searched_twice():
     discogs = _discogs(hits=0)
     _run(_Repository([_album(local_name="Vela", canonical_name="vela")]), discogs)
     # One artist search, then the title alone, then one free-text search.
-    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls] == [
-        ("Vela", None), (None, None), (None, "Vela Kingdom")]
+    assert [(params.get("artist"), params.get("q")) for _path, params in discogs.calls if not params.get("track")] == [
+        ("Vela", None), (None, None), (None, "Vela Kingdom"), (None, "Vela")]
+    # The last of those is the artist's own search; each song is searched once.
+    songs = [params["track"] for _path, params in discogs.calls if params.get("track")]
+    assert len(songs) == len(set(songs)) == 2
 
 
-def test_one_album_costs_at_most_thirteen_requests():
+def test_the_title_searches_of_one_album_cost_at_most_thirteen_requests():
     # Two names and the title alone: a search and two releases each; then one free-text search and three releases.
     discogs = _discogs(hits=5, tracks=[("Alpha", 91)])
     _run(_Repository([_album()]), discogs)
-    assert len(discogs.calls) == 13
+    further = next(number for number, (path, params) in enumerate(discogs.calls)
+                   if path.startswith("/masters/") or params.get("track") or params.get("type") == "artist")
+    assert further == 13
+    # The further searches have a bound of their own, and read no release twice.
+    assert len(discogs.calls) <= 13 + MAX_FURTHER_REQUESTS
+    read = [path for path, _params in discogs.calls[further:] if path.startswith("/releases/")]
+    assert len(read) == len(set(read))
 
 
 @pytest.mark.parametrize("fail_after", [0, 1])
@@ -143,7 +153,8 @@ def test_a_job_asks_about_a_bounded_number_of_albums(waiting):
     asked = min(waiting, MAX_ALBUMS_PER_JOB)
     assert repository.limit == MAX_ALBUMS_PER_JOB
     assert len(repository.recorded) == asked
-    assert len(discogs.calls) == 4 * asked  # three fielded searches and one free-text search each
+    # Three fielded searches, one free-text search and two songs each; the artist's two names once for the job.
+    assert len(discogs.calls) == 6 * asked + 2
     # A full job queues its artist again; a short one is done.
     assert len(repository.enqueued) == (1 if waiting >= MAX_ALBUMS_PER_JOB else 0)
 

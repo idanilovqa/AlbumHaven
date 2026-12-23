@@ -17,6 +17,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
+from music_app.services.discogs_album_search import NOT_AUDIO, closest_edition, further_release
 from music_app.services.musicbrainz_discogs_fallback import (
     job_retry_delay,
     pair_discogs_tracks,
@@ -26,18 +27,19 @@ from music_app.services.musicbrainz_discogs_fallback import (
     search_certain_release,
 )
 
-# A search and two releases for each of the two names and for the title alone: nine requests (a
-# release found before 0405 kept it whole costs one more, fetched again by its id). An album whose
+# A search and two releases for each of the two names and for the title alone, then one free-text search and three
+# releases: thirteen requests (a release found before 0405 kept it whole costs one more, fetched again by its id).
+# Only an album they do not find, or find in an edition its files are not track for track, costs up to
+# MAX_FURTHER_REQUESTS more (discogs_album_search). An album whose
 # files follow no MusicBrainz edition's order costs the master's versions and up to
 # MAX_ORDER_VERSIONS of them more.
 MAX_ALBUMS_PER_JOB = 20
 MAX_ORDER_VERSIONS = 6
-_NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
 # An album whose artist neither MusicBrainz nor Discogs found: searched alone, strictly (``search_album_alone``).
 NO_ARTIST_FOUND = "no_artist_found"
 
 
-def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
+def lookup_album(album: dict[str, object], *, discogs, artists: dict | None = None) -> dict[str, object]:
     """``found`` with the release, ``not_found``, or why Discogs did not answer. The local and
     MusicBrainz names are searched first; then the title alone, for a release Discogs credits
     in another script, which counts only when its credit names the local artist. A release
@@ -45,7 +47,7 @@ def lookup_album(album: dict[str, object], *, discogs) -> dict[str, object]:
     searched for only when the album no longer certainly is it. An album whose files follow no
     MusicBrainz edition's order (``order_differs``) also gets ``order_release_id``: the found
     release, or a version of its master, in the files' order (``order_source``), or None."""
-    result = _find_release(album, discogs=discogs)
+    result = _find_release(album, discogs=discogs, artists=artists)
     if result["classification"] != "found" or not album.get("order_differs"):
         return result
     order = order_source(album, result["album"], discogs=discogs)
@@ -70,7 +72,7 @@ def order_source(album: dict[str, object], found: dict[str, object], *, discogs)
     if listed["classification"] != "complete":
         return listed
     versions = [version["id"] for version in listed["versions"] if version["id"] != found["discogs_release_id"]
-                and not any(word in version["format"].casefold() for word in _NOT_AUDIO)]
+                and not any(word in version["format"].casefold() for word in NOT_AUDIO)]
     for version in versions[:MAX_ORDER_VERSIONS]:
         looked_up = discogs.release(version)
         if looked_up["classification"] == "not_found":
@@ -87,20 +89,33 @@ def _in_local_order(album: dict[str, object], tracks: list[dict[str, object]]) -
     return bool(paired) and paired["quality"] == "order_exact" and not paired["missing"]
 
 
-def _find_release(album: dict[str, object], *, discogs) -> dict[str, object]:
+def _find_release(album: dict[str, object], *, discogs, artists: dict | None = None) -> dict[str, object]:
+    """The title searches, then the further ones (``discogs_album_search``); a release the files are not
+    track for track gives way to its edition they are (``order_source`` compares them for an album in another order)."""
+    fetched: list = []
+    result = _title_searches(album, fetched, discogs=discogs)
+    if result["classification"] == "not_found":
+        result = further_release(album, fetched, discogs=discogs, artists=artists,
+                                 artist_known=album.get("reason") != NO_ARTIST_FOUND)
+    elif result["classification"] == "found" and not (album.get("known_release_id") or album.get("order_differs")):
+        result = closest_edition(album, result["album"], discogs=discogs)
+    return result
+
+
+def _title_searches(album: dict[str, object], fetched: list, *, discogs) -> dict[str, object]:
     if album.get("known_release_id"):
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
         if result["classification"] != "not_found":
             return result
     if album.get("reason") == NO_ARTIST_FOUND:
-        return search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs)
+        return search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs,
+                                  fetched=fetched)
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
         if name:
             names.setdefault(name.casefold(), name)
     result = {"classification": "invalid_request"}
-    fetched: list = []
     for name in names.values():
         result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs, fetched=fetched)
         if result["classification"] != "not_found":
@@ -123,10 +138,12 @@ def musicbrainz_lacks_edition(album: dict[str, object], found: dict[str, object]
     """What a lookup's answer says MusicBrainz lacks (0452, "MBID: Edition missing on MusicBrainz"):
     ``discogs_edition``, an edition Discogs lists where MusicBrainz has no release, or only one missing some of
     the files' tracks; ``files_edition``, with no Discogs release, the edition only the files hold of an album
-    MusicBrainz knows (a release group, no edition fits); else None."""
+    MusicBrainz knows (a release group, no edition fits); else None. A match asked about only because something
+    of it is uncertain (``tracks_over_or_missing`` False) lacks nothing."""
     state, reason = album.get("mb_state"), album.get("reason")
     if found:
-        lacking = state in ("unresolved", "release_group") or reason == "musicbrainz_tracks_missing"
+        lacking = state in ("unresolved", "release_group") or (
+            reason == "musicbrainz_tracks_missing" and album.get("tracks_over_or_missing", True))
         return "discogs_edition" if lacking else None
     return "files_edition" if state == "release_group" else None
 
@@ -138,7 +155,8 @@ class AlbumDiscogsLookupProcessor:
         self._repository = repository
         self._discogs = discogs
         self._now = now or (lambda: datetime.now(timezone.utc))
-        self._lease = timedelta(minutes=10)
+        # MAX_ALBUMS_PER_JOB albums at their most requests, one request a second.
+        self._lease = timedelta(minutes=30)
         self._max_attempts = max_attempts
 
     def queue_artist(self, local_artist_id: int) -> int:
@@ -162,9 +180,9 @@ class AlbumDiscogsLookupProcessor:
                                                   observed_at=observed_at)
         except CopiesOutOfDate:
             return wait_for_copies(self._repository, job_id=job_id, worker_id=worker_id, observed_at=observed_at)
-        found = 0
+        found, artists = 0, {}
         for album in albums:
-            result = lookup_album(album, discogs=self._discogs)
+            result = lookup_album(album, discogs=self._discogs, artists=artists)
             classification = str(result["classification"])
             if classification not in {"found", "not_found"}:
                 delay = job_retry_delay(classification, attempts=attempts, max_attempts=self._max_attempts)

@@ -1,6 +1,6 @@
 // A genre pill shows only for a real genre, in the gallery header and on gallery cards.
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.join(path.resolve(__dirname, '../..'), 'music_app/static');
 

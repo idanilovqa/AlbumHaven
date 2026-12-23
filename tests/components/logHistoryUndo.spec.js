@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Undo from Log History of an Edits Queue write, on the real Log History console, the shared Button, StatusBadge and
 // OnPageAlert, and the shared dialog (partials/app-form-modal.html, showAppFormDialog) with their own stylesheets.

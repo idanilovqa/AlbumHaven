@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Row 11, with one action beside No: "Saving makes a new album". When the rename
 // also no longer matches MusicBrainz (rows 7–8), the two are one dialog: No / Save anyway /

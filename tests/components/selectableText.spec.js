@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Text the app shows is ordinary text: a mouse drag highlights it and it copies. Rows that a press, hold or drag
 // also selects (Loose Tracks, the Edits Queue) keep those gestures where the press starts off the text.

@@ -59823,6 +59823,8 @@ async function decideEditsQueueRows(action, picked = null, { splitFormat = null 
 const EDITS_QUEUE_SPLIT_FORMATS = {
   copy: 'without re-encoding',
   flac: 'as FLAC files, without quality loss',
+  // DSD has no PCM form to keep exactly: its FLAC parts are 24-bit PCM.
+  dsd: 'as 24-bit FLAC files',
   mp3: 'as MP3 files (320 kbps), with some quality loss',
 };
 
@@ -59848,7 +59850,8 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.format] || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+        || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',

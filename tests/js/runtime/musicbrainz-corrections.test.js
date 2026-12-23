@@ -1697,23 +1697,30 @@ test('without moving files allowed a split row offers no Split, and without writ
 test('the Split dialog says how its new files are made, and its approval keeps a disc image\'s FLAC or MP3', async () => {
   const said = {};
   const sent = {};
-  for (const format of ['copy', 'flac', 'mp3']) {
-    const plan = { file_name: 'Harbor Lights.iso.wv', cue: false, format, parts: [{ name: 'Harbor Gate', length_seconds: 185 }] };
+  for (const [key, format, dsd] of [['copy', 'copy', false], ['flac', 'flac', false], ['mp3', 'mp3', false],
+    ['dsd', 'flac', true], ['dsdMp3', 'mp3', true]]) {
+    const plan = { file_name: 'Harbor Lights.iso.wv', cue: false, format, dsd,
+      parts: [{ name: 'Harbor Gate', length_seconds: 185 }] };
     const { context, detail, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
-    context.showAppFormDialog = async (options) => { said[format] = options.description; return true; };
+    context.showAppFormDialog = async (options) => { said[key] = options.description; return true; };
     await context.loadUtilityEditsQueue(true);
     const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
     context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
       'data-edits-queue-row-id': row.id }), preventDefault() {} });
     for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
     assert.ok(detail);
-    sent[format] = requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
+    sent[key] = requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
       .map(([, , body]) => body.split_format ?? null);
   }
-  assert.deepEqual(sent, { copy: [null], flac: ['flac'], mp3: ['mp3'] }, 'an MP3 only cut has no format');
+  assert.deepEqual(sent, { copy: [null], flac: ['flac'], mp3: ['mp3'], dsd: ['flac'], dsdMp3: ['mp3'] },
+    'an MP3 only cut has no format');
   assert.match(said.copy, /^Harbor Lights\.iso\.wv is cut into the release's 1 tracks without re-encoding\. /);
   assert.match(said.flac, /tracks as FLAC files, without quality loss\. Each new file gets its track's tags\./);
   assert.match(said.mp3, /tracks as MP3 files \(320 kbps\), with some quality loss\. Each new file/);
+  // DSD has no PCM form to keep exactly: its FLAC files make no promise of no loss.
+  assert.match(said.dsd, /tracks as 24-bit FLAC files\. Each new file gets its track's tags\./);
+  assert.doesNotMatch(said.dsd, /without quality loss/);
+  assert.match(said.dsdMp3, /tracks as MP3 files \(320 kbps\), with some quality loss\. Each new file/);
 });
 
 test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it was, and a green Split offers Unapprove', async () => {

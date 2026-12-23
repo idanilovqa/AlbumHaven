@@ -26,7 +26,8 @@ from music_app.services.cue_external_writer import (
     CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
     replace_external_cue)
 from music_app.services import musicbrainz_history as history
-from music_app.services.audio_conversion import ConversionPlan, Part, SourceFile, convert_album, temp_path
+from music_app.services.audio_conversion import (
+    SOURCE_CHANGED, ConversionPlan, Part, SourceFile, convert_album, temp_path)
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
@@ -102,6 +103,11 @@ def cut_mp3(ffmpeg: str, source: str, target: str, start: float, end: float | No
                                   "-c", "copy", "-f", "mp3"])
 
 
+def changed_since_approval(source: str) -> str:
+    """Why nothing was written for a file that is not the one its approval saw."""
+    return f"{file_name(source)} changed after it was approved, so nothing was written. Approve it again."
+
+
 def approved_identity(plan: Mapping[str, object]) -> dict[str, int] | None:
     """The file as its approval saw it (0467), in ``one_file_levels_postgres.file_identity``'s keys; None for an
     approval made before plans were kept."""
@@ -164,7 +170,7 @@ class OneFileSteps:
         source = str(plan["path"])
         if identity is None or unchanged_since(Path(source), identity):
             return None
-        reason = f"{file_name(source)} changed after it was approved, so nothing was written. Approve it again."
+        reason = changed_since_approval(source)
         return self._failed(self._record(int(plan["library_id"]), str(plan["album_key"]), kind,
                                          [{"source": source, "parts": []} if kind == SPLIT_STEP
                                           else {"source": source, "target": cue_path_for(source), "sha256": None}]),
@@ -417,7 +423,9 @@ class OneFileSteps:
                 parts=[Part(0, int(part["start_frame"]), part["end_frame"], Path(str(part["target"])))
                        for part in parts]), ffmpeg_executable=ffmpeg)
             if not result.ok:
-                raise FileStepFailed(result.reason or f"{name} could not be converted.")
+                # A file changed since its approval reads the same whichever check found it.
+                raise FileStepFailed(changed_since_approval(source) if result.reason == SOURCE_CHANGED
+                                     else result.reason or f"{name} could not be converted.")
         for part, track in zip(parts, tracks):
             tags = {"title": str(track["title"]), "artist": str(track.get("artist") or plan.get("album_artist") or ""),
                     "album": str(plan.get("album_title") or ""), "album_artist": str(plan.get("album_artist") or ""),

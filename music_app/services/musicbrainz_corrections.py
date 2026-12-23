@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import os
+from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
@@ -56,6 +57,18 @@ def next_auto_submit_at(settings: Mapping[str, object], now: datetime) -> dateti
         return None
     hours = max(1, math.ceil((now - changed_at) / AUTO_SUBMIT_INTERVAL))
     return changed_at + hours * AUTO_SUBMIT_INTERVAL
+
+
+def holds_dsd(path: str) -> bool:
+    """Whether a file the app converts is DSD, by one read of its header (a .dsf always is)."""
+    if path.casefold().endswith(".dsf"):
+        return True
+    from music_app.services.playback_own_lossless import wavpack_holds_dsd
+
+    try:
+        return wavpack_holds_dsd(Path(path))
+    except (OSError, ValueError):
+        return False
 
 
 class MusicBrainzCorrectionService:
@@ -185,7 +198,8 @@ class MusicBrainzCorrectionService:
         for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name, length, start (CUE
         frames; None when the lengths do not fit the file) and note (None: a start worked out from the lengths), and
         ``format``, how they are made: "copy" (an MP3 cut as it is), "flac" or "mp3" (a converted file: its
-        approval's format, else the library's choice). None when the album is not one file."""
+        approval's format, else the library's choice), and ``dsd``, whether a converted file is DSD, whose FLAC parts
+        are 24-bit PCM rather than its exact audio. None when the album is not one file."""
         from music_app.services.musicbrainz_one_file import (
             file_name, part_format, part_names, plan_starts, split_format)
 
@@ -199,6 +213,7 @@ class MusicBrainzCorrectionService:
         starts = plan_starts(plan, list(tracks)) or [None] * len(tracks)
         return {"file_name": file_name(str(plan["path"])), "cue": how is None,
                 "format": None if how is None else "copy" if how == "copy" else made,
+                "dsd": how == "convert" and holds_dsd(str(plan["path"])),
                 "parts": [{"name": name, "length_seconds": round(int(track.get("length_ms") or 0) / 1000),
                            "start": start, "note": None}
                           for name, track, start in zip(names, tracks, starts)]}

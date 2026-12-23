@@ -141,11 +141,27 @@ def test_the_split_dialog_of_a_file_the_app_cuts_lists_its_new_files_and_of_any_
     mp3 = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.iso.wv", "mp3")).split_plan(album_key="a")
     assert (mp3["format"], mp3["parts"][0]["name"]) == ("mp3", "01 - Harbor Gate.mp3")
     cue = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.flac")).split_plan(album_key="a")
-    assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "format": None,
+    assert cue == {"file_name": "Harbor Lights.flac", "cue": True, "format": None, "dsd": False,
                    # Each song's start in CUE frames, worked out from the lengths; no note on any.
                    "parts": [{"name": "Harbor Gate", "length_seconds": 2, "start": 0, "note": None},
                              {"name": "Low Tide: Signal", "length_seconds": 2, "start": 150, "note": None},
                              {"name": "Copper Morning", "length_seconds": 2, "start": 300, "note": None}]}
+
+
+def test_the_split_dialog_says_whether_a_disc_image_is_dsd(tmp_path):
+    from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+    from tests.py.lossless_formats_testing import write_dsd_wavpack
+
+    for name in ("pcm", "dsd"):
+        (tmp_path / name).mkdir()
+    pcm = _image_album(tmp_path / "pcm", write_tagged_track(tmp_path / "pcm" / "stream.wv", seconds=6, tags={}))
+    dsd = _image_album(tmp_path / "dsd", write_dsd_wavpack(tmp_path / "dsd" / "stream.wv", seconds=6))
+    plans = {name: MusicBrainzCorrectionService(_PlanRepository(str(folder / "Tidewater Hours.iso.wv")))
+             .split_plan(album_key="a") for name, folder in (("pcm", pcm), ("dsd", dsd))}
+    assert (plans["pcm"]["format"], plans["pcm"]["dsd"]) == ("flac", False)
+    assert (plans["dsd"]["format"], plans["dsd"]["dsd"]) == ("flac", True)
+    mp3 = MusicBrainzCorrectionService(_PlanRepository("X:/Album/Harbor Lights.mp3")).split_plan(album_key="a")
+    assert mp3["dsd"] is False
 
 
 def test_the_rows_write_no_tags():
@@ -797,6 +813,18 @@ def test_a_conversion_that_is_not_proven_keeps_the_image_and_says_why(disc_image
     assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
     assert (disc_image_album / "Tidewater Hours.iso.wv").read_bytes() == image and removed == []
     assert database.steps[max(database.steps)]["state"] == "failed"
+
+
+def test_a_disc_image_the_converter_finds_changed_reads_as_changed_since_its_approval(disc_image_album):
+    from music_app.services.audio_conversion import SOURCE_CHANGED, ConversionResult
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    steps._convert = lambda _plan, **_kwargs: ConversionResult(False, SOURCE_CHANGED)
+    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac")) == (
+        "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again.")
+    assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"] and removed == []
 
 
 @pytest.mark.parametrize("suffix", [".flac", ".mp3", ".wv"])

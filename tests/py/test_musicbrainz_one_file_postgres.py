@@ -104,6 +104,22 @@ def test_a_one_file_approval_keeps_its_plan_until_unapproved_and_a_new_approval_
                                " where album_key = 'rel-cedar' and field = 'split'")
 
 
+def test_an_approval_cleared_for_a_changed_file_is_left_alone_by_the_next_write_to_files(monkeypatch):
+    _setup_url, repository, _library_id = _one_file_album(monkeypatch, name="Amber Cedar.iso.wv")
+    repository.refresh(observed_at=NOW)
+    split = {"album_key": "rel-cedar", "field": "split", "disc_number": 0, "track_number": 0,
+             "current_value": "Amber Cedar.iso.wv", "proposed_value": "3"}
+    assert repository.decide(decision="approved", from_states=("pending",), rows=[split], actor_account_id=None,
+                             observed_at=NOW, plan={"split_format": "flac", "approved_starts": None,
+                                                    "file_size_bytes": 99, "file_mtime_ns": 5}) == 1
+    assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
+    # The writer's answer to a file changed before or during its step (musicbrainz_corrections_writer_asgi).
+    assert repository.decide(decision=None, from_states=("approved",), rows=[split], actor_account_id=None,
+                             observed_at=NOW) == 1
+    assert repository.write_albums(after=None, limit=5) == [], "the next Write to files leaves it alone"
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["approved"] is None
+
+
 def test_a_flac_in_one_file_gets_its_cue_sheet_waiting(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     repository.refresh(observed_at=NOW)

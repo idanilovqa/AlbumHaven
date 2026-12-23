@@ -815,16 +815,45 @@ def test_a_conversion_that_is_not_proven_keeps_the_image_and_says_why(disc_image
     assert database.steps[max(database.steps)]["state"] == "failed"
 
 
-def test_a_disc_image_the_converter_finds_changed_reads_as_changed_since_its_approval(disc_image_album):
-    from music_app.services.audio_conversion import SOURCE_CHANGED, ConversionResult
+def test_a_disc_image_that_changes_during_its_split_writes_nothing_and_its_approval_is_outdated(disc_image_album):
+    from types import SimpleNamespace
+
+    from music_app.services.audio_conversion import SOURCE_CHANGED
+    from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
 
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(disc_image_album))
-    steps._convert = lambda _plan, **_kwargs: ConversionResult(False, SOURCE_CHANGED)
-    assert steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac")) == (
-        "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again.")
+    image = disc_image_album / "Tidewater Hours.iso.wv"
+
+    def changed_meanwhile(_plan, **_kwargs):
+        # Another program writes the image while it is being converted; the converter says so by its code.
+        with image.open("ab") as written:
+            written.write(b"changed")
+        return SimpleNamespace(ok=False, reason=SOURCE_CHANGED, code="source_changed", parts=())
+
+    steps._convert = changed_meanwhile
+    reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac"))
+    assert reason == "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again."
+    assert isinstance(reason, ApprovalOutdated), "the writer clears its approval"
+    changed = image.read_bytes()
     assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"] and removed == []
+    assert image.read_bytes() == changed and changed.endswith(b"changed"), "the original is left as it is"
+    assert database.steps[max(database.steps)]["state"] == "failed"
+
+
+def test_only_the_converters_code_makes_a_refusal_outdate_the_approval(disc_image_album):
+    from types import SimpleNamespace
+
+    from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
+
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(disc_image_album))
+    sentence = "Tidewater Hours.iso.wv changed after it was approved, so nothing was written. Approve it again."
+    steps._convert = lambda _plan, **_kwargs: SimpleNamespace(ok=False, reason=sentence, code=None, parts=())
+    reason = steps.split(_plan(disc_image_album, name="Tidewater Hours.iso.wv", format="flac"))
+    assert reason == sentence and not isinstance(reason, ApprovalOutdated)
 
 
 @pytest.mark.parametrize("suffix", [".flac", ".mp3", ".wv"])

@@ -1328,3 +1328,37 @@ require('node:test')('a three-cover save updates the album cover that Cover Look
     assert.equal(saved.selected_covers.length, 3);
   }
 });
+
+// FTC-COVERS-019P, run 50936223650: each opening of Cover Look Up redrew all of Album Details with the same covers.
+require('node:test')('reading saved covers Album Details already shows redraws nothing; another selection draws once', async () => {
+  const context = loadRuntime();
+  const cover = {};
+  let redraws = 0;
+  context.document.getElementById = (id) => (id === 'track-modal-cover' ? cover : null);
+  context.renderTrackModalRelease = (album) => {
+    redraws += 1;
+    context.rememberDrawnAlbumDetailsCovers?.(cover, album);
+  };
+  const album = { album_id: 72, cover_ref: 'ref-front', selected_covers_library_id: 23 };
+  context.state.modalReleases = [album];
+  context.state.modalReleaseIndex = 0;
+  let answer = { ok: true, selected_covers_revision: 7, selected_covers: [{ selection_id: 'front', kind: 'local' }] };
+  context.fetch = async () => ({ ok: true, json: async () => JSON.parse(JSON.stringify(answer)) });
+  context.state.coverLookup.modal = { album, orderedCoverSelections: [], orderedCoverBaseline: '[]' };
+
+  await context.loadOrderedCoverSelectionForAlbum(album);
+  assert.equal(redraws, 1, 'the first read brings the covers');
+  for (let opening = 0; opening < 5; opening += 1) await context.loadOrderedCoverSelectionForAlbum(album);
+  assert.equal(redraws, 1, 'five more openings read the same covers');
+
+  answer = { ...answer, selected_covers_revision: 8, selected_covers: [{ selection_id: 'back', kind: 'local' }] };
+  await context.loadOrderedCoverSelectionForAlbum(album);
+  assert.equal(redraws, 2, 'a selection saved elsewhere is drawn');
+
+  // The album's own cover changed with nothing drawn since: the next read draws it.
+  album.cover_ref = 'ref-back';
+  await context.loadOrderedCoverSelectionForAlbum(album);
+  assert.equal(redraws, 3);
+  // The page keeps its last redraws, so a press that met one can name it.
+  assert.deepEqual([...context.window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__].map(({ changed }) => changed), [true, true, true]);
+});

@@ -113,6 +113,38 @@ function resolveAlbumDetailsCoverSlots(source) {
   })).filter((slot) => slot.selectionId);
 }
 
+// Everything Album Details' cover column draws from an album's covers. A picture address on hand right after a save
+// is left out: the same selection keeps the picture it shows whatever its address.
+function albumDetailsCoverSignature(album) {
+  const slots = resolveAlbumDetailsCoverSlots(album).map(({ previewUrl, ...slot }) => slot);
+  const fields = Object.entries(album || {}).filter(([field]) => field === 'poor_art_quality'
+    || ['cover_', 'remote_cover_', 'local_cover_'].some((prefix) => field.startsWith(prefix)));
+  return JSON.stringify([album?.album_id || album?.id || album?.key || '', slots, fields.sort(([a], [b]) => (a < b ? -1 : 1))]);
+}
+
+const drawnAlbumDetailsCovers = new WeakMap();
+// The last redraws of Album Details' cover column: when, who asked, and whether its covers had changed. A redraw
+// replaces the Cover Look Up button, and a press that met one says only that the button went (FTC-COVERS-019P).
+const albumDetailsRedraws = [];
+const ALBUM_DETAILS_REDRAWS_KEPT = 12;
+if (typeof window !== 'undefined') window.__ALBUM_HAVEN_ALBUM_DETAILS_REDRAWS__ = albumDetailsRedraws;
+
+function rememberDrawnAlbumDetailsCovers(cover, album) {
+  if (!cover) return;
+  const signature = albumDetailsCoverSignature(album);
+  albumDetailsRedraws.push({
+    at: typeof performance === 'object' ? Math.round(performance.now()) : 0,
+    changed: drawnAlbumDetailsCovers.get(cover) !== signature,
+    callers: typeof diagnosticCallers === 'function' ? diagnosticCallers() : '',
+  });
+  if (albumDetailsRedraws.length > ALBUM_DETAILS_REDRAWS_KEPT) albumDetailsRedraws.shift();
+  drawnAlbumDetailsCovers.set(cover, signature);
+}
+
+function albumDetailsShowsCovers(cover, album) {
+  return Boolean(cover) && drawnAlbumDetailsCovers.get(cover) === albumDetailsCoverSignature(album);
+}
+
 // The rear-cover preview Album Details shows; the gallery preloads the same URL (owner 2026-11-16). Right after a
 // save it is the picture Cover Look Up's card already decoded for the same file, so the artboxes show it at once
 // (owner 2026-12-09: the front showed an empty card, then the new cover drawn in over a white box).

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const root = path.join(__dirname, '../..');
 
 test('pending local cover actions remain visibly disabled on hover and re-enable normally', async ({ page }) => {

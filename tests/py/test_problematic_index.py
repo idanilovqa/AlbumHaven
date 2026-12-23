@@ -1,4 +1,5 @@
 """Unit cases of the persisted Problematic Files index that need no database."""
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -185,6 +186,8 @@ def _marked_index_repository(pending, opened):
 
     class Browse:
         def execute(self, sql, params=None):
+            if sql == problematic_index._WAITING_MARKS_SQL:
+                return SimpleNamespace(fetchone=lambda: {"marked": pending > 0})
             if "problematic_index_dirty_albums" in sql and "limit" in sql:
                 rows = [{"album_id": index + 1, "marked_xid": "1"} for index in range(pending)]
                 return SimpleNamespace(fetchall=lambda: rows[:params[-1]], fetchone=lambda: rows[0] if rows else None)
@@ -217,6 +220,26 @@ def _ready_index(monkeypatch, evaluations, queued):
     monkeypatch.setattr(problematic_index, "_drain", lambda *_a, **_k: evaluations.append("albums") or 0)
     monkeypatch.setattr(problematic_index, "_drain_groups", lambda *_a, **_k: evaluations.append("groups") or 0)
     monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: queued.append(repository))
+
+
+def test_web_hearing_the_ready_announcement_counts_every_backfill_done(monkeypatch):
+    """The worker announces ready once its pass has filled the index, the duplicate results and the reason counts
+    (`_bring_up_to_date`). Web, in its own process, has only that announcement: it must count all three done, or
+    /status stays pending and each poll that finds no live job queues another pass."""
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture/ready-announcement", problematic_index.ENABLED_KEY: "1"}
+    for seen in ("_READY", "_DUPLICATES_READY", "_REASON_COUNTS_READY"):
+        monkeypatch.setattr(problematic_index, seen, set())
+    queued = []
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository: None)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: queued.append(repository))
+    repository = SimpleNamespace(_config=config, _database_url="postgresql://fixture/ready-announcement")
+
+    problematic_index.web_announcements(config)[problematic_index.READY_ANNOUNCEMENT]({"first_item_key": None})
+
+    assert not problematic_index.in_progress(repository), "web still reports Problematic Files work pending"
+    assert queued == [], "a status poll queued another pass after the worker said the index is ready"
 
 
 def _forget(repository):
@@ -522,3 +545,34 @@ def test_a_page_read_while_the_pass_holds_a_new_albums_mark_lists_that_album(
 
     assert [item["key"] for item in page] == listed
     assert built_from_rows == [[401]]
+
+
+@pytest.mark.parametrize(("ready", "marked", "scanning", "queued"), [
+    (True, False, False, 0),
+    (True, True, False, 1),
+    (True, True, True, 0),  # the scan's end queues the pass
+    (False, True, False, 0),  # readiness queues it (in_progress)
+])
+def test_the_status_revision_hands_a_waiting_change_to_the_pass_in_one_statement(
+    monkeypatch, ready, marked, scanning, queued,
+):
+    """Every open page polls it. A scan in the worker process: test_problematic_index_worker_postgres.py."""
+    statements, passes = [], []
+
+    @contextmanager
+    def browse_lease():
+        yield SimpleNamespace(execute=lambda sql: statements.append(sql) or SimpleNamespace(
+            fetchone=lambda: {"revision": "7", "marked": marked} if ready else None))
+
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "inprocess")
+    monkeypatch.setattr(problematic_index, "queue_maintenance", passes.append)
+    repository = SimpleNamespace(
+        _config={problematic_index.ENABLED_KEY: "1"}, _use_shared_connection_pool=True,
+        _database_url="postgresql://fixture/revision", _browse_connection_context=browse_lease,
+    )
+    if scanning:
+        monkeypatch.setitem(problematic_index._SCANNING, repository._database_url, 1)
+
+    assert problematic_index.revision(repository) == ("7" if ready else None)
+    assert len(statements) == 1
+    assert passes == [repository] * queued

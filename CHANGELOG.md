@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.12.209 - 2026-12-22
+
+- Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368, 0369, 0371, 0372, 0374, 0377–0381) add the indexes, counts and statistics these reads use.
+- Gallery: the first start after this update rebuilds the artist list once, behind the usual pending state. The artist count can change slightly, because the rebuild files every album as a complete build does.
+- Loose Tracks loads 100 tracks at a time (was 200) and loads the next page as you scroll, so the first page reads no more rows at 20,000 tracks than at a few hundred.
+- On first start, an empty library starts its first scan again, and a library whose gallery has never been prepared shows it about 3 seconds sooner. A library of 101 to 200 artists shows every artist in the sidebar again, not only the first 100, so an artist a scan adds there appears in the list.
+- Republishing a whole gallery scope numbers its artist tree by row address, so 20,000 new artists read about 10 rows each instead of every row against every row.
+- The status poll reads whether the Artists tree lags the gallery from one marker row instead of every published gallery scope, and a gallery builder upgrade removes the previous version's published scopes (migration 0461).
+- Waveforms look up ffmpeg off the request loop, so building or refilling a waveform no longer pauses other requests.
+- Problematic Files: when the background worker prepares the index, the web process now also learns that the filter reason counts are ready, instead of treating them as still being prepared.
+- Cover Look Up: an open window shows pictures added to or removed from its folder. While it is open and the page is visible, it asks every 3 seconds whether the folder's listing changed, and reads the gallery again only when it did.
+- Background worker: a process that stopped uncleanly is found within a minute (its row records the process start time; migration 0460) and its running jobs are queued again at once, instead of waiting for their leases to expire. A stalled worker keeps its leases, and a stale attempt cannot change its job.
+- Background worker: when its library watcher cannot recover at 3 checks in a row, the launcher restarts the worker only, at most 3 times in 6 hours. /health names the process behind each problem. The worker is stopped through its stdin, and its child processes never inherit that pipe.
+- Watcher: a root that was not mounted at start is checked once a minute, watched when it can be read again, and caught up on its own; its warning then clears. A failed root catch-up is retried with the 15-minute catch-up. Nothing starts a full scan.
+- Server stop: open live-update streams close as soon as any stop begins, so they no longer hold up a stop through the control pipe.
+- Media writes: overlapping reservations are checked once per enqueue, and the reservations table is vacuumed after each release (migration 0462), so a released whole-root reservation no longer slows every later one.
+- Tests: each route's row-count check now gives the same count on every run. Seeds are vacuumed and analyzed before measuring, and the cover lookup checks start from a clean in-memory task list.
+- Tests: the cover inventory check expects the listing's version, which only a publish moves.
+
+## 0.12.208 - 2026-12-22
+
+- Gallery: it no longer waits forever when a page request was overtaken by a view the page had already applied itself, for example right after a tag save.
+- Gallery: scrolling up fast no longer moves the card you are looking at by about 26 px when the previous page arrives (FTC-GALLERY-NAV-031).
+- Search: a search that found nothing, or only a loose track, keeps its answer. It no longer goes back to "Searching" after a status update, and it never reopens a Loose Tracks page you closed.
+- Cover Look Up: a cover chosen while its search is still running ends as "Art chosen", not "No covers found".
+- Playback statistics: an open page shows a listen as soon as it is saved, also one sent after an outage.
+- Android: when the phone cannot reach the server, or needs to be online to make its update key, the Update row says "Can't connect to the server. Try again later." instead of "Update failed. Try again". A temporary key failure is no longer reported as an unsupported device.
+- Server: the traceback of a caught error is written outside the event loop, so it no longer holds up other requests. The page templates share one environment, with no visible change.
+- CI: a push to main reuses the jobs its own pull request already proved for exactly the same files, and runs every other job; any doubt runs everything. A restored library image moves its database server past the image's transaction ids, and the trusted scripts come from the checkout instead of an anonymous download.
+- Tests: a listen kept offline and sent by the open page (FTC-PLAYBACK-OFFLINE-011), streamed answers in the path check (FTC-PATH-VIS-002), and three component specs for the fixes above. Fixed pauses became waits for a state, component shards run on two workers and close their browser safely, and the Android update test starts once the emulator is online. No budget, ceiling or assertion was relaxed.
+
+## 0.12.207 - 2026-12-22
+
+- Cover Look Up: reopening it while a downloaded cover is still being saved shows the new cover as selected, not the earlier one. The card stays while the save runs, goes away if the save matched another file in the folder, and an open lookup reads the folder once when the save completes.
+- MusicBrainz: a job that meets a brief outage of a local mirror is retried, up to six attempts over about 15 minutes, instead of failing for good. A malformed answer still fails at once. Assigning an artist by hand during the outage now says the provider is unavailable, not that the artist was not found.
+- Problematic Files: an open list picks up a changed album that it could miss until something else changed, when another pass was evaluating at that moment. Nothing is handed over while a library scan runs, in the web server or in the worker.
+- Album Details: opening Cover Look Up, or the server confirming a saved cover, no longer redraws the page when the covers shown are already right.
+- Faster reads and scans, with the same results. After a restart, the first read of each stored cover no longer locks its row or waits for a commit when nothing changed. Library roots are read outside their snapshot lock, so several cover requests no longer queue behind one database read. A library's first full scan clears outdated featured-artist credits in linear time: 0.25 s at 15,000 credits, where it took 238 s at 8,000.
+- Diagnostics: a request that waits over 500 ms for a database connection logs a warning, at most one per pool in 10 seconds. The "Slow request" warning names the route template instead of the path, which could carry an album's key or a download token, and says how full the worker-thread pool was when the request arrived. A Problematic Files pass that evaluated changes logs its elapsed and CPU time. Edit Tags save timings carry CPU time beside each phase's wall time. The cover-lookup performance target prints the last Album Details redraws.
+- Tests: the Android relay's upstream socket makes its descriptor before the test's close can reach it, which had aborted the API 36 shell tests. No budget, ceiling or assertion changed.
+
+## 0.12.206 - 2026-12-22
+
+- CI only, no change to the app. No case, budget, ceiling, timeout or assertion changed; every case still runs exactly once.
+  - The 424 functional E2E cases run as 56 packs on 33 runners of about 10.5 min each, so a 1.4x slower runner stays under 15 min. The 53 cases that run alone keep their own runner.
+  - Start order: the short jobs (JavaScript, Components, Node on Windows, Python, Production Parity, Phone and the ownership check) wait for a 45 s job, so the long jobs take the first slots. The Cloud Verification Gate fails when that job did not succeed while one of its jobs should run.
+  - The production-calibration performance library is cached at two levels: the prepared library, as before, and the raw library as loaded, keyed without the app code. After an app change a shard restores the raw library and only prepares it. Three builds from two app commits and from no app gave identical data. A restore refuses journal transaction ids its server has not reached.
+  - gallery-artwork-diversity caches its 512 derived artwork variants on the pinned generator's inputs; every check still runs on the cached copy.
+  - One ownership check per run lists every functional case and performance target, instead of one per job; the gate fails unless it succeeded whenever either suite ran.
+  - Android's sandbox unit tests run in their own job; promotion requires both jobs by name and still accepts runs from before the split.
+  - The Components job sets up Python with Jinja for the component fixture server, and the shard validator reads the Playwright listing from a file and refuses a cut-off one.
+
 ## 0.12.205 - 2026-12-22
 
 - CI and tests only, no change to the app: the functional E2E golden image is now frozen only once the app's one-time start-up backfills (file identity and folder file counts) are complete, read from their own rows in the database, so no case pays for them and a backfill that has not started yet never counts as done. The settled start must also mark no track file missing. The settle runs no scan: a quick scan marked all 6,083 seeded tracks without a file missing and dropped 336 albums from the projection (run 50984334316). On the one shard that proves the image settled, a second start must write nothing new, and a third start's Full Rescan lists, table by table, what only a Full Rescan writes, once per run, and reports how that list differs from the measured one in tests/ci/functional-full-rescan-writes.json. The playback-cache preparation reads a file's folder from its private path, as the app's own readers do. Each image is vacuumed and analyzed before it is cloned: a clone copies the dead rows but not the counters autovacuum reads. A media restore reads the writable tree once, reuses the source's stored hashes while the source is unchanged, and checks only the paths it changed. A start report names at most three folders per write. The functional fixture stays fixtures-v1.0.30. No assertion, budget or timeout changed.

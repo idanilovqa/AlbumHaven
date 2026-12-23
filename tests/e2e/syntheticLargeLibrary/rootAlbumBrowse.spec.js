@@ -15,6 +15,7 @@ import {
   expectRootBrowseStartupAuthorityEvidence,
   flattenAlbums,
   readRuntimeView,
+  waitForRootArtistTreeWindow,
   requirePostgresRuntimeEnv,
   waitForLibraryStartupEntryVisible,
 } from '../helpers/realAppBenchmarkHelpers.js';
@@ -71,6 +72,7 @@ test.describe(`${CASE_ID} synthetic-large root album browse UI`, () => {
       preemptions: coverPreemptionAfter.preemptions,
     };
 
+    await waitForRootArtistTreeWindow(page);
     const rootAlbumsPayload = await readRuntimeView(page);
     let albums = [];
     await stepLogger.step('Assert the visible root album browse came from library_browse with the full browse payload', async () => {

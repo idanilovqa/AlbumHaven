@@ -135,6 +135,8 @@ test('FTC-DUPES-006 a duplicate-copy delete the server refuses keeps the entry s
     selectedKey = String(await tab.activeListItem.first().getAttribute('data-problematic-album-key') || '');
     expect(selectedKey).not.toBe('');
     await expect(tab.duplicateCopies).toHaveCount(2);
+    // The list's own later pages are no reload: they end before the requests are recorded (run 51163929914).
+    await tab.waitForRemainingPagesLoaded();
   });
 
   await stepLogger.step('Deleting the band copy while its folder is in use fails without a reload', async () => {

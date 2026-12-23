@@ -925,6 +925,74 @@ test('successful retained-sidebar clear releases prefetch reconciliation before 
   assert.equal(context.state.view.related_artists, relatedArtists);
 });
 
+// A pending view always ends: whichever way its request ends (answered, waiting for a publication, or failed), the
+// gallery's transition and request ownership are released, so a page never waits on nothing (FTC-TAGS-026P).
+for (const [ending, answer] of [
+  ['answered', () => ({ selected_artist: 'Signal', query: '', artist_groups: [], payload_tier: 'full' })],
+  ['waiting for a publication', () => ({ status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '4' })],
+  ['failed', () => ({ status: 500, ok: false, error: 'boom' })],
+]) {
+  for (const retained of [false, true]) {
+    test(`a ${retained ? 'retained' : 'navigated'} artist view ${ending} leaves no pending transition`, async () => {
+      const { context, pendingRequests } = createContext();
+      context.scheduleBrowserTimeout = () => {};
+      context.state.view = { ...context.state.view, query: '', selected_artist: 'Signal' };
+      const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+      const request = context.fetchAndRender('/view-data?surface=albums&artist=Signal', !retained, retained
+        ? { preserveScroll: true, retainMountedSelectedViewState: { ...context.state.view } }
+        : {});
+      request.catch(() => {});
+      await settle();
+      if (!retained) assert.equal(context.state.ui.pendingViewTransition, true);
+      pendingRequests[0].resolveWith(answer());
+      await settle();
+      // A navigated view answered pending repeats its read for up to 60 s (fetchRetryingPendingProjection): its
+      // transition stays with its request in flight, never with nothing.
+      if (!retained && ending === 'waiting for a publication') {
+        assert.equal(context.state.ui.pendingViewTransition, true);
+        assert.equal(context.state.ui.activeViewRequestUrl, '/view-data?surface=albums&artist=Signal');
+        return;
+      }
+      assert.equal(Boolean(context.state.ui.pendingViewTransition), false, 'the transition ended');
+      assert.equal(context.state.ui.activeViewRequestUrl, '', 'the request released the view');
+    });
+  }
+}
+
+test('a view revision taken while a request is in flight still ends that request own transition', async () => {
+  // A selection applied locally (a reused or optimistic artist view) takes the view state without a request of its
+  // own; the request it overtook no longer owns the view, but the transition it started must still end with it.
+  const { context, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const request = context.fetchAndRender('/view-data?surface=albums&artist=Ovderhead', true);
+  request.catch(() => {});
+  await settle();
+  assert.equal(context.state.ui.pendingViewTransition, true);
+  context.state.ui.viewStateRevision = Number(context.state.ui.viewStateRevision || 0) + 1;
+  pendingRequests[0].resolveWith({ selected_artist: 'Ovderhead', query: '', artist_groups: [], payload_tier: 'full' });
+  await settle();
+  assert.equal(context.state.ui.activeViewRequestUrl, '');
+  assert.equal(Boolean(context.state.ui.pendingViewTransition), false, 'no transition waits on nothing');
+});
+
+test('a newer request transition is never ended by the request it replaced', async () => {
+  const { context, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const first = context.fetchAndRender('/view-data?surface=albums&artist=First', true);
+  first.catch(() => {});
+  await settle();
+  const second = context.fetchAndRender('/view-data?surface=albums&artist=Second', true);
+  second.catch(() => {});
+  await settle();
+  const newer = context.state.ui.pendingViewTransitionRequestId;
+  pendingRequests[0].resolveWith({ selected_artist: 'First', query: '', artist_groups: [], payload_tier: 'full' });
+  await settle();
+  assert.equal(context.state.ui.pendingViewTransition, true);
+  assert.equal(context.state.ui.pendingViewTransitionRequestId, newer);
+});
+
 test('failed retained-sidebar clear cleans request ownership without rerendering mounted family state', async () => {
   const { context, calls, pendingRequests } = createContext();
   const primaryGroups = [{ artist: 'Signal', albums: [{ key: 'signal::primary' }] }];
@@ -9082,6 +9150,271 @@ test('a request told to push its chosen view does so when it starts and pushes n
   assert.equal(calls.pushBrowserViewState.length, 1);
 });
 
+const navigationTreeSource = fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'navigation-tree.js'), 'utf8');
+
+function treeRows(start, count) {
+  return Array.from({ length: count }, (_, offset) => ({ artist: `Artist ${start + offset}`, count: 1 }));
+}
+
+test('the root tree reads a window it does not hold once, by rank, and drops one a newer request replaced', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(context.state.view, {
+    query: '',
+    artists_sidebar: treeRows(0, 200),
+    artists_sidebar_start: 0,
+    artist_count: 20000,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library'],
+  });
+
+  const first = context.loadSidebarArtistWindow(5000, 5160);
+  assert.equal(pendingRequests.length, 1);
+  assert.equal(pendingRequests[0].url, '/library/artist-tree?start=4980&size=200&gallery_scope=all&category=main_library');
+  context.loadSidebarArtistWindow(5000, 5160);
+  assert.equal(pendingRequests.length, 1, 'a window being read is not asked for again');
+
+  const second = context.loadSidebarArtistWindow(9000, 9160);
+  assert.equal(pendingRequests.length, 2);
+  pendingRequests[0].resolveWith({ artists: treeRows(4980, 200), start: 4980, artist_count: 20000 });
+  await first;
+  assert.equal(context.state.view.artists_sidebar_start, 0, 'a window a newer request replaced is dropped');
+
+  pendingRequests[1].resolveWith({ artists: treeRows(8980, 200), start: 8980, artist_count: 20000 });
+  await second;
+  assert.equal(context.state.view.artists_sidebar_start, 8980);
+  assert.equal(context.state.view.artists_sidebar.length, 200);
+  assert.equal(context.state.view.artists_sidebar[0].artist, 'Artist 8980');
+  assert.equal(calls.renderSidebar, 1);
+
+  await context.loadSidebarArtistWindow(9000, 9160);
+  assert.equal(pendingRequests.length, 2, 'an answered window is not asked for again');
+
+  const around = context.loadSidebarArtistWindow(0, 0, { artist: 'Artist 15000' });
+  assert.equal(pendingRequests[2].url,
+    '/library/artist-tree?artist=Artist+15000&before=100&size=200&gallery_scope=all&category=main_library');
+  pendingRequests[2].resolveWith({ artists: treeRows(14900, 200), start: 14900, artist_count: 20000, artist_rank: 15000 });
+  await around;
+  assert.equal(context.state.view.artists_sidebar_start, 14900);
+});
+
+test('an artist the published tree does not list keeps the held rows and is asked for again only at another tree revision', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(context.state.view, {
+    query: '', selected_artist: 'Artist Not Yet Published',
+    artists_sidebar: treeRows(5000, 200), artists_sidebar_start: 5000, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  context.state.status = { artist_tree_revision: '41-behind' };
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 1);
+  pendingRequests[0].resolveWith({ artists: [], start: null, artist_count: 6344, artist_rank: null,
+    artist_found: false, tree_behind: true, artist_tree_revision: '41-behind' });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows, 'the held rows stay: no first window replaces them');
+  assert.equal(context.state.view.artists_sidebar_start, 5000);
+  assert.equal(calls.renderSidebar || 0, 0);
+
+  await context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 1, 'the same tree revision is not asked again: no timer, no retry');
+
+  context.state.status = { artist_tree_revision: '41' };
+  const again = context.loadSidebarArtistWindow(0, 0, { artist: 'Artist Not Yet Published' });
+  assert.equal(pendingRequests.length, 2, 'another tree revision asks once more');
+  pendingRequests[1].resolveWith({ artists: treeRows(6100, 200), start: 6100, artist_count: 6345, artist_rank: 6200,
+    artist_found: true });
+  await again;
+  assert.equal(context.state.view.artists_sidebar_start, 6100);
+  assert.equal(context.state.view.artist_count, 6345);
+});
+
+test('a gallery page that replaces the view while its tree window is read shows that window (FTC-GALLERY-NAV-032)', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  const rootView = (extra = {}) => ({
+    query: '', artists_sidebar: treeRows(4508, 200), artists_sidebar_start: 4508, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'], ...extra,
+  });
+  Object.assign(context.state.view, rootView());
+
+  const scrolled = context.loadSidebarArtistWindow(1483, 1643);
+  // A gallery page lands while the scrolled sidebar's window is on its way, and renders no sidebar.
+  context.state.view = rootView();
+  await context.loadSidebarArtistWindow(1483, 1643);
+  assert.equal(pendingRequests.length, 1, 'the window on its way is not asked for again');
+  pendingRequests[0].resolveWith({ artists: treeRows(1463, 200), start: 1463, artist_count: 6344 });
+  await scrolled;
+  assert.equal(context.state.view.artists_sidebar_start, 1463, 'the page that replaced the view shows the window');
+  assert.equal(context.state.view.artists_sidebar[71].artist, 'Artist 1534');
+  assert.equal(calls.renderSidebar, 1);
+
+  // A search, or another scope, owns the tree once it replaces the view: the window is dropped.
+  for (const replacement of [{ query: 'broad' }, { gallery_scope: 'main_library' }]) {
+    const read = context.loadSidebarArtistWindow(5000, 5160);
+    context.state.view = rootView(replacement);
+    pendingRequests.at(-1).resolveWith({ artists: treeRows(4980, 200), start: 4980, artist_count: 6344 });
+    await read;
+    assert.equal(context.state.view.artists_sidebar_start, 4508, JSON.stringify(replacement));
+  }
+  assert.equal(calls.renderSidebar, 1);
+});
+
+test('a search tree and a whole tree read no window', async () => {
+  const { context, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  Object.assign(context.state.view, { query: 'broad', artists_sidebar: treeRows(0, 3), artists_sidebar_start: 0, artist_count: 900 });
+  await context.loadSidebarArtistWindow(500, 660);
+  Object.assign(context.state.view, { query: '', artists_sidebar_start: null, artist_count: 3 });
+  await context.loadSidebarArtistWindow(0, 3);
+  assert.equal(pendingRequests.length, 0);
+});
+
+test('a library change re-reads the window of the root tree it holds, by rank, never the whole tree', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  Object.assign(context.state.view, {
+    query: '',
+    selected_artist: 'Artist 5100',
+    artists_sidebar: treeRows(5000, 200),
+    artists_sidebar_start: 5000,
+    artist_count: 20000,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library'],
+  });
+  context.state.ui.appliedViewInventoryMutationRevision = 13;
+  context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+  context.state.status = artistTreeStatus(12);
+
+  const statusRequest = context.pollStatus();
+  pendingRequests[0].resolveWith(artistTreeStatus(13));
+  for (let attempt = 0; attempt < 5 && pendingRequests.length < 2; attempt += 1) {
+    await flushMicrotasks();
+  }
+  pendingRequests[1].resolveWith({ artists: treeRows(5000, 200), start: 5000, artist_count: 20001 });
+  await statusRequest;
+
+  assert.deepEqual(calls.fetchRequests.map((request) => request.url), [
+    '/status',
+    '/library/artist-tree?start=5000&size=200&gallery_scope=all&category=main_library',
+  ]);
+  assert.equal(context.state.view.artists_sidebar_start, 5000);
+  assert.equal(context.state.view.artist_count, 20001);
+  assert.equal(context.state.ui.appliedArtistTreeInventoryMutationRevision, 13);
+  assert.equal(calls.renderSidebar, 1);
+});
+
+test('request capture: a sidebar window the tree does not hold is read once, however often the sidebar asks for it', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(asks) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      const capture = createRequestCapture((url) => {
+        const start = Number(new URL(url, 'http://localhost').searchParams.get('start'));
+        return jsonResponse({ artists: treeRows(start, 200), start, artist_count: 20000 });
+      });
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, asks };
+    },
+    async act({ capture, context, asks }) {
+      const before = capture.requests.length;
+      // Every render of the scrolled sidebar asks for the rows it shows while their window is on its way.
+      const reads = Array.from({ length: asks }, () => context.loadSidebarArtistWindow(5000, 5160));
+      await Promise.all(reads);
+      return { requests: capture.urls().slice(before) };
+    },
+  });
+});
+
+test('request capture: a first render past the page\'s first window reads the sidebar\'s window once, then never again', async () => {
+  // A page carries the tree's first 100 artists (ARTIST_TREE_FIRST_WINDOW); the sidebar mounts more rows than that,
+  // so a tree with more artists reads one 200-artist window from rank 0 after its first render. Every later render
+  // of the view already shown holds those rows and reads nothing.
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  const renderMarkupSource = fs.readFileSync(path.join(path.dirname(helperPath), 'render-markup-helpers.js'), 'utf8');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(renders) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      vm.runInContext(renderMarkupSource, context);
+      const capture = createRequestCapture((url) => {
+        const start = Number(new URL(url, 'http://localhost').searchParams.get('start'));
+        return jsonResponse({ artists: treeRows(start, 200), start, artist_count: 20000 });
+      });
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 100), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, renders };
+    },
+    async act({ capture, context, renders }, pass) {
+      const before = capture.requests.length;
+      // Each render asks, as renderSidebar does, for the mounted rows its held window does not cover.
+      for (let render = 0; render < renders; render += 1) {
+        const view = context.state.view;
+        const list = context.resolveSidebarArtistList(view, view.artists_sidebar);
+        const mounted = context.resolveSidebarVirtualWindow(list, { scrollTop: 0, viewportHeight: 900 });
+        if (mounted.virtualized && !list.holds(mounted.start, mounted.end)) {
+          await context.loadSidebarArtistWindow(mounted.start, mounted.end);
+        }
+      }
+      const requests = capture.urls().slice(before);
+      assert.deepEqual(requests, pass === 1 ? ['/library/artist-tree?start=0&size=200'] : [],
+        pass === 1 ? 'the first render reads the sidebar\'s window once' : 'the view already shown reads nothing');
+      assert.equal(context.state.view.artists_sidebar.length, 200);
+      return { requests };
+    },
+  });
+});
+
+test('request capture: a library change re-reads the held tree window once', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#refreshArtistTreeAfterInventoryMutation', {
+    setup(artists) {
+      const { context } = createContext();
+      const start = Math.max(0, Math.floor(artists / 2) - 100);
+      const capture = createRequestCapture(() => jsonResponse({
+        artists: treeRows(start, Math.min(200, artists)), start, artist_count: artists,
+      }));
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(start, Math.min(200, artists)), artists_sidebar_start: start,
+        artist_count: artists,
+      });
+      context.state.ui.appliedArtistTreeInventoryMutationRevision = 12;
+      return { capture, context };
+    },
+    async act({ capture, context }) {
+      const before = capture.requests.length;
+      await context.refreshArtistTreeAfterInventoryMutation(13);
+      return { requests: capture.urls().slice(before) };
+    },
+    // Album-only work moves the inventory revision while the tree's own revision stays: the held window is not
+    // read again.
+    async unrelatedChange({ capture, context }, moves) {
+      const before = capture.requests.length;
+      context.state.ui.appliedArtistTreeRevision = '7';
+      for (let move = 1; move <= moves; move += 1) {
+        context.state.status = { ...artistTreeStatus(100 + move), artist_tree_revision: '7' };
+        context.state.ui.pendingArtistTreeRefresh = true;
+        await context.refreshArtistTreeAfterInventoryMutation(100 + move);
+      }
+      assert.equal(Boolean(context.state.ui.pendingArtistTreeRefresh), false);
+      return { requests: capture.urls().slice(before) };
+    },
+  });
+});
+
 // Coordinator review (2026-12-06): kept data the worker shows sooner, while the server is only
 // silent, is instant return, not the server unavailable; only its verdict switches the page.
 for (const [name, verdict, unreachable] of [
@@ -9254,6 +9587,91 @@ test('a pending start-up tree waits for its publication across a navigation, the
   // The published tree replaces the preview rows the click kept, which the sidebar lists before the view's own.
   assert.deepEqual(context.state.gallery.sidebarArtistsOverride.map(item => item.artist), ['Northlight', 'Other']);
   assert.equal(context.state.view.selected_artist, 'Northlight');
+});
+
+// The published root tree arrives as its first window (0374): rows an artist opened meanwhile kept are dropped, not
+// replaced by a pinned copy of the window, so the sidebar (and the phone drawer) lists the view's own window.
+test('a published tree window replaces the preview rows an opened artist kept, as the view own window', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  context.state.view = {
+    ...context.state.view, query: '', selected_artist: 'Northlight', artists_sidebar: [{ artist: 'Northlight' }],
+  };
+  context.state.gallery = { ...context.state.gallery, sidebarArtistsOverride: [{ artist: 'Northlight' }] };
+  context.state.ui.rootArtistTreeDeferred = true;
+  const read = context.loadDeferredRootArtistTree();
+  for (let attempt = 0; attempt < 10 && !pendingRequests.length; attempt += 1) await flushMicrotasks();
+  assert.match(calls.fetchRequests[0]?.url || '', /artist=&payload_tier=artist_tree/);
+  pendingRequests[0].resolveWith({
+    artists_sidebar: [{ artist: 'Northlight' }, { artist: 'Northlight & The Lumen Trio' }],
+    artists_sidebar_start: 0,
+    artist_count: 2,
+  });
+  await read;
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.view.artists_sidebar_start, 0);
+  assert.deepEqual(context.state.view.artists_sidebar.map(item => item.artist), ['Northlight', 'Northlight & The Lumen Trio']);
+  assert.equal(context.state.view.selected_artist, 'Northlight');
+});
+
+// A publication of the root tree arrives while an artist deep in it is selected (FTC-GALLERY-NAV-052): the
+// window around that artist stays shown and is read again at the new publication, so a change inside it, an
+// artist added above it, or the selected artist removed all show; the first window never replaces it.
+async function deferredTreeWithDeepSelection(answerWindow) {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  context.scheduleBrowserTimeout = () => {};
+  context.buildApiUrl = (view, options = {}) => `/view-data?artist=${view.selected_artist || ''}&payload_tier=${options.payloadTier || ''}`;
+  const shown = treeRows(4993, 200);
+  Object.assign(context.state.view, {
+    query: '', selected_artist: 'Artist 5093', artists_sidebar: shown, artists_sidebar_start: 4993,
+    artist_count: 6344, artists_sidebar_deferred: true, gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  context.state.gallery = { ...context.state.gallery, sidebarArtistsOverride: [{ artist: 'Artist 5093' }] };
+  context.state.ui.rootArtistTreeDeferred = true;
+  const read = context.loadDeferredRootArtistTree();
+  for (let attempt = 0; attempt < 10 && !pendingRequests.length; attempt += 1) await flushMicrotasks();
+  pendingRequests[0].resolveWith({ artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 6345 });
+  for (let attempt = 0; attempt < 10 && pendingRequests.length < 2; attempt += 1) await flushMicrotasks();
+  assert.equal(pendingRequests[1]?.url,
+    '/library/artist-tree?artist=Artist+5093&before=100&size=200&gallery_scope=all&category=main_library',
+    'the window around the selected artist is read again');
+  assert.equal(context.state.view.artists_sidebar, shown, 'the shown window stays while it is read');
+  assert.equal(context.state.gallery.sidebarArtistsOverride, null);
+  assert.equal(context.state.view.artists_sidebar_deferred, false);
+  pendingRequests[1].resolveWith(answerWindow);
+  await read;
+  assert.equal(pendingRequests.length, 2);
+  assert.equal(context.state.view.selected_artist, 'Artist 5093');
+  return { context, calls };
+}
+
+test('a publication changing a row inside the selected deep artist window shows it in place', async () => {
+  const changed = treeRows(4993, 200).map(row => (row.artist === 'Artist 5000' ? { ...row, count: 7 } : row));
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: changed, start: 4993, artist_count: 6344, artist_rank: 5093 });
+  assert.equal(context.state.view.artists_sidebar_start, 4993);
+  assert.equal(context.state.view.artists_sidebar.find(row => row.artist === 'Artist 5000').count, 7);
+});
+
+test('a publication adding an artist above the selected deep artist moves its window by that rank', async () => {
+  const window = [...treeRows(4994, 99), { artist: 'Added Above', count: 1 }, ...treeRows(5093, 100)];
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: window, start: 4994, artist_count: 6345, artist_rank: 5094 });
+  assert.equal(context.state.view.artists_sidebar_start, 4994);
+  assert.equal(context.state.view.artist_count, 6345);
+  assert.ok(context.state.view.artists_sidebar.some(row => row.artist === 'Added Above'));
+  assert.ok(context.state.view.artists_sidebar.some(row => row.artist === 'Artist 5093'));
+});
+
+test('a publication removing the selected deep artist shows the first window, as for any unknown artist', async () => {
+  const { context } = await deferredTreeWithDeepSelection(
+    { artists: treeRows(0, 200), start: 0, artist_count: 6343, artist_rank: null });
+  assert.equal(context.state.view.artists_sidebar_start, 0);
+  assert.equal(context.state.view.artist_count, 6343);
+  assert.equal(context.state.view.artists_sidebar[0].artist, 'Artist 0');
 });
 
 test('pollStatus reads a pending artist tree again only in the poll that reports a later publication', async () => {

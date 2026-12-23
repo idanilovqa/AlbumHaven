@@ -43763,6 +43763,134 @@
   {
     "config": "playwright.synthetic-large-library.config.cjs",
     "project": "synthetic-large-library",
+    "test": "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js",
+    "case": "FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree",
+    "profile": "synthetic-large-library",
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [
+      "large-library:root-continuation-prefetch"
+    ],
+    "filesystemScenarios": [
+      "media:synthetic-large-library"
+    ],
+    "expectedContracts": [
+      "exact-artist-content-alignment",
+      "artist-tree-window-reads"
+    ],
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2026-12-11",
+      "job": "synthetic-production-library",
+      "target": "artist-tree-scroll-navigation",
+      "profile": "synthetic-production-library",
+      "coldWarm": "Root HTML response measured on the first navigation (rootHtmlResponseMs); the app is the target's own process already used by earlier cases of the target; no fresh-app requirement",
+      "currentBoundary": "shared compatible invocation after one whole-database and whole-media restore and one app cold start",
+      "writes": {
+        "database": [
+          "none: GET / and GET /?artist=..., /library/artist-tree window GETs (by the page and through authenticatedPageGet), wheel scrolling and an artist selection (a /view-data GET) are reads (tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js:375-478); derived only: library.cover_references / app.generated_preview_inventory idempotent cache rows (music_app/services/cover_references.py:111-121; music_app/services/generated_preview_storage_postgres.py:470-490)"
+        ],
+        "filesystem": [
+          "derived: sized cover GETs for variants not yet cached write preview files under DATA_DIR/display-cover-cache (or the active generated-preview storage root) (music_app/routes/web_asgi.py:1494-1520; music_app/services/covers.py:432-443); the profile session data dir is kept across targets and not reloaded by Restore-PerformanceDatabase (scripts/ci/run-performance-shard.ps1:201-206,259-269)"
+        ],
+        "settings": [
+          "none written: no view switch and no fold toggle; layoutPreferenceIsolation/appearancePreferenceIsolation are not auto and not requested (tests/e2e/support/baseFixtures.js:364-372)",
+          "reads the shared web_desktop layout row: the gallery opens in the saved default presentation, which earlier desktop Covers cases of the same target leave at covers"
+        ],
+        "sessions": [
+          "login is the fixed per-worker performance login (tests/e2e/support/performanceAuthentication.js); no login/logout by the case",
+          "playbackClaimRelease auto fixture is a no-op: nothing plays, pauseToReleasePlaybackClaim returns early (tests/e2e/support/baseFixtures.js:550-553; tests/e2e/actions/globalPlayerActions.js:398-401)"
+        ],
+        "providers": [],
+        "background": [
+          "none started by the case"
+        ]
+      },
+      "ownedResources": [],
+      "cleanup": {
+        "owner": "none needed",
+        "mechanism": "no server-side write beyond idempotent derived caches",
+        "provesConsistency": true,
+        "evidence": "every action is a GET/read POST or client-only state; derived cover/preview caches hold the same content whoever writes first"
+      },
+      "integrity": "asserts the All artists total, the tree's exact rows at their rank with no gap after deep scrolls, every tree response at most one window, the selected artist in the gallery chrome and its unobscured row before and after a reload, and the Root HTML budget",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "shared-read-only",
+        "reason": "every action is a read; depends on the shared web_desktop layout row (presentation) that writer cases of the same target change without restoring it"
+      },
+      "evidence": [
+        "tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js:375-478",
+        "music_app/static/js/runtime/gallery-display-preference-helpers.js:41-52",
+        "music_app/static/js/runtime/gallery-main-interactions.js:544-545",
+        "tests/e2e/support/baseFixtures.js:364-372,550-553",
+        "scripts/run-performance-playwright.cjs:436",
+        "scripts/ci/resolve-ci-shard.cjs:53-64",
+        "scripts/ci/run-performance-shard.ps1:85-99,333-381"
+      ],
+      "classification": "verified",
+      "unverifiedReason": null,
+      "matchesCurrentMatrix": true,
+      "proposedChange": null,
+      "owns": {
+        "tables": [
+          {
+            "table": "library.cover_references",
+            "key": null,
+            "keyNote": "CoverReferenceBoundary registers refs for cover paths named in responses (music_app/services/cover_reference_boundary.py:1-15; music_app/services/cover_references.py:111-121); idempotent",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          },
+          {
+            "table": "app.generated_preview_inventory",
+            "key": null,
+            "keyNote": "display cover variant generated on a cache miss records its inventory row (music_app/routes/web_asgi.py:1494-1570; music_app/services/generated_preview_storage_postgres.py:470-490); idempotent",
+            "ops": [
+              "insert",
+              "update"
+            ],
+            "shared": true,
+            "derived": true
+          }
+        ],
+        "reads": {
+          "tables": [
+            {
+              "table": "app.user_client_layout_preferences",
+              "key": {
+                "account_id": "worker",
+                "client_profile": "web_desktop"
+              },
+              "keyNote": "saved galleryDisplayPreferences decides the presentation the page opens in (music_app/static/js/runtime/gallery-display-preference-helpers.js:41-52); in the target's file order artistTreeDesktopBack Covers cases leave it at covers before this spec runs and the target is not in $databaseMutatingTargets",
+              "shared": true
+            }
+          ]
+        },
+        "files": [
+          {
+            "root": "data",
+            "path": "display-cover-cache/**",
+            "ops": [
+              "write"
+            ],
+            "derived": true
+          }
+        ],
+        "users": [],
+        "settings": [],
+        "providers": [],
+        "process": "shared"
+      }
+    }
+  },
+  {
+    "config": "playwright.synthetic-large-library.config.cjs",
+    "project": "synthetic-large-library",
     "test": "tests/e2e/syntheticLargeLibrary/artistTreeMobileBack.spec.js",
     "case": "FTC-GALLERY-NAV-033 synthetic-large mobile anchored gallery restoration › mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page",
     "profile": "synthetic-large-library",
@@ -52170,6 +52298,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-tree-all-artists-row-stays-mounted"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the click's redraw keeps the place when a focus listener reads layout",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › the scroll listener's redraw keeps the place it was revealed at",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-place-at-focus-loss"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a redraw leaves focus outside the tree, and on All artists, where it was",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistTreeReplaceKeepsPlace.spec.js",
+    "case": "FTC-GALLERY-NAV-052 a deep tree redraw keeps its place while its focused row is replaced › a focused artist the new rows do not hold leaves focus on no other row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-tree-redraw-keeps-unreplaced-focus"
     ],
     "ownerApproval": "approved"
   },
@@ -79954,6 +80142,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "Not enough storage Free up space on this phone, then try again stays pressable and sends updates.download"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/androidUpdateMenu.spec.js",
+    "case": "Can't connect to the server. Try again later. stays pressable and sends updates.check",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Can't connect to the server. Try again later. stays pressable and sends updates.check"
     ],
     "ownerApproval": "approved"
   },
@@ -111316,7 +111519,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
-    "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and the listen is saved once the network returns",
+    "case": "FTC-PLAYBACK-OFFLINE-009 Pause with the network gone shows Play within 500 ms and never 'Listening history could not be saved', one Play continues the song offline, and a Pause after the network returns saves one listen",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -111331,7 +111534,7 @@
       "pause-shows-play-within-500-ms",
       "no-listen-history-alert-offline",
       "offline-play-continues",
-      "listen-saved-after-reconnect"
+      "pause-after-reconnect-saves-one-listen"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:playback-pause-offline",
@@ -111348,7 +111551,7 @@
           "integration.lastfm_settings (account_id = shared worker account) timezone_name/settings_payload upsert via POST /utilities/integrations/lastfm {save_timezone_only} (music_app/routes/api_wave_b_asgi_routes.py:646-651 -> music_app/services/lastfm.py:174-180 -> music_app/services/lastfm_account_settings.py:33-44), sent by loadUtilityIntegrations -> reconcileLastfmTimeZoneDraft only when no timezone is saved (music_app/static/js/runtime/utility-loaders-and-cover-lookup.js:1403,1445-1500); functional-core is preloaded so the startup seed_fixture_lastfm_timezone is skipped (tests/e2e/support/isolatedLibraryApp.py:182-184,5789-5797,5987-5993)",
           "app.playback_claims (account_id+library_id of the shared worker account) upsert/renew via PUT /playback/state and delete via DELETE /playback/state music_app/routes/playback_control_asgi.py:182-221,445-452 -> music_app/services/playback_claims_postgres.py:273-339,519-533",
           "app.playback_last_played (account_id+library_id) deleted on every start (playback_claims_postgres.py:111-114,337-339), upserted when a gone claim is read (playback_claims_postgres.py:193-232)",
-          "integration.listen_history measured-listen row per (device_id, session_id) via POST /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:817-860 -> music_app/services/lastfm_sync_bridge.py:148-200 -> music_app/services/measured_listen_history.py:197, only for a listen measured > 10 s (music_app/services/listen_history.py:17,84); the offline Pause keeps the completion in the browser outbox (music_app/static/js/runtime/player-listen-outbox.js:56-115) and replays it when back, then the second Pause updates the same session row; the case asserts plays +1 (tests/e2e/specs/playbackNetworkOutage.spec.js:1170-1180)",
+          "integration.listen_history measured-listen row per (device_id, session_id) via POST /playback/session/complete music_app/routes/api_wave_b_asgi_routes.py:817-860 -> music_app/services/lastfm_sync_bridge.py:148-200 -> music_app/services/measured_listen_history.py:197, only for a listen measured > 10 s (music_app/services/listen_history.py:17,84); the offline Pause comes before 10 s were heard, so it keeps and sends nothing, and the second Pause inserts the session row; the case asserts plays +1 (tests/e2e/specs/playbackNetworkOutage.spec.js:1170-1180)",
           "library.local_track_waveform_peaks upsert on a miss via GET /playback/waveform music_app/routes/playback_stream_asgi.py:145 -> music_app/services/waveform_peak_cache_postgres.py:164 (derived)",
           "library.mp3_stream_maps upsert by the background prepare after POST /playback/refs music_app/routes/playback_control_asgi.py:111-139 -> music_app/services/mp3_stream_map.py:203-230 (derived)",
           "library.track_references / library.cover_references insert-on-conflict-do-nothing by the response reference boundary for paths a response names (music_app/services/track_references.py:38) (derived)",
@@ -111460,7 +111663,7 @@
               "account_id": "<worker account rendref>",
               "library_id": "<active library>"
             },
-            "keyNote": "one row per (device_id, session_id) of this context: inserted by the outbox replay, updated by the second Pause",
+            "keyNote": "one row per (device_id, session_id) of this context: inserted by the second Pause",
             "ops": [
               "insert",
               "update"
@@ -111589,6 +111792,32 @@
     "workerAccountReset": [
       "integration.lastfm_settings"
     ]
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/playbackNetworkOutage.spec.js",
+    "case": "FTC-PLAYBACK-OFFLINE-011 a listen over ten seconds paused offline is kept on the device, sent once by the open page when the network returns, and saved once in the listening history",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 4,
+    "databaseScenarios": [
+      "playback:offline-listen-resent-by-open-page"
+    ],
+    "filesystemScenarios": [
+      "audio-copy:playback-length-signals"
+    ],
+    "expectedContracts": [
+      "listen-kept-on-device-offline",
+      "open-page-sends-it-once-on-reconnect",
+      "listening-history-has-it-once"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:playback-offline-listen-resend",
+      "filesystemCopy": "media/Playback Start Signals/Length And Repetition"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -117892,6 +118121,81 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 0 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 0 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 30 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 30 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 90 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 90 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 150 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 150 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistsDrawerMidSlideTap.spec.js",
+    "case": "a tap over an album 400 ms into the drawer's slide only closes the drawer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a tap over an album 400 ms into the drawer's slide only closes the drawer"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/buttonLabelCentering.spec.js",
     "case": "settings (dark): every Button label and icon sits in the middle of its button",
     "profile": null,
@@ -118321,6 +118625,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-viewport-resize-from-1600px-to-1200px-draws-the-cards-a-fresh-load-and-a-side-panel-toggle-draw-at-1200px"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverChosenDuringSearch.spec.js",
+    "case": "a cover chosen while its search runs ends that search as Art chosen in the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cover-chosen-while-its-search-runs-ends-that-search-as-art-chosen-in-the-panel"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchSettlesAcrossPolls.spec.js",
+    "case": "a search that found nothing keeps saying Nothing found across status polls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-that-found-nothing-keeps-saying-nothing-found-across-status-polls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/searchSettlesAcrossPolls.spec.js",
+    "case": "a search whose only match is a loose track keeps showing it across status polls",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-whose-only-match-is-a-loose-track-keeps-showing-it-across-status-polls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/statisticsAfterListen.spec.js",
+    "case": "the song just played is counted on the open Playback statistics",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-song-just-played-is-counted-on-the-open-playback-statistics"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/virtualGalleryPrependRequestAnchor.spec.js",
+    "case": "a previous page that arrives with no further scroll keeps the card the user sees",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-previous-page-that-arrives-with-no-further-scroll-keeps-the-card-the-user-sees"
     ],
     "ownerApproval": "approved"
   },

@@ -8,7 +8,7 @@ const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 const sharedAppBatch = require('../performance-shared-app-batch.cjs');
 
 const EXPECTED_TARGET_COUNT = 34;
-const EXPECTED_CASE_COUNT = 72;
+const EXPECTED_CASE_COUNT = 73;
 const PERFORMANCE_ARTIFACT_SLOT_COUNT = 19;
 const MATRIX_FIELDS = ['shard', 'fixtureProfile', 'fixtureMode', 'harness', 'basePort', 'targets'];
 const CALIBRATION_POLICY = Object.freeze({
@@ -67,7 +67,7 @@ function performanceJobSource(workflow) {
 
 function parseStaticPerformanceMatrixRaw(workflow) {
   const job = performanceJobSource(workflow);
-  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/.test(job)) {
+  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/.test(job)) {
     throw new Error('performance matrix must use the classified checked-in shard names');
   }
   if (!/resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/.test(job)) {
@@ -114,11 +114,90 @@ const LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
   "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/music_app/**')",
 ]);
 
+// The raw level (the fixture as loaded, functional-golden-image.py LIBRARY_IMAGE_KINDS): loading runs only SQL, so
+// its key names every input of the load and the dump format and never the app code, and an app change still finds it.
+const RAW_LIBRARY_IMAGE_KEY_INPUTS = Object.freeze([
+  "hashFiles('album-haven-app/migrations/postgres/**')",
+  "hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', "
+    + "'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', "
+    + "'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', "
+    + "'album-haven-app/scripts/postgres/**')",
+]);
+
+function validateRawLibraryImage(job, performanceJob, release, manifest) {
+  const errors = [];
+  const restore = namedWorkflowStep(job, 'Restore the cached raw library image');
+  const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || /lookup-only/.test(restore)
+    || !/\n\s+id:\s*raw_library_image_cache\s/.test(restore)
+    || !/if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(restore)
+    || !key.startsWith('performance-library-raw-image-') || !release || !manifest
+    || !key.includes(release) || !key.includes(manifest) || /music_app/.test(key)
+    || !RAW_LIBRARY_IMAGE_KEY_INPUTS.every((input) => key.includes(input))
+    || (key.match(/\$\{\{/g) || []).length !== RAW_LIBRARY_IMAGE_KEY_INPUTS.length) {
+    errors.push('the image job must restore the raw library image on a prepared miss, under the fixture release and manifest, the migrations and the loader, never the app code');
+  }
+  const build = namedWorkflowStep(job, 'Build and dump the library image');
+  if (!/if \("\$\{\{ steps\.raw_library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*@\{ RawLibraryImage = [^\n]*\n\s*\} else \{\s*\n\s*@\{ RawLibraryImageExport = /.test(build)
+    || !/\n\s+@rawImage\s*\n/.test(build)) {
+    errors.push('the image job must prepare from the raw image on a hit and export it after its own load on a miss');
+  }
+  const save = namedWorkflowStep(job, 'Save the raw library image to the cache');
+  if (!/if:\s*\$\{\{\s*steps\.library_image_cache\.outputs\.cache-hit != 'true' && steps\.raw_library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(save)
+    || !/key:\s*\$\{\{\s*steps\.raw_library_image_cache\.outputs\.cache-primary-key\s*\}\}/.test(save)) {
+    errors.push('the raw library image is saved only after the image job loaded the fixture, under the key it was restored with');
+  }
+  const shardRestore = namedWorkflowStep(performanceJob, 'Restore the cached raw library image');
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(shardRestore) || /lookup-only/.test(shardRestore)
+    || !/\n\s+id:\s*raw_library_image_cache\s/.test(shardRestore)
+    || !/if:\s*\$\{\{\s*startsWith\(matrix\.shard,\s*'synthetic-production-library-'\) && steps\.library_image_cache\.outputs\.cache-hit != 'true'\s*\}\}/.test(shardRestore)
+    || (shardRestore.match(/\n\s+key:\s*(.+)/)?.[1] || '') !== key
+    || !/\} elseif \("\$\{\{ steps\.raw_library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*\$runnerArguments \+= @\{ RawLibraryImage = /.test(performanceJob)) {
+    errors.push('production-calibration shards must restore the raw library image under the image job\'s raw key only on a prepared miss, and only a raw hit may pass -RawLibraryImage');
+  }
+  return errors;
+}
+
 function workflowJob(workflow, name) {
   const start = workflow.indexOf(`\n  ${name}:`);
   if (start === -1) return '';
   const next = workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\s*\n/);
   return next === -1 ? workflow.slice(start) : workflow.slice(start, start + 1 + next);
+}
+
+// gallery-artwork-diversity's derivative (P9-CI-056) is cached on the generator's inputs: the runner's pinned
+// generator commit, base fixture, variant count and edge, the derive script and the Python packages, never the app.
+const ARTWORK_DIVERSITY_KEY_INPUTS = Object.freeze([
+  "hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt')",
+]);
+
+function validateArtworkDiversityDerivative(performanceJob) {
+  const errors = [];
+  const pinned = (name) => performanceJob.match(new RegExp(`\\n\\s+${name} = "?([^"\\r\\n]+)"?\\r?\\n`))?.[1] || '';
+  const inputs = ['ExpectedFixtureRelease', 'BaseManifestSha256', 'GeneratorCommit', 'VariantCount', 'SourceMaxEdge'].map(pinned);
+  const restore = namedWorkflowStep(performanceJob, 'Restore the cached artwork-diversity derivative');
+  const key = restore.match(/\n\s+key:\s*(.+)/)?.[1] || '';
+  if (!/uses:\s*actions\/cache\/restore@v4/.test(restore) || /lookup-only/.test(restore)
+    || !/\n\s+id:\s*artwork_diversity_cache\s/.test(restore)
+    || !/if:\s*\$\{\{\s*steps\.shard\.outputs\.fixture_mode == 'preloaded-derived'\s*\}\}/.test(restore)
+    || !/\n\s+path:\s*artwork-diversity-derivative\s/.test(restore)
+    || !key.startsWith('performance-artwork-diversity-derivative-') || inputs.some((input) => !input || !key.includes(input))
+    || /music_app/.test(key) || !ARTWORK_DIVERSITY_KEY_INPUTS.every((input) => key.includes(input))
+    || (key.match(/\$\{\{/g) || []).length !== ARTWORK_DIVERSITY_KEY_INPUTS.length) {
+    errors.push("gallery-artwork-diversity must restore its derivative under the runner's pinned generator inputs, the derive script and the Python packages, never the app code");
+  }
+  if (!/\n\s+ArtworkDiversityCache = Join-Path "\$\{\{ github\.workspace \}\}" "artwork-diversity-derivative"\r?\n/.test(performanceJob)) {
+    errors.push('gallery-artwork-diversity must hand the restored derivative folder to the runner as -ArtworkDiversityCache');
+  }
+  const save = namedWorkflowStep(performanceJob, 'Save the artwork-diversity derivative to the cache');
+  if (!/uses:\s*actions\/cache\/save@v4/.test(save)
+    || !save.includes("steps.artwork_diversity_cache.outputs.cache-hit != 'true'")
+    || !save.includes("hashFiles('artwork-diversity-derivative/derivative.json') != ''")
+    || !/\n\s+path:\s*artwork-diversity-derivative\s/.test(save)
+    || !/key:\s*\$\{\{\s*steps\.artwork_diversity_cache\.outputs\.cache-primary-key\s*\}\}/.test(save)) {
+    errors.push('the artwork-diversity derivative is saved only after a miss, once its checked marker exists, under the key it was restored with');
+  }
+  return errors;
 }
 
 function validateLibraryImage(workflow, performanceJob) {
@@ -185,6 +264,7 @@ function validateLibraryImage(workflow, performanceJob) {
     || !/if \("\$\{\{ steps\.library_image_cache\.outputs\.cache-hit \}\}" -eq "true"\) \{\s*\n\s*\$runnerArguments \+= @\{ LibraryImage = /.test(performanceJob)) {
     errors.push('production-calibration shards must restore the cached library image under the image job\'s key, and only a hit may pass -LibraryImage');
   }
+  errors.push(...validateRawLibraryImage(job, performanceJob, release, manifest));
   return errors;
 }
 
@@ -283,7 +363,6 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     [/Targets\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.targets\s*\}\}["']/, 'resolved shard targets'],
     [/BasePort\s*=\s*["']\$\{\{\s*steps\.shard\.outputs\.base_port\s*\}\}["']/, 'target-owned port base'],
     [/Browser\s*=\s*["']chrome["']/, 'Chrome selection'],
-    [/node scripts\/ci\/validate-performance-matrix\.cjs --list/, 'matrix validation step'],
   ];
   for (const [pattern, label] of patterns) if (!pattern.test(job)) errors.push(`performance workflow is missing ${label}`);
   if (/continue-on-error:/.test(job)) errors.push('performance process failures must not be hidden');
@@ -303,7 +382,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
   if (!/generated-isolated[\s\S]*ALBUM_HAVEN_APPROVED_COVER_ROOT[\s\S]*ALBUM_HAVEN_FIXTURE_ROOT[\s\S]*ALBUM_HAVEN_MEDIA_ROOT/.test(job)) errors.push('generated shards must isolate a verified released cover seed from runtime fixture roots');
   if (job.indexOf('Fetch immutable performance fixture') > job.indexOf('Install Node dependencies')
     || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Resolve performance shard configuration')
-    || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Validate performance matrix ownership')) {
+    || job.indexOf('Fetch immutable performance fixture') > job.indexOf('Run sequential isolated performance shard')) {
     errors.push('secret-bearing fixture fetch must precede pull-request executable code');
   }
   for (let slot = 1; slot <= 12; slot += 1) {
@@ -316,6 +395,7 @@ function validateWorkflowContract(workflow, contract, runnerModule, testDataMatr
     if (!foundationPattern.test(job)) errors.push(`performance foundation artifact slot ${slot} is missing`);
   }
   errors.push(...validateLibraryImage(workflow, job));
+  errors.push(...validateArtworkDiversityDerivative(job));
   errors.push(...pipelineTriggerErrors(workflow));
   return errors;
 }
@@ -397,6 +477,7 @@ function loadInputs(repoRoot) {
 }
 
 module.exports = {
+  validateArtworkDiversityDerivative,
   SHARD_DEFINITIONS,
   caseKey,
   discoverPerformanceCases,

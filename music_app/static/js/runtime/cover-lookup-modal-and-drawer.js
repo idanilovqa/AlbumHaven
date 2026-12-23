@@ -1014,6 +1014,7 @@ function applyCoverLookupGalleryPayload(gallery, { confirmLocalInventory = true 
     }
     Object.assign(album, gallery.album);
   }
+  if (gallery.local_listing_version) state.coverLookup.modal.localListingVersion = String(gallery.local_listing_version);
   if (Object.prototype.hasOwnProperty.call(gallery, 'local_inventory_pending')) {
     state.coverLookup.modal.localInventoryPending = Boolean(gallery.local_inventory_pending);
     state.coverLookup.modal.galleryError = String(gallery.local_inventory_error || '');
@@ -1891,7 +1892,12 @@ function applyOrderedCoverSlotsToAlbum(album, slots, revision, loaded = true, sa
     if (revision !== undefined) candidate.selected_covers_revision = Math.max(0, Number(revision) || 0);
   });
   const current = state.modalReleases?.[state.modalReleaseIndex] || null;
-  if (current && aliases.includes(current) && typeof renderTrackModalRelease === 'function') {
+  // Every opening of Cover Look Up reads the saved covers again. The same answer draws nothing: a redraw replaced the
+  // cover's buttons and the track list under the pointer, and a press on Cover Look Up then waited for the new
+  // button (FTC-COVERS-019P, run 50936223650: 379 ms).
+  const alreadyShown = !savedCover && typeof albumDetailsShowsCovers === 'function'
+    && albumDetailsShowsCovers(document.getElementById('track-modal-cover'), current);
+  if (current && aliases.includes(current) && !alreadyShown && typeof renderTrackModalRelease === 'function') {
     renderTrackModalRelease(current);
   }
 }
@@ -4850,6 +4856,7 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   if (isStalePendingRemoteSaveUpdate(task)) return;
   if (pendingRemoteSave && ['failed', 'canceled'].includes(taskStatus)) {
     coverLookupPendingRemoteSaves.delete(taskId);
+    dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
     restoreCoverLookupGalleryAfterRemoteSaveFailure(
       pendingRemoteSave.previousAlbum,
       pendingRemoteSave,
@@ -4877,7 +4884,12 @@ function applyCoverLookupTaskCoverUpdates(task, options = {}) {
   if (pendingRemoteSave && taskStatus === 'completed') {
     coverLookupPendingRemoteSaves.delete(taskId);
     if (task.matched_cover_ref) {
+      dropPendingRemoteCoverCard(pendingRemoteSave.previousAlbum, taskId);
       selectMatchedExistingCoverLookupCard(pendingRemoteSave.previousAlbum, pendingRemoteSave.previousGallery, task.matched_cover_ref);
+    } else if (getCoverLookupModalElements().overlay?.hidden === false
+        && (state.coverLookup.modal.localCovers || []).some((cover) => cover?.pending_remote_save_task_id === taskId)) {
+      // A lookup reopened before the worker wrote cover.jpg listed the folder as it was; read the saved one.
+      void refreshCoverLookupGallery(false, { coalesce: true });
     }
   }
   if (!task || !Array.isArray(task.updated_albums) || !task.updated_albums.length) return;
@@ -5048,6 +5060,7 @@ function reconcileCoverLookupLocalInventory(album, gallery, confirmLocalInventor
   const selectedPath = String(gallery.selected_source_cover_ref || gallery.active_cover_ref || '');
   // A save in flight, or a reply that still describes the replaced file, never confirms the new card.
   const confirms = (cover, path) => confirmLocalInventory && hasIncomingPath(path) && !cover?.pending_save
+    && !coverLookupPendingRemoteSaves.get(cover?.pending_remote_save_task_id)?.mutation
     && (!cover?.cover_revision || localCovers.some((incoming) => {
       if (!coverLookupLocalPathMatches(incoming?.candidate_cover_ref, path)) return false;
       const revisions = [incoming?.sha256, incoming?.cover_revision].filter(Boolean);
@@ -5226,7 +5239,7 @@ function cacheReplacedLocalCoverBackup(album, replacedPath, backup, { pending = 
   coverLookupLocalInventoryMutations.set(key, mutation);
 }
 
-function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskId) {
+function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskId, waitsForWorker) {
   const normalizedPath = String(coverRef || '').trim();
   const marker = String(taskId || '').trim();
   if (!normalizedPath || !marker) return null;
@@ -5276,7 +5289,29 @@ function cacheOptimisticRemoteCoverGallery(album, selectedMatch, coverRef, taskI
     other_art: (Array.isArray(currentGallery?.other_art) ? currentGallery.other_art : [])
       .map((cover) => ({ ...cover, is_active: false })),
   });
+  if (waitsForWorker) {
+    // Until the worker writes cover.jpg, a reopen is answered with the listing from before the save: this card
+    // stays selected over it, as a local save's does (FTC-COVERS-019).
+    const key = buildCoverLookupGalleryCacheKey(album);
+    // Read again: the backup rename above may have created this album's mutation.
+    const pending = coverLookupLocalInventoryMutations.get(key)
+      || { addedCovers: new Map(), deletedPaths: new Set(), selectedPath: '' };
+    pending.selectedPath = normalizedPath;
+    pending.addedCovers.set(normalizedPath, optimisticCover);
+    pending.deletedPaths.delete(normalizedPath);
+    coverLookupLocalInventoryMutations.set(key, pending);
+  }
   return previousGallery;
+}
+
+// A remote save that wrote no cover.jpg, or whose end cannot be observed: listings show the folder as it is.
+function dropPendingRemoteCoverCard(album, taskId) {
+  const mutation = coverLookupLocalInventoryMutations.get(buildCoverLookupGalleryCacheKey(album));
+  mutation?.addedCovers.forEach((cover, path) => {
+    if (cover?.pending_remote_save_task_id !== taskId) return;
+    mutation.addedCovers.delete(path);
+    if (coverLookupLocalPathMatches(mutation.selectedPath, path)) mutation.selectedPath = '';
+  });
 }
 
 // A linked-only remote save writes no file: the next opening shows that cover as the selected REMOTE card at once,
@@ -5402,9 +5437,11 @@ function isStalePendingRemoteSaveUpdate(task) {
 }
 
 function forgetCoverLookupRemoteSave(taskId) {
-  const mutation = coverLookupPendingRemoteSaves.get(taskId)?.mutation;
+  const save = coverLookupPendingRemoteSaves.get(taskId);
+  if (!save) return;
   coverLookupPendingRemoteSaves.delete(taskId);
-  if (mutation) releaseCoverLookupMutation(mutation);
+  dropPendingRemoteCoverCard(save.previousAlbum, taskId);
+  if (save.mutation) releaseCoverLookupMutation(save.mutation);
 }
 
 function coverLookupMutationAliases(album) {
@@ -5649,6 +5686,8 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
       coverLookupGalleryRetryTimer = setTimeout(() => {
         if (isCurrent()) void refreshCoverLookupGallery(false);
       }, 1000);
+    } else {
+      scheduleCoverLookupListingCheck();
     }
     void markCoverLookupAutomaticImprovementSeen(state.coverLookup.modal.candidateSnapshot);
   } catch (error) {
@@ -5670,6 +5709,64 @@ async function refreshCoverLookupGallery(showLoading = true, { includeLocal = tr
       }
     }
   }
+}
+
+// Q72 (owner): once its folder is listed, the open lookup asks every 3 seconds whether that listing changed, and
+// reads the gallery again only when it did. Each check follows the end of the one before.
+const COVER_LOOKUP_LISTING_CHECK_MS = 3000;
+let coverLookupListingCheckTimer = 0;
+let coverLookupListingCheckRunning = false;
+
+function isCoverLookupListingWatched() {
+  const { album, localListingVersion } = state.coverLookup.modal;
+  return Boolean(album && localListingVersion) && getCoverLookupModalElements().overlay?.hidden === false
+    && document.visibilityState !== 'hidden';
+}
+
+function scheduleCoverLookupListingCheck() {
+  if (typeof setTimeout !== 'function') return;
+  clearTimeout(coverLookupListingCheckTimer);
+  if (isCoverLookupListingWatched()) {
+    coverLookupListingCheckTimer = setTimeout(checkCoverLookupListing, COVER_LOOKUP_LISTING_CHECK_MS);
+  }
+}
+
+async function checkCoverLookupListing() {
+  if (coverLookupListingCheckRunning || !isCoverLookupListingWatched()) return;
+  const { modal } = state.coverLookup;
+  const { album } = modal;
+  const isSaving = () => modal.saving || isCoverLookupMutationPending(album);
+  if (isSaving()) {
+    scheduleCoverLookupListingCheck();
+    return;
+  }
+  coverLookupListingCheckRunning = true;
+  try {
+    const response = await fetch('/utilities/cover-lookup/gallery/listing-version', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ album: { tracks: (album.tracks || []).map((track) => ({ path: track.path })) } }),
+    });
+    const { version } = response.ok ? await response.json() : {};
+    // Each version is read for once: a gallery that answers from another listing never starts a loop of reads.
+    if (version && version !== modal.localListingVersion && version !== modal.readListingVersion
+        && modal.album === album && isCoverLookupListingWatched() && !isSaving()) {
+      await refreshCoverLookupGallery(false, { coalesce: true });
+      if (modal.album === album && !modal.galleryError) modal.readListingVersion = version;
+    }
+  } catch (_error) {
+    // The next check asks again.
+  } finally {
+    coverLookupListingCheckRunning = false;
+    scheduleCoverLookupListingCheck();
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener?.('visibilitychange', () => {
+    clearTimeout(coverLookupListingCheckTimer);
+    void checkCoverLookupListing();
+  });
 }
 
 const coverLookupSplitReleasesByTask = new Map();
@@ -6220,6 +6317,8 @@ async function openCoverLookupModal(album, options = {}) {
   coverLookupDismissedInterruptionNotices.delete(state.coverLookup.modal.taskId);
   state.coverLookup.modal.remoteCover = null;
   state.coverLookup.modal.localInventoryLoaded = false;
+  state.coverLookup.modal.localListingVersion = '';
+  state.coverLookup.modal.readListingVersion = '';
   state.coverLookup.modal.localCovers = [];
   revokeCoverLookupPastedImageUrls();
   state.coverLookup.modal.pastedImages = [];
@@ -6354,7 +6453,10 @@ function closeCoverLookupModal({ immediate = false } = {}) {
   const sheetOverlay = getCoverLookupModalElements().overlay;
   if (!immediate && isCoverLookupMobileSheet(sheetOverlay) && !sheetOverlay.hidden && typeof runBottomSheetExit === 'function'
       && runBottomSheetExit(sheetOverlay, () => closeCoverLookupModal({ immediate: true }))) return;
-  if (typeof clearTimeout === 'function') clearTimeout(coverLookupGalleryRetryTimer);
+  if (typeof clearTimeout === 'function') {
+    clearTimeout(coverLookupGalleryRetryTimer);
+    clearTimeout(coverLookupListingCheckTimer);
+  }
   coverLookupGalleryRequest += 1;
   coverLookupModalSession += 1;
   const els = getCoverLookupModalElements();
@@ -7050,10 +7152,13 @@ async function saveRemoteCoverFromLookup() {
     const acceptedTaskId = String(data.task?.id || taskId || '').trim();
     let previousGallery = null;
     if (acceptedTaskId && selectedMatch) {
-      previousGallery = optimisticCoverRef
-        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId)
-        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       const acceptedTask = data.task && typeof data.task === 'object' ? data.task : null;
+      // Until the worker is done it can still overwrite a save sent after it. An internal task is never
+      // listed, so its end cannot be observed and is not waited for.
+      waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
+      previousGallery = optimisticCoverRef
+        ? cacheOptimisticRemoteCoverGallery(album, selectedMatch, optimisticCoverRef, acceptedTaskId, waitsForWorker)
+        : cacheOptimisticLinkedRemoteCoverGallery(album, data.optimistic_remote_cover);
       if (acceptedTask) {
         const optimisticPreviewUrl = String(
           optimisticAlbum && typeof buildAlbumDisplayCoverUrl === 'function'
@@ -7073,9 +7178,6 @@ async function saveRemoteCoverFromLookup() {
             : task
         ));
       }
-      // Until the worker is done it can still overwrite a save sent after it. An internal task is never
-      // listed, so its end cannot be observed and is not waited for.
-      waitsForWorker = ['pending', 'running'].includes(String(acceptedTask?.status || '')) && !acceptedTask.internal;
       coverLookupPendingRemoteSaves.set(acceptedTaskId, {
         mutation: waitsForWorker ? mutation : null,
         previousAlbum,

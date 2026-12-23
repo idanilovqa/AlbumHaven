@@ -270,6 +270,13 @@ This rule outranks convenience and applies to every agent, chat, and change.
 - The ASGI test client (`tests/py/asgi_testing.py`) fails any request that
   blocks the event loop for more than 250 ms outside a module's first import,
   and has no opt-out.
+- A measured count must be the same on every run of the same code. A count
+  that changes between runs, or between local and hosted runs, is a
+  measuring bug: find and fix its cause before setting or comparing a
+  limit, and never raise a limit to the latest number. A counting window
+  counts only the request's own work; background work it queues that has its
+  own entry waits until the window closes (`counting_postgres` in
+  `tests/py/live_route_scans.py`, guarded by `tests/py/test_live_route_scans.py`).
 - A functional pass, mocked helper, small fixture, or elapsed time alone does
   not prove bounded work. With the guard result, report the interaction IDs, cardinalities, measured
   operation counts and work class, the command and result, and any browser
@@ -527,10 +534,28 @@ The intended behavior is basically: worker still running → keep waiting
   always fails: an intermediate run is never merge evidence. A pull request that
   is opened ready for review or becomes ready for review, one labeled
   `ci:merge-candidate`, and every merged head on `main` run the merge-candidate
-  tier, the complete pipeline. Add `ci:merge-candidate` when a pull request is
-  ready to merge; the label stays, so later pushes keep that tier. Adding or
-  removing any label other than `run_reviews`, `skip_tests` or a `ci:*` label
-  neither restarts nor cancels a run.
+  tier, the complete pipeline; on `main`, the jobs that main-run reuse (below)
+  takes from the merged pull request's own run count as that tier's. Add
+  `ci:merge-candidate` when a pull request is ready to merge; the label stays,
+  so later pushes keep that tier. Adding or removing any label other than
+  `run_reviews`, `skip_tests` or a `ci:*` label neither restarts nor cancels a
+  run.
+- Main-run reuse (2026-12-22; amends the two-tier rule of 2026-12-05): a merged
+  head on `main` whose exact tree already ran the merge-candidate tier on its
+  own pull request, in this repository, within 7 days and with the same job
+  selection, where that run's head already contained main's previous tip, reuses
+  that run's jobs that succeeded in their latest attempt, and runs every other
+  selected job again: each one that failed, was cancelled or was merged past,
+  and each one the pull request skipped. A run whose jobs were re-run after they
+  had succeeded is not reused; a re-run of failed jobs is, and the gate names
+  the attempt. Results never carry across different trees, other events or
+  dispatches. Jobs that keep main's shared caches current always run when the
+  push changes those caches' inputs. The Cloud Verification Gate reads the named
+  run again and lists in its summary every job it relies on. Any doubt,
+  ambiguity or API error, or an unknown previous tip, runs the complete
+  pipeline. The repository variable `CI_MAIN_REUSE=off` or a `CI-Full-Run: true`
+  commit trailer forces it. Flake and timing statistics count only jobs that
+  ran.
 - Change classes (owner-approved map, 2026-12-05) prune both tiers. Docs-only,
   CI-only, Android-only and shared contract fixture changes skip the jobs that
   cannot observe them (see `docs/ci-pipeline-labels-and-deferred-review.md`),

@@ -27,7 +27,8 @@ def worker_mode(watcher_repair_inventory, monkeypatch):
     with repository._search_connection_context() as connection:
         browse._load_duplicate_candidate_album_ids(connection, [], repository=repository)
     url = repository._database_url
-    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._WARMED):
+    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._REASON_COUNTS_READY,
+                 problematic_index._WARMED):
         seen.discard(url)
     problematic_index._PARKED_BACKFILLS.pop(url, None)
     problematic_index._RETRY_NOT_BEFORE.pop(url, None)
@@ -97,8 +98,40 @@ def test_live_in_worker_mode_the_pass_runs_as_a_job_and_web_hears_the_index_is_r
         first = connection.execute("""select item_key from library.problematic_index_items
             order by sort_name, sort_artist, sort_year, sort_key limit 1""").fetchone()
     assert ready["first_item_key"] == first["item_key"], "web is told the first page's item to warm"
+    # This worker shares web's process and set web's flags itself; a web process of its own knows only what the
+    # announcement tells it.
+    for seen in (problematic_index._READY, problematic_index._DUPLICATES_READY, problematic_index._REASON_COUNTS_READY):
+        seen.discard(repository._database_url)
+    problematic_index.web_announcements(repository._config)[problematic_index.READY_ANNOUNCEMENT](ready)
     assert not problematic_index.in_progress(repository), "web reads readiness from the announcement"
     assert store.live_job(problematic_index.MAINTENANCE_JOB_KIND) is None, "a ready index queues nothing more"
+
+
+def test_live_in_worker_mode_a_status_poll_leaves_waiting_changes_to_the_worker_s_scan_until_it_ends(worker_mode):
+    """The scan runs in the worker process, so web knows of it only through its job row."""
+    from music_app.services import problematic_index
+    from music_app.services.library_scan_job import SCAN_JOB_KIND
+    from music_app.worker import job_store
+
+    repository = worker_mode
+    store = job_store(repository._config)
+    problematic_index.prepare_for_serving(repository)
+    with repository._connect_to_database() as connection:
+        connection.execute("""select library.mark_problematic_album_dirty(library_id, id)
+                              from library.local_albums order by id limit 1""")
+    store.enqueue(SCAN_JOB_KIND, dedupe_key="incremental")
+    scan = store.claim([SCAN_JOB_KIND], "worker-a")
+
+    before = problematic_index.revision(repository)
+    assert before is not None
+    assert store.live_job(problematic_index.MAINTENANCE_JOB_KIND) is None, "queued during the worker's scan"
+
+    store.succeed(scan)
+    assert problematic_index.revision(repository) == before
+    queued = store.live_job(problematic_index.MAINTENANCE_JOB_KIND)
+    assert queued is not None and queued["state"] == "queued"
+    problematic_index.revision(repository)
+    assert store.live_job(problematic_index.MAINTENANCE_JOB_KIND)["id"] == queued["id"], "polls join the waiting pass"
 
 
 def test_live_in_worker_mode_a_failed_backfill_parks_and_web_never_queues_it_again(worker_mode, monkeypatch):

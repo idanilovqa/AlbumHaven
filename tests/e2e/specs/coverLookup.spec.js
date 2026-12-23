@@ -2364,9 +2364,20 @@ test('FTC-COVERS-019 Spotify stays linked while a downloadable provider reopens 
       .find((candidate) => candidate.id === appleCandidate.id);
     expect(reopenedApple?.selected).toBe(false);
     expect(reopened.remoteCandidates.some((candidate) => candidate.selected)).toBe(false);
-    const reserveCover = (await coverLookupActions.readLocalCoverCandidates())
-      .find((candidate) => /^cover-existing-/i.test(candidate.name));
+    // The replaced cover.jpg is kept once as its backup. A folder still being re-listed after the save answers
+    // with its previous listing first (owner, 2026-11-18); the page shows the new listing once it is complete.
+    await expect.poll(async () => (await coverLookupActions.readLocalCoverNames())
+      .filter((name) => /^cover-existing-/i.test(name)), {
+      message: 'the replaced cover.jpg is listed once as its backup after the Apple save',
+      timeout: 15000,
+    }).toHaveLength(1);
+    const localCovers = await coverLookupActions.readLocalCoverCandidates();
+    expect(localCovers.filter((candidate) => candidate.isActive).map((candidate) => candidate.name))
+      .toEqual(['cover.jpg']);
+    const reserveCover = localCovers.find((candidate) => /^cover-existing-/i.test(candidate.name));
     expect(reserveCover?.image.sha256).toBe(baselineLocalCover.image.sha256);
+    await expect(coverLookupActions.coverLookup.savedRemoteCoverCards, 'no linked remote cover is shown once the saved listing is complete')
+      .toHaveCount(0);
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);
   });
 });
@@ -2970,7 +2981,12 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
         .toEqual(COVER_LOOKUP_TARGET);
       await trackModalActions.waitForLoadedSummary();
+      const galleryRequest = page.waitForRequest((request) => (
+        request.method() === 'POST'
+        && new URL(request.url()).pathname === '/utilities/cover-lookup/gallery'
+      ));
       await trackModalActions.openCoverLookup();
+      const { album } = (await galleryRequest).postDataJSON();
       await coverLookupActions.waitForModalReady();
       const candidates = await coverLookupActions.readLocalCoverCandidates();
       const sourceCandidate = candidates.find((item) => (
@@ -2987,6 +3003,9 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       fs.copyFileSync(sourceCandidate.sourcePath, ownedPath);
       await coverLookupActions.closeModal();
       await trackModalActions.close();
+      // A file added outside the app is listed once the watcher has seen it; a lookup opened before then shows
+      // the listing the server had (FTC-COVERS-037 failed reopening ~0.85 s after the copy).
+      await coverLookupActions.waitForServerLocalCoverListing(album, ownedPath);
       await coverLookupActions.openDrawer();
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();

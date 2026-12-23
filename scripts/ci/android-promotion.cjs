@@ -25,7 +25,12 @@ const ARTIFACT_ORIGIN = 'https://albumhaven.org';
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const PROMOTE_WORKFLOW = '.github/workflows/android-promote.yml';
 // The gate passes when the classifier skipped the Android jobs, so each must also have succeeded.
-const PIPELINE_REQUIRED_JOBS = Object.freeze(['Cloud Verification Gate', 'Android Build, Lint and Unit Tests']);
+const PIPELINE_REQUIRED_JOBS = Object.freeze(['Cloud Verification Gate']);
+// The build job's legs (pr-gates.yml test_android): the sandbox flavor's unit tests run apart; before that, one job.
+const BUILD_JOB_SETS = Object.freeze([
+  Object.freeze(['Android Build, Lint and Stable Unit Tests', 'Android Sandbox Unit Tests']),
+  Object.freeze(['Android Build, Lint and Unit Tests']),
+]);
 // The instrumentation job's legs (tests/ci/android-connected-jobs.json); before they were split, one job.
 const INSTRUMENTATION_JOB_SETS = Object.freeze([
   Object.freeze([
@@ -231,7 +236,8 @@ async function findCompletePipelineRun({ listRuns, listJobs, repository, commit 
       const named = jobs.filter((job) => job.name === name);
       return named.length === 1 && named[0].conclusion === 'success';
     };
-    if (PIPELINE_REQUIRED_JOBS.every(succeeded) && INSTRUMENTATION_JOB_SETS.some((names) => names.every(succeeded))) {
+    if (PIPELINE_REQUIRED_JOBS.every(succeeded) && BUILD_JOB_SETS.some((names) => names.every(succeeded))
+      && INSTRUMENTATION_JOB_SETS.some((names) => names.every(succeeded))) {
       return { runId: run.id, runAttempt: run.run_attempt, url: run.html_url };
     }
   }
@@ -563,6 +569,7 @@ module.exports = {
   CHANNELS,
   ENCRYPTION_INFO,
   ENCRYPTION_MAGIC,
+  BUILD_JOB_SETS,
   INSTRUMENTATION_JOB_SETS,
   MANIFEST_KEYS,
   apkName,

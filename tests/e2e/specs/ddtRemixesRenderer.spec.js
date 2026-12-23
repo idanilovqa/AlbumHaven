@@ -915,13 +915,18 @@ function partialRemixesSplit({ galleryActions, tagEditorActions, trackModalActio
 }
 
 // Records the status of every Cover Look Up gallery read from now on.
+// Also counts the answered task polls (`/utilities/cover-lookup/tasks`), the reads that refresh an open lookup.
 function recordGalleryStatuses(page) {
   const statuses = [];
+  const recorder = { statuses, taskPolls: 0 };
   const listener = (response) => {
-    if (new URL(response.url()).pathname === '/utilities/cover-lookup/gallery') statuses.push(response.status());
+    const { pathname } = new URL(response.url());
+    if (pathname === '/utilities/cover-lookup/gallery') statuses.push(response.status());
+    if (pathname === '/utilities/cover-lookup/tasks') recorder.taskPolls += 1;
   };
   page.on('response', listener);
-  return { statuses, stop: () => page.off('response', listener) };
+  recorder.stop = () => page.off('response', listener);
+  return recorder;
 }
 
 // Owner (2026-12-11, Sandbox1): after the partial split, choosing Ремиксы2 in the chooser answered 409 "Lookup task
@@ -976,8 +981,10 @@ test('FTC-TAGS-066 after a split that leaves a missing file unsaved, choosing Р
       await coverLookupActions.waitForModalResultsReady();
       await expect(lookup.modalSubtitle).toContainText(remixes.splitAlbum);
       await expect(lookup.splitReleaseChooser).toBeHidden();
-      // The search is still running; its progress polls read the gallery again and must keep it.
-      await page.waitForTimeout(1500);
+      // The search is still running; its progress polls read the gallery again and must keep it. Two polls
+      // answered after the results showed: the page polls one at a time, so the first one's refresh has run.
+      const pollsAtResults = gallery.taskPolls;
+      await expect.poll(() => gallery.taskPolls - pollsAtResults, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
       await expect(lookup.modal).toBeVisible();
       await expect(lookup.modalSubtitle).toContainText(remixes.splitAlbum);
       expect(gallery.statuses.length).toBeGreaterThan(0);
@@ -1179,6 +1186,7 @@ for (const [caseId, choice] of [['FTC-TAGS-068', 'Ремиксы'], ['FTC-TAGS-0
           trackTitles: chosenTracks.map((track) => track.title),
           displayedTrackNumbers: chosenTracks.map((track) => TRACKS.indexOf(track) + 1),
         });
+        // Still the chosen release 1.5 s later: nothing replaces it once it showed.
         await page.waitForTimeout(1500);
         await trackModalActions.waitForExactAlbumDetails({
           title: albumDetailsTitle(choice),

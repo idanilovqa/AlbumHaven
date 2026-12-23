@@ -98,12 +98,18 @@ def test_live_a_family_still_being_matched_is_left_waiting_for_the_pass(library)
         # A write of the family's songs while its matching job is queued: its own marks.
         connection.execute("update library.local_tracks set title = title || ' ' where album_id = %s",
                            (solenium["id"],))
+        write_xid = connection.execute("select pg_current_xact_id()::text as xid").fetchone()["xid"]
         assert decide_own_marks(connection, MATCHING_ON) == ()
         connection.commit()
         assert len(_family(connection, library_id, solenium["album_key"])) == 1, "not split while matched"
-        assert connection.execute(
-            "select waiting from library.album_separation_due where library_id = %s and album_id = %s",
-            (library_id, solenium["id"])).fetchone()["waiting"] is True, "the pass decides it when matching ends"
+        queued = "select waiting, marked_xid::text as xid from library.album_separation_due where library_id = %s and album_id = %s"
+        assert dict(connection.execute(queued, (library_id, solenium["id"])).fetchone()) == {
+            "waiting": True, "xid": write_xid}, "queued again as the write's own, waiting for the match"
+        # The match arrives: the family is due again for the pass.
+        connection.execute("update ops.metadata_enrichment_jobs set state = 'succeeded', completed_at = now()"
+                           " where library_id = %s", (library_id,))
+        connection.commit()
+        assert connection.execute(queued, (library_id, solenium["id"])).fetchone()["waiting"] is False
         # Decided without matching: the same write separates it at once.
         connection.execute("update library.local_tracks set title = rtrim(title) where album_id = %s",
                            (solenium["id"],))

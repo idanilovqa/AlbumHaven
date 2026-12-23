@@ -481,9 +481,31 @@ class MusicBrainzCorrectionsWriter:
                 rows=[row for row in album["rows"] if row["field"] == "folder"
                       and (wanted is None or row_identity(row) in wanted)])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
-        # Of several files, each file on its own (its rows' track number), one Log History entry each.
-        for part in sorted({int(row.get("track_number") or 0) for row in one_file}):
+        # Of several files, each file on its own (its rows' track number), one Log History entry each. A file to split
+        # is cut at its published sheet's songs: each one lacking them gets its sheet first, as a step of its own, and
+        # no file is cut until every one has them.
+        parts = sorted({int(row.get("track_number") or 0) for row in one_file})
+        uncut: set[int] = set()
+        for part in parts:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
+            if not any(row["kind"] == SPLIT_KIND for row in file_rows):
+                continue
+            written_sheets = []
+            needed, reason = await run_in_threadpool(self._sheet_before_split, album, album_key, file_rows,
+                                                     written_sheets)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not write the CUE sheet a split needs: %s", reason)
+                refused.append(reason)
+                uncut.update(parts)
+            elif needed:
+                row = file_rows[0]
+                log("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", files=[row["current_value"]],
+                    count=int(row["proposed_value"]), message=f"{row['current_value']} → {row['proposed_value']} tracks",
+                    undo_ref=ref("cue_sheet", written_sheets))
+        for part in parts:
+            file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
+            if part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows):
+                continue
             written_sheets: list[int] = []
             reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets)
             if reason:
@@ -518,9 +540,42 @@ class MusicBrainzCorrectionsWriter:
                account_id=actor_account_id, album=album, reason=reason)
         return None
 
+    def _sheet_before_split(self, album, album_key: str, rows, recorded: list[int]) -> tuple[str | None, str | None]:
+        """The CUE sheet a file to split lacks (OneFileSteps.sheet_needed: "write", or "replace" for a broken sheet or
+        another file's), written, indexed and published as its own step before any cut: (what it needed, the readable
+        reason it was not written), (None, None) when the file has its sheet's songs."""
+        from music_app.services.musicbrainz_one_file import CUE_STEP
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+        repository = _repository(self._config)
+        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
+                                        part=int(rows[0].get("track_number") or 0))
+        if plan is None:
+            return None, "The album's file is no longer in the library."
+        steps = OneFileSteps(self._config)
+        needed = steps.sheet_needed(plan)
+        if needed is None:
+            return None, None
+        reason = steps.outdated(plan, CUE_STEP) or steps.write_cue(plan, replace=needed == "replace",
+                                                                    recorded=recorded)
+        self._outdated_approval(repository, album_key, rows, reason)
+        return needed, reason
+
+    def _outdated_approval(self, repository, album_key: str, rows, reason) -> None:
+        """The file differs from the one the dialog showed, before the step or during it: its approval goes, and the
+        row waits again."""
+        from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
+
+        if isinstance(reason, ApprovalOutdated):
+            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
+                              observed_at=datetime.now(timezone.utc),
+                              rows=[{"album_key": album_key, **{key: row[key] for key in (
+                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
+                                    for row in rows])
+
     def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
         from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
-        from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated, OneFileSteps
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
         repository = _repository(self._config)
         plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
@@ -533,14 +588,7 @@ class MusicBrainzCorrectionsWriter:
                   or (steps.split(plan) if splitting
                       else steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows),
                                            recorded=recorded)))
-        if isinstance(reason, ApprovalOutdated):
-            # The file differs from the one the dialog showed, before the step or during it: its approval goes, and
-            # the row waits again.
-            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
-                              observed_at=datetime.now(timezone.utc),
-                              rows=[{"album_key": album_key, **{key: row[key] for key in (
-                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
-                                    for row in rows])
+        self._outdated_approval(repository, album_key, rows, reason)
         return reason
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:

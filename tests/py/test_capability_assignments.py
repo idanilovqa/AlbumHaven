@@ -329,10 +329,9 @@ def test_roster_labels_report_assigned_roles_not_a_listener_fallback(roles, expe
 
 
 def test_assignment_template_inherited_controls_are_checked_and_disabled_before_javascript():
-    from pathlib import Path
     from types import SimpleNamespace
     from html.parser import HTMLParser
-    from jinja2 import Environment, FileSystemLoader, select_autoescape
+    from music_app.template_environment import create_template_environment
     class Inputs(HTMLParser):
         def __init__(self): super().__init__(); self.items = []
         def handle_starttag(self, tag, attrs):
@@ -340,9 +339,7 @@ def test_assignment_template_inherited_controls_are_checked_and_disabled_before_
     assignment = build_assignment(["admin"], ["capability.play"])
     member = SimpleNamespace(is_bootstrap_owner=False, capability_keys=assignment.effective_keys,
         access_assignment=assignment.as_payload(), is_active=True, membership_role="member")
-    root = Path(__file__).resolve().parents[2] / "music_app" / "templates"
-    env = Environment(loader=FileSystemLoader(root), autoescape=select_autoescape())
-    html = env.get_template("partials/admin-capability-assignment.html").render(
+    html = create_template_environment().get_template("partials/admin-capability-assignment.html").render(
         access_editor=assignment_editor(member, []))
     inputs = Inputs(); inputs.feed(html)
     values = {item["value"]: item for item in inputs.items if item.get("name") == "additional_capability_keys"}

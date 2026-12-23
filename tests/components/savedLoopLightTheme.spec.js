@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const componentUrl = 'http://saved-loop-component.test/loop';

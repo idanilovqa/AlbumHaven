@@ -630,13 +630,13 @@ def test_the_restore_list_leaves_out_only_the_extension_and_the_library_schema_i
         assert (image._SKIPPED_DUMP_ENTRY.match(line) is None) is kept, line
 
 
-def _write_library_image(root, *, key=KEY, migrations="c" * 64, inventory=None):
+def _write_library_image(root, *, key=KEY, migrations="c" * 64, inventory=None, kind="prepared"):
     inventory = inventory or {"library.local_albums": {"rows": 2, "checksum": "sum-2"}}
-    for variant in image.LIBRARY_IMAGE_VARIANTS:
+    for variant in image.LIBRARY_IMAGE_KINDS[kind]:
         (root / variant).mkdir(parents=True)
         (root / variant / "toc.dat").write_bytes(b"toc")
-    manifest = {"version": 1, "key": key, "migrationsSha256": migrations,
-                "variants": {variant: {"inventory": inventory} for variant in image.LIBRARY_IMAGE_VARIANTS}}
+    manifest = {"version": 2, "kind": kind, "key": key, "migrationsSha256": migrations,
+                "variants": {variant: {"inventory": inventory} for variant in image.LIBRARY_IMAGE_KINDS[kind]}}
     (root / image.LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -664,6 +664,9 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
     # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
     stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
     monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
+    # The live advance is proven on a real server (test_functional_golden_image_xids_postgres.py).
+    monkeypatch.setattr(image, "advance_server_past_image_xids", lambda connection, variant: (
+        calls.setdefault("advanced", []).append(variant) or {"xid_gap": 7, "xids_used": 8, "advance_ms": 1}))
 
     def run_tool(arguments):
         calls["tools"].append(arguments)
@@ -692,6 +695,10 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
 def test_a_shard_restores_the_library_image_and_freezes_it_as_its_ready_image(monkeypatch, tmp_path):
     server, calls, result, error = _library_image_restore(monkeypatch, tmp_path)
     assert error is None
+    # The restore moves this server past the image's stamped transaction ids and says by how much.
+    assert calls["advanced"] == ["ready"]
+    assert {key: result["variants"]["ready"][key] for key in ("xid_gap", "xids_used", "advance_ms")} == {
+        "xid_gap": 7, "xids_used": 8, "advance_ms": 1}
     cloner = [text for url, text in server.statements if url == CLONER_URL]
     assert 'drop database "album_haven_ci_f_1"' in cloner
     assert 'create database "album_haven_ci_f_1" owner "album_haven_migrator_f_1" template template0' in cloner
@@ -802,7 +809,7 @@ def test_the_image_job_dumps_ready_then_deploy_with_their_inventories(monkeypatc
     assert {"--format=directory", "--jobs=4", "--compress=1", "--no-owner", "--no-privileges",
             "--exclude-schema=ci_golden_image"} <= set(tools[0])
     manifest = json.loads((output / image.LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
-    assert manifest["key"] == KEY and manifest["version"] == 1
+    assert manifest["key"] == KEY and manifest["version"] == 2 and manifest["kind"] == "prepared"
     assert manifest["variants"]["ready"]["inventory"] == {"library.local_albums": {"rows": 2, "checksum": "sum-2"}}
     assert manifest["variants"]["deploy"]["inventory"] == {"library.local_albums": {"rows": 1, "checksum": "sum-1"}}
     assert result["rows"] == {"ready": 2, "deploy": 1}
@@ -811,3 +818,109 @@ def test_the_image_job_dumps_ready_then_deploy_with_their_inventories(monkeypatc
             database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
             connect=server.connect, run_tool=tools.append,
         )
+
+
+@pytest.mark.parametrize("variants", [(), ("ready",), ("missing", "missing"), ("deploy", "missing")])
+def test_a_raw_library_image_restores_only_its_missing_variant(tmp_path, variants):
+    with pytest.raises(ValueError, match="raw library image restores take distinct variants of .* ending with missing"):
+        image.restore_library_image(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, dump_root=tmp_path, pgbin=tmp_path,
+            fixture_root=tmp_path, profile="synthetic-large-library", variants=variants, kind="raw",
+        )
+
+
+def test_a_library_image_is_read_only_as_the_kind_it_was_dumped_as(tmp_path):
+    raw, prepared = tmp_path / "raw", tmp_path / "prepared"
+    _write_library_image(raw, kind="raw")
+    _write_library_image(prepared)
+    assert set(image.read_library_image_manifest(raw, "raw")["variants"]) == {"missing"}
+    with pytest.raises(ValueError, match="is not a prepared image"):
+        image.read_library_image_manifest(raw)
+    with pytest.raises(ValueError, match="is not a raw image"):
+        image.read_library_image_manifest(prepared, "raw")
+
+
+def test_the_image_job_dumps_the_raw_image_from_its_missing_image(monkeypatch, tmp_path):
+    pgbin = tmp_path / "bin"
+    pgbin.mkdir()
+    (pgbin / ("pg_dump.exe" if image.sys.platform == "win32" else "pg_dump")).write_bytes(b"")
+    server = _FakeServer(identity=(KEY, "deploy"))
+    restored = []
+
+    def restore(**kwargs):
+        restored.append(kwargs["variant"])
+        server.identity = (KEY, kwargs["variant"])
+
+    monkeypatch.setattr(image, "restore", restore)
+    tools = []
+    output = tmp_path / "raw"
+    result = image.dump_library_image(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
+        kind="raw", connect=server.connect, run_tool=tools.append,
+    )
+    assert restored == ["missing"]
+    assert [next(a for a in argv if a.startswith("--file=")) for argv in tools] == [f"--file={output / 'missing'}"]
+    manifest = json.loads((output / image.LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["kind"] == "raw" and set(manifest["variants"]) == {"missing"}
+    assert result["kind"] == "raw"
+
+
+def test_build_from_a_restored_raw_image_prepares_it_without_freezing_missing_again(tmp_path, monkeypatch):
+    server = _FakeServer(identity=(KEY, "missing"))
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "image_key", lambda **_kwargs: KEY)
+    prepared = []
+    result = image.build(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path,
+        profile="synthetic-large-library", with_deploy=True, connect=server.connect, from_library_image=True,
+        prepare_relation_projection=lambda url: prepared.append("ready"),
+        prepare_deploy_state=lambda url: prepared.append("deploy"),
+    )
+    texts = [text for _, text in server.statements]
+    assert prepared == ["deploy", "ready"]
+    assert not any('"album_haven_ci_f_1_img_missing" template' in text for text in texts)
+    assert all(any(f'"album_haven_ci_f_1_img_{variant}" template' in text for text in texts) for variant in ("deploy", "ready"))
+    assert set(result["phase_ms"]) == {
+        "restored-missing", "prepare-deploy-state", "freeze-deploy", "prepare-ready-projections", "freeze-ready",
+    }
+
+
+@pytest.mark.parametrize("identity", [("c" * 64, "missing"), (KEY, "ready")])
+def test_build_from_a_raw_image_refuses_a_database_that_does_not_hold_it(tmp_path, monkeypatch, identity):
+    server = _FakeServer(identity=identity)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "image_key", lambda **_kwargs: KEY)
+    with pytest.raises(RuntimeError, match="does not hold this checkout's restored raw library image"):
+        image.build(
+            database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path,
+            profile="synthetic-large-library", connect=server.connect, from_library_image=True,
+            prepare_relation_projection=lambda url: None,
+        )
+
+
+class _XidConnection:
+    """Answers require_server_past_image_xids: one journal column, this server's transaction, and whether a row is
+    at or past it."""
+
+    def __init__(self, current, stamped):
+        self.current, self.stamped, self.statements = current, stamped, []
+
+    def execute(self, statement, params=None):
+        text = statement if isinstance(statement, str) else statement.as_string(None)
+        self.statements.append((text, params))
+        if "pg_attribute" in text:
+            return _Result([("library", "problematic_index_dirty_albums", "marked_xid")])
+        if "pg_current_xact_id" in text:
+            return _Result([(self.current,)])
+        return _Result([(any(xid >= int(params[0]) for xid in self.stamped),)])
+
+
+@pytest.mark.parametrize(("current", "stamped", "refused"), [(2000, [1213], False), (1213, [1213], True), (900, [1213], True), (900, [], False)])
+def test_a_restored_image_must_carry_only_transaction_ids_this_server_has_passed(current, stamped, refused):
+    connection = _XidConnection(current, stamped)
+    if refused:
+        with pytest.raises(RuntimeError, match=r"library\.problematic_index_dirty_albums\.marked_xid; its journal rows would never drain"):
+            image.require_server_past_image_xids(connection, "missing")
+    else:
+        image.require_server_past_image_xids(connection, "missing")
+    assert connection.statements[0][1] == (image.IMAGE_SCHEMA,)

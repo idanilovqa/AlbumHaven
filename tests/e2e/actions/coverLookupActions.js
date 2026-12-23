@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { authenticatedPageGet, authenticatedPagePost } from '../helpers/authenticatedPageRequest.js';
 import { coverPathForReference, coverReferenceForPath, coverReferenceFromUrl } from '../helpers/coverReferences.js';
 import { observeNonLoopbackHttpRequests } from '../helpers/thirdPartyRequestEvidence.js';
 import {
@@ -1474,6 +1474,27 @@ export class CoverLookupActions {
     await expect(this.coverLookup.taskStatusByTitle(taskTitle)).toHaveText(expectedStatus, {
       timeout: options.timeout || 30000,
     });
+  }
+
+  // Waits until the server's own LOCAL listing for `album` (the body the lookup sent) is complete and names
+  // `sourcePath`: a file added outside the app is listed once the watcher has seen it (FTC-COVERS-037). Reads the
+  // route the lookup reads.
+  async waitForServerLocalCoverListing(album, sourcePath, options = {}) {
+    await expect.poll(async () => {
+      const response = await authenticatedPagePost(this.coverLookup.page, '/utilities/cover-lookup/gallery', {
+        data: { album },
+      });
+      const gallery = response.ok() ? await response.json() : {};
+      if (gallery.local_inventory_complete !== true || !Array.isArray(gallery.local_covers)) return false;
+      const paths = await Promise.all(gallery.local_covers.map((cover) => (
+        this.coverReferences.coverPathForReference(String(cover?.candidate_cover_ref || ''))
+      )));
+      return paths.includes(sourcePath);
+    }, {
+      message: 'The server must list the added local art before the lookup reopens.',
+      timeout: options.timeout || 30_000,
+      intervals: [250, 500, 1000],
+    }).toBe(true);
   }
 
   async waitForTaskStatusById(taskId, expectedStatus, options = {}) {

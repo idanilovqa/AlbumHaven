@@ -209,11 +209,7 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
                         completedId = id
                         done(DownloadResult.Completed)
                     }
-                    status == DownloadManager.STATUS_FAILED -> finish(
-                        id,
-                        if (reason == DownloadManager.ERROR_INSUFFICIENT_SPACE) DownloadResult.NoSpace else DownloadResult.Failed,
-                        done,
-                    )
+                    status == DownloadManager.STATUS_FAILED -> finish(id, downloadFailure(reason), done)
                     else -> {
                         onProgress(bytes)
                         main.postDelayed(this, POLL_MS)
@@ -422,6 +418,17 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
         const val APK_MIME = "application/vnd.android.package-archive"
         const val POLL_MS = 500L
     }
+}
+
+/**
+ * A failed download as `DownloadManager` reports it: a full phone, a connection that failed or broke
+ * off mid-transfer (`ERROR_HTTP_DATA_ERROR`), or anything else, such as a file it could not write or
+ * an error the server answered with.
+ */
+internal fun downloadFailure(reason: Int): DownloadResult = when (reason) {
+    DownloadManager.ERROR_INSUFFICIENT_SPACE -> DownloadResult.NoSpace
+    DownloadManager.ERROR_HTTP_DATA_ERROR -> DownloadResult.Denied(AccessFailure.SERVER_UNREACHABLE)
+    else -> DownloadResult.Failed
 }
 
 /** `PackageInstaller` reports the committed session here. */

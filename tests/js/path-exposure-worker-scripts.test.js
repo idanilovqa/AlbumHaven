@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
-import { observePathExposure, observeWorkerBlobScripts } from '../e2e/helpers/pathExposureEvidence.js';
+import { observePathExposure, observeStreamedBodies, observeWorkerBlobScripts } from '../e2e/helpers/pathExposureEvidence.js';
 
 const RELAY = 'blob:http://127.0.0.1:1/relay';
 
@@ -162,4 +162,83 @@ test('a blob: script run by several workers is read from any of them when the fi
   assert.equal(await scripts.read(DECODER), 'decode();');
   assert.equal(await scripts.read(DECODER), 'decode();', 'every response for that URL is the same body');
   scripts.stop();
+});
+
+const ORIGIN = 'http://127.0.0.1:1';
+const WAVEFORM = `${ORIGIN}/playback/waveform?progressive=1`;
+const WITH_PATH = '{"peaks":[1]}\n{"source":"X:/Music/Artist/song.mp3"}\n';
+
+/** A DevTools session that streams one answer; `play` sends its events, `buffered` is what Chrome already had. */
+async function streamedAnswer({ buffered = '', refuse = false, whole = null, markers = [], waitMs = 200, play }) {
+  const session = new EventEmitter();
+  session.asked = [];
+  session.send = async (method) => {
+    session.asked.push(method);
+    if (method === 'Network.streamResourceContent') {
+      if (refuse) throw new Error('already finished loading');
+      return { bufferedData: Buffer.from(buffered).toString('base64') };
+    }
+    if (whole === null) throw new Error('No data found for resource with given identifier');
+    return { body: whole, base64Encoded: false };
+  };
+  const received = [];
+  const bodies = new Map();
+  const streams = observeStreamedBodies(session, {
+    origin: ORIGIN, markers, requests: new Map([['1', { url: WAVEFORM, method: 'GET' }]]), record: (entry) => received.push(entry), waitMs,
+  });
+  session.emit('Network.responseReceived', { requestId: '1', response: { url: WAVEFORM, status: 200, mimeType: 'application/x-ndjson' } });
+  play({
+    // `had`: a piece Chrome counted before the stream was asked for; its data comes with the buffered part.
+    had: (text) => session.emit('Network.dataReceived', { requestId: '1', dataLength: Buffer.byteLength(text) }),
+    piece: (bytes) => session.emit('Network.dataReceived', { requestId: '1', dataLength: bytes.length, data: Buffer.from(bytes).toString('base64') }),
+    finish: () => session.emit('Network.loadingFinished', { requestId: '1' }),
+    fail: () => session.emit('Network.loadingFailed', { requestId: '1', errorText: 'net::ERR_ABORTED', canceled: true }),
+  });
+  await streams.stop(bodies);
+  return { entry: received[0], text: [...bodies.values()][0], asked: session.asked };
+}
+
+test('a streamed answer is scanned from its pieces as they arrive, a path split between two of them included (FTC-PATH-VIS-002)', async () => {
+  const bytes = Buffer.from(WITH_PATH);
+  const { entry, text, asked } = await streamedAnswer({
+    buffered: bytes.subarray(0, 5),
+    play: ({ had, piece, finish }) => { had(bytes.subarray(0, 5)); piece(bytes.subarray(5, 32)); piece(bytes.subarray(32)); finish(); },
+  });
+  assert.equal(text, WITH_PATH);
+  assert.equal(entry.readError, undefined);
+  assert.deepEqual(entry.findings, [{ kind: 'path-value', field: '$.source' }]);
+  assert.deepEqual(asked, ['Network.streamResourceContent'], 'its body is never asked for afterwards');
+});
+
+test('a streamed answer whose bytes are not all recorded, or that cannot be read at all, stays unread with the reason', async () => {
+  const missing = await streamedAnswer({ play: ({ had, piece, finish }) => { had('{"peaks":[1]}\n'); piece('{}\n'); finish(); } });
+  assert.match(missing.entry.readError, /3 bytes of the streamed answer were recorded, but the page received 17/);
+  assert.equal(missing.entry.findings, undefined);
+
+  const refused = await streamedAnswer({ refuse: true, play: ({ had, finish }) => { had('{}\n'); finish(); } });
+  assert.match(refused.entry.readError, /streamResourceContent: already finished loading; Network\.getResponseBody: No data found/);
+
+  const open = await streamedAnswer({ waitMs: 20, play: ({ piece }) => piece('{}\n') });
+  assert.match(open.entry.readError, /still open 20 ms after the recording stopped/);
+});
+
+test('a streamed answer that ended before it could be streamed is read whole', async () => {
+  const { entry } = await streamedAnswer({ refuse: true, whole: WITH_PATH, play: ({ had, finish }) => { had(WITH_PATH); finish(); } });
+  assert.deepEqual(entry.findings, [{ kind: 'path-value', field: '$.source' }]);
+});
+
+test('a streamed answer the page ended inside a line is scanned as far as it arrived', async () => {
+  const clean = await streamedAnswer({ play: ({ piece, fail }) => { piece('{"peaks":[1]}\n{"pea'); fail(); } });
+  assert.deepEqual([clean.entry.readError, clean.entry.findings], [undefined, []]);
+  const leak = await streamedAnswer({ markers: ['artist/song'], play: ({ piece, fail }) => { piece('{"a":1}\n{"source":"X:/Music/Artist/so'); fail(); } });
+  assert.deepEqual(leak.entry.findings, [{ kind: 'path-value', field: '$ (cut line)' }]);
+});
+
+test('a streamed answer the DevTools session never recorded fails the evidence instead of passing unseen', async () => {
+  const page = fakePage(ORIGIN);
+  const exposure = await observePathExposure(page, { origin: ORIGIN, markers: [] });
+  page.respond({ url: '/playback/waveform', contentType: 'application/x-ndjson' });
+  const [entry] = await exposure.stop();
+  assert.deepEqual(page.bodyCalls, []);
+  assert.match(entry.readError, /did not record this streamed answer/);
 });

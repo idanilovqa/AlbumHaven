@@ -183,7 +183,8 @@ function pipelineRun(overrides = {}) {
 }
 
 const LEGS = [...promotion.INSTRUMENTATION_JOB_SETS[0]];
-const PIPELINE_JOBS = ['Cloud Verification Gate', 'Android Build, Lint and Unit Tests', ...LEGS];
+const BUILD_LEGS = [...promotion.BUILD_JOB_SETS[0]];
+const PIPELINE_JOBS = ['Cloud Verification Gate', ...BUILD_LEGS, ...LEGS];
 
 function pipelineJobs(conclusions = {}) {
   return PIPELINE_JOBS.map((name) => ({ name, conclusion: Object.hasOwn(conclusions, name) ? conclusions[name] : 'success' }));
@@ -225,6 +226,11 @@ test('promotion requires a successful complete PR Gates pipeline for exactly tha
   assert.equal((await findPipeline([pipelineRun()], () => before)).found.runId, 100);
   const mixed = before.concat(pipelineJobs().filter((job) => LEGS.slice(1).includes(job.name)));
   assert.equal((await findPipeline([pipelineRun()], () => mixed.filter((job) => job.name !== 'Android Instrumentation (API 29)'))).found, null);
+  // A run from before the sandbox unit tests ran apart had one build job; a mix of the two never counts.
+  const oneBuild = pipelineJobs().filter((job) => !BUILD_LEGS.includes(job.name)).concat({ name: 'Android Build, Lint and Unit Tests', conclusion: 'success' });
+  assert.equal((await findPipeline([pipelineRun()], () => oneBuild)).found.runId, 100);
+  assert.equal((await findPipeline([pipelineRun()], () => oneBuild.concat({ name: BUILD_LEGS[1], conclusion: 'success' })
+    .filter((job) => job.name !== 'Android Build, Lint and Unit Tests'))).found, null);
   await assert.rejects(promotion.findCompletePipelineRun({ repository: REPOSITORY, commit: 'abc', listRuns: async () => [], listJobs: async () => [] }), /40 lowercase/);
 });
 

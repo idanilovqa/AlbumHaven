@@ -10,7 +10,7 @@ import re
 import unicodedata
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from music_app.services.cover_provider_matching import transliterate_cyrillic
@@ -20,6 +20,8 @@ SESSION_GAP_SECONDS = 30 * 60
 # Last.fm times a play's start, so the time to the next play is about the song's length.
 LENGTH_TOLERANCE_SECONDS = 15
 LENGTH_CLEAR_DIFFERENCE_SECONDS = 45
+# Two copies of one recording differ by less than this.
+SAME_RECORDING_SECONDS = 3
 
 _FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
 # The same recording under another label. Live, demo, acoustic and remix are other recordings and stay in the key.
@@ -29,7 +31,7 @@ _TITLE_LABEL = re.compile(rf"\s*[\(\[]\s*(?:{_SAME_RECORDING})\s*[\)\]]|\s+-\s+(
 _EDITION = (r"[^)\]]*\b(?:edition|deluxe|expanded|re-?master(?:ed)?|re-?issue|bonus|explicit|anniversary|digipak"
             r"|limited|version)\b[^)\]]*")
 _ALBUM_LABEL = re.compile(
-    rf"\s*[\(\[]{_EDITION}[\)\]]|\s*[\(\[,]?\s*\b(?:cd|dis[ck])\s*\.?\s*\d+\s*[\)\]]?\s*$"
+    rf"\s*[\(\[](?![^)\]]*\b(?:remix(?:ed)?|live|demos?|acoustic|orchestral|instrumental)\b){_EDITION}[\)\]]|\s*[\(\[,]?\s*\b(?:cd|dis[ck])\s*\.?\s*\d+\s*[\)\]]?\s*$"
     r"|\s+-\s+(?:single|ep|(?:\d{4}\s+)?re-?master(?:ed)?)\s*$", re.I)
 
 
@@ -118,9 +120,31 @@ class PlayMatcher:
                 self._by_name[artist, title].append(song)
             if song.mbid:
                 self._by_mbid[song.mbid.casefold()].append(song)
+        # Albums stored twice, as a second copy or another edition: some track number is taken twice.
+        places = Counter((song.album_id, song.disc or 1, song.number) for song in self._songs.values()
+                         if song.album_id is not None and song.number)
+        self._doubled_albums = {album_id for (album_id, _disc, _number), count in places.items() if count > 1}
 
     def candidates(self, artist: str, title: str) -> list[LocalSong]:
         return self._by_name.get((artist_key(artist), title_key(title)), [])
+
+    def _distinct(self, songs: Sequence[LocalSong]) -> list[LocalSong]:
+        """The songs that are really different: the first of several copies stands for them."""
+        kept: list[LocalSong] = []
+        for song in songs:
+            if not any(self._same_song(song, other) for other in kept):
+                kept.append(song)
+        return kept
+
+    def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
+        if not song.album or album_key(song.album) != album_key(other.album):
+            return False
+        alike = not (song.duration and other.duration) or abs(song.duration - other.duration) < SAME_RECORDING_SECONDS
+        if (song.disc or 1, song.number) == (other.disc or 1, other.number) and song.number:
+            return alike
+        # Numbered apart, they are copies only on an album stored twice: another edition numbers its songs anew.
+        return (alike and bool(song.duration and other.duration) and song.album_id == other.album_id
+                and song.album_id in self._doubled_albums)
 
     def match_plays(self, plays: Sequence[Play]) -> list[Match]:
         """One match per play, in the order given. `plays` must be ordered by time."""
@@ -144,8 +168,10 @@ class PlayMatcher:
                 matches[index] = self._placed(song, "length", left)
         return matches
 
-    def count_plays(self, matches: Iterable[Match]) -> dict[int, SongPlays]:
-        """Every song's plays, with undecided plays divided between the songs they could be."""
+    def count_plays(self, matches: Iterable[Match],
+                    album_listens: Mapping[int, float] | None = None) -> dict[int, SongPlays]:
+        """Every song's plays, with undecided plays divided between the songs they could be. `album_listens` is
+        each album's popularity on Last.fm, for albums whose other songs the listener never played."""
         exact: Counter[int] = Counter()
         undecided: Counter[tuple[int, ...]] = Counter()
         for match in matches:
@@ -158,14 +184,14 @@ class PlayMatcher:
             album_songs[song.album_id].append(song.id)
         estimated: Counter[int] = Counter()
         for song_ids, plays in undecided.items():
-            estimated.update(self._divide(plays, song_ids, exact, album_songs))
+            estimated.update(self._divide(plays, song_ids, exact, album_songs, album_listens or {}))
         return {song_id: SongPlays(exact[song_id], estimated[song_id])
                 for song_id in sorted(exact.keys() | estimated.keys())}
 
     def _divide(self, plays: int, song_ids: Sequence[int], exact: Counter[int],
-                album_songs: dict[int | None, list[int]]) -> dict[int, int]:
-        """An album's part follows how often its other songs are played; within one album, the title's own placed
-        plays decide. Without either, the parts are equal."""
+                album_songs: dict[int | None, list[int]], album_listens: Mapping[int, float]) -> dict[int, int]:
+        """An album's part follows how often the listener plays its other songs, else how popular each album is.
+        Within one album, the title's own placed plays decide. Only without any of these are the parts equal."""
         by_album: dict[int | None, list[int]] = defaultdict(list)
         for song_id in song_ids:
             by_album[self._songs[song_id].album_id].append(song_id)
@@ -173,6 +199,8 @@ class PlayMatcher:
         for album_id, own in by_album.items():
             others = [song_id for song_id in album_songs[album_id] if song_id not in own]
             weights[album_id] = sum(exact[song_id] for song_id in others) / len(others) if others else 0.0
+        if not any(weights.values()):
+            weights = {album_id: album_listens.get(album_id, 0.0) for album_id in weights}
         shares: dict[int, int] = {}
         for album_id, part in _whole_shares(plays, weights).items():
             shares.update(_whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))
@@ -181,7 +209,7 @@ class PlayMatcher:
     def match_love(self, artist: str, title: str, loved_at: int, plays: Sequence[Play],
                    matches: Sequence[Match]) -> Match:
         """A love names no album: the song playing when it was given, when several songs share the title."""
-        songs = _one_per_position(self.candidates(artist, title))
+        songs = self._distinct(self.candidates(artist, title))
         if not songs:
             return Match("not_in_library")
         if len(songs) == 1:
@@ -199,21 +227,24 @@ class PlayMatcher:
         """The match by name, and the songs still to choose from when the names leave several."""
         named = self.candidates(play.artist, play.title)
         if play.mbid:
-            exact = _one_per_position(self._by_mbid.get(play.mbid.casefold(), []))
+            exact = self._distinct(self._by_mbid.get(play.mbid.casefold(), []))
             if len(exact) == 1:
                 return self._placed(exact[0], "mbid", exact), []
         if not named:
             return Match("not_in_library"), []
         if play.album:
             wanted = album_key(play.album)
-            on_album = _one_per_position([song for song in named if album_key(song.album) == wanted])
+            on_album = [song for song in named if album_key(song.album) == wanted]
+            # Of several editions, the one the play names in full.
+            in_full = [song for song in on_album if name_key(song.album) == name_key(play.album)]
+            on_album = self._distinct(in_full or on_album)
             if not on_album:
                 # Another album's song of the same name may be another recording: never credit it here.
-                return self._unplaced("other_album", _one_per_position(named), album_known=False), []
+                return self._unplaced("other_album", self._distinct(named), album_known=False), []
             if len(on_album) == 1:
                 return self._placed(on_album[0], "album", on_album), []
             return self._unplaced("ambiguous", on_album), on_album
-        songs = _one_per_position(named)
+        songs = self._distinct(named)
         if len(songs) == 1:
             return self._placed(songs[0], "only_song", songs), []
         return self._unplaced("ambiguous", songs), songs
@@ -258,15 +289,6 @@ class PlayMatcher:
         albums = {song.album_id for song in songs}
         return Match(evidence, None, albums.pop() if album_known and len(albums) == 1 else None,
                      tuple(song.id for song in songs))
-
-
-def _one_per_position(songs: Sequence[LocalSong]) -> list[LocalSong]:
-    """A second copy of an album is the same song: the first copy stands for it."""
-    first: dict[object, LocalSong] = {}
-    for song in songs:
-        position = (album_key(song.album), song.disc or 1, song.number) if song.album and song.number else song.id
-        first.setdefault(position, song)
-    return list(first.values())
 
 
 def _clear_best(songs: Sequence[LocalSong], scores: dict[int, int]) -> LocalSong | None:

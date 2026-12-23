@@ -48,6 +48,16 @@ def test_undecided_plays_follow_how_often_each_albums_other_songs_are_played():
     assert sum(song.total for song in counts.values()) == 60
 
 
+def test_albums_never_played_otherwise_share_by_their_popularity():
+    matcher = PlayMatcher(FIRST + OTHER)
+    undecided = [Match("ambiguous", None, None, (1, 11))] * 8
+    popular = {10: 3000.0, 20: 1000.0}
+    counts = matcher.count_plays(undecided, popular)
+    assert (counts[1].estimated, counts[11].estimated) == (6, 2)
+    own = matcher.count_plays(undecided + _placed(12, 4), popular)
+    assert (own[11].estimated, 1 in own and own[1].estimated or 0) == (8, 0), "the listener's own plays come first"
+
+
 def test_an_estimate_is_added_to_the_plays_the_history_places():
     counts = PlayMatcher(FIRST + OTHER).count_plays(
         _placed(1, 3) + _placed(2, 4) + [Match("ambiguous", None, None, (1, 11))] * 2)
@@ -112,6 +122,39 @@ def test_a_second_copy_of_an_album_is_the_same_song():
     assert (match.song_id, match.evidence) == (1, "album")
 
 
+def test_the_edition_a_play_names_in_full_is_the_one_it_came_from():
+    longer = [LocalSong(101, 11, ("Artist",), "Overture", "First (Deluxe Edition)", 1, 1, 300.0)]
+    plain, deluxe = _match(FIRST + longer, (T, "Artist", "Overture", "First"),
+                           (T + 9000, "Artist", "Overture", "First (Deluxe Edition)"))
+    assert (plain.song_id, deluxe.song_id) == (1, 101)
+
+
+def _two_editions(second_length):
+    """One album stored twice; the second edition has an extra track, so its songs are numbered anew."""
+    return [LocalSong(1, 10, ("Artist",), "Intro", "Album", 1, 1, 60.0),
+            LocalSong(2, 10, ("Artist",), "Song", "Album", 1, 2, 365.0),
+            LocalSong(3, 10, ("Artist",), "Intro", "Album", 1, 1, 60.0),
+            LocalSong(4, 10, ("Artist",), "Extra", "Album", 1, 2, 10.0),
+            LocalSong(5, 10, ("Artist",), "Song", "Album", 1, 3, second_length)]
+
+
+def test_a_song_numbered_differently_in_a_second_edition_is_the_same_song():
+    [match] = _match(_two_editions(366.0), (T, "Artist", "Song", "Album"))
+    assert (match.song_id, match.evidence) == (2, "album")
+
+
+def test_another_recording_in_a_second_edition_stays_another_song():
+    [match] = _match(_two_editions(300.0), (T, "Artist", "Song", "Album"))
+    assert (match.song_id, match.candidates) == (None, (2, 5))
+
+
+def test_two_equally_long_songs_of_one_album_stored_once_stay_apart():
+    songs = [LocalSong(1, 10, ("Artist",), "Silence", "Album", 1, 1, 10.0),
+             LocalSong(2, 10, ("Artist",), "Silence", "Album", 1, 2, 10.0)]
+    [match] = _match(songs, (T, "Artist", "Silence", "Album"))
+    assert (match.song_id, match.candidates) == (None, (1, 2))
+
+
 def test_an_exact_recording_id_wins_over_the_names():
     songs = [LocalSong(1, 10, ("Artist",), "Overture", "First", 1, 1, 200.0, "AB-1"), *OTHER]
     [match] = PlayMatcher(songs).match_plays([Play(T, "Artist", "Overture", "", "ab-1")])
@@ -154,7 +197,8 @@ def test_other_recordings_and_titles_stay_apart(left, right):
 @pytest.mark.parametrize("left, right, same", [
     ("Album (Deluxe Edition)", "Album", True), ("Album [Disc 2]", "Album", True), ("Album CD1", "Album", True),
     ("Album (Remastered) [Bonus Tracks Version]", "Album", True), ("Album Vol. 1", "Album Vol. 2", False),
-    ("Album (Live)", "Album", False), ("?", "??", False),
+    ("Album (Live)", "Album", False),
+    ("Album (20th Anniversary Edition Remix)", "Album", False), ("Album (Orchestral Version)", "Album", False), ("?", "??", False),
 ])
 def test_editions_of_one_album_share_a_key(left, right, same):
     assert (album_key(left) == album_key(right)) is same

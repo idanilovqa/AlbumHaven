@@ -723,24 +723,24 @@ def _assert_clones_name_only_themselves(fixture, tag, count, forbidden):
                       join library.local_track_files files on files.track_id = tracks.id)
             select (select count(*) from clones) as clones,
               (select count(*) from files where concat_ws(' ', entry ->> 'artist', entry ->> 'album_artist',
-                   entry -> 'artists', entry -> 'album_artists') ilike any(%(patterns)s)) as file_artists,
+                   entry -> 'artists', entry -> 'album_artists') ilike any(%(patterns)s::text[])) as file_artists,
               (select count(*) from files where entry ->> 'album' is distinct from title
                    or entry ->> 'path' is distinct from private_path) as file_album_or_path,
               (select count(*) from clones where concat_ws(' ', metadata ->> 'album_artist', metadata -> 'artists',
-                   metadata -> 'featured_artists') ilike any(%(patterns)s)) as album_artists,
+                   metadata -> 'featured_artists') ilike any(%(patterns)s::text[])) as album_artists,
               (select count(*) from library.local_album_featured_artists credit
                    join library.local_artists artist on artist.id = credit.artist_id
-                   where credit.album_id in (select id from clones) and artist.name ilike any(%(patterns)s)) as credits,
+                   where credit.album_id in (select id from clones) and artist.name ilike any(%(patterns)s::text[])) as credits,
               (select count(*) from library.local_relation_album_facts facts
                    where facts.album_id in (select id from clones)
                      and exists (select from unnest(facts.connection_keys) key
-                                 where key like 'artist:%%' and key ilike any(%(keys)s))) as relation_facts""",
-            {"titles": f"{tag} album %", "patterns": patterns or ["\x00"], "keys": keys or ["\x00"]}).fetchone()
+                                 where key like 'artist:%%' and key ilike any(%(keys)s::text[]))) as relation_facts""",
+            {"titles": f"{tag} album %", "patterns": patterns, "keys": keys}).fetchone()
         clone_names = [f"{tag} artist {n}" for n in range(1, count + 1)]
         entries = {table: connection.execute(f"""
             select count(*) as n from library.{table} entry, unnest(entry.artist_names) clone_name
-            where clone_name = any(%(clones)s) and array_to_string(entry.artist_names, ' ') ilike any(%(patterns)s)""",
-            {"clones": clone_names, "patterns": patterns or ["\x00"]}).fetchone()["n"]
+            where clone_name = any(%(clones)s::text[]) and array_to_string(entry.artist_names, ' ') ilike any(%(patterns)s::text[])""",
+            {"clones": clone_names, "patterns": patterns}).fetchone()["n"]
             for table in ("local_relation_projection_entries", "local_relation_compatibility_entries")}
     found = {**dict(found), **entries}
     assert found.pop("clones") == count, f"The seed {tag!r} made no {count} albums: {found}."

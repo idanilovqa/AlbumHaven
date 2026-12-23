@@ -403,29 +403,40 @@ def _command(head: list[str], batch: list[tuple[int, Part]], filters: list[str],
 
 def write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
     """A part's tags (mutagen's easy names, lower case), every value of each kept, read back to be sure; a tag it cannot
-    keep refuses (tags_not_kept). Shared with the split step's MP3 cut, so every part is tagged alike. An MP3 takes any
-    name: one EasyID3 does not know becomes a TXXX frame of that name."""
+    keep refuses (tags_not_kept). Shared with the split step's MP3 cut, so every part is tagged alike; frames already
+    there (a copied cover) stay. An MP3 takes any name: one EasyID3 does not know becomes a TXXX frame of that name. A
+    FLAC name is a Vorbis comment's (_vorbis_name)."""
     from mutagen import File
 
-    wanted = {name.casefold(): [value] if isinstance(value, str) else [str(item) for item in value]
-              for name, value in tags.items()}
+    mp3 = path.suffix.casefold() == f".{MP3}"
+    wanted = {(name.casefold() if mp3 else _vorbis_name(name)): [value] if isinstance(value, str)
+              else [str(item) for item in value] for name, value in tags.items()}
     if not wanted:
         return
     try:
-        if path.suffix.casefold() == f".{MP3}":
+        if mp3:
             wanted = _id3_numbers(wanted)
-        audio = _part_mp3()(path) if path.suffix.casefold() == f".{MP3}" else File(path, easy=True)
+        audio = _part_mp3()(path) if mp3 else File(path, easy=True)
         if audio.tags is None:
             audio.add_tags()
         for name, values in wanted.items():
             audio[name] = values
         audio.save()
-        kept = _part_mp3()(path) if path.suffix.casefold() == f".{MP3}" else File(path, easy=True)
+        kept = _part_mp3()(path) if mp3 else File(path, easy=True)
         same = all([str(value) for value in kept.get(name, [])] == values for name, values in wanted.items())
     except Exception:
         same = False
     if not same:
         raise ConversionRefused("tags_not_kept", TAGS_NOT_KEPT)
+
+
+def _vorbis_name(name: str) -> str:
+    """The nearest name a Vorbis comment holds (ASCII from space to "}", no "="): accents fall away, every other
+    character it cannot hold becomes "_"."""
+    import unicodedata
+
+    folded = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode("ascii")
+    return "".join(character if " " <= character <= "}" and character != "=" else "_" for character in folded)
 
 
 def _id3_numbers(wanted: dict[str, list[str]]) -> dict[str, list[str]]:

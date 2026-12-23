@@ -60,7 +60,7 @@ _WRITTEN_CUE_SQL = """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
-           written.content,
+           written.content, albums.id as album_id,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -73,10 +73,14 @@ _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets
     where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
 """
-# Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry and
-# the write's undone mark are written by the same statement, so there is no undo without its entry.
+# Undone: the row stays in "Applied automatically" as undone, and is never written again. Its Log History entry,
+# the write's undone mark and the forgotten sheet record are written by the same statement, so there is no undo
+# without its entry.
 _UNDONE_CUE_SQL = f"""
-    with {APPEND_CTE}, {UNDONE_MARK_CTE}
+    with {APPEND_CTE}, {UNDONE_MARK_CTE}, forgotten as (
+      delete from library.musicbrainz_written_cue_sheets
+      where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
+    )
     insert into library.local_album_musicbrainz_correction_decisions
       (library_id, album_key, field, track_number, current_value, proposed_value, decision, decided_by_account_id,
        decided_at)
@@ -326,8 +330,9 @@ class OneFileSteps:
         # in the transaction that records the step: one commit, which reads no file.
         self._reconcile_cue = reconcile_cue or (lambda **kwargs: discover_external_cue(config, **kwargs))
         self._publish_cue = publish_cue or (lambda connection, found: publish_external_cue(config, connection, found))
-        self._publish_change = publish_change or (lambda connection, library_id, album_key, action: publish_album(
-            config, connection, library_id=library_id, album_key=album_key, action=action))
+        self._publish_change = publish_change or (
+            lambda connection, library_id, album_key, action, album_id=None: publish_album(
+                config, connection, library_id=library_id, album_key=album_key, action=action, album_id=album_id))
         self._queue_reconcile = queue_reconcile
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
@@ -417,7 +422,8 @@ class OneFileSteps:
                     written = connection.execute(_RECORD_CUE_SQL, record).fetchone()
                     finish_step(connection, step, "done")
                     self._publish_change(connection, library_id, album_key,
-                                         "CUE sheet replaced" if previous is not None else "CUE sheet written")
+                                         "CUE sheet replaced" if previous is not None else "CUE sheet written",
+                                         plan.get("album_id"))
             except Exception:
                 # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written. A
                 # crash before this leaves the step open: recovery does the same.
@@ -492,15 +498,14 @@ class OneFileSteps:
             connection.execute(inventory_publication_advisory_lock_sql())
             if read is not None:
                 self._publish_cue(connection, read)
-            connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
-                                                 "cue_path": cue_path})
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                 "cue_path": cue_path,
                                                  "part": int(written.get("part") or 0),
                                                  "field": CUE_FIELD if previous is None else CUE_REPLACE_FIELD,
                                                  "current": file_name(audio),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id,
                                                  "undo_ref": undo_ref, **logged})
-            self._publish_change(connection, library_id, album_key, "CUE sheet undone")
+            self._publish_change(connection, library_id, album_key, "CUE sheet undone", written.get("album_id"))
         self._queue(audio)
         return None
 
@@ -783,16 +788,19 @@ class OneFileSteps:
             save_tasks._media_write_reconcile(path)
 
 
-def publish_album(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str) -> None:
-    """The album of a CUE sheet step published in the step's transaction (library_file_changes), by its key; the
-    caller holds the inventory publication lock and commits."""
+def publish_album(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str,
+                  album_id: int | None = None) -> None:
+    """The album of a CUE sheet step published in the step's transaction (library_file_changes): ``album_id`` when
+    the step read it, else found by its key. The caller holds the inventory publication lock and commits."""
     from music_app.services.library_file_changes import FileChange, apply_file_change
 
-    row = connection.execute("select id from library.local_albums where library_id = %(library_id)s"
-                             " and album_key = %(album_key)s",
-                             {"library_id": int(library_id), "album_key": str(album_key)}).fetchone()
-    if row is not None:
-        apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(_mapping(row)["id"])),
+    if album_id is None:
+        row = connection.execute("select id from library.local_albums where library_id = %(library_id)s"
+                                 " and album_key = %(album_key)s",
+                                 {"library_id": int(library_id), "album_key": str(album_key)}).fetchone()
+        album_id = None if row is None else int(_mapping(row)["id"])
+    if album_id is not None:
+        apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config)
 
 

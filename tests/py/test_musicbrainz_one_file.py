@@ -436,10 +436,12 @@ class _Database:
             self.written = {**params, "id": 3, "library_id": params["library_id"],
                             "tracks": json.loads(params["tracks"])}
             return _Result({"id": 3})
-        if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
-            return _Result(self.written)
+        # A delete (on its own, or with the undone row) forgets the sheet.
         if "delete from library.musicbrainz_written_cue_sheets" in sql:
             self.written = None
+            return _Result()
+        if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
+            return _Result(self.written)
         return _Result()
 
     def undone(self):
@@ -465,7 +467,7 @@ def _steps(database, **options):
     options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
     # The album published in the step's transaction (library_file_changes), recorded with the statements so far.
-    options.setdefault("publish_change", lambda connection, library_id, album_key, action: reconciled.append(
+    options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
         {"published": album_key, "action": action, "after": len(connection.statements)}))
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
@@ -560,8 +562,8 @@ def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_names_that_
     # The sheet of that file alone is read and forgotten, and its own row (track number 2) marked undone.
     reads = [params for sql, params in database.statements if "select" in sql and "musicbrainz_written_cue_sheets" in sql]
     forgets = [params for sql, params in database.statements if "delete from library.musicbrainz_written_cue_sheets" in sql]
-    assert reads[-1]["part"] == 2 and forgets == [{"library_id": 7, "album_key": "marlow kite|tidewater hours",
-                                                   "cue_path": str(tmp_path / "Side B.cue")}]
+    assert reads[-1]["part"] == 2 and [(params["album_key"], params["cue_path"]) for params in forgets] == [
+        ("marlow kite|tidewater hours", str(tmp_path / "Side B.cue"))]
     assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 2, "Side B.mp3")]
 
 
@@ -695,7 +697,7 @@ def test_a_failure_after_the_sheet_is_on_disk_and_before_the_commit_leaves_the_o
         sheet.write_bytes(b"old")
     database = _Database()
 
-    def refuse(connection, library_id, album_key, action):
+    def refuse(connection, library_id, album_key, action, _album_id=None):
         assert sheet.read_bytes() != b"old"  # The new sheet is on disk, recorded in the open transaction.
         raise RuntimeError("the publication failed")
 
@@ -712,7 +714,7 @@ def test_a_crash_after_the_sheet_is_on_disk_and_before_the_commit_is_settled_by_
     sheet = tmp_path / "Tidewater Hours.cue"
     database = _Database()
 
-    def crash(connection, library_id, album_key, action):
+    def crash(connection, library_id, album_key, action, _album_id=None):
         raise SystemExit("crash")
 
     steps, _reconciled = _steps(database, publish_change=crash)
@@ -906,8 +908,8 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     assert params["log_library_id"] == 7 and params["log_event_id"] == entry["id"]
     # The write's undone mark goes with them: its Log History entry then reads Undone.
     assert "insert into library.musicbrainz_undone_writes" in sql and params["undo_ref"] == "cue_sheet:3"
-    assert len(database.statements) - before == 4, \
-        "the read, then in one transaction the lock, the forget and the undone row: no statement more"
+    assert len(database.statements) - before == 3, \
+        "the read, then in one transaction the lock and the undone row with its sheet forgotten: no statement more"
     # The album is published in that transaction, after its undone row.
     assert reconciled[-2] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet undone",
                               "after": len(database.statements)}

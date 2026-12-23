@@ -1053,7 +1053,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
 _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
-    select albums.library_id, albums.album_key, coalesce(written.audio_path, one.private_path) as path,
+    select albums.library_id, albums.album_key, albums.id as album_id,
+           coalesce(written.audio_path, one.private_path) as path,
            -- Of several files (``part`` from 1), the file's run of the release's tracks; the release a Discogs one
            -- where MusicBrainz has none.
            case when %(part)s > 0 then ({_FILE_RUNS_SQL}) -> (%(part)s - 1) end as file_run,
@@ -1686,7 +1687,8 @@ class MusicBrainzCorrectionsPostgresRepository:
                 return None
         written = {"cue_path": found["written_cue_path"], "content": bytes(found["written_content"]),
                    "tracks": _json(found["written_tracks"])} if found.get("written_cue_path") else None
-        return {**{key: found[key] for key in ("library_id", "album_key", "path", "duration_seconds", "root_path",
+        return {**{key: found[key] for key in ("library_id", "album_key", "album_id", "path", "duration_seconds",
+                                               "root_path",
                                                "root_id", "album_title", "year", "release_mbid",
                                                "release_group_mbid")},
                 # The format a converted file's parts are made in: its approval's, else the library's choice.

@@ -70,7 +70,7 @@ def test_live_the_pass_clears_only_own_folder_copies_resumes_after_a_stop_and_ru
         with pytest.raises(_Stop):
             album_copy_label_pass.apply(connection, fixture.config, report=stop_after_first_batch, batch_files=4)
         connection.rollback()
-        stopped = connection.execute("select * from library.album_copy_label_pass").fetchone()
+        stopped = connection.execute("select * from library.one_time_grouping_passes where pass = 'copy_labels'").fetchone()
         assert (stopped["status"], stopped["done"], stopped["total"]) == ("building", 4, 10)
         assert lines == ["Checked 4 of 10 labelled files (4 cleared in this batch)"]
 

@@ -11,6 +11,7 @@ from tests.py.bounded_interactions import (
     CountingConnection,
     LeaseTracker,
     OperationCounts,
+    _plan_outline,
     assert_plateau,
     explain_actual_rows,
     measure_scale_pair,
@@ -416,3 +417,145 @@ def test_a_problematic_files_contract_measured_with_the_index_off_is_rejected(mo
         measure_scale_pair(**options)
     monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
     measure_scale_pair(**options)
+
+
+def test_scanned_rows_sum_rows_each_relation_scan_read_including_filtered_rows():
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    # An aggregate returning one row over a 60,000-row seq scan that filtered 59,000 away, joined per loop
+    # to an index scan: what Postgres read, not what came back.
+    plan = {
+        "Node Type": "Aggregate", "Actual Rows": 1, "Actual Loops": 1,
+        "Plans": [{
+            "Node Type": "Nested Loop", "Actual Rows": 1_000, "Actual Loops": 1,
+            "Plans": [
+                {"Node Type": "Seq Scan", "Relation Name": "local_tracks", "Actual Rows": 1_000,
+                 "Rows Removed by Filter": 59_000, "Actual Loops": 1},
+                {"Node Type": "Index Scan", "Relation Name": "local_albums", "Actual Rows": 1, "Actual Loops": 1_000},
+                {"Node Type": "CTE Scan", "Actual Rows": 5, "Actual Loops": 1},
+            ],
+        }],
+    }
+    assert scanned_table_rows(plan) == 61_000
+
+
+@pytest.mark.parametrize(("statement", "treatment"), [
+    ("select 1", "measure"),
+    ("  -- leading comment\n  with x as (select 1) select * from x", "measure"),
+    ("/* c */ SELECT id FROM local_albums FOR UPDATE", "measure"),
+    ("(select id from local_albums) union (select id from local_tracks)", "measure"),
+    # Writes run in a savepoint that is rolled back, so they are measured too.
+    ("insert into t select * from local_albums", "measure"),
+    ("with changed as (update local_albums set x = 1 returning id) select id from changed", "measure"),
+    ("select pg_advisory_xact_lock(188)", "measure"),
+    # A comment or literal never decides: neither hides a read nor fakes a write.
+    ("select id from local_albums -- delete from t", "measure"),
+    ("select 'nextval(' as x from local_albums", "measure"),
+    # A side effect a rollback keeps is not re-run; if the statement reads a relation, it is an unmeasured read.
+    ("select pg_advisory_lock(188)", "skip"),
+    ("select setval('s', 5)", "skip"),
+    ("insert into t (id) select setval('s', id) from local_albums", "unmeasured"),
+    # A sequence gap is the only trace a rolled-back nextval leaves, so it is measured.
+    ("insert into t (id) select nextval('s') from local_albums", "measure"),
+    ("lock table local_albums", "skip"),
+    (None, "unmeasured"),
+])
+def test_scanned_rows_measure_every_statement_that_can_run_again(statement, treatment):
+    from tests.py.bounded_interactions import scanned_rows_treatment
+
+    assert scanned_rows_treatment(statement) == treatment
+
+
+def test_a_scanned_rows_contract_allows_no_unmeasured_read():
+    from tests.py.bounded_interactions import OperationCounts, measure_scale_pair
+
+    interaction_id = "py:routes/example.py#route"
+    entry = {"id": interaction_id, "cardinalities": {"small": 1, "production": 2},
+             "budgets": {"scanned_rows": 10}, "growth": {"metric": "scanned_rows", "largeMinusSmallMax": 0}}
+    with pytest.raises(AssertionError, match="could not be measured"):
+        measure_scale_pair(
+            interaction_id=interaction_id, small=1, large=2, run=lambda _size: OperationCounts(unmeasured_reads=1),
+            budgets={"scanned_rows": 10}, growth=("scanned_rows", 0), registry={"interactions": [entry]},
+        )
+
+
+def test_a_scanned_rows_failure_shows_the_largest_reads_plan_with_its_estimates():
+    # A plan the planner picks differently on another machine reads the same table another way; the failure
+    # prints the plan with its estimates, so the hosted log shows which choice changed.
+    plan = {"Node Type": "Hash Join", "Plan Rows": 1, "Actual Rows": 1, "Actual Loops": 1, "Total Cost": 4.5, "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "local_track_files", "Plan Rows": 29, "Actual Rows": 29,
+         "Actual Loops": 1, "Total Cost": 3.3},
+        {"Node Type": "Index Scan", "Relation Name": "local_track_files", "Index Name": "files_by_track",
+         "Plan Rows": 1, "Actual Rows": 1, "Actual Loops": 1, "Total Cost": 0.3},
+    ]}
+    counts = OperationCounts(scanned_rows=30)
+    counts.scanned_by_statement = [(30, "select files.id [Seq Scan:local_track_files=29]")]
+    counts.plan_by_statement = [(30, _plan_outline(plan))]
+
+    with pytest.raises(AssertionError) as failure:
+        _self_registered_pair(interaction_id="py:routes/example.py#largest_plan", small=1, large=2,
+                              run=lambda _size: counts, budgets={"scanned_rows": 20})
+    assert (
+        "largest plan:\nHash Join (est 1, actual 1 x1, removed 0, cost 4.5)\n"
+        "  Seq Scan on local_track_files (est 29, actual 29 x1, removed 0, cost 3.3)\n"
+        "  Index Scan on local_track_files using files_by_track (est 1, actual 1 x1, removed 0, cost 0.3)"
+    ) in str(failure.value)
+
+
+def test_a_scanned_rows_failure_names_the_statements_that_read_the_most_rows():
+    # A count that differs between runs or machines is a measuring bug to explain (AGENTS.md); the failure names
+    # the statements and their scans, so the hosted log shows which one read more.
+    from tests.py.bounded_interactions import _statement_label, largest_reads
+
+    plan = {"Node Type": "Nested Loop", "Actual Rows": 1, "Actual Loops": 1, "Plans": [
+        {"Node Type": "Seq Scan", "Relation Name": "local_albums", "Actual Rows": 1, "Rows Removed by Filter": 19, "Actual Loops": 1},
+        {"Node Type": "Index Scan", "Relation Name": "local_tracks", "Actual Rows": 2, "Actual Loops": 1},
+    ]}
+    counts = OperationCounts(scanned_rows=27)
+    counts.scanned_by_statement = [
+        (5, "select 1 from library.local_artists [Index Scan:local_artists=5]"),
+        (22, _statement_label("select album.id\n  from library.local_albums album join library.local_tracks", plan)),
+    ]
+
+    assert largest_reads(counts, limit=1) == (
+        "22 rows: select album.id from library.local_albums album join library.local_tracks "
+        "[Seq Scan:local_albums=20, Index Scan:local_tracks=2]"
+    )
+    with pytest.raises(AssertionError, match=r"scanned_rows=27 .* exceeds budget 20; largest reads: 22 rows: select album\.id"):
+        _self_registered_pair(interaction_id="py:routes/example.py#largest_reads", small=1, large=2,
+                              run=lambda _size: counts, budgets={"scanned_rows": 20})
+
+
+def test_a_scanned_rows_failure_names_the_tables_a_statements_functions_read():
+    # A function's reads do not show in its caller's plan; the transaction's per-table counts name them.
+    from tests.py.bounded_interactions import largest_reads
+
+    counts = OperationCounts(scanned_rows=60)
+    counts.scanned_by_statement = [(60, "select library.patch_gallery_membership(...) [Result=1]")]
+    counts.scanned_by_table = {"library.gallery_membership_artists": 40, "library.gallery_membership_entries": 20}
+
+    assert largest_reads(counts) == (
+        "60 rows: select library.patch_gallery_membership(...) [Result=1]; "
+        "by table: library.gallery_membership_artists=40, library.gallery_membership_entries=20"
+    )
+
+
+def test_a_small_size_read_by_key_replaces_its_scanned_rows_budget_but_the_large_budget_and_growth_stay():
+    # Over the budget at the small size: read_by_key replaces that check there.
+    small = OperationCounts(scanned_rows=150)
+    small.sequential_scans = [("library.local_track_files", 1)]
+    large = OperationCounts(scanned_rows=100)
+
+    _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                          run=lambda size: small if size == 1 else large, budgets={"scanned_rows": 120},
+                          growth=("scanned_rows", 120), small_reads_by_key=True)
+
+    small.sequential_scans.append(("library.local_albums", 3))
+    with pytest.raises(AssertionError, match=r"a read of library\.local_albums \(3 pages\) at cardinality 1 still scans"):
+        _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                              run=lambda size: small if size == 1 else large, budgets={"scanned_rows": 120},
+                              growth=("scanned_rows", 120), small_reads_by_key=True)
+    with pytest.raises(AssertionError, match=r"scanned_rows=130 at cardinality 2 \(large\) exceeds budget 120"):
+        _self_registered_pair(interaction_id="py:routes/example.py#read_by_key", small=1, large=2,
+                              run=lambda size: OperationCounts() if size == 1 else OperationCounts(scanned_rows=130),
+                              budgets={"scanned_rows": 120}, small_reads_by_key=True)

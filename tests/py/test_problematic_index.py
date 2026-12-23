@@ -222,6 +222,26 @@ def _ready_index(monkeypatch, evaluations, queued):
     monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: queued.append(repository))
 
 
+def test_web_hearing_the_ready_announcement_counts_every_backfill_done(monkeypatch):
+    """The worker announces ready once its pass has filled the index, the duplicate results and the reason counts
+    (`_bring_up_to_date`). Web, in its own process, has only that announcement: it must count all three done, or
+    /status stays pending and each poll that finds no live job queues another pass."""
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture/ready-announcement", problematic_index.ENABLED_KEY: "1"}
+    for seen in ("_READY", "_DUPLICATES_READY", "_REASON_COUNTS_READY"):
+        monkeypatch.setattr(problematic_index, seen, set())
+    queued = []
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository: None)
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda repository: queued.append(repository))
+    repository = SimpleNamespace(_config=config, _database_url="postgresql://fixture/ready-announcement")
+
+    problematic_index.web_announcements(config)[problematic_index.READY_ANNOUNCEMENT]({"first_item_key": None})
+
+    assert not problematic_index.in_progress(repository), "web still reports Problematic Files work pending"
+    assert queued == [], "a status poll queued another pass after the worker said the index is ready"
+
+
 def _forget(repository):
     for seen in (problematic_index._DUPLICATES_READY, problematic_index._READY):
         seen.discard(repository._database_url)

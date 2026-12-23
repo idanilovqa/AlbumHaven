@@ -135,7 +135,9 @@ class JobStore:
         progress: Mapping[str, object] | None = None,
         lease_seconds: float = LEASE_SECONDS,
     ) -> None:
-        """Extends the lease (and records progress); raises LeaseLost when another worker holds it now."""
+        """Extends the lease (and records progress); raises LeaseLost when another worker or a later attempt
+        holds it now. Every state change is fenced by owner and attempt, so a stalled attempt whose lease ran out
+        cannot touch the job once it is leased again, even by the same worker."""
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -144,10 +146,10 @@ class JobStore:
                   heartbeat_at = now(),
                   progress = coalesce(%s::jsonb, progress),
                   updated_at = now()
-                where id = %s and state = 'running' and lease_owner = %s
+                where id = %s and state = 'running' and lease_owner = %s and attempts = %s
                 returning id
                 """,
-                (float(lease_seconds), None if progress is None else _bounded_progress(progress), job.id, job.lease_owner),
+                (float(lease_seconds), None if progress is None else _bounded_progress(progress), job.id, job.lease_owner, job.attempts),
             ).fetchone()
             connection.commit()
         if row is None:
@@ -168,11 +170,11 @@ class JobStore:
                   progress = coalesce(%s::jsonb, progress), last_error = coalesce(%s, last_error),
                   finished_at = now(), updated_at = now(),
                   expires_at = now() + make_interval(secs => %s)
-                where id = %s and state = 'running' and lease_owner = %s
+                where id = %s and state = 'running' and lease_owner = %s and attempts = %s
                 returning id
                 """,
                 (state, None if progress is None else _bounded_progress(progress), error,
-                 FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner),
+                 FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner, job.attempts),
             ).fetchone()
             connection.commit()
         return row is not None
@@ -217,10 +219,10 @@ class JobStore:
                     update ops.background_jobs set
                       state = 'failed', lease_owner = null, lease_expires_at = null, last_error = %s,
                       finished_at = now(), updated_at = now(), expires_at = now() + make_interval(secs => %s)
-                    where id = %s and state = 'running' and lease_owner = %s
+                    where id = %s and state = 'running' and lease_owner = %s and attempts = %s
                     returning state
                     """,
-                    (error, FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner),
+                    (error, FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner, job.attempts),
                 ).fetchone()
             else:
                 row = self._requeue(connection, job, delay_seconds=retry_delay_seconds, error=error, spend_attempt=True)
@@ -247,10 +249,10 @@ class JobStore:
                 update ops.background_jobs set
                   state = 'cancelled', lease_owner = null, lease_expires_at = null, last_error = coalesce(%s, last_error),
                   finished_at = now(), updated_at = now(), expires_at = now() + make_interval(secs => %s)
-                where id = %s and state = 'running' and lease_owner = %s
+                where id = %s and state = 'running' and lease_owner = %s and attempts = %s
                 returning state
                 """,
-                (error, FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner),
+                (error, FINISHED_ROW_RETENTION_SECONDS, job.id, job.lease_owner, job.attempts),
             ).fetchone()
         return connection.execute(
             """
@@ -258,11 +260,11 @@ class JobStore:
               state = %s, lease_owner = null, lease_expires_at = null,
               attempts = attempts - %s, last_error = coalesce(%s, last_error),
               run_after = now() + make_interval(secs => %s), updated_at = now()
-            where id = %s and state = 'running' and lease_owner = %s
+            where id = %s and state = 'running' and lease_owner = %s and attempts = %s
             returning state
             """,
             ("retry_wait" if spend_attempt else "queued", 0 if spend_attempt else 1, error,
-             max(0.0, float(delay_seconds)), job.id, job.lease_owner),
+             max(0.0, float(delay_seconds)), job.id, job.lease_owner, job.attempts),
         ).fetchone()
 
     def recover_expired_leases(self, *, limit: int = 50) -> int:

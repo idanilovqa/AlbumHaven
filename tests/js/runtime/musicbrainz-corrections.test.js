@@ -363,6 +363,13 @@ test('Write to files writes all as a background run: the button counts it, its c
   });
   await context.loadUtilityEditsQueue(true);
   assert.match(detail.innerHTML, /<button[^>]*data-edits-queue-write="1"><span class="ui-button__content">Write to files \(7\)/);
+  // As small as Approve all, Undo all and Clear applied, the buttons it shares its bar with.
+  const html = detail.innerHTML;
+  const bar = html.slice(html.indexOf('edits-queue-controls'), html.indexOf('</button>', html.indexOf('data-edits-queue-write=')));
+  const sizes = [...bar.matchAll(/<button[^>]*class="([^"]*\bui-button\b[^"]*)"/g)]
+    .map(([, classes]) => classes.match(/ui-button--(small|medium)/)?.[1]);
+  assert.ok(sizes.length >= 3);
+  assert.deepEqual([...new Set(sizes)], ['small']);
 
   await context.startEditsQueueWrite();
   assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);

@@ -9,7 +9,6 @@ import ipaddress
 import threading
 from collections.abc import Mapping
 from inspect import isawaitable
-from pathlib import Path
 from time import monotonic as _monotonic
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import uuid4
@@ -53,6 +52,7 @@ from music_app.services.auth_session_csrf import (
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
 from music_app.services.auth_tokens import hash_opaque_token
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
+from music_app.template_environment import create_template_environment
 
 
 router = APIRouter()
@@ -70,9 +70,7 @@ _SESSION_CSRF_COOKIE = "__Host-album_haven_csrf"
 _FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 _MAXIMUM_BODY_BYTES = 8_192
 _PUBLIC_RECOVERY_MINIMUM_SECONDS = 0.5
-_FALLBACK_TEMPLATES = Jinja2Templates(
-    directory=str(Path(__file__).resolve().parent.parent / "templates")
-)
+_FALLBACK_TEMPLATES = Jinja2Templates(env=create_template_environment())
 
 
 def _no_store(response: Response) -> Response:

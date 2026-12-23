@@ -104,6 +104,20 @@ export class GlobalPlayer extends BasePage {
     });
   }
 
+  // The listens this device keeps until the server has stored them (player-listen-outbox.js).
+  async readKeptListens() {
+    const { origins } = await this.page.context().storageState({ indexedDB: true });
+    return origins.flatMap(({ indexedDB = [] }) => indexedDB)
+      .filter(({ name }) => name === 'album-haven-listen-outbox')
+      .flatMap(({ stores }) => stores)
+      .flatMap(({ records }) => records)
+      .map(({ value }) => ({
+        session: value.payload.session_id,
+        heardSeconds: Number(value.payload.measured_listened_seconds),
+        refused: value.failed,
+      }));
+  }
+
   async isConnected(playerHandle) {
     // parity-check: allow-read-only-measurement-evaluate -- verify the original player node remains mounted
     return playerHandle.evaluate((player) => player.isConnected);

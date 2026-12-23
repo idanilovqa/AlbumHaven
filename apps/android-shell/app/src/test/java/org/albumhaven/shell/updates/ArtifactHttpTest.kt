@@ -4,6 +4,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.albumhaven.shell.ShellChannel
 import org.albumhaven.shell.net.ShellSession
@@ -15,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.net.ServerSocket
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
@@ -24,6 +26,7 @@ import java.security.spec.ECGenParameterSpec
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class ArtifactHttpTest {
     private val server = MockWebServer()
@@ -116,7 +119,7 @@ class ArtifactHttpTest {
     }
 
     @Test
-    fun `signed out, refused and unsupported devices are reported`() {
+    fun `signed out, refused, unsupported and not yet ready devices are reported`() {
         backend.signedOut = true
         assertEquals(FetchResult.Denied(AccessFailure.SIGNED_OUT), http.fetchManifest(manifestUrl))
         assertEquals(ArtifactHttp.Resolution.Denied(AccessFailure.SIGNED_OUT), http.resolveApk(manifestAt(), 1 shl 20))
@@ -130,7 +133,60 @@ class ArtifactHttpTest {
         val before = backend.attestations
         assertEquals(FetchResult.Denied(AccessFailure.DEVICE_UNSUPPORTED), http.fetchManifest(manifestUrl))
         assertEquals(before, backend.attestations)
+
+        keys.unsupported = false
+        keys.pending = DeviceKey.Pending
+        assertEquals(FetchResult.Denied(AccessFailure.DEVICE_KEY_PENDING), http.fetchManifest(manifestUrl))
+        keys.pending = DeviceKey.Offline
+        assertEquals(FetchResult.Denied(AccessFailure.DEVICE_KEY_OFFLINE), http.fetchManifest(manifestUrl))
+        assertEquals(before, backend.attestations)
+
+        // Nothing remembers it: the next check, with a key, attests and reads the manifest.
+        keys.pending = null
+        assertTrue(http.fetchManifest(manifestUrl) is FetchResult.Body)
+        assertEquals(before + 1, backend.attestations)
     }
+
+    @Test
+    fun `a refused connection is the server unreachable, for the check and the download`() {
+        val unreachable = ArtifactHttp(OkHttpClient(), ShellSession({ closedOrigin }) { "" }, ShellChannel.SANDBOX, keys, ids)
+        val url = "$closedOrigin/artifacts/android/sandbox/manifest.json"
+        assertEquals(FetchResult.Denied(AccessFailure.SERVER_UNREACHABLE), unreachable.fetchManifest(url))
+        assertEquals(
+            ArtifactHttp.Resolution.Denied(AccessFailure.SERVER_UNREACHABLE),
+            unreachable.resolveApk(manifest().copy(apkUrl = "$closedOrigin/artifacts/android/sandbox/album-haven-2.apk"), 1 shl 20),
+        )
+    }
+
+    @Test
+    fun `a timeout is the server unreachable, for the check and the download`() {
+        val slow = ArtifactHttp(
+            OkHttpClient.Builder().readTimeout(200, TimeUnit.MILLISECONDS).build(),
+            ShellSession({ origin }) { "__Host-album_haven_session=s; __Host-album_haven_csrf=c" }, ShellChannel.SANDBOX, keys, ids,
+        )
+        backend.stallManifest = true
+        assertEquals(FetchResult.Denied(AccessFailure.SERVER_UNREACHABLE), slow.fetchManifest(manifestUrl))
+        backend.stallManifest = false
+        backend.stallDownload = true
+        assertEquals(ArtifactHttp.Resolution.Denied(AccessFailure.SERVER_UNREACHABLE), slow.resolveApk(manifestAt(), 1 shl 20))
+    }
+
+    @Test
+    fun `a connection that breaks off mid-answer is the server unreachable`() {
+        backend.dropManifestBody = true
+        assertEquals(FetchResult.Denied(AccessFailure.SERVER_UNREACHABLE), http.fetchManifest(manifestUrl))
+    }
+
+    @Test
+    fun `a server that answers with an error was reached`() {
+        backend.manifestCode = 503
+        assertEquals(FetchResult.Failed, http.fetchManifest(manifestUrl))
+        backend.downloadCode = 503
+        assertEquals(ArtifactHttp.Resolution.Failed, http.resolveApk(manifestAt(), 1 shl 20))
+    }
+
+    /** An origin nothing listens on, so connecting is refused. */
+    private val closedOrigin: String by lazy { ServerSocket(0).use { "http://127.0.0.1:${it.localPort}" } }
 
     @Test
     fun `an untrusted host is never contacted`() {
@@ -165,7 +221,7 @@ class ArtifactHttpTest {
         backend.manifestCode = 404
         assertEquals(FetchResult.Failed, http.fetchManifest(manifestUrl))
         server.close()
-        assertEquals(FetchResult.Failed, http.fetchManifest(manifestUrl))
+        assertEquals(FetchResult.Denied(AccessFailure.SERVER_UNREACHABLE), http.fetchManifest(manifestUrl))
     }
 
     @Test
@@ -212,14 +268,16 @@ class ArtifactHttpTest {
         val pairs = mutableMapOf<String, KeyPair>()
         val challenges = mutableListOf<String>()
         var unsupported = false
+        var pending: DeviceKey? = null
 
-        override fun create(alias: String, challenge: ByteArray): List<ByteArray>? {
-            if (unsupported) return null
+        override fun create(alias: String, challenge: ByteArray): DeviceKey {
+            if (unsupported) return DeviceKey.Unsupported
+            pending?.let { return it }
             challenges += Base64.getUrlEncoder().withoutPadding().encodeToString(challenge)
             val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
             pairs[alias] = pair
             // The fake server reads the leaf as the key itself.
-            return listOf(pair.public.encoded, byteArrayOf(1))
+            return DeviceKey.Attested(listOf(pair.public.encoded, byteArrayOf(1)))
         }
 
         override fun sign(alias: String, data: ByteArray): ByteArray? = pairs[alias]?.let { pair ->
@@ -248,6 +306,10 @@ class ArtifactHttpTest {
         var downloadLength = "4096"
         var downloadLocation: String? = null
         var movedLength = "4096"
+        var downloadCode = 200
+        var stallManifest = false
+        var stallDownload = false
+        var dropManifestBody = false
 
         @Synchronized
         override fun dispatch(request: RecordedRequest): MockResponse {
@@ -272,12 +334,19 @@ class ArtifactHttpTest {
                     json(200, JSONObject().put("deviceKey", id).toString())
                 }
                 path.startsWith("/artifacts/android/download/") -> when {
+                    stallDownload -> MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).build()
+                    downloadCode != 200 -> MockResponse.Builder().code(downloadCode).build()
                     path == "/artifacts/android/download/moved" -> MockResponse.Builder().addHeader("Content-Length", movedLength).build()
                     downloadLocation != null -> MockResponse.Builder().code(302).addHeader("Location", downloadLocation!!).build()
                     else -> MockResponse.Builder().addHeader("Content-Length", downloadLength).build()
                 }
                 else -> signed(request) ?: if (path.endsWith("manifest.json") || path.endsWith("index.json")) {
-                    MockResponse.Builder().code(manifestCode).body(manifestBody).build()
+                    when {
+                        stallManifest -> MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).build()
+                        dropManifestBody -> MockResponse.Builder().body("x".repeat(512))
+                            .onResponseBody(SocketEffect.CloseSocket()).build()
+                        else -> MockResponse.Builder().code(manifestCode).body(manifestBody).build()
+                    }
                 } else if (path.startsWith("/artifacts/android/sandbox/rebuild/")) {
                     json(rebuildCode, "{}")
                 } else {

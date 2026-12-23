@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // INT-028 (owner, 11-08): a suggested cover that is also selected shows both frames — the blue selection and the
 // green suggestion ring. Selecting it never hides the green one.

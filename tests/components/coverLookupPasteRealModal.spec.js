@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (sandbox2, 11-28): in the real lookup, extracting a picture the lookup already shows — a PASTED IMAGES
 // card or a LOCAL image — must add no card and must scroll to that card with the green glow. The lookup is opened

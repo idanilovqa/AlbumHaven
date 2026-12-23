@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from music_app.services.media_host_roots import root_request_scope, bounded_directories
 
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.log_history import HistoryScope, history_scope_for_request
 
 import inspect
@@ -1137,9 +1138,10 @@ async def _with_problematic_files_origin_album(
             PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_album_payload_by_track_paths,
             (origin_paths - edited_paths) or edited_paths,
         )
-    except Exception:
+    except Exception as error:
         # The save stands; without its entry the client keeps the list until it reconciles.
-        _asgi_logger(request).warning("Problematic Files entry of a saved album could not be read.", exc_info=True)
+        await log_caught_off_event_loop(
+            _asgi_logger(request).warning, "Problematic Files entry of a saved album could not be read.", error=error)
         response.pop("updated_problematic_album", None)
     return response
 
@@ -1162,8 +1164,9 @@ async def _with_committed_folds(
         return value
     try:
         folds = await run_in_threadpool(decide_committed_folds, _app_config(request), updates)
-    except Exception:
-        _asgi_logger(request).warning("The folds of a saved album could not be read.", exc_info=True)
+    except Exception as error:
+        await log_caught_off_event_loop(
+            _asgi_logger(request).warning, "The folds of a saved album could not be read.", error=error)
         return value
     if not folds.get("ok") or not folds.get("albums"):
         return value
@@ -2196,8 +2199,8 @@ async def tag_editor_fold_decision(request: Request) -> JSONResponse:
         return _json_response(({"ok": False, "code": "unavailable"}, 409))
     try:
         decision = await run_in_threadpool(decide_stray_folds_for_save, _app_config(request), updates)
-    except Exception:
-        _asgi_logger(request).exception("The stray fold decision failed.")
+    except Exception as error:
+        await log_caught_off_event_loop(_asgi_logger(request).exception, "The stray fold decision failed.", error=error)
         return _json_response(({"ok": False, "code": "failed"}, 503))
     if not decision["ok"]:
         _asgi_logger(request).warning(

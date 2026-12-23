@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect } from '../helpers/ownedBrowserTest.cjs';
 import { installContextRequestInterceptionGuard } from './requestInterceptionGuard.js';
 
 export function createMobileBrowserSessions(browser, context, defaults = {}) {

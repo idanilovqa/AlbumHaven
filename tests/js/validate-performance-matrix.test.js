@@ -169,7 +169,7 @@ test('workflow has nine selectable fixture-profile runners owning all 34 targets
   assert.equal(owned.length, 34);
   assert.equal(new Set(owned).size, 34);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
-  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_json\)\s*\}\}/);
+  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/);
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
   assert.match(job, /FOCUSED_PERFORMANCE_TARGETS_JSON:\s*\$\{\{\s*needs\.review_scope\.outputs\.focused_performance_targets_json\s*\}\}/);
   // An intermediate run filters each shard to its impact-selected targets.
@@ -199,14 +199,14 @@ test('validator accepts selectable shards and rejects routing and case drift', (
   assert.match(validator.validateWorkflowContract(missingResolver, contract, runnerModule, testDataMatrix).join('\n'), /resolve.*checked-in registry/i);
 
   const unclassifiedMatrix = workflow.replace(
-    '${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}',
+    '${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
     '[synthetic-large-library]',
   );
   assert.match(validator.validateWorkflowContract(unclassifiedMatrix, contract, runnerModule, testDataMatrix).join('\n'), /classified checked-in shard names/i);
 
   const throttled = workflow.replace(
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}',
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}\n      max-parallel: 4',
+    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
+    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}\n      max-parallel: 4',
   );
   assert.notEqual(throttled, workflow);
   assert.match(validator.validateWorkflowContract(throttled, contract, runnerModule, testDataMatrix).join('\n'), /throttled by max-parallel/);

@@ -29,7 +29,7 @@ const {
 
 const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 165],
-  ['cover-providers', 73],
+  ['cover-providers', 74],
   ['metadata-mutations', 64],
   ['playback-utilities', 122],
 ]);
@@ -207,7 +207,7 @@ function shardOfEachCase(shards) {
   ))));
 }
 
-test('functional shard contract is the stable packer assignment of all 424 cases', () => {
+test('functional shard contract is the stable packer assignment of all 425 cases', () => {
   const { contract, matrix, weights } = packingInputs();
   assert.equal(contract.browser, 'chrome');
   assert.equal(contract.workersPerInvocation, 1);
@@ -227,7 +227,7 @@ test('functional shard contract is the stable packer assignment of all 424 cases
     assert.ok(shard.suitePrerequisites.length > 0, `${shard.name} must declare prerequisites`);
   }
   const cases = ownedCases(contract);
-  assert.equal(cases.length, 424);
+  assert.equal(cases.length, 425);
   for (const [suite, count] of EXPECTED_SUITE_COUNTS) {
     assert.equal(cases.filter((ownedCase) => ownedCase.suite === suite).length, count, suite);
   }
@@ -1891,7 +1891,7 @@ test('functional workflow runs every generated job at once on Windows, each shar
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_json\)\s*\}\}/);
+  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_run_json\)\s*\}\}/);
   assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
   assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
   assert.match(jobScript, /run-functional-lane\.ps1/);
@@ -2049,7 +2049,7 @@ test('functional workflow fetches the exact read-only fixture through a trusted 
   )?.[0] || '';
   assert.match(trustedCheckout, /TRUSTED_BASE_SHA:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \|\| github\.event\.before\s*\}\}/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\\.trusted-ci\s/);
-  assert.match(trustedCheckout, /sparse-checkout set --cone scripts\/ci\s[\s\S]*checkout --quiet --detach \$env:TRUSTED_BASE_SHA\s/);
+  assert.match(trustedCheckout, /git --no-replace-objects archive --format=zip "--output=\$archive" \$env:TRUSTED_BASE_SHA -- scripts\/ci\s/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);
 
   const fetchStep = job.match(/- name:\s*Fetch functional fixture[\s\S]*?(?=\n\s+- name:)/i)?.[0] || '';
@@ -2790,4 +2790,35 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
   const chargedAt = output.indexOf(strayPath);
   const rerunGuardAt = output.search(/"invocation":"[^"]*-retry"/u);
   assert.ok(chargedAt >= 0 && rerunGuardAt > chargedAt);
+});
+
+test('every trusted fixture downloader reads the base from its checkout and fetches only a lagging base, authenticated', () => {
+  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
+  assert.equal(steps.length, 3);
+  // A step's body ends before the comment lines that introduce the next step.
+  const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
+  assert.equal(new Set(bodies).size, 1, 'the three trusted downloaders must stay identical');
+  const [body] = bodies;
+  // Run 51074597324: an anonymous fetch from github.com answered 403. The first parent needs no network.
+  assert.doesNotMatch(body, /git init|sparse-checkout|--filter=blob:none/);
+  assert.match(body, /\$parent = git --no-replace-objects rev-parse HEAD\^1\n/);
+  assert.match(body, /git --no-replace-objects archive /);
+  const lagging = body.slice(body.indexOf('if ($parent -ne $env:TRUSTED_BASE_SHA) {'), body.indexOf('$archive = '));
+  assert.match(lagging, /GIT_CONFIG_KEY_0 = 'http\.https:\/\/github\.com\/\.extraheader'/);
+  assert.match(lagging, /git fetch --quiet --no-tags --depth=1 origin \$env:TRUSTED_BASE_SHA\n/);
+  assert.match(lagging, /Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0\n/);
+  assert.equal((body.match(/git fetch /g) || []).length, 1, 'the only fetch is the lagging-base path');
+  for (const step of steps) {
+    assert.match(step, /GITHUB_TOKEN: \$\{\{ github\.token \}\}\n/);
+    assert.doesNotMatch(step, /secrets\./);
+  }
+  for (const job of ['e2e_performance_library_image', 'e2e_performance_ci', 'e2e_functional']) {
+    const start = workflow.indexOf(`\n  ${job}:\n`);
+    const checkout = workflow.slice(start).match(/uses: actions\/checkout@v5\n\s+with:\n[\s\S]*?(?=\n\s+- name:)/)[0];
+    assert.match(checkout, /^\s+fetch-depth: 2$/m, `${job} must check out the trusted base as the first parent`);
+    // Straight after the checkout, before any script of the tested commit could change what .git answers.
+    const names = workflow.slice(start + 1).split(/\n  [a-z_0-9]+:\n/)[0].match(/^      - name: .*$/gm).map((line) => line.slice(14));
+    assert.deepEqual(names.slice(0, 2), ['Checkout pull request', 'Checkout trusted fixture downloader'], job);
+  }
 });

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner 2026-12-11: folding or unfolding the side panel must not soften the gallery covers or drop the cards'
 // thin frame while the gallery follows the panel's edge. Drives the production fold toggle

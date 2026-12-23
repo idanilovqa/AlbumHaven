@@ -734,9 +734,12 @@ class _EditTagsDatabase:
         return Intents
 
 
-@pytest.mark.parametrize("edit", ["in-memory-album-move", "postgres-exception", "postgres-album-move"])
+# The contract forbids Postgres, so a save that changes a field the fold rule reads fails its fold read as a database
+# failure does: the save still answers, without folds, and the warning carries its traceback, logged off the event
+# loop (run 51058187926 formatted it on the loop, a 256 ms EventLoopStall). A successful fold read is not measured here.
+@pytest.mark.parametrize("edit", ["in-memory-album-move", "postgres-exception", "postgres-album-move-fold-read-fails"])
 def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_track_count(
-    library_app, tmp_path, monkeypatch, edit,
+    library_app, tmp_path, monkeypatch, caplog, edit,
 ):
     from music_app.routes import api_wave_a_asgi_routes
     from music_app.services import edit_state, ignored_repairs, log_history, save_tasks
@@ -789,6 +792,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             (save_tasks, "_media_writes", lambda: _OneStatementReservations(database)),
         ):
             monkeypatch.setattr(owner, name, stand_in)
+        caplog.clear()
         update = {"exception_type": "Non-album rarity"} if edit == "postgres-exception" else {"album": "Tender Buttons (Demos)"}
         payload = {
             "confirmed": True,
@@ -809,6 +813,12 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             (InMemoryTrackReferences.reference(moved), written)
         ]
         assert save_task_result(result["save_task_id"])["status"] == "completed"
+        fold_warnings = [
+            (record.levelname, record.exc_info is not None) for record in caplog.records
+            if record.getMessage() == "The folds of a saved album could not be read."
+        ]
+        assert fold_warnings == ([("WARNING", True)] if edit.endswith("fold-read-fails") else [])
+        assert "folds" not in result
         # Persisted and published: the store holds the edit, and the live cache
         # entry and the published albums reflect it.
         assert database.persisted_paths in ([], [{moved}])
@@ -825,7 +835,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
             assert [album.key for album in index.albums_with_any_track({moved})] == ["broadcast::tender buttons (demos)"]
             (source,) = index.albums_with_any_track({sibling})
             assert source.key == "broadcast::tender buttons" and len(source.tracks) == 11
-        if edit == "postgres-album-move":
+        if edit == "postgres-album-move-fold-read-fails":
             # The moved track and its former album share that album's cover.
             assert live_entry["cover_inherited_from_structural_edit"] is True
             assert dict.__getitem__(file_cache, sibling)["cover_inherited_from_structural_edit"] is True

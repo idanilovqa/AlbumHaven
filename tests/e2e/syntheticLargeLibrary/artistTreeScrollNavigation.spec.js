@@ -65,37 +65,32 @@ async function resolveRenderedAnchorArtist(page, artist, visited = new Set()) {
     throw new Error(`Anchor resolution cycle for ${[...visited, artist].join(' -> ')}`);
   }
   visited.add(artist);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    // parity-check: allow-read-only-measurement-evaluate -- build the production root-anchor URL
-    const url = await page.evaluate(targetArtist => buildApiUrl({
-      ...state.view,
-      surface_request: 'albums',
-      query: '',
-      selected_artist: '',
-      all_artists_active: true,
-      related_filter_artists: [],
-      primary_filter_active: false,
-    }, { galleryAnchorArtist: targetArtist }), artist);
-    const response = await authenticatedPageGet(page, new URL(url, page.url()).href, {
-      headers: { Accept: 'application/json' },
-    });
-    const body = await response.text();
-    if (response.status() === 409 && attempt < 4) {
-      await page.waitForTimeout(100);
-      continue;
-    }
-    expect(
-      response.ok(),
-      `Expected an anchor page for ${artist}; received ${response.status()}: ${body.slice(0, 300)}`,
-    ).toBe(true);
-    const payload = JSON.parse(body);
-    const renderedArtist = String(payload.gallery_page?.anchor_group_artist || '').trim();
-    expect(renderedArtist, `Expected ${artist} to resolve to a rendered gallery group`).not.toBe('');
-    return renderedArtist === artist
-      ? renderedArtist
-      : resolveRenderedAnchorArtist(page, renderedArtist, visited);
-  }
-  throw new Error(`Expected an anchor page for ${artist}`);
+  // parity-check: allow-read-only-measurement-evaluate -- build the production root-anchor URL
+  const url = await page.evaluate(targetArtist => buildApiUrl({
+    ...state.view,
+    surface_request: 'albums',
+    query: '',
+    selected_artist: '',
+    all_artists_active: true,
+    related_filter_artists: [],
+    primary_filter_active: false,
+  }, { galleryAnchorArtist: targetArtist }), artist);
+  const response = await authenticatedPageGet(page, new URL(url, page.url()).href, {
+    headers: { Accept: 'application/json' },
+  });
+  const body = await response.text();
+  // No retry: without a cursor this page answers 409 only for an album deleted while it was read, and nothing
+  // in this setup deletes one.
+  expect(
+    response.ok(),
+    `Expected an anchor page for ${artist}; received ${response.status()}: ${body.slice(0, 300)}`,
+  ).toBe(true);
+  const payload = JSON.parse(body);
+  const renderedArtist = String(payload.gallery_page?.anchor_group_artist || '').trim();
+  expect(renderedArtist, `Expected ${artist} to resolve to a rendered gallery group`).not.toBe('');
+  return renderedArtist === artist
+    ? renderedArtist
+    : resolveRenderedAnchorArtist(page, renderedArtist, visited);
 }
 async function resolveDistinctFarTargets(page, artists, fractions) {
   const targets = [];
@@ -326,6 +321,7 @@ test.describe('FTC-GALLERY-NAV-032 synthetic-large Artist Tree scroll navigation
       const box = await ui.galleryScroll.boundingBox();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.wheel(0, 240);
+      // Paces the wheel steps, as a person scrolling does, while the distance is sampled.
       await page.waitForTimeout(80);
       if (continuationPending) {
         // parity-check: allow-read-only-measurement-evaluate -- sample distance to the old hard boundary

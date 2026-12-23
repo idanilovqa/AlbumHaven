@@ -733,11 +733,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await control.click();
     const [popup, request] = await Promise.all([opened, navigation]);
     expect(request.frame()).toBe(popup.mainFrame());
-    // A read can land while the tab commits its navigation; read again until one completes.
-    await expect(async () => {
-      // parity-check: allow-read-only-measurement-evaluate -- read whether the new tab holds a handle to the app
-      expect(await popup.evaluate(() => window.opener)).toBeNull();
-    }).toPass({ timeout: 15000 });
+    // Asked of the browser, not of the tab's page: that site may keep navigating, and a read inside it then never
+    // completes. Playwright's popup.opener() cannot tell: it names the app page for a noopener tab too.
+    const session = await page.context().newCDPSession(popup);
+    const { targetInfo } = await session.send('Target.getTargetInfo');
+    expect(targetInfo.canAccessOpener, 'the new tab holds no handle to the app').toBe(false);
     await popup.close();
   }
 
@@ -1541,6 +1541,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
           listScrollTop: Number(document.querySelector(selectors.sidebarListSelector)?.scrollTop || 0),
           listKeys: Array.from(list?.querySelectorAll(selectors.listItemSelector) || [])
             .map(row => String(row.getAttribute('data-problematic-album-key') || '')),
+          // The virtual list's window, as it last rendered.
+          listVirtualStart: String(list?.dataset.problematicVirtualStart ?? ''),
+          listVirtualEnd: String(list?.dataset.problematicVirtualEnd ?? ''),
           mutationOverlayVisible: Boolean(document.querySelector(selectors.mutationOverlaySelector)),
           // What the user can see: Settings open with its body shown (not held for a pending section).
           visible: Boolean(overlay && !overlay.hidden && !overlay.hasAttribute('data-utility-tab-pending')),

@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');
 
 const repositoryRoot = path.resolve(__dirname, '../..');

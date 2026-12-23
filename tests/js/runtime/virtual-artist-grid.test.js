@@ -7512,10 +7512,15 @@ test('first touch scroll advances semantic ownership before it starts pagination
   context.loadNextRootGalleryPage = () => {
     paginationOwnerGenerations.push(virtualGrid.getUserScrollIntentGeneration());
   };
+  const frames = [];
+  context.scheduleBrowserAnimationFrame = callback => frames.push(callback);
 
   scrollEl.dispatchEvent({ type: 'touchstart', touches: [{}], target: scrollEl });
   scrollEl.scrollTop = 24;
   scrollEl.dispatchEvent({ type: 'scroll' });
+  // Pagination starts in the scroll's render frame, once its rows are drawn.
+  assert.deepEqual(paginationOwnerGenerations, []);
+  frames[virtualGrid._raf - 1]();
 
   assert.deepEqual(paginationOwnerGenerations, [1, 1]);
   scrollEl.dispatchEvent({ type: 'touchend', touches: [], target: scrollEl });

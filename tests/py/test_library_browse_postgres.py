@@ -19333,6 +19333,70 @@ def test_live_watcher_artist_change_patches_families_at_once_without_a_rebuild(
     assert 'Owner' not in sidebar
 
 
+_ARTIST_LISTINGS = ('library.local_artist_search_projection', 'library.local_artist_search_projection_current_entries',
+                    'library.gallery_membership_headers', 'library.gallery_artist_tree_blocks',
+                    'library.gallery_artist_tree_upper_blocks')
+
+
+def test_live_a_retired_artist_leaves_every_artist_listing_without_a_library_wide_mark(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection,
+):
+    """0483: the artist 0431 retires at commit journals nothing, and no artist search, tree or header row
+    still names it; the change's own album marks were published in its transaction."""
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    entry = fixture.entry('Owner/Album/01.flac')
+    fixture.seed(entry)
+    _run_queued_projection_refresh(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert sum(connection.execute(f"select count(*) as n from {table} listing"
+                                      f" where to_jsonb(listing)::text ~ '\\mOwner\\M'").fetchone()['n']
+                   for table in _ARTIST_LISTINGS), 'listed before the change'
+
+    _reconcile_watched_track(fixture, {**entry, 'artist': 'Guest', 'album_artist': 'Guest'})
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select count(*) as n from library.local_artists where name = 'Owner'"
+                                  ).fetchone()['n'] == 0, 'retired at commit'
+        assert connection.execute('select album_id from library.local_relation_dirty_albums').fetchall() == []
+        for table in _ARTIST_LISTINGS:
+            assert connection.execute(f"select count(*) as n from {table} listing"
+                                      f" where to_jsonb(listing)::text ~ '\\mOwner\\M'").fetchone()['n'] == 0, table
+
+
+def test_live_an_artist_deleted_with_albums_journals_those_albums_and_a_new_artist_still_journals_the_library(
+    watcher_repair_inventory,
+):
+    """0483: an artist row deleted while it still has an album and a credit (artist_id set null, the credit
+    cascaded) journals that album through the album's own triggers; inserting or renaming an artist without
+    albums still journals album zero."""
+    from tests.e2e.support import isolatedPostgres
+
+    fixture = watcher_repair_inventory
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("select id, library_id, artist_id from library.local_albums").fetchone()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("delete from library.local_artists where id = %s", (album['artist_id'],))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums order by album_id")] == [album['id']]
+        connection.rollback()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'lone', 'Lone')"
+            " returning id", (album['library_id'],)).fetchone()['id']
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [0], 'insert'
+        connection.commit()
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("update library.local_artists set name = 'Lone Again' where id = %s", (artist_id,))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [0], 'update'
+        connection.rollback()
+
+
 def test_live_targeted_publication_keeps_another_writers_album_change_queued(
     watcher_repair_inventory, monkeypatch,
 ):

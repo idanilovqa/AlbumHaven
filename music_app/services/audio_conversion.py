@@ -36,6 +36,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 
 from music_app.services.one_file_gaps import FRAMES_PER_SECOND
@@ -64,7 +65,9 @@ _AUDIO_LINE = re.compile(r"Audio: (?P<codec>\w+)[^\n]*?, (?P<rate>\d+) Hz, (?P<l
                          r"(?: \((?P<bits>\d+) bit\))?")
 
 NOT_ENOUGH_SPACE = "There is not enough free disk space to convert this album."
-SOURCE_CHANGED = "A file of this album changed since it was approved, so nothing was converted."
+# The code of a source changed since its approval (the Edits Queue clears that approval); its sentence names the file.
+SOURCE_CHANGED = "source_changed"
+SOURCE_CHANGED_TEXT = "{name} changed after it was approved, so nothing was written. Approve it again."
 FLOAT_AUDIO = "This album's audio is floating-point, which FLAC and MP3 cannot hold unchanged, so it was not converted."
 NOT_PROVEN = "The converted files did not match the original audio, so nothing was kept."
 NOT_READ = "This album's audio could not be read, so nothing was converted."
@@ -120,12 +123,20 @@ class WrittenPart:
 @dataclass(frozen=True)
 class ConversionResult:
     ok: bool
-    reason: str | None
+    reason: str | None  # the sentence for the Edits Queue row
     parts: tuple[WrittenPart, ...] = ()
+    # A refusal's stable code, to act on without comparing sentences: source_changed, final_path_taken, float_audio,
+    # depth_not_flac, dsd_too_fast, uncovered_audio, not_enough_space, not_read, damaged_audio, tags_not_kept or
+    # not_proven.
+    code: str | None = None
 
 
 class ConversionRefused(Exception):
-    """Why nothing was kept, in words for the Edits Queue row."""
+    """Why nothing was kept: a stable code and the sentence for the Edits Queue row."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(reason)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -154,7 +165,7 @@ def convert_album(plan: ConversionPlan, *, ffmpeg_executable: str,
         return ConversionResult(True, None, tuple(_convert(plan, ffmpeg_executable, disk_usage, written)))
     except ConversionRefused as refusal:
         _remove(written)
-        return ConversionResult(False, str(refusal))
+        return ConversionResult(False, str(refusal), (), refusal.code)
     except BaseException:
         _remove(written)
         raise
@@ -170,13 +181,13 @@ def _convert(plan: ConversionPlan, ffmpeg: str, disk_usage: Callable[[str], obje
         if part.final_path.suffix.casefold() != f".{plan.target}":
             raise ValueError(f"a {plan.target} part's final path ends in .{plan.target}")
         if part.final_path.exists():
-            raise ConversionRefused(f"A file named {part.final_path.name} is already there, so nothing was converted.")
-    if not all(unchanged_since(source.path, source.identity) for source in plan.sources):
-        raise ConversionRefused(SOURCE_CHANGED)
+            raise ConversionRefused("final_path_taken",
+                                    f"A file named {part.final_path.name} is already there, so nothing was converted.")
+    _check_unchanged(plan)
     audio = [_probe(ffmpeg, source.path) for source in plan.sources]
     for found in audio:
         if not found.dsd and found.sample_format in _FLOAT_FORMATS:
-            raise ConversionRefused(FLOAT_AUDIO)
+            raise ConversionRefused("float_audio", FLOAT_AUDIO)
     by_source = _parts_by_source(plan)
     _check_space(plan, audio, disk_usage)
     cover = _cover_file(plan, written)
@@ -188,9 +199,14 @@ def _convert(plan: ConversionPlan, ffmpeg: str, disk_usage: Callable[[str], obje
         _remove([cover])
         written.remove(cover)
     # The originals must still be the approved ones once the parts exist.
-    if not all(unchanged_since(source.path, source.identity) for source in plan.sources):
-        raise ConversionRefused(SOURCE_CHANGED)
+    _check_unchanged(plan)
     return [results[number] for number in sorted(results)]
+
+
+def _check_unchanged(plan: ConversionPlan) -> None:
+    for source in plan.sources:
+        if not unchanged_since(source.path, source.identity):
+            raise ConversionRefused(SOURCE_CHANGED, SOURCE_CHANGED_TEXT.format(name=source.path.name))
 
 
 def _parts_by_source(plan: ConversionPlan) -> dict[int, list[tuple[int, Part]]]:
@@ -207,7 +223,7 @@ def _parts_by_source(plan: ConversionPlan) -> dict[int, list[tuple[int, Part]]]:
                 raise ValueError("a part ends after it starts")
         # No audio is left in no part: none before the first part, none after the last.
         if numbered[0][1].start_frame != 0 or numbered[-1][1].end_frame is not None:
-            raise ConversionRefused(UNCOVERED_AUDIO)
+            raise ConversionRefused("uncovered_audio", UNCOVERED_AUDIO)
     return found
 
 
@@ -220,10 +236,10 @@ def _probe(ffmpeg: str, path: Path) -> _Audio:
         report = subprocess.run(command, check=False, capture_output=True, stdin=subprocess.DEVNULL,
                                 timeout=_TIMEOUT_SECONDS, creationflags=flags)
     except (OSError, RuntimeError, subprocess.TimeoutExpired):
-        raise ConversionRefused(NOT_READ) from None
+        raise ConversionRefused("not_read", NOT_READ) from None
     found = _AUDIO_LINE.search(report.stderr.decode(errors="replace"))
     if found is None:
-        raise ConversionRefused(NOT_READ)
+        raise ConversionRefused("not_read", NOT_READ)
     layout = found["layout"].strip()
     channels = {"mono": 1, "stereo": 2}.get(layout) or _channels_of(layout)
     fmt = found["format"]
@@ -234,7 +250,7 @@ def _probe(ffmpeg: str, path: Path) -> _Audio:
     try:
         dsd = bool(_DSD_CODEC.match(found["codec"])) or (found["codec"] == "wavpack" and wavpack_holds_dsd(path))
     except OSError:
-        raise ConversionRefused(NOT_READ) from None
+        raise ConversionRefused("not_read", NOT_READ) from None
     return _Audio(found["codec"], int(found["rate"]), channels, fmt, bits, seconds, dsd)
 
 
@@ -245,7 +261,7 @@ def _channels_of(layout: str) -> int:
     named = re.match(r"(\d+)\.(\d+)", layout)
     if named:
         return int(named.group(1)) + int(named.group(2))
-    raise ConversionRefused(NOT_READ)
+    raise ConversionRefused("not_read", NOT_READ)
 
 
 def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[str], list[str]]:
@@ -254,7 +270,7 @@ def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[
         if audio.dsd:
             rate, bits = audio.rate // 2, 24
             if rate > _FLAC_DSD_RATE_LIMIT:
-                raise ConversionRefused(DSD_TOO_FAST)
+                raise ConversionRefused("dsd_too_fast", DSD_TOO_FAST)
             return rate, bits, [f"aresample={rate}:resampler=soxr:precision=28:osf=s32"], [
                 "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"]
         if audio.bits == 16 and audio.sample_format.startswith("s16"):
@@ -263,8 +279,9 @@ def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[
             return audio.rate, audio.bits, [], [
                 "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", str(audio.bits),
                 *(["-strict", "experimental"] if audio.bits == 32 else [])]
-        raise ConversionRefused(f"This album's {audio.bits or audio.sample_format}-bit audio cannot be written as FLAC "
-                                "unchanged, so it was not converted.")
+        depth = audio.bits or audio.sample_format
+        raise ConversionRefused("depth_not_flac", f"This album's {depth}-bit audio cannot be written as FLAC "
+                                                  "unchanged, so it was not converted.")
     rate = audio.rate // 2 if audio.dsd else audio.rate
     target = rate if rate in (32000, 44100, 48000) else 44100 if rate % 11025 == 0 else 48000
     filters = [*(["lowpass=f=20000"] if audio.dsd else []), *([f"aresample={target}"] if target != audio.rate else [])]
@@ -284,7 +301,7 @@ def _check_space(plan: ConversionPlan, audio: Sequence[_Audio], disk_usage: Call
         elif found.seconds:
             seconds = max(0.0, found.seconds - part.start_frame / FRAMES_PER_SECOND)
         else:
-            raise ConversionRefused(NOT_READ)
+            raise ConversionRefused("not_read", NOT_READ)
         size = seconds * (320_000 / 8 if bits is None else rate * found.channels * (2 if bits == 16 else 4))
         # Added up per drive: "Disc 1" and "Disc 2" on one drive share its free space.
         drive = _drive(part.final_path.parent)
@@ -293,7 +310,7 @@ def _check_space(plan: ConversionPlan, audio: Sequence[_Audio], disk_usage: Call
     for drive, size in needed.items():
         free = int(getattr(disk_usage(folders[drive]), "free"))
         if free < size + _SPACE_MARGIN_BYTES:
-            raise ConversionRefused(NOT_ENOUGH_SPACE)
+            raise ConversionRefused("not_enough_space", NOT_ENOUGH_SPACE)
 
 
 def _drive(folder: Path) -> object:
@@ -331,7 +348,7 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
     try:
         inputs = list(ffmpeg_input_arguments(source.path))
     except RuntimeError:
-        raise ConversionRefused(NOT_READ) from None
+        raise ConversionRefused("not_read", NOT_READ) from None
     head = [ffmpeg, "-hide_banner", "-nostdin", "-v", "error", *inputs,
             *(["-i", str(cover)] if cover is not None else [])]
     pictures = ["-map", "1:v", "-c:v", "copy", "-disposition:v", "attached_pic"] if cover is not None else []
@@ -344,7 +361,7 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
         batch.append(item)
     command = _command(head, batch, filters, rate, codec, pictures, plan, written)
     if len(subprocess.list2cmdline(command)) > _COMMAND_LIMIT:
-        raise ConversionRefused(NOT_READ)
+        raise ConversionRefused("not_read", NOT_READ)
     _run(command)
     for number, part in numbered:
         _write_tags(temp_path(plan.step_id, number, part.final_path), part.tags)
@@ -393,18 +410,59 @@ def _write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
     if not wanted:
         return
     try:
-        audio = File(path, easy=True)
+        if path.suffix.casefold() == f".{MP3}":
+            wanted = _id3_numbers(wanted)
+        audio = _part_mp3()(path) if path.suffix.casefold() == f".{MP3}" else File(path, easy=True)
         if audio.tags is None:
             audio.add_tags()
         for name, values in wanted.items():
             audio[name] = values
         audio.save()
-        kept = File(path, easy=True)
+        kept = _part_mp3()(path) if path.suffix.casefold() == f".{MP3}" else File(path, easy=True)
         same = all([str(value) for value in kept.get(name, [])] == values for name, values in wanted.items())
     except Exception:
         same = False
     if not same:
-        raise ConversionRefused(TAGS_NOT_KEPT)
+        raise ConversionRefused("tags_not_kept", TAGS_NOT_KEPT)
+
+
+def _id3_numbers(wanted: dict[str, list[str]]) -> dict[str, list[str]]:
+    """ID3 holds a track's and a disc's total beside its number ("1/12"), not in a tag of its own."""
+    numbers = dict(wanted)
+    for number, total in (("tracknumber", "tracktotal"), ("discnumber", "disctotal")):
+        counted = numbers.pop(total, None)
+        if counted and numbers.get(number) and "/" not in numbers[number][0]:
+            numbers[number] = [f"{numbers[number][0]}/{counted[0]}"]
+        elif counted:
+            raise ValueError(f"{total} without its {number}")
+    return numbers
+
+
+@cache
+def _part_mp3():
+    """MP3 with EasyID3 that also knows a comment and lyrics, for the parts alone: the app's own EasyID3 keys stay as
+    they are."""
+    from mutagen.easyid3 import EasyID3
+    from mutagen.id3 import COMM, USLT
+    from mutagen.mp3 import MP3
+
+    class PartID3(EasyID3):
+        Get, Set, Delete, List = dict(EasyID3.Get), dict(EasyID3.Set), dict(EasyID3.Delete), dict(EasyID3.List)
+
+    def write_comment(id3, _key, value):
+        id3.delall("COMM")
+        id3.add(COMM(encoding=3, lang="eng", desc="", text=list(value)))
+
+    def write_lyrics(id3, _key, value):
+        id3.delall("USLT")
+        id3.add(USLT(encoding=3, lang="eng", desc="", text="\n".join(value)))
+
+    PartID3.RegisterKey("comment", lambda id3, _key: [text for frame in id3.getall("COMM") if not frame.desc
+                                                      for text in frame.text],
+                        write_comment, lambda id3, _key: id3.delall("COMM"))
+    PartID3.RegisterKey("lyrics", lambda id3, _key: [frame.text for frame in id3.getall("USLT")], write_lyrics,
+                        lambda id3, _key: id3.delall("USLT"))
+    return type("PartMP3", (MP3,), {"ID3": PartID3})
 
 
 def _flush(path: Path) -> None:
@@ -436,7 +494,7 @@ def _prove_flac(ffmpeg: str, inputs: list[str], filters: list[str], bits: int, c
                        joined)
         lengths.append(read // (channels * (2 if bits == 16 else 4)))
     if source.digest() != joined.digest():
-        raise ConversionRefused(NOT_PROVEN)
+        raise ConversionRefused("not_proven", NOT_PROVEN)
     return lengths
 
 
@@ -450,9 +508,9 @@ def _prove_mp3(ffmpeg: str, inputs: list[str], filters: list[str], rate: int, nu
         if part.end_frame is not None:
             expected = _samples(part.end_frame, rate) - _samples(part.start_frame, rate)
             if abs(samples - expected) > _MP3_FRAME_SAMPLES:
-                raise ConversionRefused(NOT_PROVEN)
+                raise ConversionRefused("not_proven", NOT_PROVEN)
     if abs(sum(lengths) - counted) > _MP3_FRAME_SAMPLES * len(numbered):
-        raise ConversionRefused(NOT_PROVEN)
+        raise ConversionRefused("not_proven", NOT_PROVEN)
 
 
 def _decoded_samples(ffmpeg: str, path: Path, rate: int, channels: int) -> int:
@@ -487,7 +545,7 @@ def _stream(command: list[str], feed: Callable[[bytes], None]) -> None:
     """``command``'s raw output fed in chunks (a whole album's PCM never sits in memory); any error refuses."""
     code, errors, expired = _execute(command, feed)
     if expired or code != 0 or errors:
-        raise ConversionRefused(NOT_PROVEN)
+        raise ConversionRefused("not_proven", NOT_PROVEN)
 
 
 def _run(command: list[str]) -> None:
@@ -495,11 +553,11 @@ def _run(command: list[str]) -> None:
     try:
         code, errors, expired = _execute(command, None)
     except OSError:
-        raise ConversionRefused(NOT_READ) from None
+        raise ConversionRefused("not_read", NOT_READ) from None
     if not expired and errors and (code == 0 or any(_DECODE_ERROR.search(line) for line in errors)):
-        raise ConversionRefused(DAMAGED_AUDIO)
+        raise ConversionRefused("damaged_audio", DAMAGED_AUDIO)
     if expired or code != 0:
-        raise ConversionRefused(NOT_READ)
+        raise ConversionRefused("not_read", NOT_READ)
 
 
 def _execute(command: list[str], feed: Callable[[bytes], None] | None) -> tuple[int, list[bytes], bool]:

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Offline line: when the device comes back online, the line keeps saying "You're offline" until the server answers, then goes. It no longer says "Can't reach the server" for a moment while the server answers. It says the server is unavailable only once a check made since the device came back fails: at once for a refused connection, and after two unanswered checks (up to about 20 s) when the server holds the connection silently. The Android app shows the same.
+
 ## 0.12.209 - 2026-12-22
 
 - Faster opening and browsing on large libraries: the screens and requests that read the whole library on every open now read only what they show. This fixes the high findings of the whole-library reads audit. The gallery, sidebar, Home counts, artist tree, rules, cover lookup and repair screens read one page or one album through an index. The artist tree loads a window of artists around the one shown instead of the whole tree. Ten new migrations (0368, 0369, 0371, 0372, 0374, 0377–0381) add the indexes, counts and statistics these reads use.

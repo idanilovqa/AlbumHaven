@@ -71,7 +71,8 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
         _sibling_albums(root, album_count)
         image, sheet = _image_album(root / "Image Artist" / "Image Album")
         content = sheet.read_bytes()
-        written = {"library_id": 1, "cue_path": str(sheet), "audio_path": str(image), "content": content,
+        # As the Undo reads it: with its album's id, so the album is published without another read.
+        written = {"library_id": 1, "album_id": 1, "cue_path": str(sheet), "audio_path": str(image), "content": content,
                    "content_sha256": hashlib.sha256(content).hexdigest(),
                    "tracks": json.dumps([{"title": "First"}, {"title": "Second"}])}
         counts = OperationCounts()

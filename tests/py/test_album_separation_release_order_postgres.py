@@ -180,6 +180,9 @@ def test_a_rejoin_queues_one_rematch_and_waits_on_it(library):  # noqa: F811
             (library_id, local_artist_id, state, decision_source, evidence_summary)
             select library_id, artist_id, 'not_found', 'automatic', 'test' from library.local_albums
             where id = %s""", (solenium["id"],))
+        # The split's own match has ended: one queued job per artist would already cover the joined album.
+        connection.execute("""update ops.metadata_enrichment_jobs set state = 'succeeded', completed_at = now()
+            where library_id = %s and state = 'queued'""", (library_id,))
         jobs = _jobs(connection, library_id)
         refresh_album_separation_parts(connection, library_id, [solenium["id"]], MATCHING_ON)
         assert _family(connection, library_id, solenium["album_key"]) == {solenium["album_key"]: 19}

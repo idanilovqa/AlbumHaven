@@ -61,7 +61,7 @@ def _held(connection, library_id, key):
         "manual_parent": one("select parent_key from library.manual_versions where library_id = %s and child_key = %s"),
         "ignored_repairs": one("select repair_key from library.ignored_repairs where library_id = %s"
                                " and metadata ->> 'album_key' = %s"),
-        "cover": one("select metadata ->> 'remote_cover_url', metadata ->> 'cover_selection_origin'"
+        "cover": one("select metadata ->> 'remote_cover_url' as url, metadata ->> 'cover_selection_origin' as origin"
                      " from library.local_albums where library_id = %s and album_key = %s"),
     }
 

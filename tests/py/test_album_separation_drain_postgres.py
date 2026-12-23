@@ -174,7 +174,7 @@ def test_a_join_the_drain_recorded_holds_through_the_relation_passs_read_of_frac
     solenium = albums["Solenium"]
     key = solenium["album_key"]
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("update library.local_tracks set duration_seconds = 180.5 + id % 7"
+        connection.execute("update library.local_tracks set duration_seconds = 180.5 + id %% 7"
                            " where album_id = %s", (solenium["id"],))
         connection.commit()
         _drain(connection)

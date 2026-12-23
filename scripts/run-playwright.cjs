@@ -3852,6 +3852,17 @@ async function ensurePortReleased(port, options = {}) {
   );
 }
 
+// Every managed port at once, each under ensurePortReleased's own rule, so the wait before a start is the slowest
+// port's, not the sum (P9-CI-031: two ports one after the other took a steady 2 s per invocation). Waits for every
+// port before it fails, and the failure names each port that stayed busy.
+async function ensurePortsReleased(ports, options = {}) {
+  const ensurePortReleasedFn = options.ensurePortReleasedFn || ensurePortReleased;
+  const results = await Promise.allSettled([...new Set(ports)].map((port) => ensurePortReleasedFn(port, options)));
+  const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, failures.map((error) => error.message).join(' '));
+}
+
 function reportManagedPortOwners(port, options = {}) {
   const readPortOwningProcessesFn = options.readPortOwningProcessesFn || readPortOwningProcesses;
   const stderr = options.stderr || process.stderr;
@@ -4375,9 +4386,7 @@ async function main() {
       }
       let attemptStarted = false;
       try {
-        for (const managedPort of managedPorts) {
-          await ensurePortReleased(managedPort);
-        }
+        await ensurePortsReleased(managedPorts);
         attemptStarted = true;
       } finally {
         if (!attemptStarted && ownedIsolatedTempRoot) {
@@ -4485,6 +4494,7 @@ module.exports = {
     resolveManagedPortReuseTimeoutMs,
     usesManagedSupportAppPort,
     ensurePortReleased,
+    ensurePortsReleased,
     reportManagedPortOwners,
     waitForPortReleased,
     waitForReclaimedProcessesExited,

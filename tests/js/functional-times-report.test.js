@@ -86,6 +86,10 @@ test('the functional job samples its memory while its lanes run and writes the p
   assert.match(jobScript, /\(\$os\.TotalVirtualMemorySize - \$os\.FreeVirtualMemory\) \/ 1024/, 'committed: the commit limit less the free commit');
   assert.match(jobScript, /\$os\.FreePhysicalMemory \/ 1024/, 'available: free physical memory');
   assert.match(jobScript, /functional-job-memory\.json/);
+  // Each sample also as a timed line beside the lanes' stamps, with the CPU load, for a failure's moment.
+  assert.match(jobScript, /\[System\.Diagnostics\.PerformanceCounter\]::new\('Processor', '% Processor Time', '_Total'\)/);
+  assert.match(jobScript, /\$samples\.Add\(\[ordered\]@\{ at = \(Get-Date\)\.ToUniversalTime\(\)\.ToString\('o'\); cpuPercent = /);
+  assert.match(jobScript, /Write-Host "\[functional-job-sample\] \$\(ConvertTo-Json -InputObject \$sample -Compress\)"/);
   const workflow = readPrGates();
   assert.match(workflow, /functional-times-report\.cjs --plan [^\n]*`\r?\n\s+--started-at [^\n]*`\r?\n\s+--memory "\$env:RUNNER_TEMP\\functional-job-memory\.json" --summary \$env:GITHUB_STEP_SUMMARY\r?\n/);
 });

@@ -104,14 +104,19 @@ def separation_tracks_sql(album_ids: str) -> str:
     the sources that answer (matching_parameters)."""
     _WAITING_SQL = _waiting_sql()
     return f"""
-with families as (
-  select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
-  where library_id = %(library_id)s and id = any({album_ids})
+with families as materialized (
+  -- Each family with its albums, read here once.
+  select given.base_key, members.albums
+  from (select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
+        where library_id = %(library_id)s and id = any({album_ids})) given
+  cross join lateral (
+    select array_agg(albums) as albums from library.local_albums albums
+    where albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = given.base_key
+  ) members
 ), family_releases as (
   select families.base_key, jsonb_agg(decided.release) as releases
   from families
-  join library.local_albums family
-    on family.library_id = %(library_id)s and split_part(family.album_key, '::part::', 1) = families.base_key
+  cross join lateral unnest(families.albums) family
   cross join lateral (
     select jsonb_build_object('source', 'musicbrainz', 'album_key', family.album_key,
       'release', decisions.release_mbid::text, 'quality', decisions.match_quality, 'pairs', decisions.track_pairing,
@@ -137,11 +142,12 @@ with families as (
 ), family_waiting as (
   select families.base_key, bool_or({_WAITING_SQL}) as waiting
   from families
-  join library.local_albums family
-    on family.library_id = %(library_id)s and split_part(family.album_key, '::part::', 1) = families.base_key
-  left join library.local_artists artists on artists.id = family.artist_id
-  left join library.local_artist_musicbrainz_matches matches
-    on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+  cross join lateral unnest(families.albums) family
+  left join lateral (select keyed.* from library.local_artists keyed where keyed.id = family.artist_id
+                     offset 0) artists on true
+  left join lateral (select keyed.* from library.local_artist_musicbrainz_matches keyed
+                     where keyed.library_id = artists.library_id and keyed.local_artist_id = artists.id
+                     offset 0) matches on true
   where exists (select 1 from {album_tracks_sql("family")} where tracks.library_id = family.library_id)
   group by families.base_key
 ), family_state as (
@@ -164,8 +170,7 @@ select families.base_key as album_key, albums.album_key as current_key, albums.i
 from families
 left join family_waiting on family_waiting.base_key = families.base_key
 join family_state on family_state.base_key = families.base_key
-join library.local_albums albums
-  on albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = families.base_key
+cross join lateral unnest(families.albums) albums
 left join lateral {album_tracks_sql("albums")} on tracks.library_id = albums.library_id
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 union all

@@ -310,3 +310,57 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
     with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
         connection.execute("update library.musicbrainz_written_cue_sheets set inactive_path = '' where id = %s",
                            (written["id"],))
+
+
+def test_a_waiting_cue_sheet_row_is_read_for_the_writer_alone_and_never_once_undone(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    repository.refresh(observed_at=NOW)
+    assert [row["field"] for row in repository.album_write(album_key="rel-cedar", picked=True)["rows"]] == ["cue"]
+    # Write to files leaves a waiting row alone.
+    assert repository.album_write(album_key="rel-cedar")["rows"] == []
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field,"
+            " disc_number, track_number, current_value, proposed_value, decision, decided_at)"
+            " values (%s, 'rel-cedar', 'cue', 0, 0, %s, '3', 'undone', %s)", (library_id, FLAC, NOW))
+    repository.refresh(observed_at=NOW)
+    assert repository.album_write(album_key="rel-cedar", picked=True)["rows"] == []
+
+
+def test_the_catch_up_pages_the_sheet_rows_by_key_and_keeps_how_far_it_got(monkeypatch):
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
+    repository.refresh(observed_at=NOW)
+    assert repository.one_file_sheet_albums(after="", limit=20) == ["rel-cedar"]
+    assert repository.one_file_sheet_albums(after="rel-cedar", limit=20) == []
+    assert repository.sheet_catch_up() is None
+    repository.save_sheet_catch_up(after="rel-cedar", observed_at=NOW)
+    assert repository.sheet_catch_up() == "rel-cedar"
+    repository.save_sheet_catch_up(after=None, observed_at=NOW)
+    assert repository.sheet_catch_up() is None
+    with isolatedPostgres._connect(setup_url) as connection:
+        row = connection.execute("select after_album_key, finished_at from ops.musicbrainz_one_file_sheet_catch_up"
+                                 ).fetchone()
+    assert row["after_album_key"] is None and row["finished_at"] == NOW
+    # The page is an index range of the rows' kind index, not a walk of every row.
+    with isolatedPostgres._connect(setup_url) as connection:
+        from music_app.services.musicbrainz_corrections_postgres import _SHEET_ALBUMS_SQL
+
+        connection.execute("set enable_seqscan = off")
+        plan = "\n".join(str(next(iter(row.values()))) for row in connection.execute(
+            "explain " + _SHEET_ALBUMS_SQL, {"after": "", "limit": 20}).fetchall())
+    assert "local_album_musicbrainz_correction_rows_kind_idx" in plan
+
+
+def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypatch):
+    from music_app.services import one_file_sheet_requests
+
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
+    handed: list[list[str]] = []
+    one_file_sheet_requests.listen(handed.append)
+    try:
+        repository.refresh(observed_at=NOW)  # The marked albums, a batch at a time.
+        _root_id, album_id = _album_ids(setup_url)
+        repository.refresh(album_ids=[album_id], observed_at=NOW)  # A decision's own albums.
+    finally:
+        one_file_sheet_requests.listen(None)
+    assert [keys for keys in handed if keys] == [["rel-cedar"], ["rel-cedar"]]

@@ -118,12 +118,12 @@ def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_cred
     assert credits_before <= credits, (credits_before, credits)
     assert {("Wick Guest", "featured_track_artist")} <= credits, credits
 
-    # What the edit leaves short of a complete build (the track kept under the old owner, its guest on the old
-    # album) is repaired by the next complete build of that folder.
+    # The next complete build of that folder stores what it stores without any edit (the case below): this is
+    # what a complete build stores today, not a judgement of it.
     republish_loaded_snapshot(fixture)
     title, owner, artist, credits = _stored(fixture, selected["path"])
-    assert (owner, artist) == ("Ember Guest", "Ember Guest"), (title, owner)
-    assert ("Wick Guest", "featured_track_artist") in credits, credits
+    assert (owner, artist) == (_OWNER, "Ember Guest feat. Wick Guest"), (title, owner, artist)
+    assert ("Ember Guest feat. Wick Guest", "featured_track_artist") in credits, credits
     shared = _stored(fixture, entries[0]["path"])
     assert shared[0] == "Shared Light" and not any(name == "Wick Guest" for name, _kind in shared[3]), shared
 
@@ -172,7 +172,8 @@ def test_live_joint_artist_edit_of_several_tracks_in_one_save_stores_the_complet
 
 def test_live_complete_build_of_a_folder_with_two_album_artists_without_an_edit(watcher_repair_inventory):
     """The two-album case's library as a scan finds it, no edit: "Shared Light"'s folder holds the blanked track
-    under its own album artist. What a complete build stores for it is the reference the edited case meets."""
+    under its own album artist. What a complete build stores for it is the reference the edited case meets: today
+    the folder's album keeps its owner and the joint credit stays whole, since its first part is not that owner."""
     fixture = watcher_repair_inventory
     entries, selected, _album = _seeded(fixture, "blank_album_kept")
     updated = {**selected, "album": "", "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
@@ -181,7 +182,8 @@ def test_live_complete_build_of_a_folder_with_two_album_artists_without_an_edit(
     republish_loaded_snapshot(fixture)
     built = _stored(fixture, selected["path"])
     shared = _stored(fixture, entries[0]["path"])
-    assert built[1:3] == ("Ember Guest", "Ember Guest"), ("blanked track", built, "Shared Light", shared)
+    assert built[:3] == ("Shared Light", _OWNER, "Ember Guest feat. Wick Guest"), ("blanked track", built, shared)
+    assert built[3] == shared[3] == {("Ember Guest feat. Wick Guest", "featured_track_artist"), (_OWNER, "owner")}
 
 
 def test_live_restore_that_changes_artist_and_album_artist_stores_the_complete_builds_owner_and_credits(

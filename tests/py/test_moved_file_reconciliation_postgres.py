@@ -278,8 +278,9 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
 
 @pytest.mark.parametrize("statistics", [False, True], ids=["no-statistics", "analyzed"])
 def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_repair_inventory, statistics):
-    """Each statement of a one-file move finds its rows by key among 300 other albums, also right after a bulk add,
-    when the tables have no statistics and the planner would rather read them whole."""
+    """Each statement of a one-file move finds its rows by key among 1,000 other albums, also right after a bulk add,
+    when the tables have no statistics and the planner would rather read them whole. In a library of a few hundred
+    albums it still may: its default guess finds the whole library as cheap as the album's key."""
     from music_app.services import moved_track_files, scan_cache_persistence
 
     fixture = watcher_repair_inventory
@@ -288,8 +289,8 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test
             connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
     moved = _entry(fixture, "Moved Album/01.flac", album="Moved Album")
-    others = [{**fixture.entry(f"Artist {number:03d}/Album/01.flac", artist=f"Artist {number:03d}", album="Album"),
-               "album_artist": f"Artist {number:03d}"} for number in range(300)]
+    others = [{**fixture.entry(f"Artist {number:04d}/Album/01.flac", artist=f"Artist {number:04d}", album="Album"),
+               "album_artist": f"Artist {number:04d}"} for number in range(1000)]
     fixture.seed(moved, *others, startup_baseline=False)
     old_path, new_path = moved["path"], moved["path"].replace("01.flac", "02.flac")
     with isolatedPostgres._connect(fixture.setup_url) as connection:

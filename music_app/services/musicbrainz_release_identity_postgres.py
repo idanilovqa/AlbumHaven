@@ -874,6 +874,7 @@ def _album_row(album: dict[str, object], groups: dict[str, object], releases: di
             "track_pairing": (edition or {}).get("track_pairing") or [],
             "unpaired_release_positions": (edition or {}).get("unpaired_release_positions") or [],
             "track_order_cause": (edition or {}).get("track_order_cause"),
+            "file_runs": (edition or {}).get("file_runs") or [],
             "no_matching_edition": bool((edition or {}).get("no_matching_edition")),
             "track_order_differs": bool((edition or {}).get("track_order_differs")),
             "original_year": original_year, "edition_year": edition_year, "edition_kind": edition_kind}
@@ -1784,7 +1785,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         main_disc_source text, track_artists jsonb, track_sections jsonb, disc_names jsonb, artist_names jsonb,
         signals text[],
         discogs_section_first_failed_at timestamptz, discogs_section_retry_at timestamptz,
-        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text,
+        match_quality text, track_pairing jsonb, unpaired_release_positions jsonb, track_order_cause text, file_runs jsonb,
         no_matching_edition boolean, track_order_differs boolean,
         original_year smallint, edition_year smallint, edition_kind text, certainty_tier text,
         uncertain_evidence text[])
@@ -1798,7 +1799,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
         library_id, album_key, state, artist_mbid, release_group_mbid, release_mbid, original_release_mbid,
         disc_position, diagnostic, main_disc_count, main_disc_source, track_artists, track_sections, disc_names,
         artist_names, signals, discogs_section_attempts, discogs_section_first_failed_at, discogs_section_retry_at,
-        match_quality, track_pairing, unpaired_release_positions, track_order_cause, no_matching_edition,
+        match_quality, track_pairing, unpaired_release_positions, track_order_cause, file_runs, no_matching_edition,
         track_order_differs, original_year,
         edition_year, edition_kind, certainty_tier, uncertain_evidence, decision_source, matcher_version, observed_at, created_at, updated_at)
       select incoming.library_id, incoming.album_key, incoming.state,
@@ -1812,7 +1813,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
              incoming.discogs_section_first_failed_at, incoming.discogs_section_retry_at,
              incoming.match_quality, coalesce(incoming.track_pairing, '[]'::jsonb),
              coalesce(incoming.unpaired_release_positions, '[]'::jsonb), incoming.track_order_cause,
-             coalesce(incoming.no_matching_edition, false),
+             coalesce(incoming.file_runs, '[]'::jsonb), coalesce(incoming.no_matching_edition, false),
              coalesce(incoming.track_order_differs, false), incoming.original_year, incoming.edition_year,
              incoming.edition_kind, incoming.certainty_tier, incoming.uncertain_evidence, 'automatic',
              %(matcher_version)s, %(observed_at)s, %(observed_at)s, %(observed_at)s
@@ -1834,7 +1835,7 @@ _REPLACE_ALBUMS = _active_library_cte() + """
           discogs_section_retry_at = excluded.discogs_section_retry_at,
           match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
           unpaired_release_positions = excluded.unpaired_release_positions,
-          track_order_cause = excluded.track_order_cause, no_matching_edition = excluded.no_matching_edition,
+          track_order_cause = excluded.track_order_cause, file_runs = excluded.file_runs, no_matching_edition = excluded.no_matching_edition,
           track_order_differs = excluded.track_order_differs, original_year = excluded.original_year,
           edition_year = excluded.edition_year, edition_kind = excluded.edition_kind,
           certainty_tier = excluded.certainty_tier, uncertain_evidence = excluded.uncertain_evidence,

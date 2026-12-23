@@ -7,6 +7,7 @@
 --    any other album.
 -- 2. track_order_cause may say 'songs_exchanged': two files of the album hold each other's song.
 -- Rollback leaves the columns unused; clear 'songs_exchanged' before restoring the earlier check.
+-- jsonb-bound: per album
 alter table library.local_album_musicbrainz_releases
   add column if not exists file_runs jsonb not null default '[]'::jsonb
     constraint local_album_musicbrainz_releases_file_runs_check
@@ -15,11 +16,13 @@ alter table library.local_album_musicbrainz_releases
   add constraint local_album_musicbrainz_releases_track_order_cause_check check (
     track_order_cause is null or track_order_cause in ('alphabetical_order', 'titles_on_wrong_files', 'songs_exchanged'));
 
+-- jsonb-bound: per album
 alter table library.local_album_discogs_releases
   add column if not exists file_runs jsonb not null default '[]'::jsonb
     constraint local_album_discogs_releases_file_runs_check
     check (jsonb_typeof(file_runs) = 'array' and jsonb_array_length(file_runs) <= 500);
 
+-- jsonb-bound: per album
 alter table library.local_album_discogs_lookups
   add column if not exists file_runs jsonb not null default '[]'::jsonb
     constraint local_album_discogs_lookups_file_runs_check

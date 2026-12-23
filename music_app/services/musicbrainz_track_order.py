@@ -33,6 +33,8 @@ from functools import lru_cache
 from music_app.services.musicbrainz_evidence import (
     album_signals,
     joined_suites,
+    RELEASE_IN_SEVERAL_FILES,
+    release_runs,
     _compact,
     _contained_with_its_length,
     _scripts,
@@ -421,7 +423,8 @@ _ONE_SPEED_SHARE = 0.8
 _ONE_SPEED_AGREEMENT = 0.015
 # One file of a whole release, or long works joining its tracks, are compared by their sums, never song by song.
 # A release whose tracks differ already is no match.
-_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", "long_works_in_place", "tracks_differ"})
+_NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place",
+                                  "tracks_differ"})
 
 
 def release_signals(album: dict[str, object], remote: dict[str, object]) -> set[str]:
@@ -550,6 +553,27 @@ def _slots(order: list[int], pairs: dict[int, int], ends: dict[int, int], taken:
     return slots if close(remote_count) else None
 
 
+def file_runs(pairing: list[dict[str, object]], missing: list[object], unpaired: list[object],
+              media: Mapping[int, int]) -> list[dict[str, object]]:
+    """Which file holds which release tracks, where two or more files each hold two or more and together the whole
+    release (``media``: its track count per disc): ``{local_track_id, release_disc, release_position, count}`` in the
+    release's order. Empty for any other album, and where a file runs over from one disc to the next."""
+    entries = sorted(pairing, key=lambda entry: (entry["release_disc"], entry["release_position"]))
+    if len(entries) < 2 or missing or unpaired or any(
+            entry["joined"] != "split" or entry.get("local_track_id") is None for entry in entries):
+        return []
+    starts = {(entry["release_disc"], entry["release_position"]) for entry in entries}
+    if len(starts) < len(entries) or any(count and (disc, 1) not in starts for disc, count in media.items()):
+        return []
+    runs = []
+    for entry, after in zip(entries, [*entries[1:], None]):
+        disc, first = entry["release_disc"], entry["release_position"]
+        end = after["release_position"] if after and after["release_disc"] == disc else media[disc] + 1
+        runs.append({"local_track_id": entry["local_track_id"], "release_disc": disc, "release_position": first,
+                     "count": end - first})
+    return runs if all(run["count"] >= 2 for run in runs) else []
+
+
 # Two songs' audio exchanged: each file misses its own title's track by at least this many seconds.
 _EXCHANGED_SECONDS = 15
 
@@ -632,6 +656,8 @@ def _joined_pairs(local_tracks: list[dict[str, object]], remote: list[dict[str, 
     splits: dict[int, list[int]] = {}
     # A suite's parts against the one track naming it, either way (matcher 12).
     merged, split = joined_suites(local_tracks, remote)
+    if not merged and not split:
+        split = list(enumerate(release_runs(local_tracks, remote)))
     for run, other in merged:
         if other not in taken and not any(index in pairs for index in run):
             pairs.update({index: other for index in run})

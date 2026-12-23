@@ -376,7 +376,8 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
     def match(quality, pairing, cause=None):
         edition.clear()
         edition.update({"match_quality": quality, "track_pairing": pairing, "track_order_differs": quality != "order_exact",
-                        "track_order_cause": cause})
+                        "track_order_cause": cause,
+                        "file_runs": [{"local_track_id": 1, "release_disc": 1, "release_position": 1, "count": 2}]})
         repository.enqueue(reason="test", observed_at=NOW, local_artist_id=ids["amber"], force=True)
         assert processor.process_next(worker_id="w")["state"] == "succeeded"
         with isolatedPostgres._connect(setup_url) as connection:
@@ -403,8 +404,9 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
                                   " where album_key = 'rel-cedar'").fetchone()["track_order_cause"] is None
     assert match("reordered", swapped, "alphabetical_order")
     with isolatedPostgres._connect(setup_url) as connection:
-        assert connection.execute("select track_order_cause from library.local_album_musicbrainz_releases"
-                                  " where album_key = 'rel-cedar'").fetchone()["track_order_cause"] == "alphabetical_order"
+        stored = connection.execute("select track_order_cause, file_runs from library.local_album_musicbrainz_releases"
+                                    " where album_key = 'rel-cedar'").fetchone()
+        assert (stored["track_order_cause"], stored["file_runs"]) == ("alphabetical_order", edition["file_runs"])
     # Two files holding each other's song move, unlike crossed title tags.
     assert match("reordered", swapped, "songs_exchanged") == match("reordered", swapped)
     assert match("order_exact", []) == []

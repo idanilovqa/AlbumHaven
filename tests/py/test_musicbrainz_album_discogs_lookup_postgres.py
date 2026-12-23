@@ -260,6 +260,7 @@ _FOUND = {
     "genres": ["Rock"], "styles": ["Art Rock"], "labels": [{"id": 31, "name": "Quiet Label", "catno": "QL 001"}],
     "country": "Germany", "formats": [{"name": "CD", "qty": 1, "descriptions": ["Album"], "text": None}],
     "released": "2010-03", "disc_position": None, "signals": ["track_count", "track_list"],
+    "file_runs": [{"local_track_id": 1, "release_disc": 1, "release_position": 1, "count": 2}],
     "match_quality": "order_exact", "track_pairing": [
         {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1, "position": "A1"}],
 }
@@ -270,14 +271,14 @@ def test_a_found_release_is_stored_whole_with_how_the_tracks_pair(seeded):
     _answer(repository, artists["matched"], found=_FOUND)
     with isolatedPostgres._connect(url) as connection:
         stored = connection.execute(
-            "select disc_position, signals, match_quality, track_pairing from library.local_album_discogs_lookups"
+            "select disc_position, signals, match_quality, track_pairing, file_runs from library.local_album_discogs_lookups"
         ).fetchone()
         release = connection.execute(
             "select release_year, extraartists, tracks, genres, styles, labels, country, formats, released,"
             " details_version from integration.discogs_releases where id = 600").fetchone()
     assert (stored["disc_position"], stored["signals"], stored["match_quality"]) == (
         None, ["track_count", "track_list"], "order_exact")
-    assert stored["track_pairing"] == _FOUND["track_pairing"]
+    assert (stored["track_pairing"], stored["file_runs"]) == (_FOUND["track_pairing"], _FOUND["file_runs"])
     assert release["extraartists"] == _FOUND["extraartists"]
     assert release["tracks"][0]["extraartists"] == _FOUND["tracks"][0]["extraartists"]
     assert (release["release_year"], release["genres"], release["styles"], release["country"], release["released"]) == (

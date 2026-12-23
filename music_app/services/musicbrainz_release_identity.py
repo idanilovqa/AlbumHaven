@@ -36,6 +36,7 @@ from music_app.services.musicbrainz_album_credit_match import credit_names_artis
 from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
     NUMBERED_TRACKS,
+    RELEASE_IN_SEVERAL_FILES,
     another_version,
     edition_held,
     version_kinds,
@@ -76,6 +77,7 @@ from music_app.services.musicbrainz_discogs_fallback import search_certain_relea
 from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers, on_discogs_release
 from music_app.services.musicbrainz_track_order import (
     exchanged_songs,
+    file_runs,
     lengths_agree_in_place,
     pair_copies,
     pair_tracks,
@@ -1147,6 +1149,9 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
+    # Said of the edition chosen, whatever the first compared with was.
+    result["signals"] = sorted(set(result.get("signals") or ()) - {RELEASE_IN_SEVERAL_FILES}
+                               | ({RELEASE_IN_SEVERAL_FILES} if result["edition"]["file_runs"] else set()))
     if _every_song_fits(album, result):
         # The signals are the group's first release's; the edition chosen may fit where that one did not.
         result["signals"] = sorted(set(result.get("signals") or ()) - {"lengths_differ", "lengths_unknown"} | {"durations"})
@@ -1159,6 +1164,8 @@ def _edition_fields(best: dict[str, object], tracks: list[dict[str, object]],
     return {"match_quality": best["quality"], "track_pairing": best["pairing"],
             "track_order_differs": best["quality"] != "order_exact",
             "unpaired_release_positions": best["missing"], "track_order_cause": best["cause"],
+            "file_runs": file_runs(best["pairing"], best["missing"], best["unpaired"], {
+                int(medium.get("position") or 1): len(medium.get("tracks") or []) for medium in compared.get("media") or []}),
             "no_matching_edition": no_matching_edition(best, tracks, compared),
             # Read by the closest-edition pass only; never stored.
             "holds_the_files": not best["unpaired"] or extras_trail(best, len(tracks), compared)}
@@ -2266,7 +2273,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # Refused by its songs' lengths alone: kept with the decision, with how many fit none of its tracks.
         return {**_unresolved(album, "musicbrainz_tracklist_malformed" if malformed else "tracks_differ"),
                 "signals": sorted(signal for signal in signals if signal.startswith("lengths_refused"))}
-    whole = bool(signals & {"whole_release_in_one_file", "long_works_in_place"}) and evidence.get("title") == "exact"
+    whole = bool(signals & {"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place"}) and evidence.get("title") == "exact"
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
         return _unresolved(album, "tracks_differ")

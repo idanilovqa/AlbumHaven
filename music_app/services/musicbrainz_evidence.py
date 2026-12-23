@@ -1156,6 +1156,36 @@ def _whole_release_in_one_file(local: dict[str, object], remote_tracks: list[dic
     return whole_release_length(float(local.get("duration_seconds") or 0), remote_tracks)
 
 
+# An album of a few files, each holding several of the release's tracks.
+RELEASE_IN_SEVERAL_FILES = "release_in_several_files"
+
+
+def release_runs(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> list[range]:
+    """The release's tracks each of two or more files holds, in order: two or more tracks a file, as long as the file
+    within 1 % or 3 s, every track in one of them; of several ways, the closest. Empty when there is none."""
+    files = [_seconds(track, "duration_seconds") for track in local_tracks]
+    lengths = [_seconds(track, "length") for track in remote_tracks]
+    if len(files) < 2 or len(lengths) < 2 * len(files) or not all(files) or not all(lengths):
+        return []
+    until = [0.0]
+    for length in lengths:
+        until.append(until[-1] + length)
+    # Where the files so far may end: (seconds off, their runs), the closest way there.
+    ways: dict[int, tuple[float, list[range]]] = {0: (0.0, [])}
+    for number, seconds in enumerate(files, 1):
+        further: dict[int, tuple[float, list[range]]] = {}
+        for start, (off, runs) in ways.items():
+            for end in range(start + 2, len(lengths) - 2 * (len(files) - number) + 1):
+                total = until[end] - until[start]
+                if total > seconds + max(3.0, _WHOLE_RELEASE_SHARE * total):
+                    break
+                if whole_release_length(seconds, remote_tracks[start:end]) \
+                        and (end not in further or off + abs(seconds - total) < further[end][0]):
+                    further[end] = (off + abs(seconds - total), [*runs, range(start, end)])
+        ways = further
+    return ways[len(lengths)][1] if len(lengths) in ways else []
+
+
 _LONG_WORK_SECONDS = 600
 
 
@@ -1185,6 +1215,9 @@ def _album_signals(local_album: dict[str, object], remote: dict[str, object]) ->
         # The whole release in one file (an image, a single rip): its length is the release's total
         # (matcher 12); a split into the release's tracks can be suggested.
         return signals | {"durations", "whole_release_in_one_file"}
+    if not merged and not split and release_runs(local_tracks, remote_tracks):
+        # The whole release in a few files, each holding several of its songs: their lengths are its tracks' in order.
+        return signals | {"durations", RELEASE_IN_SEVERAL_FILES}
     if _long_works_in_place(local_tracks, remote_tracks):
         signals.add("long_works_in_place")
     if len(local_tracks) == 1 and local_tracks[0].get("image") and remote_count != 1:

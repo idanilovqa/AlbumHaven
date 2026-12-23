@@ -25,6 +25,7 @@ from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist
 from music_app.services.musicbrainz_enrichment import retry_delay
 from music_app.services.musicbrainz_evidence import (
+    RELEASE_IN_SEVERAL_FILES,
     SPECIAL_PURPOSE_ARTISTS,
     album_level,
     candidate_name_keys,
@@ -32,7 +33,13 @@ from music_app.services.musicbrainz_evidence import (
     search_title,
     title_agreement,
 )
-from music_app.services.musicbrainz_track_order import lengths_agree_in_place, pair_copies, pair_tracks, release_signals
+from music_app.services.musicbrainz_track_order import (
+    file_runs,
+    lengths_agree_in_place,
+    pair_copies,
+    pair_tracks,
+    release_signals,
+)
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -179,13 +186,17 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
         candidates += [(disc, [track for track in release["tracks"] if track["disc"] == disc]) for disc in discs]
     for disc, tracks in candidates:
         signals = release_signals(album, {"first_release_date": year, "tracks": tracks})
-        if album_level(agreement, signals) == "strong" and _CERTAIN <= signals:
+        # A few files that are the whole release, each several of its tracks, are named as no song: the exact title decides.
+        if album_level(agreement, signals) == "strong" and _CERTAIN <= signals \
+                or RELEASE_IN_SEVERAL_FILES in signals and agreement == "exact":
             return _found_album(album, release, tracks, disc, signals)
     return None
 
 
 def _found_album(album, release, tracks, disc, signals, *, titled: bool = True) -> dict[str, object]:
     paired = _pairing(album.get("tracks") or [], tracks, titled=titled)
+    if paired["file_runs"]:
+        signals = {*signals, RELEASE_IN_SEVERAL_FILES}
     pair_copies(album, paired["track_pairing"])
     return {**{key: release.get(key) for key in _DETAILS}, **paired,
             "local_album_id": album.get("id"), "local_title": album["title"],
@@ -271,7 +282,9 @@ def _pairing(local_tracks: list[dict[str, object]], tracks: list[dict[str, objec
     labels = {(disc, place): track["position"]
               for disc, listed in _media(tracks).items() for place, track in enumerate(listed, start=1)}
     paired = pair_discogs_tracks(local_tracks, tracks, titled=titled)
-    return {"match_quality": paired["quality"], "track_pairing": [
+    return {"match_quality": paired["quality"], "file_runs": file_runs(
+        paired["pairing"], paired["missing"], paired["unpaired"],
+        {disc: len(listed) for disc, listed in _media(tracks).items()}), "track_pairing": [
         {**pair, "position": labels[(pair["release_disc"], pair["release_position"])]} for pair in paired["pairing"]]}
 
 

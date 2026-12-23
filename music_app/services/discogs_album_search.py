@@ -28,9 +28,9 @@ from music_app.services.musicbrainz_discogs_fallback import (
     discogs_search_title,
 )
 from music_app.services.musicbrainz_enrichment import album_level
-from music_app.services.musicbrainz_evidence import fold, name_keys, year_of
+from music_app.services.musicbrainz_evidence import RELEASE_IN_SEVERAL_FILES, fold, name_keys, year_of
 from music_app.services.musicbrainz_release_identity import sampled_titles
-from music_app.services.musicbrainz_track_order import release_signals
+from music_app.services.musicbrainz_track_order import file_runs, release_signals
 
 # All the requests one album may cost here, and of them: the editions of one master, the masters asked for them, the
 # songs searched by title and the releases read for each, and the releases read of a discography.
@@ -277,4 +277,10 @@ def _by_headings(album: dict[str, object], agreement: str, release: dict[str, ob
         track = by_place[(entry["release_disc"], entry["release_position"])]
         entry["release_position"] = track["place"]
         entry["joined"] = "split" if track["parts"] > 1 else entry.get("joined", False)
+    counts: dict[int, int] = {}
+    for track in release["tracks"]:
+        counts[track["disc"]] = counts.get(track["disc"], 0) + 1
+    found["file_runs"] = file_runs(found["track_pairing"][:len(album["tracks"])], [], [], counts)
+    if found["file_runs"]:
+        found["signals"] = sorted({*found["signals"], RELEASE_IN_SEVERAL_FILES})
     return found

@@ -490,12 +490,15 @@ function Restore-WorkerPreferences([string]$Target, [string]$Before) {
     $counts = Invoke-WorkerAccountReset @('--mode=restore') $Before | ConvertFrom-Json
     $changed = @($counts.PSObject.Properties | Where-Object {
         $_.Value.deleted -or $_.Value.inserted -or $_.Value.updated } | ForEach-Object { $_.Name })
-    Write-ShardProgress "target $Target left the worker account's preferences changed ($($changed -join ', ')); restored them for the next target"
-    # The rows it left: the starting state a later piece of a cut target needs (layout and appearance only).
-    Write-ShardProgress "worker account preferences after ${Target}: $after"
     if ((Get-WorkerPreferences) -cne $Before) {
         throw "target $Target left the worker account's preferences changed and the restore did not put them back"
     }
+    # The app rewrites unchanged values on most loads, which moves only updated_at: put back, not named.
+    $stamp = '"updated_at": "[^"]*"'
+    if (($after -creplace $stamp, '') -ceq ($Before -creplace $stamp, '')) { return @() }
+    Write-ShardProgress "target $Target left the worker account's preferences changed ($($changed -join ', ')); restored them for the next target"
+    # The rows it left: the starting state a later piece of a cut target needs (layout and appearance only).
+    Write-ShardProgress "worker account preferences after ${Target}: $after"
     return $changed
 }
 

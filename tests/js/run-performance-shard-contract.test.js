@@ -695,7 +695,7 @@ else {
     ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     : 'pwsh';
   const run = (stuck) => {
-    fs.writeFileSync(state, '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "cards"}}}');
+    fs.writeFileSync(state, '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "cards"}, "updated_at": "earlier"}}');
     if (stuck) fs.writeFileSync(`${state}.stuck`, ''); else fs.rmSync(`${state}.stuck`, { force: true });
     return spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
 $ErrorActionPreference = 'Stop'
@@ -706,11 +706,14 @@ function Write-ShardProgress([string]$Message) { Write-Output "PROGRESS: $Messag
 ${block}
 $workerAccountReset = '${fake.replace(/'/g, "''")}'
 $before = Get-WorkerPreferences
-Set-Content -LiteralPath '${state.replace(/'/g, "''")}' -Value '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "covers"}}}' -NoNewline
+Set-Content -LiteralPath '${state.replace(/'/g, "''")}' -Value '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "covers"}, "updated_at": "earlier"}}' -NoNewline
 $changed = @(Restore-WorkerPreferences 'artist-tree-scroll-navigation#back-and-scroll' $before)
 Write-Output "CHANGED: $($changed -join ',')"
 if ((Get-WorkerPreferences) -cne $before) { throw 'not restored' }
 Write-Output "UNCHANGED: $(@(Restore-WorkerPreferences 'search-during-scan' $before).Count)"
+Set-Content -LiteralPath '${state.replace(/'/g, "''")}' -Value '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "cards"}, "updated_at": "later"}}' -NoNewline
+Write-Output "STAMP ONLY: $(@(Restore-WorkerPreferences 'notification-history' $before).Count)"
+if ((Get-WorkerPreferences) -cne $before) { throw 'a timestamp-only change was not restored' }
 `], { encoding: 'utf8', windowsHide: true });
   };
   const restored = run(false);
@@ -718,6 +721,9 @@ Write-Output "UNCHANGED: $(@(Restore-WorkerPreferences 'search-during-scan' $bef
   assert.match(restored.stdout, /PROGRESS: target artist-tree-scroll-navigation#back-and-scroll left the worker account's preferences changed \(app\.user_client_layout_preferences\); restored them/);
   assert.match(restored.stdout, /PROGRESS: worker account preferences after artist-tree-scroll-navigation#back-and-scroll: .*"covers"/);
   assert.match(restored.stdout, /UNCHANGED: 0/);
+  // A change of updated_at alone is put back without naming the target.
+  assert.match(restored.stdout, /STAMP ONLY: 0/);
+  assert.doesNotMatch(restored.stdout, /target notification-history left/);
   assert.equal((restored.stdout.match(/left the worker account's preferences changed/g) || []).length, 1, 'an unchanged target is not named');
   const stuck = run(true);
   assert.notEqual(stuck.status, 0);

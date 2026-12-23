@@ -523,3 +523,55 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     rows = [(row["kind"], row["track_number"], row["current_value"])
             for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
     assert rows == [("one_file_cue", 1, "Side B.mp3"), ("one_file_split", 2, "Side A.mp3")]
+
+
+def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder(monkeypatch):
+    """CD1/Image.flac and CD2/Image.flac, two songs each: their rows show their folder, and each file's sheet is read
+    by the name its row shows, never the other's."""
+    from music_app.services import musicbrainz_one_file_steps as steps
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
+        library_id = connection.execute("select library_id from library.local_albums where album_key = 'rel-cedar'"
+                                        ).fetchone()["library_id"]
+        root_id = connection.execute(
+            "insert into library.library_roots (library_id, root_path, root_kind, is_active)"
+            " values (%s, '/fixture-library', 'main_library', true) returning id", (library_id,)).fetchone()["id"]
+        ids = {}
+        for key, disc in (("rel-cedar-1", "CD1"), ("rel-cedar-2", "CD2")):
+            ids[disc] = connection.execute(
+                "update library.local_tracks set duration_seconds = 600 where track_key = %s returning id",
+                (key,)).fetchone()["id"]
+            connection.execute("insert into library.local_track_files (track_id, library_root_id, private_path)"
+                               " values (%s, %s, %s)", (ids[disc], root_id, f"{folder}/{disc}/Image.flac"))
+        media = [_medium(1, *[(f"Lantern Suite {n}", "Amberline") for n in range(1, 5)])]
+        for track in media[0]["tracks"]:
+            track["length"] = 281_000
+        _store_release(connection, WHOLE, "Amber Cedar", _credit("Amberline"), media)
+        _decide(connection, "rel-cedar", release=WHOLE, signals=("durations", "release_in_several_files"))
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set file_runs = %s where album_key = 'rel-cedar'",
+            (json.dumps([{"local_track_id": ids["CD1"], "release_disc": 1, "release_position": 1, "count": 2},
+                         {"local_track_id": ids["CD2"], "release_disc": 1, "release_position": 3, "count": 2}]),))
+    repository.refresh(observed_at=NOW)
+
+    rows = [(row["track_number"], row["current_value"], row["proposed_value"])
+            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
+    assert rows == [(1, "CD1/Image.flac", "2"), (2, "CD2/Image.flac", "2")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        for part, disc in ((1, "CD1"), (2, "CD2")):
+            content = b'FILE "Image.flac" WAVE\r\n'
+            connection.execute(steps._RECORD_CUE_SQL, {
+                "library_id": library_id, "album_key": "rel-cedar", "part": part,
+                "cue_path": f"{folder}/{disc}/Image.cue", "audio_path": f"{folder}/{disc}/Image.flac",
+                "content": content, "sha256": hashlib.sha256(content).hexdigest(), "previous": None,
+                "inactive_path": None, "tracks": json.dumps([])})
+        # Asked for by the name its row shows, at either place: always that file's sheet, shown the same way.
+        for part in (1, 2):
+            sheet = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar", "part": part,
+                                                                        "file": "CD2/Image.flac"}).fetchone()
+            assert (sheet["cue_path"], sheet["shown"]) == (f"{folder}/CD2/Image.cue", "CD2/Image.flac")
+    plans = [repository.one_file_plan(library_id=None, album_key="rel-cedar", part=part) for part in (1, 2)]
+    assert [plan["written"]["cue_path"] for plan in plans] == [f"{folder}/CD1/Image.cue", f"{folder}/CD2/Image.cue"]

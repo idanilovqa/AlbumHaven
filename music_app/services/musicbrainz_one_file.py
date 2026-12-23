@@ -26,6 +26,26 @@ WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
 # The matcher's signal on an album decided as several files, each holding a run of the release's tracks, its
 # lengths adding up; the decision's ``file_runs`` names each file's run.
 SEVERAL_FILES_SIGNAL = "release_in_several_files"
+
+
+
+def shown_file_name_sql(path: str, album_id: str) -> str:
+    """SQL: the name the rows of the file at ``path`` (an SQL expression) show, and their removal, Undo and undone
+    marks use: its name, or when another file of the album ``album_id`` has the same name ("CD1/CDImage.flac" and
+    "CD2/CDImage.flac"), its folder and name, so one never takes the other's away (``path_ends_with_sql``)."""
+    name = f"regexp_replace({path}, '^.*[\\\\/]', '')"
+    return f"""(case when exists (select 1 from library.local_tracks other_track
+                               join library.local_track_files other_file on other_file.track_id = other_track.id
+                               where other_track.album_id = {album_id} and other_file.private_path <> {path}
+                                 and regexp_replace(other_file.private_path, '^.*[\\\\/]', '') = {name})
+                 then replace(regexp_replace({path}, '^(.*[\\\\/])?([^\\\\/]+[\\\\/][^\\\\/]*)$', '\\2'), '\\', '/')
+                 else {name} end)"""
+
+
+def path_ends_with_sql(path: str, shown: str) -> str:
+    """SQL: whether the file at ``path`` is the one a row shows as ``shown`` (``shown_file_name_sql``): its name, or
+    its folder and name."""
+    return f"right('/' || replace({path}, '\\', '/'), length({shown}) + 1) = '/' || replace({shown}, '\\', '/')"
 CUE_KIND = "one_file_cue"
 SPLIT_KIND = "one_file_split"
 CUE_FIELD = "cue"
@@ -82,8 +102,9 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
     part it was written as. Each is one row waiting for
     approval (its Split): a file the app can cut is split, any other gets a CUE sheet, written over a sheet the app
     does not play already there (``cue_present``; written: ``replaced``). There is no CUE sheet row when the
-    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue (or undid) stays so, by its
-    file's name, whatever its file's place in the runs. A written sheet is always listed, so its Undo stays
+    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue (or undid) stays so, by the
+    name it shows (``shown_name``: with its folder when another file of the album has its name), whatever its file's
+    place in the runs. A written sheet is always listed, so its Undo stays
     reachable."""
     found: dict[int, Mapping[str, object]] = {}
     if isinstance(album.get("one_file"), Mapping):
@@ -112,7 +133,8 @@ def _file_row(found: Mapping[str, object], *, written: bool, part: int, source: 
               decided: set[tuple[str, str, str]]) -> dict[str, object] | None:
     if not written and int(found.get("track_count") or 0) < 2:
         return None
-    name, count = str(found["file_name"]), str(int(found["track_count"]))
+    # Shown by its folder and name when another file of the album has its name (shown_file_name_sql).
+    name, count = str(found.get("shown_name") or found["file_name"]), str(int(found["track_count"]))
     if written or not splits(name):
         if found.get("fits") is False:
             return None
@@ -154,6 +176,7 @@ def file_parts(runs: object, media: object) -> list[dict[str, object]]:
         if not played:
             return []
         parts.append({"part": part, "local_track_id": run.get("local_track_id"), "file_name": str(run["file_name"]),
+                      "shown_name": str(run.get("shown_name") or run["file_name"]),
                       "track_count": len(played), "fits": fits_file(played, float(run.get("duration_seconds") or 0)),
                       "cue_present": bool(run.get("cue_present"))})
     return parts

@@ -29,7 +29,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
-    SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts)
+    SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
 from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -252,7 +252,7 @@ def _cue_present_sql(file: str, *, part: str | None) -> str:
     index; of several files, that file's step), or Undo put it back over the app's (the decisions' key; of several
     files, that file's row, by its name: its place in the runs may change)."""
     own_step = "" if part is None else f" and steps.moves -> 0 ->> 'source' = {file}.private_path"
-    own_row = "" if part is None else f" and undone.current_value = regexp_replace({file}.private_path, '^.*[\\\\/]', '')"
+    own_row = "" if part is None else f" and {path_ends_with_sql(f'{file}.private_path', 'undone.current_value')}"
     return f"""(coalesce((select steps.state = 'failed' and steps.reason = '{CUE_EXISTS}'
                       from library.musicbrainz_file_steps steps
                       where steps.library_id = albums.library_id and steps.album_key = albums.album_key
@@ -337,6 +337,7 @@ _WRITTEN_CUE_INPUT_SQL = f"""(
                                   and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
                                 limit 1)),
                              'file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
+                             'shown_name', {shown_file_name_sql("written.audio_path", "albums.id")},
                              'track_count', coalesce(nullif(jsonb_array_length(written.tracks), 0),
                                                      (select count(*) from jsonb_array_elements(releases.media) media(medium)
                                                       cross join lateral jsonb_array_elements(
@@ -349,6 +350,7 @@ _SEVERAL_FILES_INPUT_SQL = f"""(
              'local_track_id', run.value -> 'local_track_id', 'release_disc', run.value -> 'release_disc',
              'release_position', run.value -> 'release_position', 'count', run.value -> 'count',
              'file_name', regexp_replace(file.private_path, '^.*[\\\\/]', ''),
+             'shown_name', {shown_file_name_sql("file.private_path", "albums.id")},
              'duration_seconds', tracks.duration_seconds,
              'cue_present', {_cue_present_sql("file", part="run.n")}) order by run.n)
     from jsonb_array_elements(coalesce({_FILE_RUNS_SQL}, '[]'::jsonb)) with ordinality run(value, n)

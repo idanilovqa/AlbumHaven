@@ -141,14 +141,15 @@ def test_several_files_each_get_their_own_row_numbered_by_their_part():
     assert [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"], row["mode"])
             for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "5", "review"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
     # The same name in two folders is two rows: each file is its part.
-    flacs = [{**part, "file_name": "image.flac"} for part in parts]
+    flacs = [{**part, "file_name": "image.flac", "shown_name": f"CD{part['part']}/image.flac"} for part in parts]
     assert [(row["kind"], row["track_number"]) for row in one_file_rows(
         {"several_files": flacs, "written_cues": [{"part": 2, "file_part": 2, "file_name": "image.flac",
-                                                   "track_count": 2}]},
+                                                   "shown_name": "CD2/image.flac", "track_count": 2}]},
         source="discogs", exceptions={})] == [(CUE_KIND, 1), (CUE_KIND, 2)]
     # One removed from the queue stays removed; the other stays.
     assert [row["track_number"] for row in one_file_rows(
-        {"several_files": flacs}, source="discogs", exceptions={("cue", 0, 1, "image.flac", "5"): "removed"})] == [2]
+        {"several_files": flacs}, source="discogs",
+        exceptions={("cue", 0, 1, "CD1/image.flac", "5"): "removed"})] == [2]
 
 
 def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
@@ -166,6 +167,26 @@ def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
     removed = {("split", 0, 2, "Side B.mp3", "2"): "removed"}
     assert [row["current_value"] for row in one_file_rows({"several_files": swapped}, source="musicbrainz",
                                                           exceptions=removed)] == ["Side A.mp3"]
+
+
+def test_two_files_of_one_album_with_the_same_name_are_removed_one_at_a_time_by_their_folder():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    runs = [{**_RUNS[0], "count": 2, "file_name": "Image.mp3", "shown_name": f"{disc}/Image.mp3",
+             "release_position": position} for disc, position in (("CD1", 1), ("CD2", 3))]
+    parts = file_parts(runs, _HEADINGS)
+    assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
+                                                          exceptions={})] == ["CD1/Image.mp3", "CD2/Image.mp3"]
+    # Removing one, at either place, leaves the other.
+    for part in (1, 2):
+        removed = {("split", 0, part, "CD1/Image.mp3", "2"): "removed"}
+        assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
+                                                              exceptions=removed)] == ["CD2/Image.mp3"]
+    # A written sheet of one keeps its own row, written, beside the other's split.
+    sheet = {"part": 2, "file_part": 2, "file_name": "Image.mp3", "shown_name": "CD2/Image.mp3", "track_count": 2}
+    rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["current_value"]) for row in rows] == [(SPLIT_KIND, "CD1/Image.mp3"),
+                                                                    (CUE_KIND, "CD2/Image.mp3")]
 
 
 def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_several_files():
@@ -603,6 +624,23 @@ def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_finds_it_by
     assert [(params["album_key"], params["cue_path"]) for params in forgets] == [
         ("marlow kite|tidewater hours", str(tmp_path / "Side B.cue"))]
     assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 1, "Side B.mp3")]
+
+
+def test_the_undo_of_one_of_two_files_with_the_same_name_marks_only_the_row_it_shows(tmp_path):
+    (tmp_path / "CD2").mkdir()
+    (tmp_path / "CD2" / "Image.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path / "CD2", name="Image.mp3", part=2)) is None
+    database.written["shown"] = "CD2/Image.mp3"  # As the read gives it: another file of the album is Image.mp3.
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3, part=2,
+                          file="CD2/Image.mp3") is None
+    assert not (tmp_path / "CD2" / "Image.cue").exists() and database.written is None
+    reads = [params for sql, params in database.statements if "order by (written.part" in sql]
+    assert reads[-1]["file"] == "CD2/Image.mp3"
+    # Marked undone by the name its row shows, so CD1's row of the same name stays as it is.
+    assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 2, "CD2/Image.mp3")]
 
 
 def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_it_back_byte_for_byte(tmp_path):

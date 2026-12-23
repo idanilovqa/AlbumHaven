@@ -1400,6 +1400,11 @@ async function confirmEditsQueueSplit(row) {
       const part = Number(file.track_number) > 0 ? `&part=${Number(file.track_number)}` : '';
       return readEditsQueueJson(`/api/musicbrainz/corrections/split-plan?album_key=${encodeURIComponent(file.album_key)}${part}`);
     }));
+    // A file named with its folder when its row shows it so: another file of the album has its name.
+    plans = plans.map((plan, index) => {
+      const shown = String(rows[index].current_value || '');
+      return shown.endsWith(`/${plan.file_name}`) ? { ...plan, file_name: shown } : plan;
+    });
   } catch (error) {
     showToast(error?.message || 'The split could not be read.', 'error', 3200);
     return;

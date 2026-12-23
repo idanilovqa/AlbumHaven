@@ -40,7 +40,7 @@ def never_connect(_url):
 
 
 @pytest.mark.parametrize("payload", [
-    {"artists_sidebar": [{"artist": "Avlen", "artist_display": "Avlen"}, {"artist": "Мельница"}],
+    {"artists_sidebar": [{"artist": "Avlen", "artist_display": "Avlen"}, {"artist": "Тихая гавань"}],
      "artist_groups": [{"artist": "Ångström Łódź", "albums": [{"name": "夜の歌", "album_artist": "Ångström Łódź"}]}]},
     # Track artists carry no label.
     {"album": {"album_artist": "Avlen", "tracks": [{"artist": "星門"}]}, "non_album_tracks": [{"artist": "星門"}]},

@@ -112055,5 +112055,50 @@
       "log-history-undo-on-390-px-already-undone"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingChoiceDialog.spec.js",
+    "case": "the rating choice at 390 px cuts long names, keeps each rating whole and waits for a pick",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-rating-choice-at-390-px-cuts-long"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingChoiceDialog.spec.js",
+    "case": "the rating choice at 1280 px cuts long names, keeps each rating whole and waits for a pick",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-rating-choice-at-1280-px-cuts-long"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingChoiceDialog.spec.js",
+    "case": "Cancel in the rating choice resolves to nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cancel-in-the-rating-choice-resolves-to-nothing"
+    ],
+    "ownerApproval": "approved"
   }
 ]

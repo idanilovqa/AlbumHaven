@@ -216,3 +216,45 @@ def test_one_albums_folders_rated_differently_answer_the_choice_and_the_choice_r
     status, _headers, _body = run_asgi_request(app, "POST", _PATH, json_body={**_PLAIN, "rating_choice": choice})
     assert status == 200
     assert received[-1]["rating_choice"] == choice and received[-1]["account_id"] == actor.account_id
+
+
+def test_an_editions_rating_choice_names_each_cover_by_its_reference_never_its_path(monkeypatch):
+    """The refusal's copies carry each album's cover_path; the 409 leaves through the response boundary, which
+    names a cover by its reference, and a missing cover stays null."""
+    from music_app.services.rating_choice import RatingChoiceRequired
+    from tests.py.test_musicbrainz_enrichment_asgi import Service, actor_with, app_for
+
+    cover = "C:\\Library\\Harbor Field\\Tidal Atlas (CD 1)\\cover.jpg"
+
+    class Store:
+        def __init__(self):
+            self.asked = []
+
+        def references_for(self, library, wanted):
+            self.asked.append(sorted(wanted))
+            return {path: "cref-first" for path in wanted if path == cover}
+
+        def paths_for(self, library, references):
+            return {}
+
+    class Edition(_Service):
+        def combine_edition(self, **values):
+            raise RatingChoiceRequired({
+                "error": "rating_choice_required", "ratings_ref": "rc1.1.x",
+                "message": "These copies have different ratings. Choose the rating to keep.",
+                "copies": [{"ref": "a", "rating": 8, "album": "Tidal Atlas (CD 1)", "cover_path": cover},
+                           {"ref": "b", "rating": 6, "album": "Tidal Atlas (CD 2)", "cover_path": None}]})
+
+    monkeypatch.setattr(routes, "album_combine_service", lambda _config, _policy, _scope: Edition([]))
+    app = app_for(actor_with(*_MOVER), Service())
+    app.state.musicbrainz_corrections_writer = _Writer()
+    store = Store()
+    app.state.cover_reference_store = store
+    status, _headers, body = run_asgi_request(app, "POST", _PATH, json_body={**_PLAIN, "edition": True})
+
+    assert status == 409
+    payload = decode_json(body)
+    assert [(copy.get("cover_ref"), "cover_path" in copy) for copy in payload["copies"]] == [
+        ("cref-first", False), (None, False)]
+    assert "Library" not in body.decode("utf-8"), "a disk path left in the answer"
+    assert store.asked, "the 409 did not pass through the cover boundary"

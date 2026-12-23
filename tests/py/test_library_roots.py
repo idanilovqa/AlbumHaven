@@ -825,9 +825,9 @@ import re  # noqa: E402
 def test_a_folder_reads_as_its_roots_name_and_the_path_below_it():
     from music_app.services.library_roots import library_folder_line
 
-    roots = [{"path": "D:\\Music", "category": "main_library_roots"},
+    roots = [{"path": "C:\\Library", "category": "main_library_roots"},
              {"path": "E:\\Incoming", "category": "new_arrivals"}]
-    kept = library_folder_line("D:\\Music\\Lena Sample\\Amber Coast", roots)
+    kept = library_folder_line("C:\\Library\\Lena Sample\\Amber Coast", roots)
     other = library_folder_line("E:\\Incoming\\Amber Coast", roots)
     assert (kept, other) == ("Main Library\\Lena Sample\\Amber Coast", "New Arrivals\\Amber Coast"), (
         "two copies with the same folder name read the same")

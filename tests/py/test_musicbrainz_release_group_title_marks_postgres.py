@@ -47,7 +47,7 @@ def test_a_group_title_that_really_changes_marks_the_albums_of_its_releases_and_
         connection.execute("update integration.musicbrainz_release_groups set title = 'Cedar'")
         assert _marked(connection) == ["rel-cedar"]
 
-        # A group no stored release names marks nothing when it is stored or renamed.
+        # A group no stored release names marks nothing when it is renamed.
         _clear(connection)
         connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
                            " values (%s, 'Elsewhere', now())",

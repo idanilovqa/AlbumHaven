@@ -119,6 +119,20 @@ def _rename(fixture, title, *, adapter=None):
     return result
 
 
+def _joint_artist(fixture, guest, *, adapter=None):
+    """A structural artist edit of the album's first track to a joint credit led by its own artist."""
+    adapter = adapter or fixture.adapter
+    track = fixture.tracks[0]
+    previous = {track["path"]: dict(track)}
+    updated = {track["path"]: {**track, "artist": f"Owner feat. {guest}"}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"artist"})
+    adapter.validate_structural_tag_edit(**options)
+    result = adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = [updated[track["path"]], *fixture.tracks[1:]]
+    return result
+
+
 def _album_titles(fixture):
     return {row["title"] for row in _rows(fixture, """
         select distinct albums.title from library.local_albums albums
@@ -313,6 +327,33 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
+@pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
+def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(library, analysed, monkeypatch):
+    """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
+    the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
+    fixture = library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    if not analysed:
+        _set_statistics(fixture, analysed=False)
+
+    small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
+    _seed_albums(fixture, 2000, analyse=analysed)
+    large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
+    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
+    largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
+
+    print("joint artist save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 albums:",
+          small, large, largest)
+    assert small[0] == large[0] == largest[0], (
+        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
+    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
+    if not analysed:
+        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
+            f"The save's rows read grew with the library: {small} vs {large}.")
+
+
 # (e) 6.5: a save reads its album's relation component (every album of the same artist). That is affected-set
 # work: it grows with that artist's albums at a small constant per album, never with the library. The
 # unrelated library is the same 500 one-artist albums in both measurements.
@@ -405,13 +446,13 @@ def _counting_adapter(fixture):
     return adapter, counted
 
 
-def _measure_save(fixture, title, adapter, counted):
-    """(statements, rows read, seconds, rows read per table) for one album rename and the journal owner's
-    drain it queues (the gallery shows a non-artist edit when that drain runs), both on counted connections."""
+def _measure_save(fixture, title, adapter, counted, *, edit=None):
+    """(statements, rows read, seconds, rows read per table) for one save (an album rename unless ``edit``
+    says otherwise) and the journal owner's drain it queues, both on counted connections."""
     counted.clear()
     before = _rows_read(fixture)
     began = time.perf_counter()
-    _rename(fixture, title, adapter=adapter)
+    (edit or _rename)(fixture, title, adapter=adapter)
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
     ensure_pending_relation_projection_ready(fixture.config, connect=adapter._connect)
     seconds = round(time.perf_counter() - began, 3)

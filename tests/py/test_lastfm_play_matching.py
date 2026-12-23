@@ -216,6 +216,37 @@ def test_music_not_in_the_library_is_kept_apart():
     assert (match.song_id, match.evidence) == (None, "not_in_library")
 
 
+def _sent_as(artist, titles, album="First"):
+    return [Play(T + 9000 * n, artist, title, album) for n, title in enumerate(titles)]
+
+
+def test_an_artist_sent_under_another_name_is_recognised_by_its_songs():
+    matcher = PlayMatcher(FIRST + OTHER)
+    plays = _sent_as("Künstler", ["Overture", "Second Song", "Third Song", "Not Here"])
+    assert [match.evidence for match in matcher.match_plays(plays)] == ["not_in_library"] * 4
+    matcher.learn_artist_names(plays)
+    assert [match.song_id for match in matcher.match_plays(plays)] == [1, 2, 3, None]
+    assert matcher.match_love("Künstler", "Second Song", T, plays, matcher.match_plays(plays)).song_id == 2
+
+
+@pytest.mark.parametrize("titles, album", [
+    (["Overture", "Second Song"], "First"),
+    (["Overture", "Second Song", "Third Song", *(f"Other {n}" for n in range(7))], "First"),
+    (["Overture", "Second Song", "Third Song"], "Unknown Album"),
+])
+def test_a_few_shared_songs_do_not_make_one_artist(titles, album):
+    assert PlayMatcher(FIRST).learn_artist_names(_sent_as("Somebody", titles, album)) == {}
+
+
+def test_a_song_credited_to_the_bands_full_name_is_found_and_own_songs_stay_first():
+    band = _album(51, 50, "River", ["Overture", "Bend", "Mouth"], artist="Artist and The Band")
+    matcher = PlayMatcher(FIRST + band)
+    plays = _sent_as("Artist", ["Overture", "Bend", "Mouth"], "River") + [Play(T + 90000, "Artist", "Overture", "First"),
+                                                                      Play(T + 99000, "Artist", "Overture")]
+    matcher.learn_artist_names(plays)
+    assert [match.song_id for match in matcher.match_plays(plays)] == [51, 52, 53, 1, 1]
+
+
 def test_a_love_goes_to_the_song_that_was_playing():
     plays = [Play(T, "Artist", "Overture", "Other"), Play(T + 240, "Artist", "Road", "Other")]
     matcher = PlayMatcher(FIRST + OTHER)

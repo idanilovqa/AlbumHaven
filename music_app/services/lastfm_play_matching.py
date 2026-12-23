@@ -12,6 +12,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from music_app.services.cover_provider_matching import transliterate_cyrillic
 
@@ -22,6 +23,9 @@ LENGTH_TOLERANCE_SECONDS = 15
 LENGTH_CLEAR_DIFFERENCE_SECONDS = 45
 # Two copies of one recording differ by less than this.
 SAME_RECORDING_SECONDS = 3
+# An artist sent under another name is recognised by its songs: this many on the same albums, and this part of them.
+SAME_ARTIST_SONGS = 3
+SAME_ARTIST_PART = 1 / 3
 
 _FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
 # The same recording under another label. Live, demo, acoustic and remix are other recordings and stay in the key.
@@ -100,6 +104,7 @@ def title_key(value: object) -> str:
     return name_key(_TITLE_LABEL.sub("", _FEATURED.sub("", text)).strip() or text)
 
 
+@lru_cache(maxsize=65536)
 def album_key(value: object) -> str:
     text = str(value or "")
     previous = None
@@ -127,12 +132,40 @@ class PlayMatcher:
                          if song.album_id is not None and song.number)
         self._doubled_albums = {album_id for (album_id, _disc, _number), count in places.items() if count > 1}
         self._recordings = self._group_copies()
+        self._other_names: dict[str, tuple[str, ...]] = {}
         self._copies: dict[int, list[LocalSong]] = defaultdict(list)
         for song_id, recording in self._recordings.items():
             self._copies[recording].append(self._songs[song_id])
 
     def candidates(self, artist: str, title: str) -> list[LocalSong]:
         return self._by_name.get((artist_key(artist), title_key(title)), [])
+
+    def learn_artist_names(self, plays: Iterable[Play]) -> dict[str, tuple[str, ...]]:
+        """Which library artists the plays' artists are under other names: another alphabet, a joint credit or a
+        band's full name. Judged by songs the library has on the same album under that other artist only."""
+        holders: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for (artist, title), songs in self._by_name.items():
+            for song in songs:
+                if song.album:
+                    holders[album_key(song.album), title].add(artist)
+        unplaced: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        for play in plays:
+            artist, song = artist_key(play.artist), (album_key(play.album), title_key(play.title))
+            if play.album and artist not in holders.get(song, ()):
+                unplaced[artist].add(song)
+        self._other_names = {}
+        for artist, songs in unplaced.items():
+            shared = Counter(holder for song in songs for holder in holders.get(song, ()))
+            names = tuple(name for name, count in shared.most_common()
+                          if count >= SAME_ARTIST_SONGS and count >= len(songs) * SAME_ARTIST_PART)
+            if names:
+                self._other_names[artist] = names
+        return self._other_names
+
+    def _under_other_names(self, artist: str, title: str) -> list[LocalSong]:
+        found = {song.id: song for name in self._other_names.get(artist_key(artist), ())
+                 for song in self._by_name.get((name, title_key(title)), [])}
+        return [found[song_id] for song_id in sorted(found)]
 
     def recording(self, song_id: int) -> int:
         """The recording a song is a copy of. Artist and album totals add up recordings, not songs."""
@@ -246,12 +279,13 @@ class PlayMatcher:
     def match_love(self, artist: str, title: str, loved_at: int, plays: Sequence[Play],
                    matches: Sequence[Match]) -> Match:
         """A love names no album: the song playing when it was given, when several songs share the title."""
-        songs = self._distinct(self.candidates(artist, title))
+        named = self.candidates(artist, title) or self._under_other_names(artist, title)
+        songs = self._distinct(named)
         if not songs:
             return Match("not_in_library")
         if len(songs) == 1:
             return self._placed(songs[0], "only_song", songs)
-        ids = {song.id for song in self.candidates(artist, title)}
+        ids = {song.id for song in named}
         index = bisect_right(plays, loved_at, key=lambda play: play.timestamp) - 1
         # People love what is playing or what just ended.
         while index >= 0 and loved_at - plays[index].timestamp <= SESSION_GAP_SECONDS:
@@ -262,11 +296,18 @@ class PlayMatcher:
 
     def _match_by_name(self, play: Play) -> tuple[Match, list[LocalSong]]:
         """The match by name, and the songs still to choose from when the names leave several."""
-        named = self.candidates(play.artist, play.title)
         if play.mbid:
             exact = self._distinct(self._by_mbid.get(play.mbid.casefold(), []))
             if len(exact) == 1:
                 return self._placed(exact[0], "mbid", exact), []
+        match, left = self._match_named(play, self.candidates(play.artist, play.title))
+        if match.evidence in ("not_in_library", "other_album"):
+            other, other_left = self._match_named(play, self._under_other_names(play.artist, play.title))
+            if match.evidence == "not_in_library" or other.evidence not in ("not_in_library", "other_album"):
+                return other, other_left
+        return match, left
+
+    def _match_named(self, play: Play, named: list[LocalSong]) -> tuple[Match, list[LocalSong]]:
         if not named:
             return Match("not_in_library"), []
         if play.album:

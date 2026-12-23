@@ -14895,28 +14895,31 @@ def _problematic_files_sql(
           -- duplicate_identity_text is Python's NFC + casefold identity, so equal
           -- identities are complete; older servers only lower(), so they keep the
           -- broad superset as duplicate candidates too.
-          select distinct candidate.album_id
-          from active_problem_rows candidate
-          join (
-            select file_year, file_album_identity
+          -- One pass over the rows each, by window: a join of these rows to their own groups became a nested loop
+          -- that rescanned every row per row when the planner had no statistics (a freshly written library).
+          select distinct album_id
+          from (
+            -- The number of directories an identity is in: the highest dense rank of its source directories.
+            select album_id, max(directory_rank) over identity as directories
             from (
-              select distinct file_year, file_album_identity, source_directory
+              select album_id, file_year, file_album_identity,
+                dense_rank() over (identity order by source_directory) as directory_rank
               from active_problem_rows
-              where file_album_identity is not null
-            ) identity_directories
-            group by file_year, file_album_identity
-            having count(*) > 1
-          ) identity_candidates
-            on identity_candidates.file_year = candidate.file_year
-           and identity_candidates.file_album_identity = candidate.file_album_identity
+              where file_album_identity is not null and file_year is not null
+              window identity as (partition by file_year, file_album_identity)
+            ) ranked
+            window identity as (partition by file_year, file_album_identity)
+          ) identities
+          where directories > 1
           union
-          select candidate.album_id
-          from active_problem_rows candidate
-          where current_setting('server_version_num')::integer < 180000
-            and candidate.file_year in (
-              select file_year from active_problem_rows
-              where octet_length(file_album) <> length(file_album)
-            )
+          select album_id
+          from (
+            select album_id, file_year,
+              bool_or(octet_length(file_album) <> length(file_album)) over (partition by file_year) as multibyte_year
+            from active_problem_rows
+            where current_setting('server_version_num')::integer < 180000
+          ) years
+          where file_year is not null and multibyte_year
         ),
     """
     if candidate_summary and not selected_album_ids:

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // FTC-UTIL-PROBLEMS-010 (run 51153258270): with 100 rows shown and scrolled, the "Album not found" filter got a
 // 3-item answer, yet its rows never showed and the list asked for no further page. Here the real Settings markup,

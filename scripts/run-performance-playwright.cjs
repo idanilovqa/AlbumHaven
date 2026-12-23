@@ -1971,17 +1971,29 @@ function shouldAutoRetryThresholdFailure(target, verificationGroup, attemptRecor
   return classifyPerformanceAttempt(attemptRecord, verificationGroup.selectedContract).eligibleForRecovery;
 }
 
+// The attempt's own evidence decides, and then what createAttemptRecord found about attribution: a test no target
+// claims, or a case without a result, fails the attempt and refuses a recovery run, which could settle neither. An
+// attempt that failed on its own keeps that cause first (a hard ceiling in a serial block leaves the cases after it
+// without a result), and the attribution failures are named beside it.
 function classifyPerformanceAttempt(attemptRecord = {}, selectedContract = 'local') {
+  const evidence = classifyAttemptEvidence(attemptRecord, selectedContract);
+  const attributionFailures = [
+    ...(attemptRecord.unattributedTests?.length ? ['unattributed-test'] : []),
+    ...(attemptRecord.casesWithoutResult?.length ? ['case-without-result'] : []),
+  ];
+  if (attributionFailures.length === 0) return evidence;
+  return {
+    outcome: 'failed',
+    eligibleForRecovery: false,
+    failureCategory: evidence.failureCategory || attributionFailures[0],
+    attributionFailures,
+  };
+}
+
+function classifyAttemptEvidence(attemptRecord, selectedContract) {
   const explicitCategory = attemptRecord.failureCategory || null;
   if (explicitCategory && explicitCategory !== 'timing-hard-ceiling') {
     return { outcome: 'failed', eligibleForRecovery: false, failureCategory: explicitCategory };
-  }
-  // createAttemptRecord names them; neither is a timing failure a recovery run could settle.
-  if (attemptRecord.unattributedTests?.length) {
-    return { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'unattributed-test' };
-  }
-  if (attemptRecord.casesWithoutResult?.length) {
-    return { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'case-without-result' };
   }
   const results = Array.isArray(attemptRecord.validationResults) ? attemptRecord.validationResults : [];
   const complete = attemptRecord.reporterFinalized === true

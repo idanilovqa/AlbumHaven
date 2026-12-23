@@ -3518,13 +3518,20 @@ test('a real report of artist-tree-scroll-navigation attributes each of its regi
 test('a test that ran and no target claims fails the attempt by name and file, whether it passed or failed', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
   const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 28', '  x 29')]);
-  const record = _private.createAttemptRecord(target, 1, 0, null, tests, {});
+  const finalized = { reporterFinalized: true, processStatus: 0, structuredStatus: 'passed' };
+  const record = _private.createAttemptRecord(target, 1, 0, null, tests, finalized);
+  // Without the foreign test the same run passes: attribution alone fails it.
+  assert.equal(_private.classifyPerformanceAttempt(_private.createAttemptRecord(target, 1, 0, null, realAttributionTests(), finalized)).outcome, 'passed');
   const foreign = {
     file: 'tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js',
     title: 'FTC-GALLERY-STARTUP-005R synthetic-large direct search browse > Search UI reports direct library_browse telemetry and timing',
   };
   assert.deepEqual(record.unattributedTests, [{ ...foreign, status: 'passed' }, { ...foreign, status: 'failed' }]);
-  assert.deepEqual(_private.classifyPerformanceAttempt(record), { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'unattributed-test' });
+  // A failed foreign test fails the attempt as a failed test first; a passed one fails it only as unattributed.
+  assert.equal(_private.classifyPerformanceAttempt(record).failureCategory, 'functional-contract');
+  assert.deepEqual(_private.classifyPerformanceAttempt(_private.createAttemptRecord(target, 1, 0, null, realAttributionTests([FOREIGN_TEST_LINE]), finalized)), {
+    outcome: 'failed', eligibleForRecovery: false, failureCategory: 'unattributed-test', attributionFailures: ['unattributed-test'],
+  });
   // In one invocation of several targets, a test another of them claims is not foreign.
   const searchBrowse = performanceRunner.PERFORMANCE_TARGETS['search-browse'];
   const shared = _private.createAttemptRecord(target, 1, 0, null, _private.filterParsedTestsForTarget(target, tests), {},
@@ -3535,9 +3542,12 @@ test('a test that ran and no target claims fails the attempt by name and file, w
 test('a registered case with no result fails the attempt, unless the selection or a quarantine left it out', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
   const tests = realAttributionTests([], [NAV_052]);
-  const record = _private.createAttemptRecord(target, 1, 0, null, tests, {});
+  const record = _private.createAttemptRecord(target, 1, 0, null, tests, { reporterFinalized: true, processStatus: 0, structuredStatus: 'passed' });
   assert.deepEqual(record.casesWithoutResult, [NAV_052]);
-  assert.deepEqual(_private.classifyPerformanceAttempt(record), { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'case-without-result' });
+  // This coverage-only target's own check (each expected case once) fails it first; the missing case is named beside it.
+  assert.deepEqual(_private.classifyPerformanceAttempt(record), {
+    outcome: 'failed', eligibleForRecovery: false, failureCategory: 'functional-contract', attributionFailures: ['case-without-result'],
+  });
   // A run narrowed by --grep left it out on purpose.
   assert.deepEqual(_private.createAttemptRecord(target, 1, 0, null, tests, {}, { selectionGrep: 'FTC-GALLERY-NAV-033' }).casesWithoutResult, []);
   // So did a quarantine.
@@ -3555,4 +3565,39 @@ test('a title is matched with its own separators normalized, as the JSON report 
   const title = 'FTC-GALLERY-NAV-033 synthetic-large desktop gallery restoration > desktop Cards › desktop Scroll, album, Close retains the jumped-to position';
   assert.equal(_private.titleMatchesPatterns(title, ['FTC-GALLERY-NAV-033 synthetic-large desktop gallery restoration › desktop Cards › desktop Scroll, album, Close retains the jumped-to position']), true);
   assert.equal(_private.titleMatchesPatterns(title, ['desktop Covers']), false);
+});
+
+test('a hard ceiling in a serial block keeps its name when the cases after it have no result, and is not recovered', () => {
+  // A serial describe block stops at the failing case, so the cases after it never run and have no result. Before the
+  // attribution checks this attempt already failed without recovery as timing-hard-ceiling (the multi-case evidence
+  // was incomplete); it still does, and the missing cases are named beside it.
+  const record = {
+    status: 1,
+    reporterFinalized: true,
+    metricsComplete: true,
+    functionalChecksComplete: true,
+    nonTimingChecksComplete: true,
+    failureCategory: 'timing-hard-ceiling',
+    validationResults: [validTimingValidation()],
+    expectedCasePatterns: ['serial › first', 'serial › second', 'serial › third'],
+    metricCasePattern: 'serial › first',
+    parsedTestResults: [{ status: 'failed', testName: 'first', suiteName: 'serial', fullName: 'serial > first' }],
+    unattributedTests: [],
+    casesWithoutResult: ['serial › second', 'serial › third'],
+  };
+  assert.deepEqual(_private.classifyPerformanceAttempt(record, 'ci'), {
+    outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['case-without-result'],
+  });
+  // Without the missing cases it is the same failure, the same way, with nothing beside it.
+  const { attributionFailures, ...before } = _private.classifyPerformanceAttempt({ ...record, casesWithoutResult: [] }, 'ci');
+  assert.deepEqual(before, { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling' });
+  assert.equal(attributionFailures, undefined);
+  // A hard ceiling a recovery run could settle loses that chance to a foreign test, and keeps its name.
+  const complete = { ...record, parsedTestResults: record.expectedCasePatterns.map((pattern, index) => ({
+    status: index === 0 ? 'failed' : 'passed', testName: pattern.split(' › ')[1], suiteName: 'serial', fullName: pattern.replace(' › ', ' > '),
+  })), casesWithoutResult: [] };
+  assert.equal(_private.classifyPerformanceAttempt(complete, 'ci').eligibleForRecovery, true);
+  assert.deepEqual(_private.classifyPerformanceAttempt({ ...complete, unattributedTests: [{ file: 'x.spec.js', title: 'x', status: 'passed' }] }, 'ci'), {
+    outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['unattributed-test'],
+  });
 });

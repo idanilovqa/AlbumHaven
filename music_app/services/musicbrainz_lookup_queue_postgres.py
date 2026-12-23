@@ -312,21 +312,30 @@ _FINISH_BATCHES_SQL = _active_library_cte() + """
                       where requests.batch_id = batches.id and requests.state <> 'finished');
 """
 
-# A page of the waiting lookups, walked by their index (library_id, requested_at).
+# A page of the waiting lookups, walked by their index (library_id, requested_at) first; then only the page's artists
+# and albums are looked up, each by its key (offset 0 keeps the planner from joining them as sets).
 _FIRST_PAGE = datetime.min.replace(tzinfo=timezone.utc)
 _QUEUED_SQL = _active_library_cte() + """
-    select requests.id as request_id, requests.target_kind, requests.local_artist_id,
-           artists.name as artist_name, requests.album_key, albums.title as album_title,
-           albums.release_year as year, requests.requested_at
-    from ops.musicbrainz_lookup_requests requests
-    join active_library on active_library.library_id = requests.library_id
-    join library.local_artists artists
-      on artists.library_id = requests.library_id and artists.id = requests.local_artist_id
-    left join library.local_albums albums
-      on albums.library_id = requests.library_id and albums.album_key = requests.album_key
-    where requests.state = 'queued' and (requests.requested_at, requests.id) > (%(after_at)s, %(after_id)s)
-    order by requests.requested_at, requests.id
-    limit %(limit)s;
+    select page.id as request_id, page.target_kind, page.local_artist_id,
+           artists.name as artist_name, page.album_key, albums.title as album_title,
+           albums.release_year as year, page.requested_at
+    from (
+      select id, library_id, target_kind, local_artist_id, album_key, requested_at
+      from ops.musicbrainz_lookup_requests
+      where library_id = (select library_id from active_library) and state = 'queued'
+        and (requested_at, id) > (%(after_at)s, %(after_id)s)
+      order by requested_at, id
+      limit %(limit)s
+    ) page
+    cross join lateral (
+      select name from library.local_artists
+      where library_id = page.library_id and id = page.local_artist_id offset 0
+    ) artists
+    left join lateral (
+      select title, release_year from library.local_albums
+      where library_id = page.library_id and album_key = page.album_key offset 0
+    ) albums on true
+    order by page.requested_at, page.id;
 """
 
 # Batches with their counts: the recent ones still shown as cards, or one by its id (dismissed or not). The

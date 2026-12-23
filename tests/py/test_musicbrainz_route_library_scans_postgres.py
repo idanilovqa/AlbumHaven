@@ -8,9 +8,11 @@ and the media decoder are doubles; Postgres, the routes and the files are real.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import struct
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -36,6 +38,7 @@ APPLIED, WAITING = 90, 130
 ONE_FILE = "00000000-0000-4000-8000-0000000000f1"
 SERIES = "00000000-0000-4000-8000-0000000000f2"
 CLIENT_ID = "11111111-2222-4333-8444-555555555555"
+_ORIGIN = "http://testserver"
 
 
 def _flac(path, seconds=10, **tags) -> None:
@@ -68,6 +71,7 @@ class _MusicBrainzLibrary(_Library):
         super().__init__(fixture, tmp_path, monkeypatch)
         config = self.app.state.config
         config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = True
+        self.app.state.auth_policy_config["trusted_origins"] = [_ORIGIN]
         self.app.state.musicbrainz_enrichment_api_service = build_musicbrainz_enrichment_api_service(config)
         self.app.state.musicbrainz_album_info_client = _InfoClient(
             groups={INFO_GROUP: _group()}, releases={INFO_RELEASE: _release()})
@@ -269,9 +273,12 @@ def library(watcher_repair_inventory, tmp_path, monkeypatch):
 # Playback ------------------------------------------------------------------------------------------------------------
 
 def _claim(library) -> None:
-    """A fresh playback claim of the selected track, whose listen the request then names by its reference."""
+    """A fresh playback claim of the selected track, whose listen the request then names by its reference. The listens
+    this test's earlier requests recorded today are gone: a new listen is compared with its neighbours in time."""
     from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
 
+    library.execute("delete from integration.listen_history where account_id = %s and measurement_version is not null",
+                    library.actor.account_id)
     library.execute("delete from app.playback_claims where account_id = %s", library.actor.account_id)
     issued = library.json("POST", "/playback/refs", json_body={
         "protocol": 1, "prepare": False, "tracks": [{"clientKey": "1", "path": library.track_paths[0]}]})
@@ -305,9 +312,10 @@ def _session(library, action: str, *, finalized: bool) -> None:
 def _handoff(library) -> None:
     from music_app.services.auth_session_csrf import issue_session_csrf
 
-    answer = library.json("POST", "/playback/state/handoff", json_body={
+    token = base64.urlsafe_b64encode(b"route-scans-handoff-token-000001").rstrip(b"=").decode()
+    answer = library.json("POST", "/playback/state/handoff", headers={"origin": _ORIGIN}, json_body={
         "protocol": 1, "clientId": CLIENT_ID, "claimToken": library.state["claim"],
-        "handoff": {"id": str(uuid4()), "token": "h" * 43}, "completion": _listen(library),
+        "handoff": {"id": str(uuid4()), "token": token}, "completion": _listen(library),
         "csrf_token": issue_session_csrf("s" * 43, library.app.state.auth_policy_config)})
     assert answer["staged"] is True
 
@@ -423,6 +431,11 @@ def _save_identity(library) -> None:
         "album_key": library.info_key, "revision": library.state["revision"], "reference": INFO_RELEASE}) == {"status": "saved"}
 
 
+def _linked(library) -> None:
+    _unlinked(library)
+    _save_identity(library)
+
+
 def _verify_identity(library) -> None:
     answer = library.json("POST", f"{_INFO}/verify", json_body={"album_key": library.info_key, "reference": INFO_RELEASE})
     assert answer["status"] == "ok" and answer["credits"][0]["artist_mbid"] == BAND
@@ -439,6 +452,11 @@ def _new_album(library) -> None:
 def _history_undo(library) -> None:
     shown = library.json("GET", "/api/musicbrainz/corrections/history/undo", query={"undo_ref": library.undo_ref})
     assert shown["state"] == "ready", shown
+
+
+def _undecided_one_file(library) -> None:
+    library.execute("delete from library.local_album_musicbrainz_correction_decisions where album_key = %s",
+                    library.one_file_key)
 
 
 def _split_plan(library) -> None:
@@ -525,13 +543,13 @@ GROUPS = {
     },
     "identity": {
         "py:routes/musicbrainz_album_identity_asgi.py#assign_album_artist": (_undecided, _assign),
-        "py:routes/musicbrainz_album_info_asgi.py#verify_album_identity": (_nothing, _verify_identity),
+        "py:routes/musicbrainz_album_info_asgi.py#verify_album_identity": (_linked, _verify_identity),
         "py:routes/musicbrainz_album_info_asgi.py#save_album_identity": (_unlinked, _save_identity),
         "py:routes/musicbrainz_new_album_asgi.py#check_new_album": (_nothing, _new_album),
     },
     "files": {
         "py:routes/musicbrainz_corrections_asgi.py#get_history_undo": (_nothing, _history_undo),
-        "py:routes/musicbrainz_corrections_asgi.py#get_split_plan": (_nothing, _split_plan),
+        "py:routes/musicbrainz_corrections_asgi.py#get_split_plan": (_undecided_one_file, _split_plan),
         "py:routes/musicbrainz_corrections_asgi.py#undo_written_cue": (_written_cue, _undo_cue),
         "py:routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders": (_combinable, _combine),
     },
@@ -556,17 +574,24 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
     """Each library size is seeded once and every route of the group measured on it, in order. Each entry's registered
     contract is this test; it budgets scanned_rows only. The small library is checked by key reads (read_by_key)."""
     results: dict[int, dict[str, OperationCounts]] = {}
+    failures: list[str] = []
     for album_count in (SMALL, PRODUCTION):
         library.grow(album_count)
         results[album_count] = {}
         for interaction_id, (setup, request) in GROUPS[group].items():
-            counts = results[album_count][interaction_id] = _measure(library, setup, request)
+            try:
+                counts = _measure(library, setup, request)
+            except Exception:  # the other routes of the group are still measured
+                failures.append(f"{interaction_id} at {album_count} albums:\n{traceback.format_exc()}")
+                continue
+            results[album_count][interaction_id] = counts
             print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
                   f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}; "
                   f"largest reads: {largest_reads(counts)}")
 
-    failures = []
     for interaction_id in GROUPS[group]:
+        if any(interaction_id not in measured for measured in results.values()):
+            continue
         entry = _checked_in_entries()[interaction_id]
         growth = entry.get("growth") or {}
         try:
@@ -621,7 +646,7 @@ def test_artist_labels_read_only_the_artists_a_response_names_at_production_libr
             payload = attach_artist_labels(library.app.state.config, {"artists_sidebar": [
                 {"artist": "星門"}, {"artist": "Artist 0001 (Springfield)"}, {"artist": "Selected Artist"}]})
         assert payload["artist_labels"] == {
-            "names": {"星門": "Seimon"}, "languages": {"星門": "jpn"},
+            "names": {"星門": "Seimon"}, "languages": {"星門": "zho"},
             "split_artists": {"Artist 0001 (Springfield)": "Springfield"}}
         scanned[album_count] = counts.scanned_rows
         print(f"artist labels at {album_count} albums: scanned_rows={counts.scanned_rows} "

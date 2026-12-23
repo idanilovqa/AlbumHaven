@@ -11276,13 +11276,14 @@ def _selected_artist_album_payloads(
                 "year": cue_metadata.get("year", file_entry.get("year", album.get("year"))),
                 "cover_path": album.get("cover_path"),
                 "cover_revision": album.get("cover_revision"),
-                "disc_number": row_payload.get("disc_number"),
+                # A CUE track's own corrected disc and number win, as in the track loader.
+                "disc_number": cue_metadata.get("disc_number", row_payload.get("disc_number")),
                 "disc_number_raw": file_entry.get("disc_number_raw"),
                 "total_discs": file_entry.get("total_discs"),
                 "disc_subtitle": file_entry.get("disc_subtitle"),
                 # UI-037 (owner): Edit Tags reads the Album Type the files hold.
                 "album_type": file_entry.get("album_type"),
-                "track_number": row_payload.get("track_number"),
+                "track_number": cue_metadata.get("track_number", row_payload.get("track_number")),
                 "duration_seconds": duration_seconds,
                 "duration_display": format_duration(round(duration_seconds)),
                 # The rate the scan read, so a press opens its stream at it the first time.
@@ -16942,13 +16943,15 @@ def _problematic_files_sql(
         f"{_album_musicbrainz_artist_sql('album.id = any(%(album_ids)s::bigint[])')}),"
     ) if musicbrainz_artist else ""
     # Whether the album holds part of an edition other albums hold the rest of (the decision's primary key): only
-    # then does the detail read the edition's members.
+    # then does the detail read the edition's members. A value, not an exists(): that may be answered by hashing the
+    # whole table.
     musicbrainz_artist_projection = (
         ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist"
-        ", exists (select 1 from library.local_album_musicbrainz_releases part_decision"
+        ", coalesce((select part_decision.state = 'release'"
+        f" and '{musicbrainz_problem_labels.EDITION_PART_SIGNAL}' = any(part_decision.signals)"
+        " from library.local_album_musicbrainz_releases part_decision"
         " where part_decision.library_id = selected_albums.library_id"
-        " and part_decision.album_key = selected_albums.album_key and part_decision.state = 'release'"
-        f" and '{musicbrainz_problem_labels.EDITION_PART_SIGNAL}' = any(part_decision.signals)) as album_edition_part"
+        " and part_decision.album_key = selected_albums.album_key), false) as album_edition_part"
         if musicbrainz_artist else ""
     )
     musicbrainz_artist_join = (

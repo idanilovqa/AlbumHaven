@@ -553,6 +553,13 @@ _STORE_ROWS_SQL = """
       current_value text, proposed_value text, kind text, mode text, extra boolean, local_track_id bigint);
 """
 
+# The given albums, each once. A read of their rows looks each album up by its key in a lateral of its own (offset 0
+# keeps the planner from joining it as one set), so it reads those albums whatever the library holds.
+_KEYS_CTE = """keys as (
+      select active_library.library_id, given.album_key
+      from (select distinct unnest(%(album_keys)s::text[]) as album_key) given
+      cross join active_library
+    )"""
 # An album needs a correction in Problematic Files while a change waits for approval, or one the library owner
 # undid still differs (so its tags can be fixed there); automatic changes alone stay in the Edits Queue.
 # The undone check reads the stored album's own rows (aliased ``stored``).
@@ -563,16 +570,23 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
 # total: no comparison runs when it opens, and the library is never counted or sorted.
 _SUMMARIES_SQL = _active_library_cte() + f"""
+    , {_KEYS_CTE}
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
-    from library.local_album_musicbrainz_corrections stored
-    join active_library on active_library.library_id = stored.library_id
-    join library.local_albums albums
-      on albums.library_id = stored.library_id and albums.album_key = stored.album_key
-    left join library.local_artists artists on artists.id = albums.artist_id
-    where {_NEEDS_CORRECTION_SQL}
-      and stored.album_key = any(%(album_keys)s::text[]);
+    from keys
+    cross join lateral (
+      select * from library.local_album_musicbrainz_corrections
+      where library_id = keys.library_id and album_key = keys.album_key offset 0
+    ) stored
+    cross join lateral (
+      select * from library.local_albums
+      where library_id = keys.library_id and album_key = keys.album_key offset 0
+    ) albums
+    left join lateral (
+      select name from library.local_artists where id = albums.artist_id offset 0
+    ) artists on true
+    where {_NEEDS_CORRECTION_SQL};
 """
 # A page is read from the page index after the previous page's last album: no summary read, no sort. A client
 # without that cursor names its place by the offset alone, which the index is walked to.
@@ -658,7 +672,7 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
 _LISTED_SQL = _active_library_cte() + f"""
-    , rows as (
+    , {_KEYS_CTE}, rows as (
       select correction.*, stored.review_whole, coalesce(decision.decision = 'approved', false) as chosen,
              {_CLEARED_SQL} as cleared,
              case when {_WRITTEN_SQL} then 'written'
@@ -669,12 +683,16 @@ _LISTED_SQL = _active_library_cte() + f"""
                   when correction.mode = 'auto' then 'applied'
                   else 'pending'
              end as state
-      from library.local_album_musicbrainz_correction_rows correction
-      join active_library on active_library.library_id = correction.library_id
-      join library.local_album_musicbrainz_corrections stored
-        on stored.library_id = correction.library_id and stored.album_key = correction.album_key
+      from keys
+      cross join lateral (
+        select review_whole from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) stored
+      cross join lateral (
+        select * from library.local_album_musicbrainz_correction_rows
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) correction
       left join library.local_album_musicbrainz_correction_decisions decision on {_DECISION_MATCH}
-      where correction.album_key = any(%(album_keys)s::text[])
     ), listed as (
       select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}' else kind end
@@ -717,13 +735,19 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
       where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
     ), removed as (
+      -- By row address: only this statement's writer, holding _LOCK_SQL's lock, changes this table.
       delete from library.local_album_musicbrainz_correction_groups groups
-      using active_library
-      where groups.library_id = active_library.library_id
-        and groups.album_key = any(%(album_keys)s::text[])
-        and not exists (select 1 from desired
-                        where desired.album_key = groups.album_key and desired.section = groups.section
-                          and desired.grouping = groups.grouping)
+      where groups.ctid = any(array(
+        select held.row_address
+        from keys
+        cross join lateral (
+          select ctid as row_address, album_key, section, grouping
+          from library.local_album_musicbrainz_correction_groups
+          where library_id = keys.library_id and album_key = keys.album_key offset 0
+        ) held
+        where not exists (select 1 from desired
+                          where desired.album_key = held.album_key and desired.section = held.section
+                            and desired.grouping = held.grouping)))
     )
     insert into library.local_album_musicbrainz_correction_groups as groups
       (library_id, album_key, section, grouping, sort_title, row_count)
@@ -910,23 +934,40 @@ _KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
 # Each track row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged
 # disc (as _SYNC_SQL places it). Only the page's albums' tracks are read.
 _KIND_PAGE_SQL = _LISTED_SQL + f"""
-    , page_tracks as (
+    , page_albums as materialized (
+      select albums.*, artists.name as artist_name, stored.source, stored.release_mbid::text as release_mbid,
+             stored.discogs_release_id
+      from keys
+      cross join lateral (
+        select id, library_id, album_key, artist_id, title, release_year, cover_path, corrected_title,
+               corrected_album_artist, corrected_release_year
+        from library.local_albums where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) albums
+      left join lateral (
+        select name from library.local_artists where id = albums.artist_id offset 0
+      ) artists on true
+      left join lateral (
+        select source, release_mbid, discogs_release_id from library.local_album_musicbrainz_corrections
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) stored on true
+    ), page_tracks as (
       select tracks.album_id, tracks.track_number, tracks.title,
              case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                   when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by tracks.album_id) then 0
                   else 1 end as disc_number
-      from library.local_albums local
-      join active_library on active_library.library_id = local.library_id
-      join library.local_tracks tracks on tracks.album_id = local.id
-      where local.album_key = any(%(album_keys)s::text[]) and {COMPARED_TRACK_SQL}
+      from page_albums
+      cross join lateral (
+        select * from library.local_tracks where album_id = page_albums.id offset 0
+      ) tracks
+      where {COMPARED_TRACK_SQL}
     )
-    select listed.grouping as kind, listed.album_key, local.title as album_title, artists.name as artist_name,
+    select listed.grouping as kind, listed.album_key, local.title as album_title, local.artist_name,
            local.release_year as year,
-           local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
+           local.cover_path, local.source, local.release_mbid, local.discogs_release_id,
            (select count(*)::integer from page_tracks where page_tracks.album_id = local.id) as track_count,
            -- A found track's album folder is named by the album as the app shows it.
            coalesce(local.corrected_release_year, local.release_year) as folder_year,
-           coalesce(local.corrected_album_artist, artists.name) as folder_artist,
+           coalesce(local.corrected_album_artist, local.artist_name) as folder_artist,
            coalesce(local.corrected_title, local.title) as folder_album,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
@@ -937,10 +978,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
                                       'move_folder_custom', target.folder_name_custom)
                     order by listed.disc_number, listed.track_number, listed.field) as rows
     from listed
-    join library.local_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
-    left join library.local_artists artists on artists.id = local.artist_id
-    left join library.local_album_musicbrainz_corrections stored
-      on stored.library_id = local.library_id and stored.album_key = local.album_key
+    join page_albums local on local.library_id = listed.library_id and local.album_key = listed.album_key
     left join lateral (
       select min(page_tracks.title) as title from page_tracks
       where listed.track_number > 0 and page_tracks.album_id = local.id
@@ -963,8 +1001,9 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
      and target.local_track_id = listed.local_track_id
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[]) and not listed.cleared
-    group by listed.grouping, listed.album_key, local.id, local.title, artists.name, local.release_year, local.cover_path, stored.source,
-             stored.release_mbid, stored.discogs_release_id;
+    group by listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
+             local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
+             local.corrected_album_artist, local.corrected_title;
 """
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
@@ -1154,16 +1193,21 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
 # on each track whose artist is still the old name, in any case, as approving it writes them. Returns the albums
 # whose values changed.
 _SYNC_SQL = _active_library_cte() + f"""
-    , scope as (
-      select albums.id, albums.library_id, albums.album_key
-      from library.local_albums albums
-      join active_library on active_library.library_id = albums.library_id
-      where albums.album_key = any(%(album_keys)s::text[])
+    , {_KEYS_CTE}, scope as (
+      select albums.id, keys.library_id, keys.album_key
+      from keys
+      cross join lateral (
+        select id from library.local_albums
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) albums
     ), applied as materialized (
       select correction.album_key, correction.field, correction.disc_number, correction.track_number,
              correction.current_value, correction.proposed_value, correction.kind, correction.local_track_id
-      from library.local_album_musicbrainz_correction_rows correction
-      join scope on scope.library_id = correction.library_id and scope.album_key = correction.album_key
+      from scope
+      cross join lateral (
+        select * from library.local_album_musicbrainz_correction_rows
+        where library_id = scope.library_id and album_key = scope.album_key offset 0
+      ) correction
       where ({_STATE_SQL}) in {_SHOWN_STATES}
     ), album_values as (
       select scope.id,
@@ -1180,45 +1224,49 @@ _SYNC_SQL = _active_library_cte() + f"""
       set corrected_title = album_values.title, corrected_album_artist = album_values.album_artist,
           corrected_release_year = album_values.release_year
       from album_values
-      where albums.id = album_values.id
+      -- The array has the rows found by their ids, never by reading the table (likewise the tracks below).
+      where albums.id = any(array(select id from scope)) and albums.id = album_values.id
         and (albums.corrected_title is distinct from album_values.title
              or albums.corrected_album_artist is distinct from album_values.album_artist
              or albums.corrected_release_year is distinct from album_values.release_year)
       returning albums.album_key
-    ), disc_tags as (
+    ), scope_tracks as materialized (
       -- An untagged track is disc 1, or disc 0 beside a tagged disc (tracklist_sections.untagged_disc).
-      select tracks.album_id, bool_or(coalesce(tracks.disc_number, 0) > 0) as tagged
+      select tracks.id, tracks.track_number, scope.album_key, track_artist.name as artist_name,
+             case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
+                  when bool_or(coalesce(tracks.disc_number, 0) > 0) over (partition by scope.id) then 0
+                  else 1 end as disc_number
       from scope
-      join library.local_tracks tracks on tracks.album_id = scope.id
-      group by tracks.album_id
+      cross join lateral (
+        select id, disc_number, track_number, artist_id from library.local_tracks where album_id = scope.id offset 0
+      ) tracks
+      left join lateral (
+        select name from library.local_artists where id = tracks.artist_id offset 0
+      ) track_artist on true
     ), track_values as (
-      select tracks.id, scope.album_key,
+      select tracks.id, tracks.album_key,
              max(applied.proposed_value) filter (where applied.field = 'title') as title,
              coalesce(max(applied.proposed_value) filter (where applied.field = 'artist'),
                       max(renamed.proposed_value)) as artist,
              max(applied.proposed_value::integer)
                filter (where applied.field = 'track_number' and applied.proposed_value ~ '^0*[1-9][0-9]{{0,3}}$')
                as track_number
-      from scope
-      join library.local_tracks tracks on tracks.album_id = scope.id
-      join disc_tags on disc_tags.album_id = scope.id
+      from scope_tracks tracks
       left join applied
-        on applied.album_key = scope.album_key and applied.field in ('title', 'artist', 'track_number')
-       and applied.disc_number = case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
-                                      when disc_tags.tagged then 0 else 1 end
+        on applied.album_key = tracks.album_key and applied.field in ('title', 'artist', 'track_number')
+       and applied.disc_number = tracks.disc_number
        and applied.track_number = tracks.track_number
        and (applied.local_track_id is null or applied.local_track_id = tracks.id)
-      left join library.local_artists track_artist on track_artist.id = tracks.artist_id
       left join applied renamed
-        on renamed.album_key = scope.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
-       and lower(track_artist.name) = lower(renamed.current_value)
-      group by tracks.id, scope.album_key
+        on renamed.album_key = tracks.album_key and renamed.kind = 'artist_rename' and renamed.field = 'album_artist'
+       and lower(tracks.artist_name) = lower(renamed.current_value)
+      group by tracks.id, tracks.album_key
     ), tracks_changed as (
       update library.local_tracks tracks
       set corrected_title = track_values.title, corrected_artist = track_values.artist,
           corrected_track_number = track_values.track_number
       from track_values
-      where tracks.id = track_values.id
+      where tracks.id = any(array(select id from scope_tracks)) and tracks.id = track_values.id
         and (tracks.corrected_title is distinct from track_values.title
              or tracks.corrected_artist is distinct from track_values.artist
              or tracks.corrected_track_number is distinct from track_values.track_number)

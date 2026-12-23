@@ -1,6 +1,7 @@
 """MusicBrainz data corrections and the Edits Queue (Delivery 2, S4), without a database."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -12,6 +13,22 @@ from music_app.services.musicbrainz_corrections import (
 )
 
 NOW = datetime(2026, 11, 16, 10, 20, tzinfo=timezone.utc)
+
+
+def test_every_field_a_stored_row_may_hold_has_a_label():
+    # The fields the database accepts, from the newest migration naming them: a row whose field had no label failed
+    # the whole Edits Queue page.
+    from pathlib import Path
+
+    named = [found.group(1) for migration in sorted(Path("migrations/postgres").glob("[0-9]*.sql"))
+             if (found := re.search(r"correction_rows_field_check check \(field in \(([^)]*)\)",
+                                    migration.read_text(encoding="utf-8")))]
+    fields = re.findall(r"'(\w+)'", named[-1])
+    assert {"file", "folder", "cue", "cue_replace", "split", "bonus_disc"} <= set(fields)
+    labels = {field: label_rows([{"field": field, "kind": "other", "disc_number": 0, "track_number": 0}])[0]["label"]
+              for field in fields}
+    assert all(label[:1].isupper() for label in labels.values()), labels
+    assert (labels["cue"], labels["cue_replace"], labels["bonus_disc"]) == ("CUE sheet", "Replace CUE sheet", "Bonus disc")
 
 
 def test_rows_are_labelled_by_tag_and_name_their_disc_only_when_there_are_several():

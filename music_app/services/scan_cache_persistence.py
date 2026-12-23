@@ -3217,7 +3217,8 @@ class PostgresScanCacheAdapter:
                 )
             with persistence_stage("album_metadata_refresh"):
                 _refresh_edited_album_metadata(connection, self._build_albums,
-                    [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
+                    [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields,
+                    credit_tracks=True)
             # Staying in the same album must preserve distinct disc/track covers.
             if destination_album_id and destination_album_id != source_album_id:
                 with persistence_stage("cover_entry_sync"):
@@ -5967,14 +5968,18 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
         entry = _targeted_surviving_file_entry(row)
         if entry is not None:
             grouped.setdefault(row["album_key"], {})[row["private_path"]] = entry
-    if set(keys) != set(grouped):
+    # Only the metadata fields need every album: a credit refresh skips an album it cannot build, as
+    # _publish_album_credits skips one without files, so an artist edit never fails here.
+    if fields and set(keys) != set(grouped):
         raise RuntimeError("Edited album metadata requires active retained tracks.")
     for key, entries in grouped.items():
         # Credits follow the complete build, which keeps a blank-Album track in its siblings' album.
         albums = build_albums(_file_cache_with_inferred_blank_album_memberships(entries) if credits else entries,
                               set())
-        if not albums:
+        if not albums and fields:
             raise RuntimeError("Edited album metadata could not be projected from its retained tracks.")
+        if not albums:
+            continue
         artists, rows, featured, tracks, _ = _inventory_rows_from_albums(
             entries, albums, include_track_inventory=credits)
         if fields:

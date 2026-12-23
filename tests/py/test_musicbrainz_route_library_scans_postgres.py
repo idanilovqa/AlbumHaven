@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import struct
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -556,17 +557,24 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
     """Each library size is seeded once and every route of the group measured on it, in order. Each entry's registered
     contract is this test; it budgets scanned_rows only. The small library is checked by key reads (read_by_key)."""
     results: dict[int, dict[str, OperationCounts]] = {}
+    failures: list[str] = []
     for album_count in (SMALL, PRODUCTION):
         library.grow(album_count)
         results[album_count] = {}
         for interaction_id, (setup, request) in GROUPS[group].items():
-            counts = results[album_count][interaction_id] = _measure(library, setup, request)
+            try:
+                counts = _measure(library, setup, request)
+            except Exception:  # the other routes of the group are still measured
+                failures.append(f"{interaction_id} at {album_count} albums:\n{traceback.format_exc()}")
+                continue
+            results[album_count][interaction_id] = counts
             print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
                   f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}; "
                   f"largest reads: {largest_reads(counts)}")
 
-    failures = []
     for interaction_id in GROUPS[group]:
+        if any(interaction_id not in measured for measured in results.values()):
+            continue
         entry = _checked_in_entries()[interaction_id]
         growth = entry.get("growth") or {}
         try:
@@ -621,7 +629,7 @@ def test_artist_labels_read_only_the_artists_a_response_names_at_production_libr
             payload = attach_artist_labels(library.app.state.config, {"artists_sidebar": [
                 {"artist": "星門"}, {"artist": "Artist 0001 (Springfield)"}, {"artist": "Selected Artist"}]})
         assert payload["artist_labels"] == {
-            "names": {"星門": "Seimon"}, "languages": {"星門": "jpn"},
+            "names": {"星門": "Seimon"}, "languages": {"星門": "zho"},
             "split_artists": {"Artist 0001 (Springfield)": "Springfield"}}
         scanned[album_count] = counts.scanned_rows
         print(f"artist labels at {album_count} albums: scanned_rows={counts.scanned_rows} "

@@ -424,7 +424,8 @@ function Export-PerformanceLibraryImage {
         [void](Invoke-PerformanceImage @(
             '--mode=dump-library-image', "--kind=$kind", "--cloner-url=$imageClonerUrl",
             "--library-image=$($exports[$kind])", "--pgbin=$Pgbin",
-            "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY"
+            "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
+            "--profile=$FixtureProfile"
         ))
     }
 }

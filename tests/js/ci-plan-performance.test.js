@@ -1,9 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 
 const times = require('../../scripts/ci/ci-times.cjs');
 const { planPerformance, PERFORMANCE_LIMITS } = require('../../scripts/ci/pack-performance-shards.cjs');
 const { PERFORMANCE_TARGETS } = require('../../scripts/run-performance-playwright.cjs');
+const { listRegisteredCases } = require('../../scripts/ci/performance-quarantine.cjs');
 
 const PROFILE = 'synthetic-production-library';
 const ARTIST_TREE = 'artist-tree-scroll-navigation';
@@ -53,7 +55,37 @@ function unitsOf(jobs) {
   return jobs.flatMap((job) => job.units);
 }
 
-test('artist-tree-scroll-navigation declares its split groups, and they partition its cases', () => {
+// A target that declares a fixtureState (cold-start: 'deploy') makes its shard restore that variant of the library
+// image beside 'ready'. That restore is a cost of the shard, counted once for each declared state, and only in an
+// image case where it is measured on its own (performance:<profile>:state:<state>:<case>).
+test('a shard pays once for each fixture state its targets declare, as measured for that image case', () => {
+  const predicted = (targets, setups = {}, definitions = PERFORMANCE_TARGETS) => {
+    const store = measuredStore();
+    Object.assign(store.setups, setups);
+    const jobs = productionJobs(planPerformance({ profiles: profiles(targets), store, definitions }));
+    assert.equal(jobs.length, 1);
+    return jobs[0].predicted;
+  };
+  const deploy = { [`performance:${PROFILE}:state:deploy:prepared`]: [90] };
+  assert.equal(PERFORMANCE_TARGETS['cold-start'].fixtureState, 'deploy');
+
+  const without = predicted(['cold-start', 'search-browse']);
+  const withState = predicted(['cold-start', 'search-browse'], deploy);
+  assert.deepEqual(withState, { ...without, prepared: without.prepared + 90 }, 'raw and built have no measured state cost');
+
+  // Two targets of one state in one shard restore it once.
+  const both = { ...PERFORMANCE_TARGETS, 'search-browse': { ...PERFORMANCE_TARGETS['search-browse'], fixtureState: 'deploy' } };
+  assert.equal(predicted(['cold-start', 'search-browse'], deploy, both).prepared, without.prepared + 90);
+
+  // Measured for the built case too, the cost reaches the worst case the packer fits, and only that case.
+  const built = predicted(['cold-start', 'search-browse'], { ...deploy, [`performance:${PROFILE}:state:deploy:built`]: [50] });
+  assert.deepEqual(built, { ...withState, built: withState.built + 50 });
+
+  // A shard without such a target pays nothing.
+  assert.deepEqual(predicted(['cover-lookup', 'search-browse'], deploy), predicted(['cover-lookup', 'search-browse']));
+});
+
+test('artist-tree-scroll-navigation declares its split groups, and each registered case joins its spec file\'s group', () => {
   const target = PERFORMANCE_TARGETS[ARTIST_TREE];
   assert.deepEqual(target.split.groups.map((group) => group.name), Object.keys(GROUP_SECONDS));
   assert.deepEqual(target.split.groups[0].specs, [
@@ -61,10 +93,37 @@ test('artist-tree-scroll-navigation declares its split groups, and they partitio
   ]);
   assert.match(target.split.reason, /first-load/);
   assert.deepEqual(target.split.groups.filter((group) => group.cutBefore).map((group) => group.name), ['native-response-overlap']);
-  assert.deepEqual(
-    target.split.groups.flatMap((group) => group.cases).sort(),
-    [...target.casePatterns].sort(),
-  );
+  // The groups and the target's cases come from the registry (tests/ci/performance-targets.json), in its order: a
+  // case joins the group whose specs hold its file, and together the groups hold every registered case once.
+  const registered = listRegisteredCases().filter((entry) => entry.target === ARTIST_TREE);
+  for (const group of target.split.groups) {
+    assert.deepEqual(group.cases, registered.filter((entry) => group.specs.includes(path.posix.basename(entry.test))).map((entry) => entry.case));
+  }
+  assert.deepEqual(target.casePatterns, registered.map((entry) => entry.case));
+  assert.deepEqual(target.split.groups.flatMap((group) => group.cases).sort(), [...target.casePatterns].sort());
+  assert.ok(target.split.groups[0].cases.some((entry) => entry.startsWith('FTC-GALLERY-NAV-052 ')), 'main\'s new case placed itself');
+});
+
+test('a new case in a split target joins its spec file\'s group; a file no group or two groups list is an error naming it', () => {
+  const { splitGroupCases } = require('../../scripts/run-performance-playwright.cjs')._private;
+  const target = PERFORMANCE_TARGETS[ARTIST_TREE];
+  const registered = listRegisteredCases();
+  const seeded = (test, title) => [...registered, { target: ARTIST_TREE, test, case: title, quarantine: null }];
+  const fresh = 'FTC-GALLERY-NAV-099 synthetic-large Artist Tree windows › a seeded case';
+
+  const placed = splitGroupCases(ARTIST_TREE, target, seeded('tests/e2e/syntheticLargeLibrary/artistTreeScrollNavigation.spec.js', fresh));
+  assert.equal(placed.groups[0].cases.at(-1), fresh);
+  assert.equal(placed.casePatterns.at(-1), fresh);
+  assert.ok(placed.groups.slice(1).every((group) => !group.cases.includes(fresh)));
+
+  assert.throws(() => splitGroupCases(ARTIST_TREE, target, seeded('tests/e2e/syntheticLargeLibrary/artistTreeNew.spec.js', fresh)),
+    new Error(`performance case "${fresh}" of ${ARTIST_TREE} is in tests/e2e/syntheticLargeLibrary/artistTreeNew.spec.js, `
+      + 'which no split group lists: add the file to a group (which one, and whether a cut may come before it, is a decision)'));
+  const twice = { ...target, split: { ...target.split, groups: target.split.groups.map((group, index) => (index === 1
+    ? { ...group, specs: [...group.specs, 'artistTreeScrollNavigation.spec.js'] } : group)) } };
+  assert.throws(() => splitGroupCases(ARTIST_TREE, twice, registered),
+    new Error(`artistTreeScrollNavigation.spec.js is in the split groups back-and-scroll and native-response-overlap of ${ARTIST_TREE}: `
+      + 'a spec file belongs to one group'));
 });
 
 test('a piece of a cut target starts from the layout rows its first group finds uncut', () => {

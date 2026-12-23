@@ -2452,37 +2452,8 @@ test('scan-health selects only the natural unavailable-root contract without mea
 
 test('artist scroll completion requires all navigation, restoration, presentation, and native-scroll cases once', () => {
   const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
-  const titles = [
-    'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
-    'root continuation starts eight viewports early and never reaches a hard stop during its real request',
-    'a deep tree scrolls, selects and reloads by window without reading the whole tree',
-    'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
-    'search and Home destinations do not rebound after settling',
-    ...['Cards', 'Covers', 'Rows'].flatMap((view) => [
-      `mobile ${view} > long-press Scroll, album, Back restores an artist beyond the first root page`,
-      `mobile ${view} > long-press Scroll, ordinary scroll to another artist, album, Back retains the new position`,
-    ]),
-    ...['Cards', 'Covers'].flatMap((view) => [
-      `desktop ${view} > desktop Scroll, album, Close retains the jumped-to position`,
-      `desktop ${view} > desktop Scroll, ordinary scroll, album, Close retains the departure position`,
-    ]),
-    'Mobile Cards, covers and rows retain the jumped-to release',
-    'Desktop Cards and covers retain the jumped-to release',
-    'mobile Cards > native touch swipes track the commanded gesture without reverse movement or layout jitter',
-    'mobile Covers > native touch swipes track the commanded gesture without reverse movement or layout jitter',
-    'mobile Rows > native touch swipes track the commanded gesture without reverse movement or layout jitter',
-    'desktop Cards > native wheel input tracks the commanded gesture without reverse movement or layout jitter',
-    'desktop Covers > native wheel input tracks the commanded gesture without reverse movement or layout jitter',
-    'real continuation response during held touch keeps gallery coordinates stable',
-    'full preserve-scroll response during wheel sequence keeps gallery coordinates stable',
-    'real continuation response during wheel sequence keeps gallery coordinates stable',
-    ...['cards', 'covers'].map((view) => (
-      `${view}: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete`
-    )),
-  ];
-  const parsedTestResults = titles.map(testName => ({
-    status: 'passed', testName, fullName: `FTC-GALLERY-NAV-03 > ${testName}`,
-  }));
+  // Every case as the real list reporter printed it in run 51261695357 (tests/fixtures/performance-attribution).
+  const parsedTestResults = realAttributionTests();
   const record = {
     status: 0, processStatus: 0, structuredStatus: 'passed', reporterFinalized: true,
     measurementExpected: false,
@@ -3513,4 +3484,75 @@ test('the runner keeps the cloner login out of every child environment', () => {
     "process.stdout.write(String('ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL' in process.env));",
   ].join(' ')], { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8' });
   assert.equal(result.stdout.trim().split(/\r?\n/).pop(), 'false');
+});
+
+// Run 51261695357's artist-tree-scroll-navigation, its 27 tests as the list reporter printed them: rebuilt from that
+// run's report.json, since the job log masks one word of four titles. The runner attributes a test to a target by its
+// registered cases (listTargetCasePatterns); a test no target claims, or a case with no result, fails the attempt.
+const ATTRIBUTION_FIXTURE = path.join(__dirname, '..', 'fixtures', 'performance-attribution', 'artist-tree-scroll-navigation-51261695357.txt');
+const FOREIGN_TEST_LINE = '  ok 28 [synthetic-large-library] › tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js:20:3 › '
+  + 'FTC-GALLERY-STARTUP-005R synthetic-large direct search browse › Search UI reports direct library_browse telemetry and timing (4.7s)';
+const NAV_052 = 'FTC-GALLERY-NAV-052 synthetic-large Artist Tree windows › a deep tree scrolls, selects and reloads by window without reading the whole tree';
+
+function realAttributionTests(extra = [], without = []) {
+  const { parsePlaywrightListResults } = require('../../scripts/playwright-terminal-summary.cjs')._private;
+  const lines = fs.readFileSync(ATTRIBUTION_FIXTURE, 'utf8').split(/\r?\n/)
+    .filter((line) => line && !without.some((title) => line.includes(title)));
+  return parsePlaywrightListResults([...lines, ...extra].join('\n'));
+}
+
+test('a real report of artist-tree-scroll-navigation attributes each of its registered cases once, and nothing else', () => {
+  const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
+  const tests = realAttributionTests();
+  assert.equal(tests.length, 27);
+  const registered = listRegisteredCases().filter((entry) => entry.target === 'artist-tree-scroll-navigation');
+  assert.equal(registered.length, 27);
+  for (const entry of registered) {
+    assert.equal(tests.filter((result) => _private.titleMatchesPatterns(result.fullName, [entry.case])).length, 1, entry.case);
+  }
+  const record = _private.createAttemptRecord(target, 1, 0, null, tests, {});
+  assert.deepEqual(record.unattributedTests, []);
+  assert.deepEqual(record.casesWithoutResult, []);
+});
+
+test('a test that ran and no target claims fails the attempt by name and file, whether it passed or failed', () => {
+  const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
+  const tests = realAttributionTests([FOREIGN_TEST_LINE, FOREIGN_TEST_LINE.replace('  ok 28', '  x 29')]);
+  const record = _private.createAttemptRecord(target, 1, 0, null, tests, {});
+  const foreign = {
+    file: 'tests\\e2e\\syntheticLargeLibrary\\searchBrowse.spec.js',
+    title: 'FTC-GALLERY-STARTUP-005R synthetic-large direct search browse > Search UI reports direct library_browse telemetry and timing',
+  };
+  assert.deepEqual(record.unattributedTests, [{ ...foreign, status: 'passed' }, { ...foreign, status: 'failed' }]);
+  assert.deepEqual(_private.classifyPerformanceAttempt(record), { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'unattributed-test' });
+  // In one invocation of several targets, a test another of them claims is not foreign.
+  const searchBrowse = performanceRunner.PERFORMANCE_TARGETS['search-browse'];
+  const shared = _private.createAttemptRecord(target, 1, 0, null, _private.filterParsedTestsForTarget(target, tests), {},
+    { tests: realAttributionTests([FOREIGN_TEST_LINE]), targets: [target, searchBrowse] });
+  assert.deepEqual(shared.unattributedTests, []);
+});
+
+test('a registered case with no result fails the attempt, unless the selection or a quarantine left it out', () => {
+  const target = performanceRunner.PERFORMANCE_TARGETS['artist-tree-scroll-navigation'];
+  const tests = realAttributionTests([], [NAV_052]);
+  const record = _private.createAttemptRecord(target, 1, 0, null, tests, {});
+  assert.deepEqual(record.casesWithoutResult, [NAV_052]);
+  assert.deepEqual(_private.classifyPerformanceAttempt(record), { outcome: 'failed', eligibleForRecovery: false, failureCategory: 'case-without-result' });
+  // A run narrowed by --grep left it out on purpose.
+  assert.deepEqual(_private.createAttemptRecord(target, 1, 0, null, tests, {}, { selectionGrep: 'FTC-GALLERY-NAV-033' }).casesWithoutResult, []);
+  // So did a quarantine.
+  const previous = _private.setRegisteredPerformanceCases(listRegisteredCases().map((entry) => (entry.case === NAV_052
+    ? { ...entry, quarantine: { since: '2026-12-23', owner: 'test', failedRun: '1', reason: 'seeded' } } : entry)));
+  try {
+    assert.deepEqual(_private.createAttemptRecord(target, 1, 0, null, tests, {}).casesWithoutResult, []);
+  } finally {
+    _private.setRegisteredPerformanceCases(previous);
+  }
+});
+
+test('a title is matched with its own separators normalized, as the JSON report spells a nested case', () => {
+  // The JSON report joins describe titles with ' > ' and keeps a '›' inside a test's own title.
+  const title = 'FTC-GALLERY-NAV-033 synthetic-large desktop gallery restoration > desktop Cards › desktop Scroll, album, Close retains the jumped-to position';
+  assert.equal(_private.titleMatchesPatterns(title, ['FTC-GALLERY-NAV-033 synthetic-large desktop gallery restoration › desktop Cards › desktop Scroll, album, Close retains the jumped-to position']), true);
+  assert.equal(_private.titleMatchesPatterns(title, ['desktop Covers']), false);
 });

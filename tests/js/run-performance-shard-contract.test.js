@@ -624,6 +624,28 @@ test('a restored performance database starts with its relation projection publis
   assert.ok(tool && fs.existsSync(path.join(repoRoot, ...tool[1].split('\\'))), 'the golden image tool path resolves');
 });
 
+// The library variants a shard restores or builds come from its targets' declared fixtureState, never from a target's
+// name, and the restore of each declared state is reported on its own so the planner counts it as the shard's cost
+// (pack-performance-shards.cjs profileSetup), with the prepare sample left as the 'ready' preparation.
+test('a shard restores the fixture states its targets declare and reports each one\'s restore apart from its prepare', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8').replace(/\r\n/g, '\n');
+  assert.doesNotMatch(source, /-contains 'cold-start'/);
+  assert.match(source, /\$fixtureStates = @\(& \$nodePath -e "[^"]*fixtureState[^"]*" \$performanceRunner @targetNames\)/);
+  const body = (name) => source.slice(source.indexOf(`function ${name} {`), source.indexOf('\n}\n', source.indexOf(`function ${name} {`)));
+  assert.match(body('Build-PerformanceImage'), /if \(\$fixtureStates -contains 'deploy' -or \$LibraryImageExport\) \{ \$arguments \+= '--with-deploy-variant' \}/);
+  assert.match(body('Restore-PerformanceLibraryImage'), /\$variants = @\(\$fixtureStates\) \+ @\('ready'\)/);
+  assert.match(body('Restore-PerformanceLibraryImage'), /foreach \(\$state in \$fixtureStates\) \{\s*\$stateSeconds\[\$state\] = /);
+  assert.match(source, /\$setups\["performance:\$\{TimesProfile\}:state:\$\{state\}:\$\(\$script:imageCase\)"\] = \$stateSeconds\[\$state\]/);
+  assert.match(source, /\$setups\["performance:\$\{TimesProfile\}:prepare:\$\(\$script:imageCase\)"\] = \[Math\]::Round\(\$prepareSeconds - \$stateTotal, 1\)/);
+
+  // The node expression the shard runs: each named target's declared state once, in target order; a piece's name
+  // (<target>#<groups>) is its target's.
+  const expression = source.match(/\$fixtureStates = @\(& \$nodePath -e "([^"]*)"/)[1];
+  const run = (...targets) => spawnSync(process.execPath, ['-e', expression, targetRunnerPath, ...targets], { encoding: 'utf8' });
+  assert.deepEqual(run('selected-artist', 'cold-start', 'artist-tree-scroll-navigation#back-and-scroll').stdout.split(/\r?\n/).filter(Boolean), ['deploy']);
+  assert.equal(run('selected-artist', 'cover-lookup').stdout, '');
+});
+
 test('the time report measures the job\'s own setup from the job\'s runner process', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
   // Only on hosted runners, where the Runner.Worker process starts with the job.

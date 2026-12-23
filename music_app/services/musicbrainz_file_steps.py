@@ -722,8 +722,10 @@ class FileStepsPostgres:
     def recover(self) -> list[tuple[int, str | None]]:
         """Finish or cancel the planned steps a crash left, by their tag save's outcome; (step, reason) for each
         one resolved. Run only by the writer's own task, between albums."""
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
+        OneFileSteps(self._config, connect=self._connect).release_gone_originals()
         with self._connect(self._database_url) as connection:
             steps = planned_steps(connection)
         if not steps:
@@ -743,8 +745,6 @@ class FileStepsPostgres:
             elif step["kind"] == "relocate":
                 resolved.append((int(step["id"]), self._recover_relocation(step)))
             elif step["kind"] in (CUE_STEP, SPLIT_STEP):
-                from music_app.services.musicbrainz_one_file_steps import OneFileSteps
-
                 resolved.append((int(step["id"]), OneFileSteps(self._config, connect=self._connect).recover(step)))
             elif step["kind"] == "trash":
                 # Moved out but not yet retired: retired now. Still in place: never moved.

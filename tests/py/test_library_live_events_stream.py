@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import partial
+import queue
 import threading
 from types import SimpleNamespace
 
@@ -170,6 +171,131 @@ def test_broker_listener_announces_payload_revisions_prunes_and_reconnects_after
     assert len(attempts) == 2
     assert broker.head == 15
     assert pruned == [1]
+
+
+class _ListenConnection:
+    """A LISTEN connection as the broker reads it: ``notifies(timeout=...)`` blocks for notices and, like
+    psycopg's, keeps yielding them until its timeout, which here is long enough that a stop waiting it out
+    would never end in time."""
+
+    def __init__(self, *, timeout=60.0):
+        self.notices = queue.Queue()
+        self.timeout = timeout
+        self.listening = threading.Event()
+        self.closed = threading.Event()
+
+    def notify(self, payload):
+        self.notices.put(SimpleNamespace(payload=payload))
+
+    def listen(self, stop):
+        try:
+            yield SimpleNamespace(payload="1")
+            self.listening.set()
+            while not stop.is_set():
+                try:
+                    yield self.notices.get(timeout=self.timeout)
+                except queue.Empty:
+                    yield None
+        finally:
+            self.closed.set()
+
+
+def _stopped(broker):
+    """Stops the broker and returns its listener thread, to check that it ended before stop returned."""
+    thread = broker._thread
+    broker.stop()
+    return thread
+
+
+def _wait_until(condition, seconds=5.0):
+    ended = threading.Event()
+    for _ in range(int(seconds / 0.01)):
+        if condition():
+            return True
+        ended.wait(0.01)
+    return condition()
+
+
+def test_broker_stop_wakes_its_idle_listener_and_returns_with_the_listener_ended():
+    connection = _ListenConnection()
+    broker = LibraryChangeBroker(listen=connection.listen, wake=lambda: connection.notify("stop"))
+    broker.start()
+    assert connection.listening.wait(5)
+
+    thread = _stopped(broker)
+
+    assert not thread.is_alive(), "stop returned before its listener ended"
+    assert connection.closed.is_set(), "the listener's connection is closed once stop returns"
+    assert broker.head == 1, "the wake's notice is not a revision"
+
+
+def test_broker_stop_ends_without_a_wake_when_the_database_is_gone():
+    attempts = []
+
+    def listen(_stop):
+        attempts.append(1)
+        raise OSError("database is gone")
+        yield  # pragma: no cover
+
+    def wake():
+        raise OSError("database is gone")
+
+    broker = LibraryChangeBroker(listen=listen, wake=wake)
+    broker.start()
+    assert _wait_until(lambda: attempts)
+
+    thread = _stopped(broker)  # neither hangs nor raises
+
+    assert not thread.is_alive()
+
+
+def test_broker_stop_ends_while_a_real_change_arrives_with_its_wake():
+    connection = _ListenConnection()
+
+    def wake():
+        connection.notify("42")
+        connection.notify("stop")
+
+    broker = LibraryChangeBroker(listen=connection.listen, wake=wake)
+    broker.start()
+    assert connection.listening.wait(5)
+
+    thread = _stopped(broker)
+
+    assert not thread.is_alive()
+    assert connection.closed.is_set()
+    assert broker.head in (1, 42)
+
+
+def test_broker_stop_wakes_open_streams_before_it_waits_for_its_listener():
+    connection = _ListenConnection()
+    order = []
+    broker = LibraryChangeBroker(listen=connection.listen, wake=lambda: (order.append("wake"), connection.notify("stop")))
+    broker.start()
+    assert connection.listening.wait(5)
+    publish, join = broker.publish, broker._thread.join
+    broker.publish = lambda: (order.append("publish"), publish())
+    broker._thread.join = lambda timeout=None: (order.append("join"), join(timeout))
+
+    broker.stop()
+
+    # Streams learn of the end before the stop waits for its listener, not up to a join later. (The listener
+    # publishes again once it hears the wake.)
+    assert order[:2] == ["publish", "wake"] and "join" in order
+
+
+def test_another_processs_stop_notice_is_harmless_to_a_listening_broker():
+    connection = _ListenConnection()
+    broker = LibraryChangeBroker(listen=connection.listen, wake=lambda: connection.notify("stop"))
+    broker.start()
+    assert connection.listening.wait(5)
+    try:
+        connection.notify("stop")  # what another process's stop sends on the shared channel
+        connection.notify("8")
+        assert _wait_until(lambda: broker.head == 8), "the listener keeps hearing changes after another process's stop notice"
+        assert broker._thread.is_alive() and not broker.closing
+    finally:
+        broker.stop()
 
 
 def test_live_events_route_is_a_library_read():

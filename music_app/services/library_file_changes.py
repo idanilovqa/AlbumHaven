@@ -112,6 +112,14 @@ _REBASE_LOOPS_SQL = """
     from decided where loops.id = decided.id
     returning decided.inside and decided.clipped as clipped, not decided.inside as outside, decided.title
 """
+# A scan that listed the disk before this change and saves after it is superseded (scan_state merges the rows
+# published since its start and drops scanned files gone from the library and the disk), as after a tag edit.
+_BUMP_INVENTORY_REVISION_SQL = """
+    update library.libraries
+    set metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), '{inventory_mutation_revision}', to_jsonb(
+      coalesce(nullif(metadata ->> 'inventory_mutation_revision', '')::bigint, 0) + 1), true)
+    where id = %(library_id)s
+"""
 _DELETE_GONE_SQL = "delete from library.local_track_files where private_path = any(%(gone)s::text[])"
 
 # The handoff (0468, library.track_file_handoffs), keyed by library and path, and by step.
@@ -132,10 +140,6 @@ _PROVE_SQL = """
     update library.track_file_handoffs set proven = true
     where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
 """
-_TAKE_OVER_SQL = """
-    delete from library.track_file_handoffs
-    where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
-"""
 _ORIGINALS_SQL = """
     insert into library.track_file_handoffs (library_id, path_key, path, kind, step_id, album_id)
     select %(library_id)s, library.local_path_key(gone.path), gone.path, 'original', %(step_id)s, %(album_id)s
@@ -144,7 +148,8 @@ _ORIGINALS_SQL = """
       set kind = 'original', step_id = excluded.step_id, album_id = excluded.album_id, track_id = null,
           offset_seconds = 0, original_path = null, proven = false, created_at = now()
 """
-# A step that failed, or whose recovery took its written files away: its paths are scanned again.
+# The step's 'new' rows: taken over by its apply, or released when it failed or its recovery took its written
+# files away, so scans read its paths again.
 _RELEASE_STEP_SQL = """
     delete from library.track_file_handoffs
     where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new'
@@ -189,6 +194,7 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
     # The publication below needs both locks; the caller holds the inventory lock, taken first as everywhere.
     if not locks_held:
         connection.execute(relation_projection_advisory_lock_sql())
+    connection.execute(_BUMP_INVENTORY_REVISION_SQL, {"library_id": library_id})
     moved = repoint_track_files(connection, change.moves) if change.moves else 0
     track_ids = [int(track_id) for track_id, _path, _offset in change.tracks]
     paths = [str(path) for _track_id, path, _offset in change.tracks]
@@ -206,7 +212,7 @@ def apply_file_change(connection: Any, library_id: int, change: FileChange, *, c
     named = {str(move["old_path"]): int(move["track_id"]) for move in change.moves if move.get("track_id") is not None}
     if change.step_id is not None:
         handed = {"library_id": library_id, "step_id": int(change.step_id)}
-        connection.execute(_TAKE_OVER_SQL, handed)
+        connection.execute(_RELEASE_STEP_SQL, handed)
         if gone:
             connection.execute(_ORIGINALS_SQL, {**handed, "album_id": change.album_id, "gone": gone})
     if gone:

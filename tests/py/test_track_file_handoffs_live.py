@@ -4,6 +4,8 @@ finds every file of a proven step applies it whole, as the step's recovery would
 ids. Until the originals are in the Recycle Bin, a scan does not add them back."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -196,3 +198,54 @@ def test_live_a_failed_step_s_release_lets_scans_read_its_paths_again(watcher_re
     _scan(fixture, *flac, opus[0])
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert sorted(name for _id, name in _tracks(connection)) == ["01.flac", "01.opus", "02.flac"]
+
+
+def test_live_a_scan_that_listed_the_disk_before_a_whole_step_saves_the_step_s_files_not_its_originals(
+        watcher_repair_inventory):
+    import time
+
+    from music_app.services import library_file_changes as changes
+    from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+    from music_app.services.scan_cache_persistence import ScanCacheInventorySuperseded
+    from music_app.services.scan_state import _merge_newer_published_inventory
+
+    fixture = watcher_repair_inventory
+    flac, opus = _album(fixture, "flac"), _album(fixture, "opus")
+    fixture.seed(*flac)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        ids = [track_id for track_id, _name in _tracks(connection)]
+    # The scan starts and lists the disk: the originals, none of the step's files.
+    started_at, revision = time.time() - 1, fixture.adapter.load_inventory_mutation_revision()
+    listed = {entry["path"]: entry for entry in flac}
+
+    # A whole step runs meanwhile: handed off, written, applied, originals recycled and released.
+    library_id, album_id = _hand_off(fixture, flac, opus, proven=True)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute(inventory_publication_advisory_lock_sql())
+        changes.apply_file_change(connection, library_id, changes.FileChange(
+            action="Converted", album_id=album_id, step_id=STEP, files=tuple(opus),
+            tracks=tuple((track_id, entry["path"], 0.0) for track_id, entry in zip(ids, opus)),
+            gone=tuple(entry["path"] for entry in flac)), config=fixture.config)
+        connection.commit()
+        for entry in flac:
+            Path(entry["path"]).unlink()
+        changes.release_originals(connection, library_id, STEP)
+        connection.commit()
+
+    options = dict(observed_library_root_ids={root["id"] for root in fixture.roots})
+    try:
+        fixture.adapter.save_snapshot(listed, "watcher-repair", 2.0, expected_inventory_mutation_revision=revision,
+                                      **options)
+    except ScanCacheInventorySuperseded:
+        pass
+    else:
+        raise AssertionError("the step superseded the scan's listing")
+    # The full scan's retry: the rows published since it started, the originals gone from library and disk.
+    state = {"file_cache": dict(listed)}
+    revision = _merge_newer_published_inventory(fixture.adapter, state, since=started_at, separate_release_keys=set())
+    assert sorted(state["file_cache"]) == sorted(entry["path"] for entry in opus)
+    fixture.adapter.save_snapshot(state["file_cache"], "watcher-repair", 2.0,
+                                  expected_inventory_mutation_revision=revision, **options)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _tracks(connection) == [(ids[0], "01.opus"), (ids[1], "02.opus")]
+        assert _handoffs(connection) == []

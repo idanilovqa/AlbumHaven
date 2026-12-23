@@ -111,6 +111,12 @@ def starts(plan: CutPlan) -> list[int]:
     return [cut.start_frame for cut in plan.cuts] if plan.fits else []
 
 
+def sounds_before(levels: Levels, frame: int) -> bool:
+    """Whether the file holds any sound before ``frame``: a frame up to it that is not silence as ``find_cuts`` reads
+    silence (the local floor, at least 35 dB under the local music)."""
+    return b"\x00" in _Shape(levels).silent[:frame]
+
+
 def _frame_value(mean_square: float) -> int:
     if mean_square <= 0:
         return 0

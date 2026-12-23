@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from music_app.services.cue_program import parse_cue_program
 
@@ -133,6 +133,32 @@ def plan_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]]) 
     if kept is not None and valid_starts(list(kept), len(tracks)):
         return list(kept)
     return track_starts(tracks, float(plan.get("duration_seconds") or 0))
+
+
+# Audio this short before the first song's INDEX 01 is no song of its own (CUE frames: 2 s).
+_LEAD_IN_FRAMES = 2 * _FRAMES
+
+
+HIDDEN_TRACK = "hidden_track"
+NOT_MEASURED = "not_measured"
+
+
+def first_song_starts(starts: list[int], levels: Callable[[], object | None]) -> list[int] | str:
+    """The songs' starts for a split, with the audio before the first one's INDEX 01 given to the first song (start 0)
+    when it is shorter than 2 s or silent, so they start from 0 as ``valid_starts`` requires; HIDDEN_TRACK when it
+    holds music no song plays, NOT_MEASURED when the file cannot be measured. ``levels`` gives the file's measured
+    loudness (``one_file_gaps.Levels``), asked only for a longer lead-in. Starts from 0 are as they are. Sheet starts
+    pass through here before anything checks or keeps them."""
+    from music_app.services.one_file_gaps import sounds_before
+
+    if not starts or starts[0] == 0:
+        return list(starts)
+    if starts[0] < _LEAD_IN_FRAMES:
+        return [0, *starts[1:]]
+    measured = levels()
+    if measured is None:
+        return NOT_MEASURED
+    return HIDDEN_TRACK if sounds_before(measured, starts[0]) else [0, *starts[1:]]
 
 
 def _quoted(value: object) -> str:

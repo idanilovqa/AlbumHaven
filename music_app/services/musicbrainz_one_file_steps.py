@@ -34,8 +34,9 @@ from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_ste
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
 from music_app.services.musicbrainz_one_file import (
-    CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_STEP, cue_path_for, digest, file_name, part_names, render_release_cue,
-    part_format, plan_starts, split_format)
+    CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, SPLIT_STEP, cue_path_for, digest, file_name, first_song_starts,
+    part_names,
+    render_release_cue, part_format, plan_starts, split_format)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -45,9 +46,10 @@ _CUT_TIMEOUT_SECONDS = 600
 
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
-      (library_id, album_key, cue_path, audio_path, content, content_sha256, previous_content, tracks, written_at)
+      (library_id, album_key, cue_path, audio_path, content, content_sha256, previous_content, inactive_path, tracks,
+       written_at)
     values (%(library_id)s, %(album_key)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s, %(previous)s,
-            %(tracks)s::jsonb, now())
+            %(inactive_path)s, %(tracks)s::jsonb, now())
     returning id
 """
 # The primary key answers both.
@@ -58,7 +60,7 @@ _WRITTEN_CUE_SQL = """
 # Undo names the album by its key in the active library.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
     select written.id, written.library_id, written.album_key, written.cue_path, written.audio_path, written.content,
-           written.previous_content as previous, written.tracks, albums.title as album_title,
+           written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
     left join library.local_albums albums
@@ -295,8 +297,9 @@ class OneFileSteps:
 
     def write_cue(self, plan: Mapping[str, object], *, replace: bool = False,
                   recorded: list[int] | None = None) -> str | None:
-        """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. Only an
-        approved replacement (``replace``) writes over a sheet already there, keeping its bytes for Undo. The write's
+        """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. A
+        replacement (``replace``) sets a sheet already there aside, as it is, as an inactive copy under the first free
+        name (``inactive_copy``), recorded with the step and the write, and keeps its bytes for Undo. The write's
         record id is added to ``recorded``."""
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
@@ -308,28 +311,29 @@ class OneFileSteps:
                                          starts=starts) if starts else None
         except ValueError:
             payload = None
+        inactive = inactive_copy(cue_path) if replace and os.path.lexists(cue_path) else None
         step = self._record(library_id, album_key, CUE_STEP, [{"source": audio, "target": cue_path,
-                                                               "sha256": digest(payload) if payload else None}])
+                                                               "sha256": digest(payload) if payload else None,
+                                                               **({"inactive": inactive} if inactive else {})}])
         if payload is None:
             return self._failed(step, CUE_FAILED)
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         previous = None
-        if replace:
+        if inactive is not None:
             try:
                 previous = read_external_cue(Path(cue_path))
             except OSError:
                 return self._failed(step, CUE_FAILED)
-        with suppress_library_watch_events({cue_path}):
+        with suppress_library_watch_events({cue_path, *([inactive] if inactive else [])}):
             try:
-                if previous is None:
-                    create_external_cue(Path(cue_path), payload)
-                else:
-                    replace_external_cue(Path(cue_path), expected_source=previous, replacement=payload)
-            except CueExternalWriteConflict as error:
-                return self._failed(step, str(error))
-            except OSError:
-                return self._failed(step, CUE_FAILED)
+                if previous is not None:
+                    _set_aside(cue_path, inactive)
+                create_external_cue(Path(cue_path), payload)
+            except (CueExternalWriteConflict, OSError) as error:
+                if previous is not None:
+                    _make_active_again(cue_path, inactive)
+                return self._failed(step, str(error) if isinstance(error, CueExternalWriteConflict) else CUE_FAILED)
             try:
                 self._reconcile_cue(root_path=Path(str(plan["root_path"])), root_id=str(plan["root_id"]),
                                     source_path=Path(cue_path),
@@ -337,15 +341,15 @@ class OneFileSteps:
             except Exception:
                 # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written.
                 with contextlib.suppress(CueExternalWriteConflict, OSError):
-                    if previous is None:
-                        remove_external_cue(Path(cue_path), expected_source=payload)
-                    else:
-                        replace_external_cue(Path(cue_path), expected_source=payload, replacement=previous)
+                    remove_external_cue(Path(cue_path), expected_source=payload)
+                    if previous is not None:
+                        _make_active_again(cue_path, inactive)
                 return self._failed(step, CUE_FAILED)
         with self._connect(self._database_url) as connection:
             found = connection.execute(_RECORD_CUE_SQL, {
                 "library_id": library_id, "album_key": album_key, "cue_path": cue_path, "audio_path": audio,
                 "content": payload, "sha256": digest(payload), "previous": previous,
+                "inactive_path": inactive if previous is not None else None,
                 "tracks": json.dumps(tracks)}).fetchone()
             finish_step(connection, step, "done")
         if recorded is not None and found is not None:
@@ -383,15 +387,20 @@ class OneFileSteps:
             scope=history.scope(library_id=library_id, account_id=actor_account_id))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
-        with suppress_library_watch_events({cue_path} if written.get("expected") is not None else set()):
+        inactive = str(written.get("inactive_path") or "")
+        with suppress_library_watch_events({cue_path, *([inactive] if inactive else [])}
+                                           if written.get("expected") is not None else set()):
             try:
                 if written.get("expected") is None:
                     pass
-                elif previous is None:
+                elif previous is None or not os.path.lexists(cue_path):
                     remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
                 else:
-                    replace_external_cue(Path(cue_path), expected_source=bytes(written["expected"]),
-                                         replacement=previous)
+                    # The replacement goes, and the old sheet is active again byte for byte: its inactive copy while
+                    # it holds those bytes, else the bytes kept for Undo (a copy edited by hand stays as it is).
+                    remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
+                    if not (inactive and _same_bytes(inactive, previous) and _make_active_again(cue_path, inactive)):
+                        create_external_cue(Path(cue_path), previous)
             except CueExternalWriteConflict as error:
                 return str(error)
             except OSError:
@@ -450,14 +459,19 @@ class OneFileSteps:
         tracks = list((written or {}).get("tracks") or plan["tracks"])
         starts = plan_starts(plan, tracks)
         folder = os.path.dirname(source)
+        ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
+        # A first song from a sheet's INDEX 01 after 0: the audio before it joins it, unless it is a hidden track.
+        joined = first_song_starts(starts, lambda: self._levels(source, ffmpeg))
+        lead_in, starts = (joined, []) if isinstance(joined, str) else (None, joined)
         made = part_format(how, plan.get("format"))
         names = part_names(tracks, f".{made}")
         targets = [os.path.join(folder, part) for part in names]
-        ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
         clash = next((part for part, target in zip(names, targets)
                       if names.count(part) > 1 or os.path.lexists(target)), None)
         root = self._root_of(source)
-        refused = (f"The release's track lengths do not fit {name}, so it was not split." if not starts
+        refused = (f"{name} has a hidden track before its first song, so it was not split." if lead_in == HIDDEN_TRACK
+                   else f"The start of {name} could not be checked, so it was not split." if lead_in
+                   else f"The release's track lengths do not fit {name}, so it was not split." if not starts
                    else f"{name} was not split: ffmpeg is not available." if not ffmpeg
                    else f"{clash} already exists, so {name} was not split." if clash is not None
                    else f"{name} is not in a library folder, so it was not split." if root is None else None)
@@ -595,6 +609,8 @@ class OneFileSteps:
                 with contextlib.suppress(OSError):
                     if digest(Path(str(move["target"])).read_bytes()) == move["sha256"]:
                         os.remove(str(move["target"]))  # Written, never recorded: as if never written.
+            if recorded is None and move.get("inactive"):
+                _make_active_again(str(move["target"]), str(move["inactive"]))  # The sheet it set aside.
             self._finish(int(step["id"]), "done" if recorded is not None else "cancelled")
             return None
         for cover in move.get("covers") or ():
@@ -622,6 +638,21 @@ class OneFileSteps:
         return None
 
     # -- Shared -------------------------------------------------------------------------------------------------
+
+    def _levels(self, source: str, ffmpeg: str | None):
+        """The file's loudness: as measured for its gaps while the file is unchanged, else measured now."""
+        from music_app.services.one_file_gaps import measure_levels
+        from music_app.services.one_file_levels_postgres import PostgresOneFileLevels
+
+        with contextlib.suppress(Exception):
+            if (stored := PostgresOneFileLevels(self._config, connect=self._connect).get(Path(source))) is not None:
+                return stored
+        if not ffmpeg:
+            return None
+        try:
+            return measure_levels(Path(source), ffmpeg_executable=ffmpeg)
+        except Exception:
+            return None
 
     def _record(self, library_id: int, album_key: str, kind: str, moves: list[Mapping[str, object]]) -> int:
         with self._connect(self._database_url) as connection:
@@ -656,6 +687,41 @@ def _resolve_ffmpeg() -> str | None:
     from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 
     return resolve_ffmpeg_executable()
+
+
+def inactive_copy(cue_path: str) -> str:
+    """Where a replaced CUE sheet is kept: beside it, under the first free name no scanner or player reads as a sheet
+    (theirs end in ".cue"): "<name>.cue.inactive", then "<name>.cue.2.inactive" and on. A copy already there stays."""
+    candidate, number = f"{cue_path}.inactive", 1
+    while os.path.lexists(candidate):
+        number += 1
+        candidate = f"{cue_path}.{number}.inactive"
+    return candidate
+
+
+def _set_aside(cue_path: str, inactive: str) -> None:
+    """The sheet, as it is, renamed to its inactive copy; never over a file already there."""
+    if os.path.lexists(inactive):
+        raise FileExistsError(inactive)
+    os.rename(cue_path, inactive)
+
+
+def _make_active_again(cue_path: str, inactive: str) -> bool:
+    """The inactive copy renamed back to the sheet while no sheet is there; whether it was."""
+    if os.path.lexists(cue_path) or not os.path.lexists(inactive):
+        return False
+    try:
+        os.rename(inactive, cue_path)
+    except OSError:
+        return False
+    return True
+
+
+def _same_bytes(path: str, content: bytes) -> bool:
+    try:
+        return Path(path).read_bytes() == content
+    except OSError:
+        return False
 
 
 def _remove_parts(parts: list[Mapping[str, object]]) -> None:

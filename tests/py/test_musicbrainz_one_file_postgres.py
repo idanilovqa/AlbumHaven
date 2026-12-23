@@ -288,3 +288,23 @@ def test_an_undone_replacement_stays_undone_though_the_sheet_put_back_is_not_ind
     assert [(row[1], row[-1]) for row in _one_file_rows(repository) if row[0] == "one_file_cue"] == [
         ("cue_replace", "undone")]
 
+
+def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_that_name(monkeypatch):
+    from music_app.services import musicbrainz_history_undo, musicbrainz_one_file_steps as steps
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    content, previous = b"\xef\xbb\xbfFILE \"Amber Cedar.flac\" WAVE\r\n", b"FILE \"Other.wav\" WAVE\r\n"
+    with isolatedPostgres._connect(setup_url) as connection:
+        written = connection.execute(steps._RECORD_CUE_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": f"{folder}/Amber Cedar.cue",
+            "audio_path": f"{folder}/{FLAC}", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
+            "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
+            "tracks": json.dumps([])}).fetchone()
+        active = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar"}).fetchone()
+        logged = connection.execute(musicbrainz_history_undo._CUE_SHEET_SQL, {"ids": [written["id"]]}).fetchone()
+    assert active["inactive_path"] == logged["inactive_path"] == f"{folder}/Amber Cedar.cue.2.inactive"
+    assert bytes(active["previous"]) == previous
+    with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
+        connection.execute("update library.musicbrainz_written_cue_sheets set inactive_path = '' where id = %s",
+                           (written["id"],))

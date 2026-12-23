@@ -303,6 +303,16 @@ def atomic_replace_external_cue(path: Path, *, expected_source: bytes, replaceme
     return backup
 
 
+def inactive_copy(cue_path: str) -> str:
+    """Where a replaced CUE sheet is kept: beside it, under the first free name no scanner or player reads as a sheet
+    (theirs end in ".cue"): "<name>.cue.inactive", then "<name>.cue.2.inactive" and on. A copy already there stays."""
+    candidate, number = f"{cue_path}.inactive", 1
+    while os.path.lexists(candidate):
+        number += 1
+        candidate = f"{cue_path}.{number}.inactive"
+    return candidate
+
+
 def create_external_cue(path: Path, payload: bytes) -> None:
     """Write a new CUE sheet at ``path``, complete or not at all; never over an existing file (a sheet already there
     raises CueExternalWriteConflict)."""
@@ -575,8 +585,8 @@ class CueExternalWriteService:
 
     def write_program(self, *, library_id: int, program_id: int, backup: bool = True) -> dict[str, object]:
         """Write the program's corrections into its sheet and index it again. Without ``backup`` (the Edits Queue,
-        which keeps the old bytes in Postgres) no backup file is left beside the music, and the result holds the
-        sheet's path with its old and new bytes."""
+        which keeps the old bytes in Postgres) the sheet as it was is kept beside it as its inactive copy
+        (``inactive_copy``), and the result holds the sheet's path with its old and new bytes and the copy's path."""
         plan = self._load(library_id, program_id)
         if plan.source_kind != "external":
             return {"written_to_tags": False, "write_reason": "embedded"}
@@ -591,8 +601,14 @@ class CueExternalWriteService:
                     replacement=rendered.source_bytes,
                 )
             else:
-                replace_external_cue(plan.source_path, expected_source=plan.source_bytes,
-                                     replacement=rendered.source_bytes)
+                inactive = inactive_copy(str(plan.source_path))
+                create_external_cue(Path(inactive), plan.source_bytes)
+                try:
+                    replace_external_cue(plan.source_path, expected_source=plan.source_bytes,
+                                         replacement=rendered.source_bytes)
+                except BaseException:
+                    Path(inactive).unlink(missing_ok=True)  # The sheet stays as it was: no copy of it is needed.
+                    raise
         except CueExternalWriteConflict:
             raise
         except OSError as error:
@@ -600,6 +616,8 @@ class CueExternalWriteService:
         try:
             new_program_id = self._reconcile(plan)
         except Exception as error:
+            if not backup:
+                Path(inactive).unlink(missing_ok=True)
             replacement_stat = plan.source_path.stat()
             temporary = _temporary_file(
                 plan.source_path,
@@ -616,7 +634,8 @@ class CueExternalWriteService:
         self._finalize(plan.program_id, new_program_id, rendered.persisted_fields)
         written = {"written_to_tags": True, "program_id": new_program_id}
         if not backup:
-            written.update(path=str(plan.source_path), previous=plan.source_bytes, content=rendered.source_bytes)
+            written.update(path=str(plan.source_path), previous=plan.source_bytes, content=rendered.source_bytes,
+                           inactive=inactive)
         return written
 
     def has_retained_revision(self, *, library_id: int, program_id: int) -> bool:

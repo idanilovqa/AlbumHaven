@@ -1416,3 +1416,39 @@ def test_recovery_puts_back_a_disc_image_split_the_image_survived_whatever_names
     steps.recover(step)
     assert [path.name for path in disc_image_album.iterdir()] == ["Tidewater Hours.iso.wv"]
     assert database.steps[1]["state"] == "cancelled"
+
+
+@pytest.mark.parametrize("copy", ["kept", "edited", "gone", "none recorded"])
+def test_undo_of_corrections_written_into_a_sheet_makes_its_inactive_copy_active_again(tmp_path, copy):
+    """A sheet the Edits Queue wrote corrections into (cue_corrections) is put back byte for byte: its unchanged
+    inactive copy takes the corrected sheet's place in one step; a copy edited by hand stays, and the old bytes from
+    Postgres are written back instead."""
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    old, corrected = b'FILE "Tidewater Hours.flac" WAVE\r\n', b'FILE "Tidewater Hours.flac" WAVE\r\nREM fixed\r\n'
+    sheet.write_bytes(corrected)
+    if copy != "gone":
+        inactive.write_bytes(b"edited by hand" if copy == "edited" else old)
+    steps, _reconciled = _steps(_Database())
+    steps._root_of = lambda _path: None
+    record = {"cue_path": str(sheet), "previous": old, "expected": corrected,
+              "inactive_path": None if copy == "none recorded" else str(inactive)}
+    assert steps.put_back_sheets([record]) is None
+    assert sheet.read_bytes() == old
+    remaining = sorted(path.name for path in tmp_path.iterdir())
+    assert remaining == (["Tidewater Hours.cue"] if copy in ("kept", "gone")
+                         else ["Tidewater Hours.cue", "Tidewater Hours.cue.inactive"])
+    if copy == "edited":
+        assert inactive.read_bytes() == b"edited by hand"
+
+
+def test_undo_of_corrections_keeps_a_sheet_changed_since_and_its_copy(tmp_path):
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    old = b'FILE "Tidewater Hours.flac" WAVE\r\n'
+    sheet.write_bytes(b"changed since")
+    inactive.write_bytes(old)
+    steps, _reconciled = _steps(_Database())
+    steps._root_of = lambda _path: None
+    reason = steps.put_back_sheets([{"cue_path": str(sheet), "previous": old, "expected": b"as written",
+                                     "inactive_path": str(inactive)}])
+    assert reason == "The CUE sheet was changed since it was written, so it was kept."
+    assert (sheet.read_bytes(), inactive.read_bytes()) == (b"changed since", old)

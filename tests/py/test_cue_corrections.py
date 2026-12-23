@@ -320,7 +320,7 @@ def test_a_track_field_correction_keeps_the_tracks_earlier_corrections_and_saves
 def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_and_the_sheet_written(monkeypatch):
     # MusicBrainz corrections on an album the app plays from its CUE sheet: each track's own fields, and an album
     # field (the sheet's) on every track of its program; then the sheet is written once (no backup file beside the
-    # music: its old bytes kept in Postgres) and the album saved.
+    # music: the sheet as it was kept beside it as its inactive copy, its old bytes in Postgres) and the album saved.
     connection = Connection()
     written, saved = [], []
 
@@ -328,7 +328,7 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
         def write_program(self, *, library_id, program_id, backup=True):
             written.append((library_id, program_id, backup))
             return {"written_to_tags": True, "program_id": program_id, "path": "/music/Album/image.cue",
-                    "previous": b"old sheet", "content": b"new sheet"}
+                    "previous": b"old sheet", "content": b"new sheet", "inactive": "/music/Album/image.cue.inactive"}
 
     service = CueCorrectionService({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
                                    connect=lambda _url: connection, external_writer=Writer(),
@@ -343,10 +343,10 @@ def test_corrections_from_outside_the_editor_are_saved_as_the_editor_saves_them_
         41: {"album": "Harbor Lights", "artist": "Fixture Band"}, 42: {"album": "Harbor Lights", "title": "Lantern Song"}})
 
     assert writes == [31]
-    # Its images and each album field it changed there (old and new) are kept for the write's Undo.
-    assert [params[:6] + (params[6].obj,) for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
-        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet", ["/music/Album/image.flac"],
-         {"album": {"old": "Harbor Light", "new": "Harbor Lights"}})]
+    # Its inactive copy, its images and each album field it changed there (old and new) are kept for the write's Undo.
+    assert [params[:7] + (params[7].obj,) for sql, params in connection.writes if "cue_record_sheet_write" in sql] == [
+        (5, "harbor", "/music/Album/image.cue", b"old sheet", b"new sheet", "/music/Album/image.cue.inactive",
+         ["/music/Album/image.flac"], {"album": {"old": "Harbor Light", "new": "Harbor Lights"}})]
     stored = {params[1]: params[5].obj["fields"] for sql, params in connection.writes if "cue_store_correction" in sql}
     assert stored == {41: {"album": "Harbor Lights", "artist": "Fixture Band"},
                       42: {"title": "Lantern Song", "album": "Harbor Lights"},

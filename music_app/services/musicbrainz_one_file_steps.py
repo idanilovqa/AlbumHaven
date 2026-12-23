@@ -23,8 +23,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from music_app.services.cue_external_writer import (
-    CueExternalWriteConflict, create_external_cue, read_external_cue, reconcile_external_cue, remove_external_cue,
-    replace_external_cue)
+    CueExternalWriteConflict, create_external_cue, inactive_copy, read_external_cue, reconcile_external_cue,
+    remove_external_cue, replace_external_cue)
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
@@ -458,16 +458,18 @@ class OneFileSteps:
 
     def put_back_sheets(self, sheets: list[Mapping[str, object]]) -> str | None:
         """Each CUE sheet the Edits Queue wrote corrections into, back to its bytes from before the write while it
-        holds ``expected``, and indexed again; the readable reason one stayed, or None. Sheets already put back stay
-        put back."""
+        holds ``expected``, and indexed again; the readable reason one stayed, or None. The write's inactive copy
+        becomes the sheet again while it holds those bytes, else they are written back from Postgres (a copy edited by
+        hand stays as it is). Sheets already put back stay put back."""
         from music_app.services.library_watch_suppression import suppress_library_watch_events
 
         for sheet in sheets:
-            cue_path = str(sheet["cue_path"])
-            with suppress_library_watch_events({cue_path}):
+            cue_path, copy = str(sheet["cue_path"]), str(sheet.get("inactive_path") or "")
+            previous = bytes(sheet["previous"])
+            with suppress_library_watch_events({cue_path, *([copy] if copy else [])}):
                 try:
-                    replace_external_cue(Path(cue_path), expected_source=bytes(sheet["expected"]),
-                                         replacement=bytes(sheet["previous"]))
+                    _put_old_sheet_back(cue_path, copy if copy and _same_bytes(copy, previous) else None,
+                                        expected=bytes(sheet["expected"]), previous=previous)
                 except CueExternalWriteConflict as error:
                     return str(error)
                 except OSError:
@@ -730,16 +732,6 @@ def _resolve_ffmpeg() -> str | None:
     from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 
     return resolve_ffmpeg_executable()
-
-
-def inactive_copy(cue_path: str) -> str:
-    """Where a replaced CUE sheet is kept: beside it, under the first free name no scanner or player reads as a sheet
-    (theirs end in ".cue"): "<name>.cue.inactive", then "<name>.cue.2.inactive" and on. A copy already there stays."""
-    candidate, number = f"{cue_path}.inactive", 1
-    while os.path.lexists(candidate):
-        number += 1
-        candidate = f"{cue_path}.{number}.inactive"
-    return candidate
 
 
 def _set_aside(cue_path: str, inactive: str) -> None:

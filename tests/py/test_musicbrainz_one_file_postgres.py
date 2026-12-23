@@ -364,3 +364,23 @@ def test_a_refresh_hands_its_albums_with_a_cue_sheet_row_to_the_writer(monkeypat
     finally:
         one_file_sheet_requests.listen(None)
     assert [keys for keys in handed if keys] == [["rel-cedar"], ["rel-cedar"]]
+
+
+def test_corrections_written_into_a_sheet_record_its_inactive_copy_for_undo(monkeypatch):
+    from psycopg.types.json import Jsonb
+
+    from music_app.services import cue_corrections, musicbrainz_history_undo
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    cue_path = "/fixture-library/Amberline/Amber Cedar/Amber Cedar.cue"
+    with isolatedPostgres._connect(setup_url) as connection:
+        written = connection.execute(cue_corrections._RECORD_SHEET_WRITE_SQL, (
+            library_id, "rel-cedar", cue_path, b"old sheet", b"corrected sheet", f"{cue_path}.inactive", [],
+            Jsonb({}))).fetchone()
+        # As Log History's load() reads it: by the entry's ids and its undo_ref.
+        read = connection.execute(musicbrainz_history_undo._CUE_TAGS_SQL, {
+            "ids": [written["id"]], "undo_ref": f"cue_tags:{written['id']}"}).fetchone()
+    assert (read["inactive_path"], bytes(read["previous"])) == (f"{cue_path}.inactive", b"old sheet")
+    with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
+        connection.execute("update library.musicbrainz_cue_sheet_writes set inactive_path = '' where id = %s",
+                           (written["id"],))

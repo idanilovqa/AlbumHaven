@@ -252,7 +252,7 @@ _CUE_SHEET_SQL = _active_library_cte() + f"""
 """
 _CUE_TAGS_SQL = _active_library_cte() + f"""
     select sheet.id, sheet.library_id, sheet.album_key, sheet.cue_path, sheet.previous_content as previous,
-           sheet.content, sheet.images, sheet.album_fields, {_album_sql("sheet")}
+           sheet.content, sheet.inactive_path, sheet.images, sheet.album_fields, {_album_sql("sheet")}
     from library.musicbrainz_cue_sheet_writes sheet
     join active_library on active_library.library_id = sheet.library_id
     where sheet.id = any(%(ids)s::bigint[])

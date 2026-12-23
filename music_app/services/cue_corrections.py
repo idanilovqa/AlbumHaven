@@ -36,6 +36,13 @@ _SHEET_FIELDS = ("album", "album_artist", "year", "genre")
 _MIN_TRACK_FRAMES = 75
 
 
+# A sheet the Edits Queue wrote corrections into, for its Undo: its old bytes and its inactive copy.
+_RECORD_SHEET_WRITE_SQL = """/* cue_record_sheet_write */
+    insert into library.musicbrainz_cue_sheet_writes
+      (library_id, album_key, cue_path, previous_content, content, inactive_path, images, album_fields, written_at)
+    values (%s, %s, %s, %s, %s, %s, %s, %s, now()) returning id"""
+
+
 class CueCorrectionError(ValueError):
     pass
 
@@ -319,8 +326,8 @@ class CueCorrectionService:
         """Corrections from outside the editor (the Edits Queue's MusicBrainz corrections) on tracks a CUE sheet
         plays, saved as the editor saves an edit: each track's own fields, a sheet field (album, album artist, year,
         genre) on every track of its program; then each sheet written (as the library's setting allows) and its
-        album fields saved to its album. No backup file is left beside the music: each sheet's old bytes are kept
-        in Postgres for its Undo, and their ids returned. CueCorrectionError says why they were not."""
+        album fields saved to its album. Each sheet as it was is kept beside it as an inactive copy, and its old bytes
+        in Postgres, for its Undo; their ids are returned. CueCorrectionError says why they were not."""
         by_program: dict[int, dict[int, dict[str, str]]] = {}
         sheets: dict[int, dict[str, str]] = {}
         with self._connect(self._database_url) as connection:
@@ -372,13 +379,9 @@ class CueCorrectionService:
             if written.get("written_to_tags"):
                 with self._connect(self._database_url) as connection:
                     writes.append(connection.execute(
-                        """/* cue_record_sheet_write */
-                        insert into library.musicbrainz_cue_sheet_writes
-                          (library_id, album_key, cue_path, previous_content, content, images, album_fields,
-                           written_at)
-                        values (%s, %s, %s, %s, %s, %s, %s, now()) returning id""",
-                        (library_id, album_key, written["path"], written["previous"], written["content"], images,
-                         Jsonb(album_fields)),
+                        _RECORD_SHEET_WRITE_SQL,
+                        (library_id, album_key, written["path"], written["previous"], written["content"],
+                         written.get("inactive"), images, Jsonb(album_fields)),
                     ).fetchone()["id"])
         return writes
 

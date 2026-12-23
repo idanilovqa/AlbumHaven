@@ -550,6 +550,9 @@ class _Changes:
     def release_originals(self, _connection, _library_id, step_id):
         self.events.append(("release_originals", step_id))
 
+    def originals_playing(self, _connection, _library_id, originals, *, config=None):
+        return set(originals) if self.playing else set()
+
 
 def _steps(database, **options):
     reconciled = []
@@ -1810,7 +1813,8 @@ def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it
     steps._file_changes.playing = False
     steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
                    "moves": step["moves"]})
-    assert [event[0] for event in events] == ["apply", "removed", "release_originals"]
+    # Every part named: proven again (it is idempotent), published, and only then the original out.
+    assert [event[0] for event in events] == ["prove", "apply", "removed", "release_originals"]
     assert database.steps[step_id]["state"] == "done"
 
 
@@ -1823,3 +1827,46 @@ def test_recovery_of_a_handed_off_split_not_proven_removes_its_parts_and_release
 
     assert [event[0] for event in events] == ["hand_off", "release_step"]
     assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"]
+
+
+def test_an_original_the_recycle_bin_refuses_stays_on_disk_the_split_is_complete_and_log_history_says_so(
+        one_file_album):
+    from music_app.services.musicbrainz_file_steps import FileStepFailed
+
+    events = []
+    database = _Database()
+    refusal = "Tidewater Hours.mp3 could not be moved to the Recycle Bin: The file is too large."
+
+    def refuse(_removal):
+        events.append(("refused",))
+        raise FileStepFailed(refusal)
+
+    steps, _reconciled = _steps(database, file_changes=_Changes(events), remove_original=refuse)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    # Applied first, then refused: the parts play, the original stays where it was, never deleted, and still out of
+    # the library (its path stays handed off); the step is done and Log History says why the original stayed.
+    assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused"]
+    assert (one_file_album / "Tidewater Hours.mp3").exists() and len(list(one_file_album.glob("0*.mp3"))) == 3
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+    assert any(refusal in json.dumps(params, default=str) for _sql, params in database.statements)
+
+
+def test_an_original_without_a_recycle_bin_goes_to_its_roots_trash_folder_never_deleted(one_file_album, monkeypatch):
+    from music_app.services import musicbrainz_file_steps
+
+    real_plan = musicbrainz_file_steps.plan_removal
+    monkeypatch.setattr(musicbrainz_file_steps, "plan_removal",
+                        lambda path, root, *, today: real_plan(path, root, today=today, recycle_bin=lambda _p: False))
+    original = (one_file_album / "Tidewater Hours.mp3").read_bytes()
+    database = _Database()
+    steps, _reconciled = _steps(database, file_changes=_Changes())
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    steps._today = lambda: __import__("datetime").date(2026, 12, 23)
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    [kept] = list(one_file_album.rglob("Tidewater Hours.mp3"))
+    assert kept.read_bytes() == original and "2026-12-23" in kept.parts

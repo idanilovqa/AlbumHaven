@@ -73,19 +73,22 @@ returns void language sql security definer set search_path = pg_catalog as $$
 $$;
 
 -- The family of each (library, album key): its base album and part albums, by local_albums_part_family_idx.
+-- With parted_only the parts are looked up first, so a family without parts reads no album.
 create or replace function library.queue_album_separation_families(
   selected_library_ids bigint[], selected_album_keys text[], parted_only boolean
 ) returns void language sql security definer set search_path = pg_catalog as $$
   select library.queue_album_separation(array_agg(family.library_id), array_agg(family.id))
   from (select distinct changed.library_id, split_part(changed.album_key, '::part::', 1) as base_key
         from unnest(selected_library_ids, selected_album_keys) as changed(library_id, album_key)
-        where changed.album_key is not null) families
-  join library.local_albums family
-    on family.library_id = families.library_id
-   and split_part(family.album_key, '::part::', 1) = families.base_key
-  where not parted_only or exists (
-    select 1 from library.album_separation_parts parts
-    where parts.library_id = families.library_id and parts.album_key = families.base_key);
+        where changed.album_key is not null and (not parted_only or exists (
+          select 1 from library.album_separation_parts parts
+          where parts.library_id = changed.library_id
+            and parts.album_key = split_part(changed.album_key, '::part::', 1)))) families
+  cross join lateral (
+    select albums.library_id, albums.id from library.local_albums albums
+    where albums.library_id = families.library_id
+      and split_part(albums.album_key, '::part::', 1) = families.base_key
+    offset 0) family;
 $$;
 
 -- Every due album of the families of the given albums, waiting or not, takes this transaction's mark: it is

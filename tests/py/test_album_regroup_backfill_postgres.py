@@ -83,7 +83,9 @@ def test_the_dry_run_then_apply_split_resume_mark_ready_and_queue_only_the_chang
         assert sorted(family.values()) == [9, 10], "the album split by the folder rule"
         assert [set(values["album_keys"]) for values in published if solenium["album_key"] in values["album_keys"]] == [
             set(family)], "the changed albums are published once"
-        assert _jobs(connection, library_id, [changed_artist, unchanged_artist]) == [(changed_artist, backfill.REASON)]
+        # One job, for the changed album's artist only: the split's own move queues it (0464, "album_separated"),
+        # so the backfill's queue adds none.
+        assert _jobs(connection, library_id, [changed_artist, unchanged_artist]) == [(changed_artist, "album_separated")]
 
         lines = []
         backfill.apply(connection, {}, report=lines.append)

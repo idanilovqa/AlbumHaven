@@ -556,8 +556,6 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
   throw new Error('Usage: plan-ci.cjs <plan|files|check|reused|verify> ...');
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = {
   SCHEMA_VERSION,
   fallbackPlan,
@@ -573,3 +571,6 @@ module.exports = {
   functionalCoverageErrors,
   verifyRan,
 };
+
+// Last, after the exports: a module main requires back (verifyLanes calls verifyRan) must find them.
+if (require.main === module) process.exitCode = main();

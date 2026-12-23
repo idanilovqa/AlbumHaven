@@ -315,8 +315,10 @@ foreach ($selectedLane in $selectedLanes) {
     $writableFixtureRoot = Join-Path $fixtureWorkRoot 'shared'
     $immutableFixtureRoot = Join-Path $runnerTemp 'source-fixture'
     $outputRoot = Join-Path $runnerTemp 'output'
-    # Outside the lane's temp root, which a passing lane removes: the run's proof reads every lane's blobs.
-    $blobRoot = Join-Path $runRoot "blobs\$($selectedLane.name)"
+    # Inside the lane's temp root, as the validator requires (and as a CI lane's functional-blobs); the finally block
+    # moves them to $laneBlobs before that root is removed, since the run's proof reads every lane's blobs.
+    $blobRoot = Join-Path $runnerTemp 'functional-blobs'
+    $laneBlobs = Join-Path $runRoot "blobs\$($selectedLane.name)"
     $githubEnv = Join-Path $runnerTemp 'postgres.env'
     $statePath = Join-Path $runnerTemp 'postgres.state.json'
     $portBase = Get-FreePortBase
@@ -410,6 +412,18 @@ foreach ($selectedLane in $selectedLanes) {
             [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], 'Process')
         }
 
+        # A passed or a failed lane's blobs; after a process cleanup failure everything stays where it is.
+        if (-not $processCleanupFailed -and (Test-Path -LiteralPath $blobRoot)) {
+            try {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $laneBlobs) | Out-Null
+                Move-Item -LiteralPath $blobRoot -Destination $laneBlobs
+            } catch {
+                # The blobs stay in the lane's temp root, which a failed lane keeps.
+                $runFailed = $true
+                $overallFailed = $true
+                Write-Host "Could not move the lane's blobs: $($_.Exception.Message)" -ForegroundColor Red
+            }
+        }
         $ownedRoot = Assert-OwnedTempRoot $runnerTemp
         if ($processCleanupFailed) {
             Write-Host "Database, fixtures, and failure artifacts retained until process shutdown is verified: $ownedRoot"

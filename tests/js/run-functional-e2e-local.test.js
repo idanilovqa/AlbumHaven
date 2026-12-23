@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
@@ -230,6 +231,69 @@ ${source.slice(loopStart)}
   assert.equal((result.stdout.match(/SHARD_EXECUTED/g) || []).length, 1);
   assert.equal((result.stdout.match(/BOOTSTRAP:Provision/g) || []).length, 1);
   assert.doesNotMatch(result.stdout, /BOOTSTRAP:Teardown|FIXTURE_DELETED/);
+});
+
+test('local functional runner hands each lane a blob root its validator accepts and proves passed and failed lanes from their blobs', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const loopStart = source.indexOf('$environmentKeys = @(');
+  assert.ok(loopStart >= 0);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'functional-local-blobs-'));
+  // Playwright's part of a lane: the real validator's check of the roots it is handed, then one blob; lane "second" fails.
+  const shard = path.join(root, 'shard.cjs');
+  fs.writeFileSync(shard, `
+const fs = require('node:fs');
+const path = require('node:path');
+const { assertRunnerTempChild } = require(${JSON.stringify(path.join(repoRoot, 'scripts', 'ci', 'validate-functional-shards.cjs'))});
+const blobRoot = assertRunnerTempChild(process.env.ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT, process.env.RUNNER_TEMP, 'functional blob root');
+fs.mkdirSync(blobRoot, { recursive: true });
+fs.writeFileSync(path.join(blobRoot, 'wave-1.zip'), 'blob');
+process.exitCode = process.argv.includes('--run-shard=second') ? 1 : 0;
+`);
+  let result;
+  try {
+    result = spawnSync(powerShellExecutable, [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$ErrorActionPreference = 'Stop'
+$selectedLanes = @(@{ name = 'first' }, @{ name = 'second' })
+$selectedCases = @()
+$runRoot = '${root}'
+$repositoryRoot = '${repoRoot}'
+$planFile = 'unused'
+$planned = @{ sha256 = 'unused' }
+$expectedRelease = 'test-release'
+$fixtureProfile = 'functional-core'
+$profileRoot = $manifestPath = $configuredPgpass = $postgresAdminPassword = 'unused'
+$python = 'Invoke-TestPython'
+$node = 'Invoke-TestNode'
+$loader = $validator = 'unused'
+function Assert-OwnedTempRoot { param($Root) return $Root }
+function Get-FreePortBase { return 5200 }
+function Copy-FixtureProfile {}
+function Import-EnvironmentFile {}
+function Invoke-PostgresBootstrap {}
+function Invoke-TestPython { $global:LASTEXITCODE = 0 }
+function Invoke-TestNode {
+  if ($args -contains 'local-verify') {
+    $blobs = $args[[array]::IndexOf($args, '--blobs') + 1]
+    Get-ChildItem -LiteralPath $blobs -Recurse -File | ForEach-Object { "VERIFY:$($_.FullName.Substring($blobs.Length + 1))" }
+    $global:LASTEXITCODE = 0
+  } else {
+    & '${process.execPath}' '${shard}' @($args | Select-Object -Skip 1)
+  }
+}
+${source.slice(loopStart)}
+`,
+    ], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  } finally {
+    for (const [, retained] of (result?.stdout || '').matchAll(/Failure artifacts retained at: (.+)/g)) {
+      fs.rmSync(retained.trim(), { recursive: true, force: true });
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.doesNotMatch(result.stdout + result.stderr, /must be a non-root child of RUNNER_TEMP/);
+  assert.deepEqual(result.stdout.match(/VERIFY:.+/g), ['VERIFY:first\\wave-1.zip', 'VERIFY:second\\wave-1.zip']);
+  assert.equal((result.stdout.match(/Failure artifacts retained at:/g) || []).length, 1);
 });
 
 test('bootstrap shell prefers installed PowerShell 7 and preserves the legacy fallback', () => {

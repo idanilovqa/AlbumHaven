@@ -4,10 +4,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const planCi = require('../../scripts/ci/plan-ci.cjs');
 const { functionalUnit, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
 const { verifyLanes } = require('../../scripts/ci/functional-times-report.cjs');
+const { zip } = require('./helpers/zip-archive.js');
 
 const registry = readRegistry();
 const directory = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-local-'));
@@ -71,6 +73,37 @@ const lanePlan = { jobs: [{ suite: 'functional', name: 'functional-job-1', lanes
 ] }] };
 const ran = (...titles) => [{ config: CONFIG, project: 'functional', wallSeconds: 1, tests: titles.map((title) => ({ file: 'a.functional.spec.js', title, seconds: 1, status: 'passed' })) }];
 const unit = (title) => `functional:${CONFIG}|functional|tests/e2e/specs/a.functional.spec.js|${title}`;
+
+// One invocation's Playwright blob report, as validate-functional-shards.cjs --run-shard writes it.
+const blobReport = (...titles) => zip({ 'report.jsonl': [
+  { method: 'onConfigure', params: { config: { configFile: `C:\\repo\\${CONFIG}` } } },
+  { method: 'onProject', params: { project: { name: 'functional', suites: [{ title: 'a.functional.spec.js', entries: titles.map((title, index) => ({ testId: `t${index}`, title })) }] } } },
+  ...titles.map((title, index) => ({ method: 'onTestEnd', params: { test: { testId: `t${index}` }, result: { duration: 1000, status: 'passed' } } })),
+  { method: 'onEnd', params: { result: { startTime: 1000, duration: 5000 } } },
+].map((event) => JSON.stringify(event)).join('\n') });
+
+// The command the local runner starts (run-functional-e2e-local.ps1), run as its own process.
+function localVerify(laneBlobs, lanes) {
+  const root = directory();
+  const plan = path.join(root, 'ci-plan.json');
+  fs.writeFileSync(plan, JSON.stringify(lanePlan));
+  for (const [lane, titles] of Object.entries(laneBlobs)) {
+    fs.mkdirSync(path.join(root, 'blobs', lane), { recursive: true });
+    fs.writeFileSync(path.join(root, 'blobs', lane, 'wave-1.zip'), blobReport(...titles));
+  }
+  return spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'ci', 'plan-ci.cjs'), 'local-verify',
+    '--plan', plan, '--blobs', path.join(root, 'blobs'), ...lanes.flatMap((lane) => ['--lane', lane])], { encoding: 'utf8' });
+}
+
+test('local-verify, started as the local runner starts it, proves the lanes ran from their blobs and names a case that did not', () => {
+  const lanes = ['functional-1', 'functional-2'];
+  const proven = localVerify({ 'functional-1': ['FTC-A-001 one', 'FTC-A-002 two'], 'functional-2': ['FTC-A-003 three'] }, lanes);
+  assert.equal(proven.status, 0, proven.stderr);
+  assert.equal(proven.stdout, '[ci-plan] every planned case of functional-1, functional-2 ran exactly once\n');
+  const missing = localVerify({ 'functional-1': ['FTC-A-001 one'], 'functional-2': ['FTC-A-003 three'] }, lanes);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stderr, `[ci-plan] ${unit('FTC-A-002 two')} did not run\n`);
+});
 
 test('a local run proves every planned case of the lanes it ran ran exactly once, and names any that did not', () => {
   const lanes = ['functional-1', 'functional-2'];

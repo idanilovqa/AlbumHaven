@@ -134,6 +134,6 @@ function main(args = process.argv.slice(2), { env = process.env, now = Date.now(
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = { finishFunctionalReport, formatSummaryRow, main, verifyLanes };
+
+if (require.main === module) process.exitCode = main();

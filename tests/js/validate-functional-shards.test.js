@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { zip } = require('./helpers/zip-archive.js');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-functional-shards.cjs');
@@ -2316,7 +2317,7 @@ validatorTest('write reports carry column detail only when asked, on the images 
 // The rerun traces its one attempt through the shared trace options (playwright-trace-options.cjs).
 const tracedRerun = (options) => options?.env?.ALBUM_HAVEN_E2E_TRACE_RERUN === '1';
 
-// A Playwright blob report holding only report.jsonl, stored uncompressed.
+// A Playwright blob report holding only report.jsonl.
 function blobReport(tests) {
   const events = [
     { method: 'onProject', params: { project: { suites: [{ title: 'spec.js', entries: [{
@@ -2326,25 +2327,7 @@ function blobReport(tests) {
       method: 'onTestEnd', params: { test: { testId: id, expectedStatus: 'passed' }, result: { status } },
     }))),
   ];
-  const name = Buffer.from('report.jsonl');
-  const data = Buffer.from(events.map((event) => JSON.stringify(event)).join('\n'));
-  const local = Buffer.alloc(30);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt32LE(data.length, 18);
-  local.writeUInt32LE(data.length, 22);
-  local.writeUInt16LE(name.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50, 0);
-  central.writeUInt32LE(data.length, 20);
-  central.writeUInt32LE(data.length, 24);
-  central.writeUInt16LE(name.length, 28);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + name.length, 12);
-  end.writeUInt32LE(local.length + name.length + data.length, 16);
-  return Buffer.concat([local, name, data, central, name, end]);
+  return zip({ 'report.jsonl': events.map((event) => JSON.stringify(event)).join('\n') });
 }
 
 validatorTest('only the cases whose final result failed are named for the rerun', () => {

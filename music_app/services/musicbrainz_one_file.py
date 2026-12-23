@@ -76,30 +76,40 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
     """The album's CUE sheet and split rows, one of either per file. ``one_file`` ({file_name, track_count, fits,
     cue_present}) is set while the album is one file holding its whole decided release, and ``several_files`` (the
     same, each with its ``part``) while it is several files each holding a run of it (``file_parts``);
-    ``written_cues`` ({part, file_name, track_count, replaced}) for each CUE sheet the app wrote for it that is
-    recorded, so its row stays (written) with its Undo, and the file can still be split. Each is one row waiting for
+    ``written_cues`` ({part, file_part, file_name, track_count, replaced}) for each CUE sheet the app wrote for it
+    that is recorded, so its row stays (written) with its Undo, and the file can still be split: the row of the file
+    it plays (``file_part``, its place now), or, when that file is no longer one to write, a row of its own under the
+    part it was written as. Each is one row waiting for
     approval (its Split): a file the app can cut is split, any other gets a CUE sheet, written over a sheet the app
     does not play already there (``cue_present``; written: ``replaced``). There is no CUE sheet row when the
-    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue stays removed. A
-    written sheet is always listed, so its Undo stays reachable."""
+    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue (or undid) stays so, by its
+    file's name, whatever its file's place in the runs. A written sheet is always listed, so its Undo stays
+    reachable."""
     found: dict[int, Mapping[str, object]] = {}
     if isinstance(album.get("one_file"), Mapping):
         found[0] = album["one_file"]  # type: ignore[assignment]
     for entry in album.get("several_files") or ():
         found[int(entry["part"])] = entry
-    written = {int(entry.get("part") or 0): entry for entry in album.get("written_cues") or ()
-               if isinstance(entry, Mapping)}
-    rows = []
-    for part in sorted(found.keys() | written.keys()):
-        row = _file_row(written.get(part) or found[part], written=part in written, part=part, source=source,
-                        exceptions=exceptions)
-        if row is not None:
-            rows.append(row)
-    return rows
+    written: dict[int, Mapping[str, object]] = {}
+    apart: list[Mapping[str, object]] = []
+    for entry in album.get("written_cues") or ():
+        if not isinstance(entry, Mapping):
+            continue
+        now = entry.get("file_part")
+        if now is not None and int(now) in found and int(now) not in written:
+            written[int(now)] = entry
+        else:
+            apart.append(entry)
+    decided = {(key[0], key[3], key[4]) for key in exceptions if len(key) == 5 and key[1] == 0}
+    rows = [_file_row(written.get(part) or found[part], written=part in written, part=part, source=source,
+                      decided=decided) for part in sorted(found)]
+    rows += [_file_row(entry, written=True, part=int(entry.get("part") or 0), source=source, decided=decided)
+             for entry in apart]
+    return [row for row in rows if row is not None]
 
 
 def _file_row(found: Mapping[str, object], *, written: bool, part: int, source: str,
-              exceptions: Mapping[tuple, str]) -> dict[str, object] | None:
+              decided: set[tuple[str, str, str]]) -> dict[str, object] | None:
     if not written and int(found.get("track_count") or 0) < 2:
         return None
     name, count = str(found["file_name"]), str(int(found["track_count"]))
@@ -110,7 +120,7 @@ def _file_row(found: Mapping[str, object], *, written: bool, part: int, source: 
         kind = CUE_KIND
     else:
         field, kind = SPLIT_FIELD, SPLIT_KIND
-    if (field, 0, part, name, count) in exceptions:
+    if (field, name, count) in decided:
         return None
     return {"field": field, "disc_number": 0, "track_number": part, "current_value": name, "proposed_value": count,
             "kind": kind, "source": source, "extra": False, "mode": "review"}

@@ -250,9 +250,9 @@ def _cue_present_sql(file: str, *, part: str | None) -> str:
     """Whether a CUE sheet the app does not play is already there under the name of ``file`` (a local_track_files
     alias): the scan's index holds it (by root and path), the app's last try to write one found it (the album's steps
     index; of several files, that file's step), or Undo put it back over the app's (the decisions' key; of several
-    files, the row of ``part``)."""
+    files, that file's row, by its name: its place in the runs may change)."""
     own_step = "" if part is None else f" and steps.moves -> 0 ->> 'source' = {file}.private_path"
-    own_row = "" if part is None else f" and undone.track_number = {part}"
+    own_row = "" if part is None else f" and undone.current_value = regexp_replace({file}.private_path, '^.*[\\\\/]', '')"
     return f"""(coalesce((select steps.state = 'failed' and steps.reason = '{CUE_EXISTS}'
                       from library.musicbrainz_file_steps steps
                       where steps.library_id = albums.library_id and steps.album_key = albums.album_key
@@ -298,18 +298,6 @@ _ONE_FILE_INPUT_SQL = f"""(
       and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
       and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1
     order by file.id limit 1)"""
-# The CUE sheet the app wrote for the album (0459), by its key: its file's name and its track count (the release's
-# when the sheet recorded no tracks, as its split reads them).
-_WRITTEN_CUE_INPUT_SQL = f"""(
-    select json_agg(json_build_object('part', written.part,
-                             'file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
-                             'track_count', coalesce(nullif(jsonb_array_length(written.tracks), 0),
-                                                     (select count(*) from jsonb_array_elements(releases.media) media(medium)
-                                                      cross join lateral jsonb_array_elements(
-                                                        coalesce(media.medium -> 'tracks', '[]'::jsonb)))),
-                             'replaced', written.previous_content is not null) order by written.part)
-    from library.musicbrainz_written_cue_sheets written
-    where written.library_id = albums.library_id and written.album_key = albums.album_key)"""
 # An album held as several files, each a run of its decided release's tracks (musicbrainz_one_file.file_parts): the
 # decision's runs in file order (its MusicBrainz release's, else the Discogs release's it is compared against), each
 # with its file's name, length and whether a sheet the app does not play is already there. Null otherwise, so other
@@ -326,6 +314,36 @@ _FILE_RUNS_SQL = f"""case
             and lookup.state = 'found') found
         where '{SEVERAL_FILES_SIGNAL}' = any(found.signals) order by found.rank limit 1)
     end"""
+# The CUE sheets the app wrote for the album (0459, 0478), by its key: each one's file's name, its track count (the
+# release's when the sheet recorded no tracks, as its split reads them), and ``file_part``, the part of the file it
+# plays now (0 for the album's one file; null when its file is no longer one of the album's files to write): a
+# sheet stays tied to its own file when the runs change order or the album becomes several files.
+_WRITTEN_CUE_INPUT_SQL = f"""(
+    select json_agg(json_build_object('part', written.part,
+                             'file_part', coalesce(
+                               (select run.n::integer
+                                from jsonb_array_elements(coalesce({_FILE_RUNS_SQL}, '[]'::jsonb))
+                                  with ordinality run(value, n)
+                                join library.local_tracks run_track
+                                  on run_track.id = (run.value ->> 'local_track_id')::bigint
+                                 and run_track.album_id = albums.id
+                                join library.local_track_files run_file on run_file.track_id = run_track.id
+                                where run_file.private_path = written.audio_path
+                                order by run.n limit 1),
+                               (select 0 from library.local_tracks one_track
+                                join library.local_track_files one_file on one_file.track_id = one_track.id
+                                where one_track.album_id = albums.id and written.part = 0
+                                  and one_file.private_path = written.audio_path
+                                  and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
+                                limit 1)),
+                             'file_name', regexp_replace(written.audio_path, '^.*[\\\\/]', ''),
+                             'track_count', coalesce(nullif(jsonb_array_length(written.tracks), 0),
+                                                     (select count(*) from jsonb_array_elements(releases.media) media(medium)
+                                                      cross join lateral jsonb_array_elements(
+                                                        coalesce(media.medium -> 'tracks', '[]'::jsonb)))),
+                             'replaced', written.previous_content is not null) order by written.part)
+    from library.musicbrainz_written_cue_sheets written
+    where written.library_id = albums.library_id and written.album_key = albums.album_key)"""
 _SEVERAL_FILES_INPUT_SQL = f"""(
     select json_agg(json_build_object(
              'local_track_id', run.value -> 'local_track_id', 'release_disc', run.value -> 'release_disc',
@@ -1077,8 +1095,6 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
     {_DISCOGS_RELEASE}
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
-    left join library.musicbrainz_written_cue_sheets written
-      on written.library_id = albums.library_id and written.album_key = albums.album_key and written.part = %(part)s
     left join lateral (
       select file.private_path, file.library_root_id, tracks.duration_seconds
       from library.local_tracks tracks join library.local_track_files file on file.track_id = tracks.id
@@ -1086,6 +1102,14 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
         and (%(part)s = 0 or tracks.id = (({_FILE_RUNS_SQL}) -> (%(part)s - 1) ->> 'local_track_id')::bigint)
       order by file.id limit 1
     ) one on true
+    -- The sheet the app wrote for this file: of the album's one file, its part 0 sheet; of several, the sheet whose
+    -- audio is this run's file, whatever part it was written as.
+    left join lateral (
+      select sheet.* from library.musicbrainz_written_cue_sheets sheet
+      where sheet.library_id = albums.library_id and sheet.album_key = albums.album_key
+        and (case when %(part)s = 0 then sheet.part = 0 else sheet.audio_path = one.private_path end)
+      order by sheet.id desc limit 1
+    ) written on true
     left join library.library_roots roots on roots.id = one.library_root_id
     -- The plan its approval kept (0467): an album in one file has one approved split or CUE sheet row at a time.
     left join lateral (

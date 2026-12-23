@@ -120,15 +120,15 @@ def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
                          source="musicbrainz", exceptions={}) == []
 
 
-# Several long files, each holding a run of the release's tracks: two MP3s of 2038 s and 905 s for a release of 13
-# songs under two headings of 2034 s and 903 s.
+# Several long files, each holding a run of the release's tracks: two MP3s of 1412 s and 611 s for a release of 7
+# songs, 5 of 281 s and 2 of 304.5 s.
 _HEADINGS = [{"position": 1, "tracks": [
-    *({"position": n, "title": f"Lantern Suite {n}", "length": 226_000, "artist_credit": []} for n in range(1, 10)),
-    *({"position": n, "title": f"Ferry Song {n - 9}", "length": 225_750, "artist_credit": []} for n in range(10, 14))]}]
-_RUNS = [{"local_track_id": 501, "release_disc": 1, "release_position": 1, "count": 9,
-          "file_name": "Side A.mp3", "duration_seconds": 2038},
-         {"local_track_id": 502, "release_disc": 1, "release_position": 10, "count": 4,
-          "file_name": "Side B.mp3", "duration_seconds": 905}]
+    *({"position": n, "title": f"Lantern Suite {n}", "length": 281_000, "artist_credit": []} for n in range(1, 6)),
+    *({"position": n, "title": f"Ferry Song {n - 5}", "length": 304_500, "artist_credit": []} for n in range(6, 8))]}]
+_RUNS = [{"local_track_id": 501, "release_disc": 1, "release_position": 1, "count": 5,
+          "file_name": "Side A.mp3", "duration_seconds": 1412},
+         {"local_track_id": 502, "release_disc": 1, "release_position": 6, "count": 2,
+          "file_name": "Side B.mp3", "duration_seconds": 611}]
 
 
 def test_several_files_each_get_their_own_row_numbered_by_their_part():
@@ -136,29 +136,61 @@ def test_several_files_each_get_their_own_row_numbered_by_their_part():
 
     parts = file_parts(_RUNS, _HEADINGS)
     assert [(part["part"], part["file_name"], part["track_count"], part["fits"]) for part in parts] == [
-        (1, "Side A.mp3", 9, True), (2, "Side B.mp3", 4, True)]
+        (1, "Side A.mp3", 5, True), (2, "Side B.mp3", 2, True)]
     rows = one_file_rows({"several_files": parts}, source="discogs", exceptions={})
     assert [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"], row["mode"])
-            for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "9", "review"), (SPLIT_KIND, 2, "Side B.mp3", "4", "review")]
+            for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "5", "review"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
     # The same name in two folders is two rows: each file is its part.
     flacs = [{**part, "file_name": "image.flac"} for part in parts]
     assert [(row["kind"], row["track_number"]) for row in one_file_rows(
-        {"several_files": flacs, "written_cues": [{"part": 2, "file_name": "image.flac", "track_count": 4}]},
+        {"several_files": flacs, "written_cues": [{"part": 2, "file_part": 2, "file_name": "image.flac",
+                                                   "track_count": 2}]},
         source="discogs", exceptions={})] == [(CUE_KIND, 1), (CUE_KIND, 2)]
     # One removed from the queue stays removed; the other stays.
     assert [row["track_number"] for row in one_file_rows(
-        {"several_files": flacs}, source="discogs", exceptions={("cue", 0, 1, "image.flac", "9"): "removed"})] == [2]
+        {"several_files": flacs}, source="discogs", exceptions={("cue", 0, 1, "image.flac", "5"): "removed"})] == [2]
+
+
+def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    # Side B's sheet was written as part 2; a later match lists Side B first. The sheet is Side B's row, now part 1,
+    # and Side A (part 2) waits for its own: neither is taken for the other's.
+    swapped = file_parts([{**_RUNS[1], "release_position": 6}, _RUNS[0]], _HEADINGS)
+    sheet = {"part": 2, "file_part": 1, "file_name": "Side B.mp3", "track_count": 2}
+    rows = one_file_rows({"several_files": swapped, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == [
+        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 2, "Side A.mp3")]
+    # Removed from the queue at its old place, the row of that file stays removed at its new one; the other file's
+    # row stays.
+    removed = {("split", 0, 2, "Side B.mp3", "2"): "removed"}
+    assert [row["current_value"] for row in one_file_rows({"several_files": swapped}, source="musicbrainz",
+                                                          exceptions=removed)] == ["Side A.mp3"]
+
+
+def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_several_files():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    parts = file_parts(_RUNS, _HEADINGS)
+    # The sheet of a file now among the runs is that file's row; one whose file is not, a row of its own (part 0).
+    for file_part, expected in ((1, [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3")]),
+                                (None, [(SPLIT_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3"),
+                                        (CUE_KIND, 0, "Whole Album.mp3")])):
+        name = "Side A.mp3" if file_part else "Whole Album.mp3"
+        sheet = {"part": 0, "file_part": file_part, "file_name": name, "track_count": 7}
+        rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
+        assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == expected
 
 
 def test_several_files_get_no_rows_unless_every_run_names_tracks_of_the_release():
     from music_app.services.musicbrainz_one_file import file_parts
 
-    assert file_parts([_RUNS[0], {**_RUNS[1], "count": 5}], _HEADINGS) == []  # Past the release's end.
+    assert file_parts([_RUNS[0], {**_RUNS[1], "count": 3}], _HEADINGS) == []  # Past the release's end.
     assert file_parts([_RUNS[0], {**_RUNS[1], "release_disc": 2}], _HEADINGS) == []  # No such disc.
     assert file_parts([_RUNS[0], {**_RUNS[1], "file_name": None}], _HEADINGS) == []  # Its file is gone.
     assert file_parts([], _HEADINGS) == [] and file_parts(None, _HEADINGS) == []
     # Lengths that do not reach the second file's last song: its sheet waits; it can still be split.
-    short = file_parts([_RUNS[0], {**_RUNS[1], "duration_seconds": 600}], _HEADINGS)
+    short = file_parts([_RUNS[0], {**_RUNS[1], "duration_seconds": 300}], _HEADINGS)
     assert [part["fits"] for part in short] == [True, False]
 
 
@@ -549,7 +581,7 @@ def test_an_existing_cue_sheet_is_kept_and_the_row_says_why(tmp_path):
     assert database.written is None and reconciled == []
 
 
-def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_names_that_part(tmp_path):
+def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_finds_it_by_its_file(tmp_path):
     (tmp_path / "Side B.mp3").write_bytes(b"audio")
     database = _Database()
     steps, _reconciled = _steps(database)
@@ -557,14 +589,18 @@ def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_names_that_
     assert (tmp_path / "Side B.cue").read_bytes() == database.written["content"]
     assert database.written["part"] == 2 and database.written["cue_path"] == str(tmp_path / "Side B.cue")
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
-    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3, part=2) is None
+    # A later match lists Side B first: its row is now part 1, and its Undo names its file.
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3, part=1,
+                          file="Side B.mp3") is None
     assert not (tmp_path / "Side B.cue").exists() and database.written is None
-    # The sheet of that file alone is read and forgotten, and its own row (track number 2) marked undone.
-    reads = [params for sql, params in database.statements if "select" in sql and "musicbrainz_written_cue_sheets" in sql]
+    # The sheet of that file is read by its file's name and forgotten, and the row it shows now (track number 1)
+    # marked undone.
+    reads = [params for sql, params in database.statements if "order by (written.part" in sql]
     forgets = [params for sql, params in database.statements if "delete from library.musicbrainz_written_cue_sheets" in sql]
-    assert reads[-1]["part"] == 2 and [(params["album_key"], params["cue_path"]) for params in forgets] == [
+    assert (reads[-1]["file"], reads[-1]["part"]) == ("Side B.mp3", 1)
+    assert [(params["album_key"], params["cue_path"]) for params in forgets] == [
         ("marlow kite|tidewater hours", str(tmp_path / "Side B.cue"))]
-    assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 2, "Side B.mp3")]
+    assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 1, "Side B.mp3")]
 
 
 def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_it_back_byte_for_byte(tmp_path):
@@ -682,7 +718,9 @@ def test_the_sheet_its_record_its_step_and_its_album_publication_commit_together
     statements = [sql for sql, _params in database.statements]
     lock = next(index for index, sql in enumerate(statements) if "local-inventory-publication" in sql)
     record = next(index for index, sql in enumerate(statements) if "insert into library.musicbrainz_written_cue_sheets" in sql)
-    # Under the inventory lock: the sheet indexed, then recorded, its step done, then the album published.
+    # Under both publication locks, taken in one statement, the inventory's first: the sheet indexed, then
+    # recorded, its step done, then the album published.
+    assert statements[lock].index("local-inventory-publication") < statements[lock].index("local-relation-projection")
     assert published == [("indexed", lock + 1)] and lock < record
     assert reconciled[-1] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet written",
                               "after": len(database.statements)}

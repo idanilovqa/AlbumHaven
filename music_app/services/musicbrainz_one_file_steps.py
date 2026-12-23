@@ -33,7 +33,8 @@ from music_app.services.musicbrainz_enrichment_postgres import _active_library_c
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
-from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+from music_app.services.relation_projection_postgres import (
+    inventory_publication_advisory_lock_sql, relation_projection_advisory_lock_sql)
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, NOT_MEASURED, SPLIT_STEP, SongStarts, cue_path_for, digest,
     file_name, part_format, part_names, render_release_cue, song_starts, split_format)
@@ -43,6 +44,9 @@ _FRAMES = 75
 _LENGTH_TOLERANCE_SECONDS = 1.0
 _SPLIT_PREFIX = ".album-haven-split-"
 _CUT_TIMEOUT_SECONDS = 600
+# A CUE sheet step's transaction publishes its album: both publication locks in one statement, the inventory's first
+# as everywhere, so the publication (library_file_changes, locks_held) takes none of its own.
+_PUBLICATION_LOCKS_SQL = inventory_publication_advisory_lock_sql() + relation_projection_advisory_lock_sql()
 
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
@@ -57,7 +61,8 @@ _WRITTEN_CUE_SQL = """
     select cue_path, audio_path, content, tracks from library.musicbrainz_written_cue_sheets
     where library_id = %(library_id)s and album_key = %(album_key)s and cue_path = %(cue_path)s
 """
-# Undo names the album by its key in the active library.
+# Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
+# (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
            written.content, albums.id as album_id,
@@ -67,7 +72,10 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + """
     left join library.local_albums albums
       on albums.library_id = written.library_id and albums.album_key = written.album_key
     where written.library_id = (select library_id from active_library) and written.album_key = %(album_key)s
-      and written.part = %(part)s
+      and (case when %(file)s::text is null then written.part = %(part)s
+                else regexp_replace(written.audio_path, '^.*[\\\\/]', '') = %(file)s end)
+    order by (written.part = %(part)s) desc, written.id desc
+    limit 1
 """
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets
@@ -416,7 +424,7 @@ class OneFileSteps:
                                            media_durations={audio: float(plan.get("duration_seconds") or 0)})
                 # Indexed, recorded, the step done and the album published: one transaction, or none of it.
                 with self._connect(self._database_url) as connection:
-                    connection.execute(inventory_publication_advisory_lock_sql())
+                    connection.execute(_PUBLICATION_LOCKS_SQL)
                     if read is not None:
                         self._publish_cue(connection, read)
                     written = connection.execute(_RECORD_CUE_SQL, record).fetchone()
@@ -436,16 +444,20 @@ class OneFileSteps:
             recorded.append(int(_mapping(written)["id"]))
         return None
 
-    def undo_cue(self, *, album_key: str, actor_account_id: int | None, part: int = 0) -> str | None:
-        """Remove the CUE sheet the app wrote for the album (its key, in the active library; of several files, the
-        file of ``part``), or put back the sheet it replaced, byte for byte, only while it is as written, and index it
-        again; the readable reason it stayed, or None."""
+    def undo_cue(self, *, album_key: str, actor_account_id: int | None, part: int = 0,
+                 file: str | None = None) -> str | None:
+        """Remove the CUE sheet the app wrote for the album (its key, in the active library; the sheet of ``file``,
+        the name of the file its row shows, else of ``part``), or put back the sheet it replaced, byte for byte, only
+        while it is as written, and index it again; the readable reason it stayed, or None. The row undone is the
+        row's own (``part``, its track number now)."""
         with self._connect(self._database_url) as connection:
-            row = connection.execute(_ACTIVE_WRITTEN_CUE_SQL, {"album_key": album_key, "part": int(part)}).fetchone()
+            row = connection.execute(_ACTIVE_WRITTEN_CUE_SQL, {"album_key": album_key, "part": int(part),
+                                                               "file": file}).fetchone()
         if row is None:
             return None
         written = _mapping(row)
-        return self.undo_cue_write({**written, "album_key": album_key, "expected": bytes(written["content"])},
+        return self.undo_cue_write({**written, "album_key": album_key, "part": int(part),
+                                    "expected": bytes(written["content"])},
                                    actor_account_id=actor_account_id,
                                    undo_ref=f"cue_sheet:{written['id']}" if written.get("id") is not None else None)
 
@@ -495,7 +507,7 @@ class OneFileSteps:
         # Indexed, forgotten, recorded undone and the album published: one transaction. A failure leaves the write
         # recorded; Undo again finds the sheet already gone (or put back) and finishes it.
         with self._connect(self._database_url) as connection:
-            connection.execute(inventory_publication_advisory_lock_sql())
+            connection.execute(_PUBLICATION_LOCKS_SQL)
             if read is not None:
                 self._publish_cue(connection, read)
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
@@ -791,7 +803,8 @@ class OneFileSteps:
 def apply_album_file_change(config: Mapping[str, object], connection, *, library_id: int, album_key: str, action: str,
                   album_id: int | None = None) -> None:
     """The album of a CUE sheet step published in the step's transaction (library_file_changes): ``album_id`` when
-    the step read it, else found by its key. The caller holds the inventory publication lock and commits."""
+    the step read it, else found by its key. The caller holds both publication locks (``_PUBLICATION_LOCKS_SQL``)
+    and commits."""
     from music_app.services.library_file_changes import FileChange, apply_file_change
 
     if album_id is None:
@@ -801,7 +814,7 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
         album_id = None if row is None else int(_mapping(row)["id"])
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
-                          config=config)
+                          config=config, locks_held=True)
 
 
 def _resolve_ffmpeg() -> str | None:

@@ -277,20 +277,22 @@ async def clear_applied(request: Request):
 
 @router.post("/written-cue/undo")
 async def undo_written_cue(request: Request):
-    """Undo of a CUE sheet the app wrote ({album_key}, and of an album held as several files the file's ``part``,
-    its row's track number): the sheet is removed while it is still as written, and the file is whole again. 409 with
-    the reason it stayed."""
+    """Undo of a CUE sheet the app wrote ({album_key}; of an album held as several files the row's ``part``, its
+    track number, and ``file``, the name of the file it shows): the sheet is removed while it is still as written,
+    and the file is whole again. 409 with the reason it stayed."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
     part = body.get("part", 0) if isinstance(body, Mapping) else None
-    if not isinstance(body, Mapping) or not {"album_key"} <= set(body) <= {"album_key", "part"} \
+    file = body.get("file") if isinstance(body, Mapping) else None
+    if not isinstance(body, Mapping) or not {"album_key"} <= set(body) <= {"album_key", "part", "file"} \
             or not isinstance(body["album_key"], str) or not 0 < len(body["album_key"].strip()) <= 1024 \
-            or "\x00" in body["album_key"] or type(part) is not int or not 0 <= part <= 500:
+            or "\x00" in body["album_key"] or type(part) is not int or not 0 <= part <= 500 \
+            or not (file is None or isinstance(file, str) and 0 < len(file) <= 1024 and "\x00" not in file):
         raise HTTPException(400, "Invalid data correction request.")
     config = request.app.state.config
     if not file_writes_enabled(config):
         raise HTTPException(409, WRITES_OFF)
-    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id, part)
+    reason = await run_in_threadpool(_undo_written_cue, config, body["album_key"], actor.account_id, part, file)
     if reason:
         raise HTTPException(409, reason)
     return {"undone": True}
@@ -349,10 +351,12 @@ async def undo_history_write(request: Request):
     return result
 
 
-def _undo_written_cue(config, album_key: str, actor_account_id: int, part: int = 0) -> str | None:
+def _undo_written_cue(config, album_key: str, actor_account_id: int, part: int = 0,
+                      file: str | None = None) -> str | None:
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
-    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id, part=part)
+    return OneFileSteps(config).undo_cue(album_key=album_key, actor_account_id=actor_account_id, part=part,
+                                         file=file)
 
 
 def _picked_rows(value: object) -> list[dict[str, object]] | None:

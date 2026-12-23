@@ -1827,9 +1827,9 @@ test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it
 test('Split of an album in several files shows one table per file under its name and approves each file', async () => {
   const sideA = { ...SPLIT_ROW, track_number: 1, current_value: 'Side A.mp3', proposed_value: '2' };
   const sideB = { ...SPLIT_ROW, track_number: 2, current_value: 'Side B.mp3', proposed_value: '1' };
-  const planA = { file_name: 'Side A.mp3', format: 'copy', parts: [{ name: '01 - Lantern Suite.mp3', length_seconds: 226 },
-    { name: '02 - Ferry Song.mp3', length_seconds: 226, start: 16950, note: 'best_guess' }] };
-  const planB = { file_name: 'Side B.mp3', format: 'copy', parts: [{ name: '03 - Harbor Gate.mp3', length_seconds: 905 }] };
+  const planA = { file_name: 'Side A.mp3', format: 'copy', parts: [{ name: '01 - Lantern Suite.mp3', length_seconds: 281 },
+    { name: '02 - Ferry Song.mp3', length_seconds: 281, start: 21075, note: 'best_guess' }] };
+  const planB = { file_name: 'Side B.mp3', format: 'copy', parts: [{ name: '03 - Harbor Gate.mp3', length_seconds: 611 }] };
   const { context, requests } = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
       kinds: [{ kind: 'one_file_split', albums: 1, rows: 2 }],
@@ -1853,7 +1853,7 @@ test('Split of an album in several files shows one table per file under its name
   assert.match(dialogs[0].description, /^Side A\.mp3 and Side B\.mp3 are cut into the release's 3 tracks without re-encoding\./);
   assert.equal((dialogs[0].contentHtml.match(/class="compact-data-table"/g) || []).length, 2);
   assert.match(text(dialogs[0].contentHtml),
-    /Side A\.mp3 .*1 01 - Lantern Suite\.mp3 3:46 .*2 02 - Ferry Song\.mp3 3:46 Best guess .*Side B\.mp3 .*3 03 - Harbor Gate\.mp3 15:05/);
+    /Side A\.mp3 .*1 01 - Lantern Suite\.mp3 4:41 .*2 02 - Ferry Song\.mp3 4:41 Best guess .*Side B\.mp3 .*3 03 - Harbor Gate\.mp3 10:11/);
   // Each file's approval keeps its own file's plan: one approval per file, in file order.
   assert.deepEqual(requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
     .map(([, , body]) => body.rows.map((entry) => [entry.field, entry.track_number])), [[['split', 1]], [['split', 2]]]);
@@ -1870,7 +1870,7 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
   for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
-    [{ album_key: 'harbor' }]);
+    [{ album_key: 'harbor', part: 0, file: 'Harbor Lights.mp3' }]);
   assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
 });
@@ -1887,7 +1887,7 @@ test('a file of several names its part to the Undo of its CUE sheet and to its S
     'data-edits-queue-row-id': row.id }), preventDefault() {} });
   for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
-    [{ album_key: 'harbor', part: 2 }]);
+    [{ album_key: 'harbor', part: 2, file: 'Side B.mp3' }]);
   await context.confirmEditsQueueSplit(row);
   assert.ok(requests.some(([method, path]) => `${method} ${path}` === planUrl), 'the dialog reads that file alone');
 });

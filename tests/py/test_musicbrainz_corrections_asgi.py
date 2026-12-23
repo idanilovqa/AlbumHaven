@@ -739,7 +739,8 @@ def test_the_split_dialog_reads_the_new_files_of_that_album_alone():
 def _undo_app(monkeypatch, *, enabled=True, reason=None):
     undone = []
     monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi._undo_written_cue",
-                        lambda config, album_key, actor, part=0: undone.append((album_key, actor, part)) or reason)
+                        lambda config, album_key, actor, part=0, file=None: undone.append((album_key, actor, part, file))
+                        or reason)
     # On the web, writing files takes the administrator capability besides Edit tags (capability presets).
     built = app(actor_with("library.problems.read", "library.metadata_matches.review", "library.files.edit_tags",
                            "capability.admin"))
@@ -838,10 +839,11 @@ def test_undo_of_a_written_cue_sheet_removes_it_for_the_session_actor(monkeypatc
     status, payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
                               json_body={"album_key": "harbor"})
     assert (status, payload) == (200, {"undone": True})
-    assert undone == [("harbor", 7, 0)]
+    assert undone == [("harbor", 7, 0, None)]
     # Of an album held as several files, the sheet of the file its row names.
-    request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body={"album_key": "harbor", "part": 2})
-    assert undone[-1] == ("harbor", 7, 2)
+    request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo",
+            json_body={"album_key": "harbor", "part": 2, "file": "Side B.mp3"})
+    assert undone[-1] == ("harbor", 7, 2, "Side B.mp3")
 
 
 def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returned(monkeypatch):
@@ -854,7 +856,9 @@ def test_a_cue_sheet_changed_since_it_was_written_is_kept_and_the_reason_returne
 
 @pytest.mark.parametrize("body", [{}, {"album_key": ""}, {"album_key": 3}, {"album_key": "harbor", "path": "X:/a.cue"},
                                   {"album_key": "harbor", "part": "2"}, {"album_key": "harbor", "part": -1},
-                                  {"album_key": "harbor", "part": True}, {"album_key": "harbor", "part": 501}])
+                                  {"album_key": "harbor", "part": True}, {"album_key": "harbor", "part": 501},
+                                  {"album_key": "harbor", "file": ""}, {"album_key": "harbor", "file": 3},
+                                  {"album_key": "harbor", "file": "a\x00b"}])
 def test_undo_names_one_album_and_nothing_else(monkeypatch, body):
     built, undone = _undo_app(monkeypatch)
     status, _payload = request(built, "POST", "/api/musicbrainz/corrections/written-cue/undo", json_body=body)

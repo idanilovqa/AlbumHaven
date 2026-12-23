@@ -1460,7 +1460,8 @@ async function confirmEditsQueueSplit(row) {
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
 async function undoEditsQueueWrittenCue(row) {
   const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
-    body: JSON.stringify({ album_key: row.album_key, ...(Number(row.track_number) > 0 ? { part: Number(row.track_number) } : {}) }) },
+    // The sheet of the file the row shows (its change), whatever place that file has in the album's runs now.
+    body: JSON.stringify({ album_key: row.album_key, part: Number(row.track_number) || 0, file: row.current_value }) },
     'The CUE sheet could not be removed.');
   if (undone) await loadUtilityEditsQueue(true);
   else renderUtilityEditsQueue();

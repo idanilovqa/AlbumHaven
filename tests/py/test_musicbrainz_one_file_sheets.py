@@ -90,8 +90,8 @@ def test_a_measured_album_gets_its_cue_sheet_written_as_write_to_files_writes_it
 
 
 def test_each_file_of_several_gets_its_sheet_and_a_file_not_placed_yet_waits_alone(monkeypatch, placed):
-    side_a = {**_row("cue", "9", track=1, current="Side A.mp3"), "kind": "one_file_cue"}
-    side_b = {**_row("cue", "4", track=2, current="Side B.mp3"), "kind": "one_file_cue"}
+    side_a = {**_row("cue", "5", track=1, current="Side A.mp3"), "kind": "one_file_cue"}
+    side_b = {**_row("cue", "2", track=2, current="Side B.mp3"), "kind": "one_file_cue"}
     repository = SheetRepository({"harbor": _album(rows=(side_a, side_b))})
     asked = []
     plan = repository.one_file_plan

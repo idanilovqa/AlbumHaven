@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (sandbox2, 11-29): a pasted image saved as the cover leaves PASTED IMAGES, and a kept pasted image is never
 // shown as a broken card. The lookup runs as the app runs it: real modal markup, its gallery and kept-images

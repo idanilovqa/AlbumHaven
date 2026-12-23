@@ -357,6 +357,7 @@ async function replayNextListen() {
   if (status >= 200 && status < 300 && data?.ok) {
     listenOutbox.retry.attempts = 0;
     await forgetListenCompletion(record.payload);
+    if (typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
     return true;
   }
   if (status === 403 && data?.error === LISTEN_OWNER_MISMATCH_ERROR) {

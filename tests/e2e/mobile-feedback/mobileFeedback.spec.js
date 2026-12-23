@@ -68,6 +68,7 @@ test('FTC-PHONE-FEEDBACK-023 mobile touch scrolling moves the gallery monotonica
         type: 'touchMove',
         touchPoints: [point(y)],
       });
+      // Paces the touch moves as a finger's drag does.
       await page.waitForTimeout(12);
       samples.push(await app.readGalleryScrollSample(anchor.albumKey));
     }
@@ -76,7 +77,6 @@ test('FTC-PHONE-FEEDBACK-023 mobile touch scrolling moves the gallery monotonica
     await cdp.detach();
   }
   await expect.poll(() => app.readScroll(app.galleryScroll)).toBeGreaterThan(250);
-  await page.waitForTimeout(250);
   const moving = samples.filter((sample, index) => (
     index === 0 || sample.scrollTop !== samples[index - 1].scrollTop
   ));

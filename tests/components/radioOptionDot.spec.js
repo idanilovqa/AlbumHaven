@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (11-10): "can you do a dot in the middle of radio button selected state, right now only outline selected".
 // Every shared RadioOption shows a filled center dot in the theme's play/accent color when selected, in light and

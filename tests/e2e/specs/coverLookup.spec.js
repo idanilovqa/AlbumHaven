@@ -2984,7 +2984,12 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       expect(await galleryActions.selectAlbumDetailsByIdentity(COVER_LOOKUP_TARGET))
         .toEqual(COVER_LOOKUP_TARGET);
       await trackModalActions.waitForLoadedSummary();
+      const galleryRequest = page.waitForRequest((request) => (
+        request.method() === 'POST'
+        && new URL(request.url()).pathname === '/utilities/cover-lookup/gallery'
+      ));
       await trackModalActions.openCoverLookup();
+      const { album } = (await galleryRequest).postDataJSON();
       await coverLookupActions.waitForModalReady();
       const candidates = await coverLookupActions.readLocalCoverCandidates();
       const sourceCandidate = candidates.find((item) => (
@@ -3001,6 +3006,9 @@ test('FTC-COVERS-037 local cover deletion stays foreground, works, and persists 
       fs.copyFileSync(sourceCandidate.sourcePath, ownedPath);
       await coverLookupActions.closeModal();
       await trackModalActions.close();
+      // A file added outside the app is listed once the watcher has seen it; a lookup opened before then shows
+      // the listing the server had (FTC-COVERS-037 failed reopening ~0.85 s after the copy).
+      await coverLookupActions.waitForServerLocalCoverListing(album, ownedPath);
       await coverLookupActions.openDrawer();
       await coverLookupActions.openTaskById(taskId);
       await coverLookupActions.waitForModalReady();

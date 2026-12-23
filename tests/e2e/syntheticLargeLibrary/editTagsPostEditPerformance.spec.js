@@ -718,28 +718,38 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           (state.view.artist_groups || [])
             .flatMap((group) => (group.albums || []).map((album) => album.key))
         )));
-        const continuationResponsePromise = page.waitForResponse((response) => {
-          const url = new URL(response.url());
-          return response.request().method() === 'GET'
-            && url.pathname === '/view-data'
-            && url.searchParams.has('gallery_cursor');
-        }, { timeout: 60000 });
+        const isContinuation = (request) => {
+          const url = new URL(request.url());
+          return request.method() === 'GET' && url.pathname === '/view-data' && url.searchParams.has('gallery_cursor');
+        };
+        // Wheeling stops once the page asks for the next page; that request's own answer is then awaited, so a slow
+        // answer is not taken for no request.
+        const continuationRequestPromise = page.waitForRequest(isContinuation, { timeout: 60000 });
 
-        let continuationResponse = null;
+        let continuationRequest = null;
         const viewport = await galleryRegressions.galleryScroll.boundingBox();
         expect(viewport, 'Root gallery scroll viewport must be visible.').not.toBeNull();
         await page.mouse.move(
           viewport.x + viewport.width / 2,
           viewport.y + viewport.height / 2,
         );
-        for (let step = 0; step < 30 && !continuationResponse; step += 1) {
+        for (let step = 0; step < 30 && !continuationRequest; step += 1) {
           await page.mouse.wheel(0, 240);
-          continuationResponse = await Promise.race([
-            continuationResponsePromise,
+          continuationRequest = await Promise.race([
+            continuationRequestPromise,
+            // Paces the wheel steps, as a person scrolling does.
             page.waitForTimeout(80).then(() => null),
           ]);
         }
-        expect(continuationResponse, 'Post-edit root scrolling must request the next page.').not.toBeNull();
+        expect(continuationRequest, 'Post-edit root scrolling must request the next page.').not.toBeNull();
+        let answerTimer;
+        const continuationResponse = await Promise.race([
+          continuationRequest.response(),
+          new Promise((_, reject) => {
+            answerTimer = setTimeout(() => reject(new Error('The next page request got no answer within 60 s.')), 60000);
+          }),
+        ]).finally(() => clearTimeout(answerTimer));
+        expect(continuationResponse, 'The next page request must be answered.').not.toBeNull();
         expect(continuationResponse.ok()).toBe(true);
         const continuationPayload = await continuationResponse.json();
         const appendedAlbumKey = (continuationPayload.artist_groups || [])

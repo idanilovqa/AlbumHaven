@@ -1,4 +1,4 @@
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const path = require('path');
 const { applyFixtureAppearance } = require('./appearanceFixture.js');
 

@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (2026-12-09, Cover Look Up for ДДТ "Ремиксы"): a SmallAlert that expands never moves anything on the page,
 // and it opens straight to its final size: it never opens on one line and then unfolds onto a second.

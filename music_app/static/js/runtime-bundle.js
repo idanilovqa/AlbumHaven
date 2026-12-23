@@ -2129,6 +2129,7 @@ function applyStatusPayload(payload, fallbackStatus = null) {
   if (typeof syncLooseTracksPartialNote === 'function') syncLooseTracksPartialNote();
   if (typeof syncLooseTracksPreparationNote === 'function') syncLooseTracksPreparationNote();
   if (typeof syncOpenLooseTracksToInventory === 'function') syncOpenLooseTracksToInventory();
+  if (typeof syncLooseTracksSearchToStatus === 'function') syncLooseTracksSearchToStatus();
   const loopCreateAllowed = nextStatus.allowed_actions?.['library.loops.create'] === true;
   const loopCreateCapabilityChanged = state.loopCreateAllowed !== loopCreateAllowed;
   state.loopCreateAllowed = loopCreateAllowed;
@@ -23371,6 +23372,27 @@ function hasHydratedLibraryNonAlbumTracks() {
   return isLibraryNonAlbumScopeHydrated(view, getLibraryNonAlbumScopeKey(view));
 }
 
+// A search that found no loose track, for the scope it asked and for the revision its answer named: a search sent
+// before the first status poll asks with no revision, and that poll's revision must not undo it (FTC-TAGS-051).
+function isLibraryNonAlbumSearchProbed(view, scopeKey) {
+  return Boolean(view.library_non_album_search_probe_scope)
+    && (view.library_non_album_search_probe_scope === scopeKey
+      || view.library_non_album_search_probe_answered_scope === scopeKey);
+}
+
+// A search settled for one Loose Tracks revision is asked once when a status poll names another; the gallery's
+// loader would otherwise go back to "Searching" with nothing asking. A search not settled yet has its own read or an
+// armed retry, whose bounded wait another ask would start again; an open page asks first
+// (syncOpenLooseTracksToInventory). The answer never reopens a page the user closed.
+function syncLooseTracksSearchToStatus() {
+  const view = state.view || {};
+  if (!String(view.query || '').trim() || libraryNonAlbumHydrationRequest || deferredNonAlbumRetries.get('library')?.timer) return;
+  if (!view.library_non_album_search_probe_scope && !view.library_non_album_tracks_hydrated_scope) return;
+  if (!isLibraryLooseTracksSearchPending(view)) return;
+  hydrateLibraryNonAlbumTracks()
+    .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to search again after a library change.', error));
+}
+
 // A search whose library-wide loose tracks are not known yet: a loose-only match may still open Loose Tracks, so
 // the gallery must not say "Nothing found" meanwhile (owner, SEARCH-DURING-SCAN 11-29).
 function isLibraryLooseTracksSearchPending(view = state.view || {}) {
@@ -23378,7 +23400,7 @@ function isLibraryLooseTracksSearchPending(view = state.view || {}) {
   if (!query) return false;
   const scopeKey = getLibraryNonAlbumScopeKey(view);
   if (!isLibraryNonAlbumScopeHydrated(view, scopeKey)) {
-    return view.library_non_album_search_probe_scope !== scopeKey
+    return !isLibraryNonAlbumSearchProbed(view, scopeKey)
       // A wait for a store still being prepared that ran out settles the search as well.
       && !libraryNonAlbumWaitExhausted();
   }
@@ -23575,9 +23597,9 @@ function rerenderOpenLibraryNonAlbumModal() {
 // A search that showed albums stays that search: when a save then leaves it only loose tracks, nothing opens.
 // Only the search submitted on this page decides (state.ui.looseOnlySearchSubmittedQuery): a reload, direct load
 // or Back/Forward restores its search results and never opens Loose Tracks (owner 2026-12-11, Sandbox1).
-let looseOnlySearchOpenedScope = '';
+let looseOnlySearchOpened = '';
 let looseOnlySearchWithAlbums = '';
-function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
+function openLooseTracksForLooseOnlySearch(matched = true) {
   const view = state.view || {};
   const query = String(view.query || '').trim();
   if (!query || state.ui?.looseOnlySearchSubmittedQuery !== query) return;
@@ -23586,11 +23608,12 @@ function openLooseTracksForLooseOnlySearch(scopeKey, matched = true) {
     looseOnlySearchWithAlbums = search;
     return;
   }
-  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpenedScope === scopeKey) return;
+  // Once per search, not per scope: a re-read after the list's revision moves never reopens a page the user closed.
+  if (!matched || looseOnlySearchWithAlbums === search || looseOnlySearchOpened === search) return;
   // Owner 2026-11-18: the search's best collection opens once its catalog is in (openBestCustomCollectionForSearch,
   // which brings the match into view), and a page that choice opened stays: All Loose Tracks never replaces it.
   if (state.ui?.customCollectionSearchAutoOpenQuery === query) return;
-  looseOnlySearchOpenedScope = scopeKey;
+  looseOnlySearchOpened = search;
   const overlay = getNonAlbumModalElements().overlay;
   if (!overlay || overlay.hidden || !state.ui?.nonAlbumLibraryWide) openLooseTracksPage();
   return revealLooseTracksSearchMatch();
@@ -23804,7 +23827,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   }
   // A search that found no loose tracks only resolves the whole library when
   // Loose Tracks is actually opened; the search indicator never pays for it.
-  if (!resolveLibrary && view.library_non_album_search_probe_scope === scopeKey) return Promise.resolve([]);
+  if (!resolveLibrary && isLibraryNonAlbumSearchProbed(view, scopeKey)) return Promise.resolve([]);
   const requestKey = `${scopeKey}|${resolveLibrary ? 'library' : 'probe'}`;
   if (libraryNonAlbumHydrationRequest?.key === requestKey) return libraryNonAlbumHydrationRequest.promise;
   const searching = Boolean(String(view.query || '').trim());
@@ -23820,7 +23843,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
   request.promise = (async () => {
     // The search answer already said no loose track matches (decision A): asking the read again is the same
     // answer at the price of a second search.
-    const probed = view.library_non_album_search_probe_scope === scopeKey
+    const probed = isLibraryNonAlbumSearchProbed(view, scopeKey)
       || (searching && view.library_non_album_search_match === false);
     const kept = !searching && looseTracksScopeMatches(libraryNonAlbumUnsearchedCache, scopeKey)
       ? libraryNonAlbumUnsearchedCache : null;
@@ -23851,8 +23874,9 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
       return tracks;
     }
     if (searching && !searchMatched) {
-      openLooseTracksForLooseOnlySearch(scopeKey, false);
+      openLooseTracksForLooseOnlySearch(false);
       state.view.library_non_album_search_probe_scope = scopeKey;
+      state.view.library_non_album_search_probe_answered_scope = answeredKey;
       // The read's answer replaces the search answer's; only a search answer says false.
       state.view.library_non_album_search_match = null;
       // The search is settled: an empty gallery may now say "Nothing found".
@@ -23880,7 +23904,7 @@ function hydrateLibraryNonAlbumTracks({ resolveLibrary = false } = {}) {
     settleDeferredNonAlbumRetry('library');
     if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     rerenderOpenLibraryNonAlbumModal();
-    if (searchMatched) openLooseTracksForLooseOnlySearch(scopeKey);
+    if (searchMatched) openLooseTracksForLooseOnlySearch();
     // After the page opens over it, so a loose-only match never shows a "Nothing found" frame (FTC-LOOSE-OWNER-003).
     if (searching) renderLooseTracksSearchSettled();
     return tracks;
@@ -32048,6 +32072,11 @@ async function fetchAndRender(url, push = true, options = {}) {
     }
     if (requestOwnsCurrentViewState(requestId, requestViewStateRevision)) {
       finishPendingViewTransition(requestId, { restoreCurrentGallery: true });
+    } else {
+      // A view applied locally meanwhile (a reused or optimistic artist view) took the view without a request of
+      // its own: this request's transition still ends with it, so no transition waits on nothing (FTC-TAGS-026P).
+      // A newer request's transition carries its own id and is left alone.
+      finishPendingViewTransition(requestId);
     }
     if (state.ui.activeViewRequestId === requestId) {
       state.ui.activeViewRequestController = null;
@@ -33824,12 +33853,97 @@ async function retryRelationCatchUp() {
   }
 }
 
+// Undo of an Edits Queue write from its entry. Each write is assessed once, on select, and kept by its undo_ref. The
+// undo then asks first only when something changed since; refused, its reason stays beside the disabled Undo. Undo is
+// hollow and small, the height of the Undone badge it becomes.
+function historyUndoStates(owner = state.utility) {
+  if (!owner.historyUndo) owner.historyUndo = {};
+  return owner.historyUndo;
+}
+
+async function assessHistoryUndo(item) {
+  const owner = state.utility, ref = item?.undo_ref;
+  const known = ref ? historyUndoStates(owner)[ref] : null;
+  // A ready or undone write is assessed once; a refused one again each time it is selected (its reason can go away),
+  // shown as refused until the answer comes.
+  if (!ref || (known && (known.state !== 'refused' || known.checking))) return;
+  if (known) known.checking = true;
+  else historyUndoStates(owner)[ref] = { state: 'assessing' };
+  let shown;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    // No Undo for an account that may not read it (403) or a write with none (null).
+    shown = response.ok ? (await response.json()) || { state: 'none' } : response.status === 403 ? { state: 'none' } : null;
+  } catch { shown = null; }
+  if (state.utility !== owner) return;
+  if (shown) historyUndoStates(owner)[ref] = shown;
+  else if (known) delete known.checking;
+  else delete historyUndoStates(owner)[ref];
+  renderUtilityLogHistory();
+}
+
+function buildHistoryUndo(item) {
+  const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
+  // Nothing until the write is assessed, and nothing for a write with no Undo.
+  if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>`;
+  const refused = shown.state === 'refused';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label: 'Undo', ariaLabel: 'Undo this write',
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
+}
+
+// One question listing each change made since the write (a field changed again, a file moved again or gone, a sheet
+// edited); Undo goes ahead only on its answer.
+function askHistoryUndo(ref, questions) {
+  return showAppFormDialog({ title: ref.startsWith('tags:') ? 'Put back these tags?' : 'Undo this write?',
+    contentHtml: `<div class="confirm-modal-text">${questions.map(question => `<p>${escapeHtml(question.message)}</p>`).join('')}</div>`,
+    submitLabel: 'Undo', buttonSize: 'small' });
+}
+
+async function undoHistoryWrite() {
+  const owner = state.utility, value = getUtilityLogHistoryController().getState();
+  const ref = value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+  const undo = historyUndoStates(owner);
+  let shown = ref ? undo[ref] : null;
+  if (shown?.state !== 'ready') return;
+  // An answer given to values that changed since is asked again, with what they are now.
+  for (let asked = 0; asked < 3; asked += 1) {
+    if (shown.questions?.length && !(await askHistoryUndo(ref, shown.questions))) { renderUtilityLogHistory(); return; }
+    if (state.utility !== owner) return;
+    undo[ref] = { ...shown, state: 'undoing' };
+    renderUtilityLogHistory();
+    let response, payload = {};
+    try {
+      response = await fetch('/api/musicbrainz/corrections/history/undo', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ undo_ref: ref, ...(shown.questions?.length ? { confirm: shown.token } : {}) }) });
+      payload = await response.json().catch(() => ({}));
+    } catch { response = null; }
+    if (state.utility !== owner) return;
+    if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
+    if (response?.ok && payload.undone) {
+      undo[ref] = { state: 'undone' };
+      renderUtilityLogHistory();
+      // The undo's own entry joins the list, and the queue shows the changes it put back.
+      refreshEditsQueueAfterChange();
+      return getUtilityLogHistoryController().refreshNavigation();
+    }
+    if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
+    else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
+    renderUtilityLogHistory();
+    return;
+  }
+  undo[ref] = shown;
+  renderUtilityLogHistory();
+}
+
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
   return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
+    ${buildHistoryUndo(selected)}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
     ${buildConsoleLog(value.items)}</div>`;
@@ -33885,6 +33999,8 @@ async function selectUtilityLogHistoryEvent(id) {
   if (id === controller.getState().temporaryRowId) return controller.selectPeriod();
   if (id === controller.getState().selectedEventId) return;
   await controller.selectEvent(id);
+  const value = controller.getState();
+  void assessHistoryUndo(value.items.find(item => String(item.id) === value.selectedEventId));
 }
 
 // Saved through the Android app where it can (android-bridge-client.js), else by a download anchor.
@@ -33965,6 +34081,7 @@ async function handleUtilityLogHistoryAction(action) {
   if (action === 'clear') { controller.clear(); const id = controller.getState().selectedEventId; return id ? controller.selectEvent(id) : controller.refresh(); }
   if (action === 'export-current') return downloadUtilityLogHistory();
   if (action === 'retry-relation-catch-up') return retryRelationCatchUp();
+  if (action === 'undo-write') return undoHistoryWrite();
 }
 
 // END js/runtime/utility-log-history-ui.js
@@ -35460,6 +35577,26 @@ function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
 }
 
+// The numbers of the Scrobbling page as it shows them, for its render and for a read that replaces only them.
+function describeLastfmNumbers(item) {
+  const scrobbleState = state.utility.lastfmScrobbles || {};
+  const summary = scrobbleState.summary;
+  const statistics = summary?.playback_statistics ?? item.playback_statistics;
+  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
+  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
+  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  return {
+    fullPlays: count('full_plays'),
+    partialPlays: count('partial_plays'),
+    listeningTime: Number.isFinite(seconds) && seconds >= 0
+      ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable',
+    scrobbled: `Scrobbled: ${summary?.scrobbled ?? item.listen_history_count ?? 0}`,
+    pending: `Pending: ${pending}`,
+    submitDisabled: Boolean(scrobbleState.submitting) || Number(pending) <= 0 || summary?.can_submit !== true,
+  };
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -35482,25 +35619,18 @@ function buildUtilityIntegrationDetail(item) {
   const enabled = item.api_configured && !item.connected;
   const scrobbleState = state.utility.lastfmScrobbles || {};
   const summary = scrobbleState.summary;
-  const statistics = summary?.playback_statistics ?? item.playback_statistics;
-  const count = key => (statistics && Number.isFinite(Number(statistics[key])) ? String(statistics[key]) : 'Unavailable');
-  const seconds = statistics ? Number(statistics.total_listening_seconds) : NaN;
-  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
-  const duration = Number.isFinite(seconds) && seconds >= 0
-    ? `${hours ? `${hours} ${hours === 1 ? 'hour' : 'hours'} ` : ''}${minutes % 60} ${minutes % 60 === 1 ? 'minute' : 'minutes'}` : 'Unavailable';
-  const scrobbled = summary?.scrobbled ?? item.listen_history_count ?? 0;
-  const pending = summary?.pending ?? item.pending_scrobble_count ?? 0;
+  const numbers = describeLastfmNumbers(item);
   const tooOld = Number(summary?.too_old) || 0;
   const lastfmTotal = formatLastfmTotal(scrobbleState);
   const scrobbleStatus = item.connected ? `<div class="lastfm-scrobble-status" aria-label="Last.fm scrobble status">
-      <p data-lastfm-scrobbled>Scrobbled: ${escapeHtml(String(scrobbled))}</p>
+      <p data-lastfm-scrobbled>${escapeHtml(numbers.scrobbled)}</p>
       <p data-lastfm-total>LastFM Total: ${escapeHtml(lastfmTotal)}</p>
-      <p data-lastfm-pending>Pending: ${escapeHtml(String(pending))}</p>
+      <p data-lastfm-pending>${escapeHtml(numbers.pending)}</p>
       ${tooOld ? `<p data-lastfm-too-old>Too old for Last.fm: ${escapeHtml(String(tooOld))}. Listened more than 14 days ago; Last.fm no longer accepts it</p>` : ''}
     </div>` : '';
   const submitScrobbles = item.connected ? `<div class="settings-lastfm-submit-action">${button({
     label: scrobbleState.submitting ? 'Submitting...' : 'Submit',
-    disabled: scrobbleState.submitting || Number(pending) <= 0 || summary?.can_submit !== true,
+    disabled: numbers.submitDisabled,
     attributes: { 'data-submit-lastfm-scrobbles': '1' },
   })}</div>` : '';
   return `<div class="utility-rule-detail">
@@ -35514,7 +35644,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(count('full_plays'))}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(count('partial_plays'))}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(duration)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
       ${submitScrobbles}</div>`;
 }
 
@@ -41329,6 +41459,7 @@ function normalizeLibrarySettingsPayload(raw) {
   normalized.move_policy.preferred_main_write_root = String(movePolicy.preferred_main_write_root || '').trim();
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
   normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
+  normalized.rare_lossless_format = source.rare_lossless_format === 'mp3' ? 'mp3' : 'flac';
   return normalized;
 }
 
@@ -41473,11 +41604,17 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format]')) { event.preventDefault(); return true; }
   const correctionMode = event.target.closest('[data-library-metadata-corrections]');
   if (correctionMode) {
     if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
     getLibrarySettingsDraft().metadata_corrections = correctionMode.getAttribute('data-library-metadata-corrections');
+    return true;
+  }
+  const rareFormat = event.target.closest('[data-library-rare-lossless-format]');
+  if (rareFormat) {
+    if (rareFormat.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
+    getLibrarySettingsDraft().rare_lossless_format = rareFormat.getAttribute('data-library-rare-lossless-format');
     return true;
   }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
@@ -41749,6 +41886,26 @@ function buildLibraryDataCorrectionsSection(draft) {
   </section>`;
 }
 
+const LIBRARY_RARE_LOSSLESS_FORMATS = [
+  { value: 'flac', label: 'FLAC' },
+  { value: 'mp3', label: 'MP3 (quality loss)' },
+];
+
+// The format a split writes a disc image's songs in (musicbrainz_one_file_steps); FLAC and MP3 files are never converted.
+function buildLibraryRareLosslessFormatSection(draft) {
+  const actions = ensureLibrarySettingsState().allowedActions || {};
+  const disabled = librarySettingsReadOnlyClient() || actions['library.settings.manage'] !== true;
+  const options = LIBRARY_RARE_LOSSLESS_FORMATS.map(format => `<label class="appearance-option ui-radio-option">
+      <input type="radio" name="library-rare-lossless-format" value="${format.value}" data-library-rare-lossless-format="${format.value}"
+        ${draft.rare_lossless_format === format.value ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${format.label}</span>
+    </label>`).join('');
+  return `<section class="library-settings-section" aria-labelledby="library-rare-lossless-format-heading">
+    ${buildUtilitySectionHeading('Convert rare lossless formats to', 'library-rare-lossless-format-heading')}
+    <p class="library-settings-section-description">Used when you approve converting or splitting .wv, .iso.wv, .ape, .tta, .dsf or .mdf files. FLAC, WAV, MP3, M4A, OGG and Opus files are never converted.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-rare-lossless-format-heading">${options}</div>
+  </section>`;
+}
+
 // A root that is another root's folder under another path (a mapped drive and its share, a link) is neither
 // scanned nor watched until one of the two is removed (design 2026-12-08, section 6).
 function buildHeldLibraryRootAlerts(librarySettingsState) {
@@ -41796,6 +41953,7 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
+      ${buildLibraryRareLosslessFormatSection(draft)}
     </div>
   `;
 }
@@ -42070,8 +42228,12 @@ function markCoverLookupTaskActionTaken(taskId, album = null, { persist = true }
   const selectedCoverUrl = album ? String(buildAlbumDisplayCoverUrl(album) || '').trim() : '';
   const matchingTaskIds = [];
   state.coverLookup.tasks = (state.coverLookup.tasks || []).map((task) => {
-    if (!isCoverLookupTaskCompleted(task)) return task;
     const taskIdMatches = normalizedId && String(task?.id || '') === normalizedId;
+    if (!isCoverLookupTaskCompleted(task)) {
+      // Chosen while its search still runs (FTC-COVERS-037): the server keeps the choice for the search's end.
+      if (taskIdMatches) matchingTaskIds.push(normalizedId);
+      return task;
+    }
     const taskAlbumSignature = task?.album_payload ? buildTrackPathSignature(task.album_payload) : '';
     const taskAlbumMatches = albumSignature && taskAlbumSignature && taskAlbumSignature === albumSignature;
     if (!taskIdMatches && !taskAlbumMatches) return task;
@@ -42267,6 +42429,9 @@ function mountAlertsAppearanceEditor(detail) {
     let spacerGeometry = '';
     let footerText = '';
     const mountedRows = new Map();
+    // An item may render lines attached under its row (an Edits Queue row's "Move to" line): they mount, move and
+    // unmount with it.
+    const attachedLines = new Map();
     // A status line after the last row (more results loading), kept after the trailing spacer.
     const footer = list.ownerDocument.createElement('div');
     footer.className = 'utility-empty-state compact';
@@ -42342,7 +42507,9 @@ function mountAlertsAppearanceEditor(detail) {
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
         row.remove();
+        attachedLines.get(key)?.forEach((line) => line.remove());
         mountedRows.delete(key);
+        attachedLines.delete(key);
       }
       let previous = before;
       for (const item of visibleItems) {
@@ -42352,11 +42519,16 @@ function mountAlertsAppearanceEditor(detail) {
           const template = list.ownerDocument.createElement('template');
           template.innerHTML = renderRow(item, key === selectedKey);
           row = template.content.firstElementChild;
+          const lines = [];
+          for (let line = row?.nextElementSibling; line; line = line.nextElementSibling) lines.push(line);
           mountedRows.set(key, row);
+          if (lines.length) attachedLines.set(key, lines);
           onRowMounted?.(row, item, key === selectedKey);
         }
-        if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
-        previous = row;
+        for (const node of [row, ...(attachedLines.get(key) || [])]) {
+          if (previous.nextElementSibling !== node) list.insertBefore(node, previous.nextElementSibling);
+          previous = node;
+        }
       }
       if (scrollsItself) {
         if (horizontal) list.scrollLeft = offset;
@@ -42503,6 +42675,10 @@ function androidVersionLabel(info) {
   return `${info.variant === 'sandbox' ? 'Sandbox' : 'Stable'} · ${info.versionName} (${info.versionCode})`;
 }
 
+// The shell's reasons for a failure caused by the connection: the server could not be reached, or
+// Android needs the phone online to make its update key. Its other key failures are the phone's own.
+const ANDROID_UPDATE_CONNECTION_FAILURES = new Set(['server_unreachable', 'device_key_offline']);
+
 // The cogwheel menu's Update row for the shell's update state, or null while it has none to show:
 // [label, bridge action or null while busy, the action named below the label].
 function androidUpdateMenuView() {
@@ -42521,12 +42697,14 @@ function androidUpdateMenuView() {
     // Pressing it again shows a confirmation left unanswered; an approved install keeps installing.
     case 'installing': return ['Installing…', 'install'];
     case 'authorization': return ['Open install settings', 'install'];
-    // A full phone is named, since only the owner can fix it; every other failure reads the same and
+    // A full phone is named, since only the owner can fix it, and so is a failed connection to the
+    // server; every other failure, a server that answered with an error included, reads the same and
     // the shell logs its error and reason. A failure that kept its update downloads it again, as the
     // shell's own retry does; any other checks again.
     case 'failed': {
       const retry = update.versionName ? 'download' : 'check';
       if (update.reason === 'insufficient_storage') return ['Not enough storage', retry, 'Free up space on this phone, then try again'];
+      if (ANDROID_UPDATE_CONNECTION_FAILURES.has(update.reason)) return ["Can't connect to the server. Try again later.", retry];
       return ['Update failed. Try again', retry];
     }
     default: return ['Check for update', 'check'];
@@ -46952,6 +47130,78 @@ async function loadLastfmScrobbleSummary(lastfm, { replace = false, preserveOnEr
   return loadPromise;
 }
 
+// Listens of one replay are confirmed one after another: the page reads once after the last of them.
+const LISTEN_STATISTICS_SETTLE_MS = 500;
+let listenStatisticsTimer = 0;
+let listenStatisticsRead = null;
+
+function isIntegrationsPageOpen() {
+  return isUtilityModalOpen() && state.utility.activeTab === 'integrations';
+}
+
+/** The server confirmed a listen of this device: an open Integrations page reads its numbers once more. */
+function refreshListenStatisticsAfterSave() {
+  if (!isIntegrationsPageOpen()) return;
+  clearBrowserTimeout(listenStatisticsTimer);
+  listenStatisticsTimer = scheduleBrowserTimeout(() => {
+    // A read not sent yet will see this listen; one already sent may not, so one more follows it.
+    if (listenStatisticsRead && !listenStatisticsRead.sent) return;
+    listenStatisticsRead = { sent: false, done: null, previous: listenStatisticsRead?.done };
+    listenStatisticsRead.done = readListenStatistics(listenStatisticsRead);
+  }, LISTEN_STATISTICS_SETTLE_MS);
+}
+
+async function readListenStatistics(read) {
+  try {
+    // Reads already on their way, which may have been answered from before the listen was saved. A failed one holds
+    // up neither this read nor a later listen's.
+    await Promise.allSettled([read.previous]);
+    const utility = state.utility;
+    await Promise.allSettled([utility.integrationsLoadPromise]);
+    const owner = ensureLastfmScrobbleState();
+    await Promise.allSettled([owner.loadPromise]);
+    read.sent = true;
+    read.previous = null;
+    if (!isIntegrationsPageOpen()) return;
+    const { requestGeneration } = owner;
+    // The progress read answers from the server's own counts and never asks Last.fm.
+    const response = await fetch('/utilities/integrations/lastfm/scrobbles?progress=1', { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Failed to read the playback statistics');
+    // A whole-page read begun meanwhile brings newer numbers.
+    if (utility.integrationsLoading || owner.requestGeneration !== requestGeneration) return;
+    showListenStatistics(utility, owner, data);
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to refresh the playback statistics.', error);
+  } finally {
+    read.sent = true;
+  }
+}
+
+function showListenStatistics(utility, owner, data) {
+  const lastfm = utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
+  if (!lastfm) return;
+  const { playback_statistics } = data;
+  Object.assign(lastfm, { playback_statistics });
+  // A running Submit owns Scrobbled and Pending; its rollback keeps the new plays too.
+  if (owner.preSubmitSummary) Object.assign(owner.preSubmitSummary, { playback_statistics });
+  if (owner.summary) {
+    owner.summary = owner.submitting
+      ? { ...owner.summary, playback_statistics } : normalizeLastfmScrobbleSummary(data, owner.summary);
+  }
+  const detail = getUtilityModalElements().detail;
+  const numbers = describeLastfmNumbers(lastfm);
+  const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  show(fullPlays, numbers.fullPlays);
+  show(partialPlays, numbers.partialPlays);
+  show(listeningTime, numbers.listeningTime);
+  show(detail?.querySelector('[data-lastfm-scrobbled]'), numbers.scrobbled);
+  show(detail?.querySelector('[data-lastfm-pending]'), numbers.pending);
+  const submit = detail?.querySelector('[data-submit-lastfm-scrobbles]');
+  if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
+}
+
 async function loadUtilityIntegrations(force = false) {
   if (state.utility.integrationsLoading) return state.utility.integrationsLoadPromise;
   if (state.utility.integrationsLoaded && !force) {
@@ -48184,6 +48434,7 @@ function installCommittedTagValues(album, committedValues) {
     void refreshLooseTrackProblemFlagsAfterSave(Object.keys(committedValues)).catch(() => {});
   }
   delete state.view.library_non_album_search_probe_scope;
+  delete state.view.library_non_album_search_probe_answered_scope;
   delete state.view.library_non_album_tracks_hydrated_scope;
   if (state.view.non_album_track_count_scope && typeof hydrateArtistNonAlbumAvailability === 'function') {
     delete state.view.non_album_track_count_scope;
@@ -58345,7 +58596,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
-  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -58967,7 +59218,7 @@ function buildEditsQueueCorrectionsHtml() {
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}
+    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
 }
@@ -58982,6 +59233,19 @@ function buildEditsQueueRefreshingHtml() {
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+}
+
+// One-file albums' files are measured in the background to find the gaps between their songs; the queue says how
+// far that is while it runs.
+function buildEditsQueueMeasuringHtml() {
+  const run = editsQueue.measuring;
+  const total = Number(run?.total || 0);
+  if (!total) return '';
+  const checked = Math.min(total, Number(run.checked || 0));
+  const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} files`;
+  return `<div data-edits-queue-measuring>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', title: 'Finding the gaps between songs\u2026',
+    progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -59087,7 +59351,10 @@ function mountEditsQueueList(key) {
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
-      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key];
+      // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
+      // ahead from the same place would take that read's place.
+      const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
     },
   });
@@ -59191,10 +59458,32 @@ async function loadUtilityEditsQueue(force = false) {
   }, () => { editsQueue.lookups = []; });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
+    if (editsQueue.outdated) {
+      // A change made while this read was on its way (refreshEditsQueueAfterChange): read again, at once when the
+      // queue is shown, else when it is next opened.
+      editsQueue.outdated = false;
+      if (state.utility.activeTab === 'edits-queue') {
+        void loadUtilityEditsQueue(true);
+        return;
+      }
+      editsQueue.kinds = null;
+    }
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
     if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
+}
+
+// A change made outside the queue (an undo from Log History): read again at once when the queue is shown, else when it
+// is next opened. A read already on its way may have started before the change: it is outdated when it ends.
+function refreshEditsQueueAfterChange() {
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
+  editsQueue.kinds = null;
+  return null;
 }
 
 function applyEditsQueueCounts(payload) {
@@ -59215,6 +59504,7 @@ function applyEditsQueueSections(payload) {
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
   editsQueue.refreshing = payload.refreshing || null;
+  editsQueue.measuring = payload.measuring || null;
   mergeEditsQueueKinds();
 }
 
@@ -59587,7 +59877,8 @@ function editsQueueWithWholeOrders(rows) {
     && orders.has(row.album_key) && !ids.has(row.id))];
 }
 
-async function decideEditsQueueRows(action, picked = null) {
+// `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeOrders(picked);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -59602,7 +59893,8 @@ async function decideEditsQueueRows(action, picked = null) {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))),
+        ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
   if (!bodies.length) {
@@ -59651,6 +59943,16 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
 // on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+// How a split makes its new files, as its dialog says: an MP3 cut as it is, or a converted file in the library's
+// "Convert rare lossless formats to" choice.
+const EDITS_QUEUE_SPLIT_FORMATS = {
+  copy: 'without re-encoding',
+  flac: 'as FLAC files, without quality loss',
+  // DSD has no PCM form to keep exactly: its FLAC parts are 24-bit PCM.
+  dsd: 'as 24-bit FLAC files',
+  mp3: 'as MP3 files (320 kbps), with some quality loss',
+};
+
 async function confirmEditsQueueSplit(row) {
   let plan;
   try {
@@ -59673,12 +59975,15 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+        || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is later.
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members,
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
@@ -65072,6 +65377,7 @@ async function replayNextListen() {
   if (status >= 200 && status < 300 && data?.ok) {
     listenOutbox.retry.attempts = 0;
     await forgetListenCompletion(record.payload);
+    if (typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
     return true;
   }
   if (status === 403 && data?.error === LISTEN_OWNER_MISMATCH_ERROR) {
@@ -65528,6 +65834,7 @@ async function postPlaybackSession(url, payload) {
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data?.ok) throw playbackSessionError(response, data);
       if (completion && typeof forgetListenCompletion === 'function') await forgetListenCompletion(payload);
+      if (completion && typeof refreshListenStatisticsAfterSave === 'function') refreshListenStatisticsAfterSave();
       if (typeof noteListenWriteAnswered === 'function') noteListenWriteAnswered();
       return data;
     } finally {
@@ -68042,6 +68349,7 @@ class VirtualArtistGrid {
     this._largestArtistAlbumCount = 0;
     this.lastKey = '';
     this._raf = null;
+    this._scrollPageRequestPending = false;
     this._scrollRenderFallbackTimer = 0;
     this._measureRaf = null;
     this._scrollRestoreRaf = null;
@@ -69355,6 +69663,8 @@ class VirtualArtistGrid {
       cancelBrowserAnimationFrame(this._raf);
       this._raf = null;
     }
+    // The settled restore below makes the page requests for this layout.
+    this._scrollPageRequestPending = false;
     if (this._scrollRenderFallbackTimer) {
       clearBrowserTimeout(this._scrollRenderFallbackTimer);
       this._scrollRenderFallbackTimer = 0;
@@ -70067,11 +70377,10 @@ class VirtualArtistGrid {
       this._pinchSettlementAnchor = null;
       this._userScrollIntentGeneration += 1;
     }
-    if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore
-      && typeof loadNextRootGalleryPage === 'function') {
-      if (typeof loadPreviousRootGalleryPage === 'function') void loadPreviousRootGalleryPage();
-      void loadNextRootGalleryPage();
-    }
+    // A page request keeps the place the user sees, so it is made in this scroll's render frame, after the
+    // rows it mounts are drawn: a row mounted above at another height than its modeled one moves that place,
+    // and a place taken before it put the arriving page back where the user no longer was.
+    if (!isOwnedStabilizationScroll && !ownsPendingAbsoluteRestore) this._scrollPageRequestPending = true;
     if (!isOwnedStabilizationScroll && ownsPendingAbsoluteRestore) {
       this.scrollEl.scrollLeft = this._absoluteScrollRestore.scrollLeft;
       this.scrollEl.scrollTop = this._absoluteScrollRestore.scrollTop;
@@ -70108,6 +70417,11 @@ class VirtualArtistGrid {
       this.recordDiagnosticEvent('render-frame-started', { renderRafOwner });
       this.render();
       this._activeRenderRafOwner = 0;
+      if (this._scrollPageRequestPending && typeof loadNextRootGalleryPage === 'function') {
+        this._scrollPageRequestPending = false;
+        if (typeof loadPreviousRootGalleryPage === 'function') void loadPreviousRootGalleryPage();
+        void loadNextRootGalleryPage();
+      }
       return true;
     };
     renderRafOwner = scheduleBrowserAnimationFrame(completeScrollRender);

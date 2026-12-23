@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const IPAD_USER_AGENT = 'Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
@@ -17,7 +17,7 @@ async function renderAlbumDetailsHeader(page) {
   await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");}' });
   // The real load-time classification sets html[data-client-profile].
   await page.addScriptTag({ path: path.join(staticRoot, 'js', 'client-device-preferences.js') });
-  for (const file of ['button-component.js', 'runtime/album-details-components.js']) {
+  for (const file of ['button-component.js', 'runtime/gallery-main-components.js', 'runtime/album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

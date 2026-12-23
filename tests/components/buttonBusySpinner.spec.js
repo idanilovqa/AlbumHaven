@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { expandTemplate } = require('./templateSource.js');
 
 // A busy Button spins on every page that loads the component, not only inside the library document.

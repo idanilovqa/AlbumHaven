@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { renderActionButton } = require(path.join(__dirname, '..', '..', 'music_app/static/js/button-component.js'));
 
 // Owner (11-08): in the mobile library drawer the selected mode is drawn selected and the other stays an icon button

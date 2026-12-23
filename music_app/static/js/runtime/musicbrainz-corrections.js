@@ -9,7 +9,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
-  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -631,7 +631,7 @@ function buildEditsQueueCorrectionsHtml() {
     id: 'edits-queue-auto-submit', label: 'Auto submit bulks', inline: true, checked: settings.auto_submit_bulks === true,
     disabled: editsQueue.busy || !reviewer })}</span>${buildEditsQueueWriteButtonHtml(reviewer)}</span>
     </div>
-    ${buildEditsQueueRefreshingHtml()}
+    ${buildEditsQueueRefreshingHtml()}${buildEditsQueueMeasuringHtml()}
     ${listed ? `<div class="edits-queue-tables">${listed}</div>`
     : '<div class="utility-empty-state">Nothing is waiting for approval, and nothing was applied automatically.</div>'}`;
 }
@@ -646,6 +646,19 @@ function buildEditsQueueRefreshingHtml() {
   const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} albums`;
   return `<div data-edits-queue-refreshing>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
     className: 'on-page-alert--compact', title: 'Updating suggestions', progress: { label, value: (checked / total) * 100 } })}</div>`;
+}
+
+// One-file albums' files are measured in the background to find the gaps between their songs; the queue says how
+// far that is while it runs.
+function buildEditsQueueMeasuringHtml() {
+  const run = editsQueue.measuring;
+  const total = Number(run?.total || 0);
+  if (!total) return '';
+  const checked = Math.min(total, Number(run.checked || 0));
+  const label = `${checked.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} files`;
+  return `<div data-edits-queue-measuring>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true,
+    className: 'on-page-alert--compact', title: 'Finding the gaps between songs\u2026',
+    progress: { label, value: (checked / total) * 100 } })}</div>`;
 }
 
 function buildEditsQueueLookupsHtml(items) {
@@ -751,7 +764,10 @@ function mountEditsQueueList(key) {
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
-      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key];
+      // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
+      // ahead from the same place would take that read's place.
+      const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
     },
   });
@@ -855,10 +871,32 @@ async function loadUtilityEditsQueue(force = false) {
   }, () => { editsQueue.lookups = []; });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
+    if (editsQueue.outdated) {
+      // A change made while this read was on its way (refreshEditsQueueAfterChange): read again, at once when the
+      // queue is shown, else when it is next opened.
+      editsQueue.outdated = false;
+      if (state.utility.activeTab === 'edits-queue') {
+        void loadUtilityEditsQueue(true);
+        return;
+      }
+      editsQueue.kinds = null;
+    }
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
     if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
+}
+
+// A change made outside the queue (an undo from Log History): read again at once when the queue is shown, else when it
+// is next opened. A read already on its way may have started before the change: it is outdated when it ends.
+function refreshEditsQueueAfterChange() {
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
+  editsQueue.kinds = null;
+  return null;
 }
 
 function applyEditsQueueCounts(payload) {
@@ -879,6 +917,7 @@ function applyEditsQueueSections(payload) {
   });
   editsQueue.writeCount = Number(payload.write_count || 0);
   editsQueue.refreshing = payload.refreshing || null;
+  editsQueue.measuring = payload.measuring || null;
   mergeEditsQueueKinds();
 }
 
@@ -1251,7 +1290,8 @@ function editsQueueWithWholeOrders(rows) {
     && orders.has(row.album_key) && !ids.has(row.id))];
 }
 
-async function decideEditsQueueRows(action, picked = null) {
+// `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeOrders(picked);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -1266,7 +1306,8 @@ async function decideEditsQueueRows(action, picked = null) {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))),
+        ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
   if (!bodies.length) {
@@ -1315,6 +1356,16 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
 // on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+// How a split makes its new files, as its dialog says: an MP3 cut as it is, or a converted file in the library's
+// "Convert rare lossless formats to" choice.
+const EDITS_QUEUE_SPLIT_FORMATS = {
+  copy: 'without re-encoding',
+  flac: 'as FLAC files, without quality loss',
+  // DSD has no PCM form to keep exactly: its FLAC parts are 24-bit PCM.
+  dsd: 'as 24-bit FLAC files',
+  mp3: 'as MP3 files (320 kbps), with some quality loss',
+};
+
 async function confirmEditsQueueSplit(row) {
   let plan;
   try {
@@ -1337,12 +1388,15 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+        || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is later.
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members,
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.

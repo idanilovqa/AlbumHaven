@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // The playing row's spectrum (.album-track-table__spectrum in album-track-table.css) is a light that runs around the
 // row's 2px edge only. The owner saw it cross the row and asked for the look of 573410452 back, under a visual test

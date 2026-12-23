@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner (sandbox2, 11-25): an extracted pasted image that the lookup already shows (under LOCAL, OTHER ART or
 // PASTED IMAGES) is not staged again; the gallery scrolls to that card and gives it the green suggestion glow.

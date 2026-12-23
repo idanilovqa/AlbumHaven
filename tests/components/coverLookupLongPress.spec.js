@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Owner rules 2026-12-09 for the first artbox's Cover Look Up: a long press numbers a cover or, with no other number
 // left, makes it the one checkmark; a click is never lost or turned into a long press, even on a busy main thread.

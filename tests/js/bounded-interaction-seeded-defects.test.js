@@ -769,6 +769,41 @@ const DEFECTS = [
     expected: /^rejected BI-08 event-loop-blocking:filesystem:shutil\.rmtree@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#companies_read_reserved:route:GET \/companies\/\{company_ref\}$/,
   },
   {
+    // Run 51058187926: an async route logged a failed read with `exc_info=True`; formatting that traceback read
+    // every frame's source file (linecache) on the event loop, 256 ms on a cold runner with 16 ms of CPU.
+    id: 'BI-08 async route logging a caught exception with its traceback on the event loop',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def works_read_reserved(work_ref: str) -> JSONResponse:\n',
+    replacement: 'async def works_read_reserved(work_ref: str) -> JSONResponse:\n'
+      + '    try:\n        _seeded_work_count(work_ref)\n    except Exception:\n'
+      + '        logging.getLogger(__name__).warning("The work could not be read.", exc_info=True)\n',
+    prelude: '\n\ndef _seeded_work_count(work_ref):\n    return int(work_ref)\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:logging\.exc_info@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#works_read_reserved:route:GET \/works\/\{work_ref\}$/,
+  },
+  {
+    // `.exception()` logs the caught traceback too.
+    id: 'BI-08 async route logging with exception() on the event loop',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def album_note_replies_mutate_reserved(reply_ref: str) -> JSONResponse:\n',
+    replacement: 'async def album_note_replies_mutate_reserved(reply_ref: str) -> JSONResponse:\n'
+      + '    try:\n        int(reply_ref)\n    except ValueError:\n'
+      + '        _app_logger_seeded.exception("The reply could not be read.")\n',
+    prelude: '\n_app_logger_seeded = logging.getLogger("seeded")\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:logging\.exception@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#album_note_replies_mutate_reserved:route:\w+ \/album-note-replies\/\{reply_ref\}$/,
+  },
+  {
+    // A sync helper the route calls formats the traceback itself.
+    id: 'BI-08 async route formatting a traceback through a sync helper',
+    language: 'py',
+    file: 'music_app/routes/api_read_asgi_routes.py',
+    anchor: 'async def album_opinions_crowd_read_reserved(album_ref: str) -> JSONResponse:\n',
+    replacement: 'async def album_opinions_crowd_read_reserved(album_ref: str) -> JSONResponse:\n    _seeded_failure_text()\n',
+    prelude: 'import traceback as _seeded_traceback\n\n\ndef _seeded_failure_text():\n    return _seeded_traceback.format_exc()\n',
+    expected: /^rejected BI-08 event-loop-blocking:traceback:traceback\.format_exc@music_app\/routes\/api_read_asgi_routes\.py:\d+ at music_app\/routes\/api_read_asgi_routes\.py:\d+ from py:music_app\/routes\/api_read_asgi_routes\.py#album_opinions_crowd_read_reserved:route:GET \/album-opinions\/[^ ]+ via _seeded_failure_text$/,
+  },
+  {
     id: 'BI-08 async route deleting a file through os on the event loop',
     language: 'py',
     file: 'music_app/routes/api_read_asgi_routes.py',

@@ -113,6 +113,19 @@ BLOCKING_CALLS = {
     "concurrent.futures.wait": "wait",
     "concurrent.futures.as_completed": "wait",
 }
+# Formatting a traceback reads each frame's source file (`linecache`): on a
+# cold first read that is disk work on the calling thread (run 51058187926: a
+# route's `exc_info=True` warning blocked the loop for 256 ms on 16 ms of CPU).
+TRACEBACK_FORMATTERS = frozenset(
+    f"traceback.{name}" for name in (
+        "format_exc", "format_exception", "print_exc", "print_exception", "format_tb", "print_tb",
+        "extract_tb", "format_stack", "print_stack", "extract_stack", "print_last",
+        "TracebackException", "TracebackException.from_exception", "StackSummary.extract",
+    )
+)
+# Logger methods that format the caught traceback when given `exc_info` (or the
+# stack with `stack_info`); `exception(message)` sets `exc_info` itself.
+LOGGING_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "critical", "exception", "log"})
 # DB-API calls on a connection, cursor or pool. They count where there is
 # evidence the receiver is one: the module imports a database driver or the
 # app's pooled-connection module, the receiver was bound by
@@ -943,6 +956,8 @@ def _blocking_operation(node: ast.Call, module: Module, owner: Definition) -> tu
         return BLOCKING_CALLS[name], name
     if name in FILESYSTEM_MUTATORS:
         return "filesystem", name
+    if name in TRACEBACK_FORMATTERS:
+        return "traceback", name
     operation = _filesystem_operation(node)
     if operation is not None:
         return ("media" if operation == "mutagen.File" else "filesystem"), operation
@@ -963,6 +978,29 @@ def _blocking_operation(node: ast.Call, module: Module, owner: Definition) -> tu
                 not lock_acquire or _lock_key(receiver, module, owner) in _LOCKS_HELD_ACROSS_IO
             ):
                 return "wait", f"{kind.rsplit('.', 1)[1]}.{attr}"
+    logged = _logged_traceback(node)
+    if logged is not None:
+        return "traceback", logged
+    return None
+
+
+def _logged_traceback(node: ast.Call) -> str | None:
+    """`logging.exc_info`, `logging.stack_info` or `logging.exception` for a
+    logger call that formats a traceback: `exc_info` or `stack_info` given a
+    value other than a literal False or None, or `exception(message)` without
+    `exc_info=False`. Checked after the waits, so a known future's `exception(timeout)` stays a wait."""
+    if not isinstance(node.func, ast.Attribute) or node.func.attr not in LOGGING_METHODS:
+        return None
+    flags = {
+        keyword.arg: not (isinstance(keyword.value, ast.Constant) and keyword.value.value in (False, None))
+        for keyword in node.keywords if keyword.arg in ("exc_info", "stack_info")
+    }
+    if flags.get("exc_info"):
+        return "logging.exc_info"
+    if flags.get("stack_info"):
+        return "logging.stack_info"
+    if node.func.attr == "exception" and node.args and "exc_info" not in flags:
+        return "logging.exception"
     return None
 
 
@@ -1854,8 +1892,10 @@ class EventLoopAnalysis:
     of such calls is followed through sync helpers to a blocking operation: a
     database connection or DB-API call, filesystem or media I/O (changes
     included), a subprocess, `time.sleep` or a wait on a thread, event, queue
-    or future, synchronous HTTP, a PIL image open, or registered library-scale
-    work. A coroutine called from the chain runs on the loop too
+    or future, synchronous HTTP, a PIL image open, formatting a traceback (a
+    logger's `exc_info`, `stack_info` or `exception()`, or the `traceback`
+    module's formatters, which read every frame's source file), or registered
+    library-scale work. A coroutine called from the chain runs on the loop too
     and is followed as part of it.
     """
 

@@ -49,13 +49,12 @@ from music_app.services.generated_preview_relocation import preview_move_failure
 from music_app.services.generated_preview_storage_postgres import PreviewStorageConflict
 from music_app.services.library_watch_recovery_postgres import LibraryWatchRecoveryRepository
 from music_app.services.library_roots import configured_library_root_paths_snapshot
+from music_app.template_environment import create_template_environment
 
 
 router = APIRouter()
 _SESSION_COOKIE = "__Host-album_haven_session"
-_FALLBACK_TEMPLATES = Jinja2Templates(
-    directory=str(Path(__file__).resolve().parent.parent / "templates")
-)
+_FALLBACK_TEMPLATES = Jinja2Templates(env=create_template_environment())
 _MAX_BODY_BYTES = 16_384
 _FIELDS = frozenset(
     {"username", "contact_email", "capability_keys", "send_invitation"}

@@ -190,6 +190,25 @@ function loadHelper(overrides = {}) {
   process.exitCode = 1;
 });
 
+require('node:test')('a cover chosen from a notification whose search still runs is sent to the server for its end', async () => {
+  // FTC-COVERS-037: the choice was dropped, and the search then ended as "No covers found".
+  const { context, fetchCalls } = loadHelper({
+    buildTrackPathSignature: (album) => (album?.tracks || []).map((track) => String(track.path || '')).sort().join('::'),
+    buildAlbumDisplayCoverUrl: () => '/cover?album=selected&v=3',
+  });
+  context.state.coverLookup.tasks = [{
+    id: 'searching-task',
+    status: 'running',
+    album_payload: { tracks: [{ path: 'Artist/Album/song.mp3' }] },
+  }];
+
+  context.markCoverLookupTaskActionTaken('searching-task', { tracks: [{ path: 'Artist/Album/song.mp3' }] });
+  await Promise.resolve();
+
+  assert.deepEqual(fetchCalls.map((call) => call.url), ['/utilities/cover-lookup/task/searching-task/mark-action-taken']);
+  assert.equal(Boolean(context.state.coverLookup.tasks[0].notification_action_taken), false, 'it still reads as searching');
+});
+
 require('node:test')('optimistic cover choice updates its notification without persisting early', async () => {
   const selectedCoverUrl = 'data:image/png;base64,selected';
   const { context, fetchCalls } = loadHelper({

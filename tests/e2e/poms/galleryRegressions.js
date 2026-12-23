@@ -466,7 +466,22 @@ export class GalleryRegressions {
         if (!position) throw new Error('Artist Tree scroll viewport is not visible');
         await this.page.mouse.move(position.x, position.y);
         await this.page.mouse.wheel(0, position.delta);
-        await this.page.waitForTimeout(1000);
+        // The wheel's rows mount within a frame or two: wait until the row is in the tree, for at most 1 s, before
+        // aiming again. The loop runs only while the row is absent, so this cannot pass on the tree as it was.
+        // parity-check: allow-read-only-measurement-evaluate -- observe the tree until the wheel mounts the row
+        await this.sidebarList.evaluate((list, selector) => new Promise((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (list.ownerDocument.querySelector(selector)) done();
+          });
+          const timer = setTimeout(() => done(), 1000);
+          function done() {
+            observer.disconnect();
+            clearTimeout(timer);
+            resolve();
+          }
+          observer.observe(list, { childList: true, subtree: true });
+          if (list.ownerDocument.querySelector(selector)) done();
+        }), `${this.sidebarArtistSelector}[data-sidebar-artist=${JSON.stringify(normalizedArtist)}]`);
       }
       await row.waitFor({ state: 'attached', timeout: 1000 });
     }

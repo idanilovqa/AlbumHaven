@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ANDROID_JOBS, LIBRARY_IMAGE_JOB, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
 const { usesPerformanceLibraryImage } = require('./resolve-ci-shard.cjs');
+const { REUSABLE_JOBS } = require('./main-reuse.cjs');
 
 const CONTROL_JOBS = ['review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review'];
 const REQUIRED_JOBS = [...TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)), ...CONTROL_JOBS];
@@ -39,11 +40,12 @@ function validateReviewPrerequisites(input) {
  * The recorded change class decides which test jobs may be skipped: each selected job must
  * succeed (fork runs: only where it is portable) and every other test job must be skipped.
  */
-function validateSelection(input, ranInFork = () => true) {
+function validateSelection(input, ranInFork = () => true, reusedJobs = new Set()) {
   const errors = validateClassSelection(input.changeClass, input.selectedJobs);
   if (errors.length) return errors;
   return TEST_JOBS.flatMap((job) => {
-    const expected = input.selectedJobs.includes(job) && ranInFork(job) ? 'success' : 'skipped';
+    const selected = input.selectedJobs.includes(job) && ranInFork(job);
+    const expected = selected && !reusedJobs.has(job) ? 'success' : 'skipped';
     return input.jobResults?.[job] === expected ? [] : [`${input.changeClass} job ${job} must be ${expected}`];
   });
 }
@@ -111,18 +113,54 @@ function validateFork(input) {
   };
 }
 
+/**
+ * Main-run reuse (scripts/ci/main-reuse.cjs): a push to main skips the jobs its pull request's merge-candidate run of
+ * the same tree proved; the gate's "Verify main-run reuse" step has re-read that run before this check. Here the
+ * reused jobs must be selected and reusable, and the functional legs that ran plus those reused must be every
+ * functional job, each once. Returns the gate keys whose jobs did not run in this run.
+ */
+const REUSED_GATE_KEYS = Object.freeze({
+  e2e_phase7: ['e2e_phase7_auth', 'e2e_phase7_admin'],
+  e2e_phase7_boundary: ['e2e_phase7_admin'],
+});
+
+function validateReuse(input) {
+  const reuse = input.reuseJson ? JSON.parse(input.reuseJson) : null;
+  if (!reuse) return { errors: [], reused: new Set(), functionalLegs: [] };
+  const errors = [];
+  if (input.event !== 'push') errors.push('main-run reuse is allowed only on a push to main');
+  const reused = new Set();
+  for (const job of reuse.jobs || []) {
+    if (!Object.hasOwn(REUSABLE_JOBS, job) && !['e2e_functional', 'e2e_performance_ci'].includes(job)) errors.push(`${job} cannot be reused`);
+    for (const key of REUSED_GATE_KEYS[job] || [job]) reused.add(key);
+  }
+  for (const key of reused) {
+    if (!input.selectedJobs?.includes?.(key)) errors.push(`reused job ${key} was not selected`);
+  }
+  if (!Number.isInteger(reuse.runId)) errors.push('main-run reuse must name its run');
+  return { errors, reused, functionalLegs: reuse.functionalLegs || [] };
+}
+
 // P9-CI-041: a matrix job's result is success when every job it ran succeeded, so the gate also
 // checks that the run's matrix was every functional job of the contract, not a subset.
 const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.map((job) => job.name);
 
 function validateTrusted(input) {
-  const errors = validateSelection(input);
+  const reuse = validateReuse(input);
+  const errors = [...reuse.errors, ...validateSelection(input, () => true, reuse.reused)];
   errors.push(...validateLibraryImage(input, true));
   errors.push(...validateOwnership(input, true));
   errors.push(...validateStartWave(input, () => true));
-  if (input.selectedJobs?.includes?.('e2e_functional')
-    && JSON.stringify(input.functionalJobs) !== JSON.stringify(FUNCTIONAL_JOBS)) {
-    errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+  if (input.selectedJobs?.includes?.('e2e_functional')) {
+    const ran = reuse.reused.has('e2e_functional') ? [] : input.functionalJobs || [];
+    // Without reuse the matrix is the contract's list as it stands; with reuse the legs that ran and those reused
+    // together are that list, each once.
+    const legs = reuse.functionalLegs.length || reuse.reused.has('e2e_functional')
+      ? [...ran, ...reuse.functionalLegs].sort() : ran;
+    const contract = legs === ran ? FUNCTIONAL_JOBS : [...FUNCTIONAL_JOBS].sort();
+    if (JSON.stringify(legs) !== JSON.stringify(contract)) {
+      errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+    }
   }
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
     ? REVIEW_EXPECTATIONS[input.reviewMode] : undefined;

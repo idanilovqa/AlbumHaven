@@ -22,6 +22,12 @@ export class UtilityEditsQueueTab extends BasePage {
     this.openKindGroups = page.locator(`${KIND_GROUP}[open]`);
     this.kindGroups = page.locator(KIND_GROUP);
     this.writeButton = page.locator('[data-edits-queue-write]');
+    // An album in one file's Split dialog (the shared app form dialog), and its table of new files.
+    this.splitDialog = page.locator('#app-form-modal');
+    this.splitDialogFiles = this.splitDialog.locator('[data-cdt-column="file"]');
+    // The write run's notification card and the run's closing toast.
+    this.writeCard = page.locator('[data-open-musicbrainz-write-run]');
+    this.toasts = page.locator('#toast-layer .toast');
     this.player = page.locator('.global-player');
     // The Settings detail pane the queue scrolls in.
     this.scrollArea = new UtilityMainBody(page, testInfo).detail;

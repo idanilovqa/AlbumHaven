@@ -284,7 +284,7 @@ function validateFunctionalShardContract(contract, discoveredCases, matrixRows =
   for (const key of ownedKeys) {
     if (!discoveredKeys.has(key)) errors.push(`orphan or unknown owned functional case: ${key.replaceAll('\u0000', ' | ')}`);
   }
-  if (owned.length !== 447) errors.push(`functional contract owns ${owned.length} cases; expected 447`);
+  if (owned.length !== 449) errors.push(`functional contract owns ${owned.length} cases; expected 449`);
   if (repoRoot) {
     errors.push(...runnerExclusiveScanErrors(owned, { repoRoot }), ...helperInventoryErrors({ repoRoot }));
   }
@@ -397,12 +397,12 @@ function loadFunctionalCaseMatrix(repoRoot) {
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 167, maximumWave: 4 },
   'cover-providers': { cases: 74, maximumWave: 4 },
-  'metadata-mutations': { cases: 78, maximumWave: 3 },
+  'metadata-mutations': { cases: 80, maximumWave: 3 },
   'playback-utilities': { cases: 128, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
-const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
+const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE', 'ALBUM_HAVEN_MB_FILE_WRITES_ENABLED']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 const MAXIMUM_FUNCTIONAL_SHARDS = 60;
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.

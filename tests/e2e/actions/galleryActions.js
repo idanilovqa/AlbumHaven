@@ -1984,6 +1984,16 @@ export class GalleryActions {
     return this.galleryPage.readAlbumGalleryViewportState(artistName, albumName, options);
   }
 
+  // Rates an album from its gallery card's stars, as a listener does; returns the card's rating once it shows it.
+  async rateAlbumOnCard(artistName, albumName, choice) {
+    const before = await this.readAlbumRatingSurface(artistName, albumName);
+    await this.galleryPage.albumCard.ratingRowByArtistAndAlbum(artistName, albumName)
+      .locator(`[data-rating-choice="${choice}"]`).click();
+    await expect.poll(async () => (await this.readAlbumRatingSurface(artistName, albumName)).text,
+      { message: 'the card shows its new rating', timeout: 15000 }).not.toBe(before.text);
+    return this.readAlbumRatingSurface(artistName, albumName);
+  }
+
   async readAlbumRatingSurface(artistName, albumName) {
     const albumCard = this.galleryPage.albumCard;
     const row = albumCard.ratingRowByArtistAndAlbum(artistName, albumName);

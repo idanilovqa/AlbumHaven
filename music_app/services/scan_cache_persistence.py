@@ -5970,7 +5970,9 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
     if set(keys) != set(grouped):
         raise RuntimeError("Edited album metadata requires active retained tracks.")
     for key, entries in grouped.items():
-        albums = build_albums(entries, set())
+        # Credits follow the complete build, which keeps a blank-Album track in its siblings' album.
+        albums = build_albums(_file_cache_with_inferred_blank_album_memberships(entries) if credits else entries,
+                              set())
         if not albums:
             raise RuntimeError("Edited album metadata could not be projected from its retained tracks.")
         artists, rows, featured, tracks, _ = _inventory_rows_from_albums(
@@ -5993,22 +5995,24 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
 def _store_edited_track_credits(connection, album_key, paths, albums, artists, featured, tracks):
     """The edited tracks' artists and their album's credits as the complete build derived them, written as a
     targeted publication writes them: upserted, then the album's scan credits the build no longer names removed
-    (other sources stay). The stored album keeps its key, so the build must see the retained tracks as one album."""
-    if len(albums) != 1:
-        raise RuntimeError("Edited album credits require the retained tracks to form one album.")
+    (other sources stay). The stored album keeps its key. When the build splits its tracks into several albums (a
+    kept blank-Album track given another album artist), the stored album holds all of them: their track credits
+    are added and none is removed, since no one built album's credits are the stored album's."""
     edited = {value for path in paths for value in (path, str(Path(path)))}
     track_artists = {row["track_key"]: row["artist_key"] for row in tracks if row["track_key"] in edited}
-    current = [{**row, "album_key": album_key} for row in featured]
+    current = [{**row, "album_key": album_key} for row in featured
+               if len(albums) == 1 or row["featured_kind"] == "featured_track_artist"]
     for row in artists:
         connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
     for row in current:
         connection.execute(_upsert_local_album_featured_artist_sql(), row)
-    connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
-        "current_featured_rows": _jsonb([{field: row[field] for field in ("album_key", "artist_key", "featured_kind")}
-                                         for row in current]),
-        "synchronized_sources": _SYNCHRONIZED_FEATURED_ARTIST_SOURCES,
-        "affected_album_keys": [album_key],
-    })
+    if len(albums) == 1:
+        connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
+            "current_featured_rows": _jsonb([
+                {field: row[field] for field in ("album_key", "artist_key", "featured_kind")} for row in current]),
+            "synchronized_sources": _SYNCHRONIZED_FEATURED_ARTIST_SOURCES,
+            "affected_album_keys": [album_key],
+        })
     connection.execute("""
         update library.local_tracks tracks set artist_id = artists.id
         from library.local_track_files files, library.local_artists artists,

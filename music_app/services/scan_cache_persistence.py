@@ -1354,16 +1354,19 @@ class PostgresScanCacheAdapter:
             from music_app.services import library_file_changes
 
             # A file step's handed-off paths (0468): skipped, or its proven step applied whole.
-            handed = library_file_changes.handed_off(connection, file_cache, config=self._config)
-            expected_inventory_mutation_revision = library_file_changes.apply_ready(
-                connection, handed, expected_inventory_mutation_revision, config=self._config)
+            handed, gallery_context_before = library_file_changes.handed_off_with_gallery_context(
+                connection, file_cache, config=self._config)
+            if handed.ready:
+                # An apply moves the gallery generation: the context is read again after it.
+                expected_inventory_mutation_revision = library_file_changes.apply_ready(
+                    connection, handed, expected_inventory_mutation_revision, config=self._config)
+                from music_app.services.gallery_projection_postgres import gallery_projection_context
+                gallery_context_before = gallery_projection_context(connection)
             if handed.skip:
                 file_cache = {path: entry for path, entry in file_cache.items() if path not in handed.skip}
                 incoming_track_paths = set(file_cache)
                 for paths in active_paths_by_root.values():
                     paths.difference_update(handed.skip)
-            from music_app.services.gallery_projection_postgres import gallery_projection_context
-            gallery_context_before = gallery_projection_context(connection)
             if gallery_context_before is None:
                 # The context row names the bootstrap library; only its absence needs the explicit check.
                 _ensure_bootstrap_context(connection)
@@ -1767,17 +1770,16 @@ class PostgresScanCacheAdapter:
                     {"album_keys": sorted(affected_album_keys)},
                 )
             _seed_missing_tag_ratings(connection, self._config, published_albums)
-            revision_row = _first_row(
-                connection.execute(_increment_inventory_mutation_revision_sql())
-            )
-            revision = int(
-                _row_mapping(revision_row).get("inventory_mutation_revision") or 0
-            )
+            revision_row = _row_mapping(_first_row(
+                connection.execute(_increment_inventory_mutation_revision_sql(separation_marked=True))
+            ))
+            revision = int(revision_row.get("inventory_mutation_revision") or 0)
             lap("targeted.album_credits_and_ratings")
             from music_app.services.album_separation_drain import decide_own_marks
             from music_app.services.scoped_relation_projection import publish_affected_relation_projection_or_defer
             # Separated in this transaction, so a deferred publication's albums are already decided too (0464).
-            affected_album_keys = set(affected_album_keys) | set(decide_own_marks(connection, self._config))
+            if revision_row.get("separation_marked"):
+                affected_album_keys = set(affected_album_keys) | set(decide_own_marks(connection, self._config))
             publish_affected_relation_projection_or_defer(
                 connection, album_keys=affected_album_keys,
                 album_ids=prior_album_ids,
@@ -7721,7 +7723,9 @@ NEXT_INVENTORY_REVISION_METADATA_SQL = """coalesce(library.libraries.metadata, '
                       )"""
 
 
-def _increment_inventory_mutation_revision_sql() -> str:
+def _increment_inventory_mutation_revision_sql(*, separation_marked: bool = False) -> str:
+    """The library's inventory revision one higher, returned; with ``separation_marked``, also whether this
+    transaction queued albums for separation (0464), read by key, so a write that queued none skips the decision."""
     return """
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -7750,7 +7754,10 @@ def _increment_inventory_mutation_revision_sql() -> str:
             0
           ) as inventory_mutation_revision
         )
-        select inventory_mutation_revision
+        select inventory_mutation_revision""" + (""",
+          exists (select 1 from library.album_separation_due due
+                  where due.marked_xid = pg_current_xact_id() and not due.waiting) as separation_marked"""
+                                                 if separation_marked else "") + """
         from updated_library
         limit 1;
     """

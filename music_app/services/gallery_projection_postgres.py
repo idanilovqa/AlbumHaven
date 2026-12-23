@@ -363,15 +363,18 @@ def gallery_projection_context(connection):
 
     The projection tables (0086; occurrence revision 0094) are part of every migrated database; only the
     incremental membership flag is still probed, inline."""
-    return _first(connection.execute("""
-        select state.library_id, state.generation, state.publication_revision,
-          to_regclass('library.gallery_membership_headers') is not null as incremental_membership
-        from app.bootstrap_owners owner
-        join library.libraries library on library.owner_account_id = owner.account_id
-          and library.name = 'Local Library' and library.library_kind = 'local'
-        join library.gallery_projection_state state on state.library_id = library.id
-        where owner.owner_key = 'local-bootstrap-owner'
-    """))
+    return _first(connection.execute(GALLERY_PROJECTION_CONTEXT_SQL))
+
+
+GALLERY_PROJECTION_CONTEXT_SQL = """
+    select state.library_id, state.generation, state.publication_revision,
+      to_regclass('library.gallery_membership_headers') is not null as incremental_membership
+    from app.bootstrap_owners owner
+    join library.libraries library on library.owner_account_id = owner.account_id
+      and library.name = 'Local Library' and library.library_kind = 'local'
+    join library.gallery_projection_state state on state.library_id = library.id
+    where owner.owner_key = 'local-bootstrap-owner'
+"""
 
 
 def gallery_tree_revision(connection, context):

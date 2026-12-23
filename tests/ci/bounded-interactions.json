@@ -4341,28 +4341,6 @@
       }
     },
     {
-      "id": "js:runtime/gallery-main-components.js#refreshRomanizedArtistNames",
-      "action": "fetch requests installed by refreshRomanizedArtistNames",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-main-components.js#refreshRomanizedArtistNames:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/gallery-main-components.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/artists/romanized-names"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/gallery-main-interactions.js#closeGalleryMainSurface",
       "action": "transitionend listeners, setTimeout timers installed by closeGalleryMainSurface",
       "entrypoints": [
@@ -7064,6 +7042,28 @@
       },
       "testIdentity": "request capture: the Edits Queue opens in one read of its corrections, with the first page of each open kind, and one of its look ups",
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
+    },
+    {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueLookups",
+      "action": "Read the waiting look ups of the Edits Queue, one page of at most 100 per request, each after the last one read",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueLookups:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/lookups"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#removeEditsQueueLookup",
@@ -17445,22 +17445,6 @@
       "action": "Serve GET ",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_lookups:route:GET "
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_enrichment_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-13"
-      ],
-      "workClass": "page",
-      "proof": "static"
-    },
-    {
-      "id": "py:routes/musicbrainz_enrichment_asgi.py#list_romanized_artist_names",
-      "action": "Serve GET /romanized-names",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_enrichment_asgi.py#list_romanized_artist_names:route:GET /romanized-names"
       ],
       "owners": [
         "music_app/routes/musicbrainz_enrichment_asgi.py"

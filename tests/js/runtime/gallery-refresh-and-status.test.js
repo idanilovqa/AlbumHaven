@@ -9295,6 +9295,32 @@ function treeRows(start, count) {
   return Array.from({ length: count }, (_, offset) => ({ artist: `Artist ${start + offset}`, count: 1 }));
 }
 
+test('a gallery answer and a tree window add the labels of the artists they name before they are drawn', async () => {
+  const { context, calls, pendingRequests } = createContext();
+  vm.runInContext(navigationTreeSource, context);
+  context.applyPendingArtistTreeEditsToView = view => view;
+  const applied = [];
+  context.applyArtistLabels = labels => applied.push([labels, calls.renderSidebar]);
+
+  const view = context.fetchAndRender('/view-data?surface=albums&artist=X', false);
+  const viewLabels = { names: { '夜明け': 'Yoake' } };
+  pendingRequests[0].resolveWith({ selected_artist: '夜明け', artist_groups: [], artist_labels: viewLabels });
+  await view;
+  assert.deepEqual(applied.map(([labels]) => labels), [viewLabels]);
+
+  Object.assign(context.state.view, {
+    query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  const drawn = calls.renderSidebar;
+  const read = context.loadSidebarArtistWindow(5000, 5160);
+  const treeLabels = { split_artists: { 'Avelok (Poland)': 'Poland' } };
+  pendingRequests.at(-1).resolveWith({ artists: treeRows(4980, 200), start: 4980, artist_count: 20000, artist_labels: treeLabels });
+  await read;
+  assert.deepEqual(applied.slice(1), [[treeLabels, drawn]]);
+  assert.equal(calls.renderSidebar, drawn + 1);
+});
+
 test('the root tree reads a window it does not hold once, by rank, and drops one a newer request replaced', async () => {
   const { context, calls, pendingRequests } = createContext();
   vm.runInContext(navigationTreeSource, context);

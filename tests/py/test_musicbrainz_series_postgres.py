@@ -293,15 +293,17 @@ def test_a_series_view_reads_only_its_own_series_by_key(monkeypatch):
     assert read == [[]]
 
 
-def test_all_series_shows_every_series_and_an_unknown_series_shows_nothing(monkeypatch):
+def test_each_series_shows_its_albums_and_an_unknown_series_shows_nothing(monkeypatch):
     setup_url, _albums = _seed_library(monkeypatch)
     browse = _browse(setup_url)
-    payload = browse.build_series_payload(query_params={"series": "all"})
-    assert (payload["selected_series"], payload["series"]) == ("all", None)
-    assert [(group["artist"], len(group["albums"])) for group in payload["artist_groups"]] == [
+    shown = [browse.build_series_payload(query_params={"series": mbid}) for mbid in (CENDREL, CORVA, METAL_LIST)]
+    assert [payload["selected_series"] for payload in shown] == [CENDREL, CORVA, METAL_LIST]
+    assert [(group["artist"], len(group["albums"])) for payload in shown for group in payload["artist_groups"]] == [
         ("Cendrel Projects", 4), ("CORVA! TWIN", 1),
         ("Example Press: The 100 Greatest Albums of All Time", 2)]
-    assert payload["artist_groups"][0]["series"]["type_label"] == "Album series"
+    assert shown[0]["artist_groups"][0]["series"]["type_label"] == "Album series"
+    # No request reads every series' albums: "all" names no series.
+    assert browse.build_series_payload(query_params={"series": "all"})["artist_groups"] == []
     missing = browse.build_series_payload(query_params={"series": "00000000-0000-4000-8000-000000000000"})
     assert (missing["series"], missing["artist_groups"], missing["album_count"]) == (None, [], 0)
 
@@ -320,7 +322,8 @@ def test_a_series_carries_its_stored_disambiguation_and_size_for_its_info_panel(
     one = browse.build_series_payload(query_params={"series": CENDREL})["series"]
     assert (one["disambiguation"], one["member_count"]) == ("piano works", 22)
     every = {group["series"]["mbid"]: (group["series"]["disambiguation"], group["series"]["member_count"])
-             for group in browse.build_series_payload(query_params={"series": "all"})["artist_groups"]}
+             for mbid in (CENDREL, CORVA, METAL_LIST)
+             for group in browse.build_series_payload(query_params={"series": mbid})["artist_groups"]}
     assert every == {CENDREL: ("piano works", 22), CORVA: (None, None), METAL_LIST: (None, 100)}
 
 # Series or Featured In ------------------------------------------------

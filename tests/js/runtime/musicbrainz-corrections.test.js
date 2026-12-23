@@ -253,6 +253,16 @@ test('MusicBrainz look ups are the last section, shown only while something is q
   }
 });
 
+test('a queue longer than one page is read to its end, each page after the last look up of the one before', async () => {
+  const next = '9 2026-11-16T10:20:00+00:00';
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/lookups': { status: 200, body: { ...LOOKUPS, queued: LOOKUPS.queued.slice(0, 1), queued_next: next } },
+    [`GET /api/musicbrainz/lookups?after=${encodeURIComponent(next)}`]: { status: 200, body: { queued: LOOKUPS.queued.slice(1) } } });
+  await context.loadUtilityEditsQueue(true);
+  assert.match(text(detail.innerHTML), /MusicBrainz look ups 2 queued.*Live At Fixture Hall.*Fixture Quartet/);
+  assert.equal(requests.filter(([, url]) => url.startsWith('/api/musicbrainz/lookups')).length, 2);
+});
+
 test('each decision is sent with its row\'s own section; a mixed selection sends one request per section', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 2 } } });
@@ -999,12 +1009,12 @@ function pageOf(offset, count, total) {
   return { status: 200, body: { items, total, next_offset: offset + count < total ? offset + count : null } };
 }
 
-function pagingContext() {
+function pagingContext(extra = {}) {
   const listed = { key: 'a1', name: 'Album 1', problem_reasons: ['Missing year', 'Data Correction Needed'],
     musicbrainz_correction: { album_key: 'a1', correction_count: 1 } };
   const f = loadContext({ items: [listed], responses: {
     'GET /api/musicbrainz/corrections/albums?offset=0&limit=100': pageOf(0, 100, 250),
-    'GET /api/musicbrainz/corrections/albums?offset=100&limit=100': pageOf(100, 100, 250) } });
+    'GET /api/musicbrainz/corrections/albums?offset=100&limit=100': pageOf(100, 100, 250), ...extra } });
   f.context.state.utility.musicBrainzCorrectionAlbumCount = 250;
   f.context.state.utility.selectedProblemFilters = [];
   f.context.state.utility.problematicFilesComplete = true;
@@ -1019,6 +1029,21 @@ test('correction-only albums are not fetched until the Data Correction Needed fi
   assert.deepEqual(requests, []);
   assert.ok(context.getProblemReasonTypes().includes(context.normalizeProblemFilterReason('Data Correction Needed')),
     'the filter is offered from the count alone');
+});
+
+test('the next page is read by key, after the last album of the page before', async () => {
+  const after = '["album 100","a100"]';
+  const first = pageOf(0, 100, 250);
+  first.body.next_after = after;
+  const { context, requests } = pagingContext({
+    'GET /api/musicbrainz/corrections/albums?offset=0&limit=100': first,
+    [`GET /api/musicbrainz/corrections/albums?offset=100&limit=100&after=${encodeURIComponent(after)}`]: pageOf(100, 100, 250) });
+  context.state.utility.selectedProblemFilters = ['Data Correction Needed'];
+  context.syncMusicBrainzCorrectionRows();
+  await vm.runInContext('musicBrainzCorrectionPages.loading', context);
+  await context.loadNextMusicBrainzCorrectionPage();
+  assert.equal(requests[1][1], `/api/musicbrainz/corrections/albums?offset=100&limit=100&after=${encodeURIComponent(after)}`);
+  assert.equal(pagedKeys(context).length, 199);
 });
 
 const pagedKeys = (context) => context.getAllProblematicItems()

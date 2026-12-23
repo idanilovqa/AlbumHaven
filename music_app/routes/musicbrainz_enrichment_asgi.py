@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -148,29 +149,6 @@ def _if_none_match_revisions(request: Request) -> set[str]:
         for candidate in request.headers.get("if-none-match", "").split(",")
         if candidate.strip()
     }
-
-
-@router.get("/romanized-names")
-async def list_romanized_artist_names(request: Request):
-    """Original-script artist names and their Latin forms for the tree and gallery (J3), each
-    form's language for Settings "Exclude languages" (D2 row 21), plus the split same-name groups'
-    qualifiers ("Twin Name (Poland)": "Poland", D2 S2), which are dimmed the same way. Display only;
-    a failure shows the names alone."""
-    forms = await _display_names(request, "list_romanized_artist_forms", "Romanized artist names")
-    split_artists = await _display_names(request, "list_split_artist_qualifiers", "Split artist qualifiers")
-    languages = forms.get("languages") or {}
-    return {"names": forms.get("names") or {}, **({"languages": languages} if languages else {}),
-            **({"split_artists": split_artists} if split_artists else {})}
-
-
-async def _display_names(request: Request, method_name: str, label: str) -> dict[str, str]:
-    try:
-        return await run_in_threadpool(
-            getattr(MusicBrainzEnrichmentPostgresRepository(request.app.state.config), method_name))
-    except Exception:
-        logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
-        logger.warning("%s were unavailable.", label)
-        return {}
 
 
 @router.get("/sync")
@@ -472,8 +450,8 @@ class _StoredLookups:
     def __init__(self, config: Mapping[str, object]) -> None:
         self._lookups = MusicBrainzLookupQueuePostgresRepository(config)
 
-    def list_lookups(self) -> dict[str, object]:
-        return {**self._lookups.list_lookups(), "queue_available": False}
+    def list_lookups(self, **page: object) -> dict[str, object]:
+        return {**self._lookups.list_lookups(**page), "queue_available": False}
 
     def get_lookup_batch(self, *, batch_id: int):
         return self._lookups.get_batch(batch_id=batch_id)
@@ -589,12 +567,23 @@ async def request_lookup(request: Request):
 
 
 @lookup_router.get("")
-async def list_lookups(request: Request):
+async def list_lookups(request: Request, after: str = Query(default="", max_length=100)):
+    """The notification cards with the first page of the waiting lookups, or the page after ``queued_next``."""
     await _require_current_library_owner(request)
-    result = await _call_service(request, "list_lookups")
+    page = {}
+    if after:
+        page["after"] = _queued_cursor(after)
+        if page["after"] is None:
+            raise HTTPException(400, "Invalid page.")
+    result = await _call_service(request, "list_lookups", **page)
     if not isinstance(result, Mapping):
         raise _unavailable()
+    queued_next = result.get("queued_next")
+    more = {"queued_next": f"{queued_next[1]} {queued_next[0].isoformat()}"} if queued_next else {}
+    if after:
+        return {"queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()], **more}
     return {
+        **more,
         "queued": [_fields(row, _QUEUED_FIELDS) for row in result.get("queued") or ()],
         "queue_starts_at": result.get("queue_starts_at"),
         "batches": [_fields(row, _BATCH_FIELDS) for row in result.get("batches") or ()],
@@ -605,6 +594,16 @@ async def list_lookups(request: Request):
         # So does the matcher's notification for changes waiting for approval.
         "matcher_notice": await _matcher_notice(request),
     }
+
+
+def _queued_cursor(after: str) -> tuple[datetime, int] | None:
+    """A ``queued_next`` ("<request id> <time>") as (requested_at, request_id), or None when malformed."""
+    request_id, _space, requested_at = after.partition(" ")
+    try:
+        moment = datetime.fromisoformat(requested_at)
+    except ValueError:
+        return None
+    return (moment, int(request_id)) if request_id.isdigit() and moment.tzinfo is not None else None
 
 
 async def _matcher_notice(request: Request):

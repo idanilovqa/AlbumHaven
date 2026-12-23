@@ -127,9 +127,12 @@ function resolveSidebarVirtualWindow(sidebarArtists = [], options = {}) {
 
 // Romanized artist names (J3): the Latin form MusicBrainz gives an
 // original-script name, shown in parentheses beside it. Display only.
-let romanizedArtistNames = new Map();
-let romanizedArtistLanguages = new Map();
-// Bumped whenever either label map is replaced, so a drawn tree knows to redraw.
+const romanizedArtistNames = new Map();
+const romanizedArtistLanguages = new Map();
+// Same-name artists MusicBrainz splits per album: the server names each group "Twin Name (Poland)" and its
+// qualifier here, dimmed like a romanized name.
+const splitArtistQualifiers = new Map();
+// Bumped whenever a label changes, so a drawn tree knows to redraw.
 let artistDisplayLabelsVersion = 0;
 
 // Settings "Exclude languages" (D2 row 21): applyTheme lists the excluded languages on the root.
@@ -143,10 +146,24 @@ function latinFormShown(language) {
   return !code || !excludedLatinLanguages().split(' ').includes(code);
 }
 
-function setRomanizedArtistNames(names = {}, languages = {}) {
-  romanizedArtistNames = new Map(Object.entries(names || {}).map(([name, latin]) => [String(name).trim(), String(latin || '').trim()]));
-  romanizedArtistLanguages = new Map(Object.entries(languages || {}).map(([name, language]) => [String(name).trim(), String(language || '')]));
-  artistDisplayLabelsVersion += 1;
+// Every response that names artists carries the labels of those artists (artist_labels), so each one adds to
+// the labels known here; an empty label drops the one an artist had.
+function applyArtistLabels(labels) {
+  let changed = false;
+  for (const [known, received] of [
+    [romanizedArtistNames, labels?.names],
+    [romanizedArtistLanguages, labels?.languages],
+    [splitArtistQualifiers, labels?.split_artists],
+  ]) {
+    for (const [name, value] of Object.entries(received || {})) {
+      const text = String(value || '').trim();
+      if ((known.get(name) || '') === text) continue;
+      if (text) known.set(name, text);
+      else known.delete(name);
+      changed = true;
+    }
+  }
+  if (changed) artistDisplayLabelsVersion += 1;
 }
 
 // "Yoake" for "夜明け" (hover text); empty for every other name and for an excluded language.
@@ -160,15 +177,6 @@ function romanizedArtistName(name) {
 function romanizedArtistLabel(name) {
   const latin = romanizedArtistName(name);
   return latin ? `(${latin})` : '';
-}
-
-// Same-name artists MusicBrainz splits per album: the server names
-// each group "Twin Name (Poland)" and lists its qualifier here, dimmed like a romanized name.
-let splitArtistQualifiers = new Map();
-
-function setSplitArtistQualifiers(qualifiers = {}) {
-  splitArtistQualifiers = new Map(Object.entries(qualifiers || {}).map(([label, qualifier]) => [String(label).trim(), String(qualifier || '').trim()]));
-  artistDisplayLabelsVersion += 1;
 }
 
 // The one way an artist name is drawn: { name: 'Twin Name', qualifier: '(Poland)', secondary:

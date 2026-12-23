@@ -9,13 +9,15 @@ expected place.
 - Silence is relative to the file: a frame is silent when it sits at the local noise floor and at least 35 dB under
   the local music, so an old recording's hiss counts as silence, and quiet music or a long decay, which make the
   local floor themselves, do not.
-- All cuts are fitted together, each song's place expected from the previous song's real start, so a length that is
-  off moves only its own song: differences never add up, and one wrong gap cannot pull the rest along. A pause
-  inside a song makes two songs' lengths wrong, so it loses to the real gap.
+- All cuts are fitted together, each song's place expected from the last real start found before it (a real gap, or
+  a dip deep under the music), so a length that is off moves only the songs up to the next real start: one wrong gap
+  cannot pull the rest along. A pause inside a song makes two songs' lengths wrong, so it loses to the real gap.
 - A cut goes shortly before the next song's first sound. The silence and any extra seconds stay with the song before,
   so the parts always add up to the whole file. Track 1 starts at 0, so a hidden gap before it stays with track 1.
 - Songs that run into each other are cut at the quietest moment near the expected place, or at the expected place
-  itself, and that cut is marked uncertain: no gap is claimed that is not there.
+  itself, and that cut is marked uncertain: no gap is claimed that is not there. Between two real starts (or the
+  last one and the end of the sound, when they agree with the lengths within 1 %) the difference is shared by the
+  songs in proportion to their lengths.
 
 Nothing here writes; ``measure_levels`` only reads the file.
 """
@@ -30,6 +32,7 @@ from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
+from itertools import accumulate
 from operator import mul
 from pathlib import Path
 from statistics import median
@@ -49,6 +52,12 @@ NOT_PLACED = "The songs could not be found in this file, so it stays whole."
 MEASURING_TEXT = "Finding the gaps between songs\u2026"
 NOT_DECODED = "The file could not be decoded"
 
+# A guess moves to the quietest moment only this close to where the release's lengths put it; farther off, it stays
+# at that place.
+GUESS_REACH_FRAMES = 2 * FRAMES_PER_SECOND
+# A dip this far under the music is taken as where the next song starts: like a real gap it moves the songs after
+# it, yet it stays a guess.
+STRONG_DIP_DB = 20.0
 _MIN_SILENCE_FRAMES = 23  # 0.3 s
 _FLOOR_MARGIN_DB = 6.0
 # A floor quieter than this is digital silence: dither or a decoder's ringing under it is no sound.
@@ -65,9 +74,15 @@ _MIN_SONG_FRAMES = FRAMES_PER_SECOND
 # followed: "no CUE sheet when the songs cannot be placed" holds only when the lengths differ.
 _SAME_TOTAL_SHARE = 0.01
 _SAME_TOTAL_FRAMES = 10 * FRAMES_PER_SECOND
-# What each way of finding a cut costs beside its distance from the expected place (distance at the window's edge
-# costs 1): a real gap first, then the quietest moment, then the expected place.
-_WEAKNESS = {"silence": 0.0, "quietest": 0.6, "expected": 1.2}
+# A boundary without a real gap costs more than a real gap at its window's edge (distance there costs 1), so a real
+# gap in reach always wins.
+_GUESS_COST = 1.2
+# A strong dip costs this beside its distance, so a real gap in reach still wins.
+_DIP_COST = 0.6
+# The file's end closes the last stretch, spread over its songs, when the stretch and the release's lengths for it
+# agree this closely; silence longer than _END_SILENCE_FRAMES at the end is not counted.
+_CLOSING_SHARE = 0.01
+_END_SILENCE_FRAMES = 2 * FRAMES_PER_SECOND
 _MAX_STATES = 64
 _PCM_CHUNK = 1 << 16
 
@@ -255,7 +270,9 @@ class _Shape:
         first = self.silent.find(b"\x00")
         self.first_sound = first if first >= 0 else None
         self.run_ends = [end for _start, end in self.runs]
-        self._dips: dict[tuple[int, int], int | None] = {}
+        last_start, last_end = self.runs[-1] if self.runs else (count, count)
+        self.sound_end = last_start if last_end == count and count - last_start > _END_SILENCE_FRAMES else count
+        self._dips: dict[tuple[int, int], tuple[int, float] | None] = {}
 
     def gaps_between(self, low: int, high: int) -> list[tuple[int, int]]:
         """The silent runs whose next sound starts in [low, high], none running to the file's end."""
@@ -263,14 +280,21 @@ class _Shape:
         last = bisect.bisect_right(self.run_ends, high)
         return [run for run in self.runs[first:last] if run[1] < self.levels.frame_count]
 
-    def quietest(self, low: int, high: int) -> int | None:
-        """The quietest moment in [low, high] when it is a real dip under the music around it."""
+    def dip(self, low: int, high: int) -> tuple[int, float] | None:
+        """The quietest moment in [low, high] and how far under the music around it (dB), when it is a real dip."""
         low, high = max(0, low), min(self.levels.frame_count - 1, high)
         if (low, high) not in self._dips:
             self._dips[low, high] = self._quietest(low, high)
-        return self._dips[low, high]
+        found = self._dips[low, high]
+        return found if found is not None and found[1] >= _DIP_BELOW_MUSIC_DB else None
 
-    def _quietest(self, low: int, high: int) -> int | None:
+    def quietest(self, low: int, high: int, under_music_db: float = _DIP_BELOW_MUSIC_DB) -> int | None:
+        """The quietest moment in [low, high] when it is a dip at least ``under_music_db`` under the music around it."""
+        found = self.dip(low, high)
+        return found[0] if found is not None and found[1] >= under_music_db else None
+
+    def _quietest(self, low: int, high: int) -> tuple[int, float] | None:
+        """The quietest moment in [low, high] and how far under the music around it, in dB."""
         if high - low < _DIP_SMOOTHING_FRAMES:
             return None
         half = _DIP_SMOOTHING_FRAMES // 2
@@ -286,14 +310,31 @@ class _Shape:
                 best, best_frame = running, centre
         if best_frame is None:
             return None
-        smoothed = 10 * math.log10(max(best / _DIP_SMOOTHING_FRAMES, 1e-12))
-        return best_frame if smoothed <= self.music[best_frame // FRAMES_PER_SECOND] - _DIP_BELOW_MUSIC_DB else None
+        music = self.music[best_frame // FRAMES_PER_SECOND]
+        # Without a music level nearby (music never rises over its floor) no moment is quieter than the music.
+        if not music:
+            return None
+        return best_frame, music - 10 * math.log10(max(best / _DIP_SMOOTHING_FRAMES, 1e-12))
+
+
+@dataclass(frozen=True)
+class _Gap:
+    """Where a boundary's next song was found: its first sound, the cut, where the lengths expected that sound, and
+    where its silence begins (the sound itself for a dip). ``dip`` marks a strong dip instead of a real gap: a guess."""
+
+    sound: int
+    cut_frame: int
+    expected: int
+    silence_start: int
+    dip: bool = False
 
 
 @dataclass(frozen=True)
 class _State:
-    sound: int  # the song's first sound, or its cut when no sound was found
-    cut: Cut
+    anchor: int  # the first sound after the last real gap or strong dip, or the file's first sound
+    anchor_song: int  # the song that sound starts
+    last: int  # where the last boundary lies: its real gap's sound, or its length place
+    gap: _Gap | None  # this boundary's real gap or strong dip; None when it has neither
     cost: float
     previous: _State | None
 
@@ -306,59 +347,67 @@ def find_cuts(levels: Levels, lengths_ms: Sequence[int]) -> CutPlan:
     """Fit the release's songs (their lengths in ms, in order) to the file's levels. It reads only the stored
     levels (about 70 ms for a 75-minute album), so a request may run it against whatever release is decided now.
 
-    It only adds a refusal to the album's own fit (every length known, the summed starts inside the file). Each
-    song's next start is looked for within max(5 s, 3 % of its length) of where its length puts it, counted from its
-    own real start. The plan does not fit only when a song's expected start falls past the file's end, or the last
-    song is shorter than its length by more than that window. A file longer than the release gives the rest to the
-    last song. A file as long as the release, within max(1 %, 10 s), is not refused for that: where its songs cannot
-    be followed, its cuts go where the release's lengths sum to from the file's start (_summed_cuts)."""
+    It only adds a refusal to the album's own fit (every length known, the summed starts inside the file). Only a
+    real start moves the songs after it: a real gap, or a dip STRONG_DIP_DB under the music where no gap is in reach
+    (a guess). Each song is expected where the release's lengths sum to from the last real start (the file's first
+    sound before any), and its gap is looked for within max(5 s, 3 % of that sum) of that place. The plan does not
+    fit only when an expected start falls past the file's end, or the last song is shorter than the lengths after the
+    last real start by more than their window. A file longer than the release gives the rest to the last song. A
+    file as long as the release, within max(1 %, 10 s), is not refused for that: where its songs cannot be followed,
+    its gaps are looked for where the release's lengths sum to from the file's start (_summed_gaps). The boundaries
+    without a real gap are then placed as guesses (_placed)."""
     lengths = [round(int(length) * FRAMES_PER_SECOND / 1000) for length in lengths_ms]
     if not lengths or min(lengths) <= 0 or not levels.frame_count:
         return CutPlan(False, NOT_PLACED, [])
     shape = _Shape(levels)
     if shape.first_sound is None:
         return CutPlan(False, NOT_PLACED, [])
-    if (followed := _followed_cuts(shape, lengths, levels.frame_count)) is not None:
+    count = levels.frame_count
+    ends = [0, *accumulate(lengths)]
+    gaps = _followed_gaps(shape, ends, count)
+    if gaps is not None and (cuts := _placed(shape, ends, shape.first_sound, gaps, count)) is not None:
         # However many cuts are guesses, the plan fits.
-        return CutPlan(True, None, followed)
-    total = sum(lengths)
-    if abs(levels.frame_count - total) <= max(_SAME_TOTAL_FRAMES, round(total * _SAME_TOTAL_SHARE)):
-        if (summed := _summed_cuts(shape, lengths, levels.frame_count)) is not None:
-            return CutPlan(True, None, summed)
+        return CutPlan(True, None, cuts)
+    if abs(count - ends[-1]) <= max(_SAME_TOTAL_FRAMES, round(ends[-1] * _SAME_TOTAL_SHARE)):
+        if (cuts := _placed(shape, ends, 0, _summed_gaps(shape, ends), count)) is not None:
+            return CutPlan(True, None, cuts)
     return CutPlan(False, NOT_PLACED, [])
 
 
-def _followed_cuts(shape: "_Shape", lengths: Sequence[int], count: int) -> list[Cut] | None:
-    """Each song followed from the real start of the one before it (Viterbi over the boundaries), or None."""
-    states = [_State(shape.first_sound, Cut(0, "start", False, 0, 0), 0.0, None)]
-    for length in lengths[:-1]:
-        window = _window(length)
-        found: dict[int, _State] = {}
+def _followed_gaps(shape: "_Shape", ends: Sequence[int], count: int) -> list[_Gap | None] | None:
+    """Each boundary's real gap, strong dip or None, followed from the first sound (Viterbi over the boundaries), or
+    None when the songs cannot be followed. ``ends`` are the release's lengths summed, from 0."""
+    states = [_State(shape.first_sound, 0, shape.first_sound, None, 0.0, None)]
+    for song in range(1, len(ends) - 1):
+        found: dict[tuple[int, int], _State] = {}
         for state in states:
-            expected = state.sound + length
-            low, high = max(expected - window, state.sound + _MIN_SONG_FRAMES), expected + window
-            options = [(end, end - min(CUT_LEAD_FRAMES, (end - start) // 2), "silence")
+            span = ends[song] - ends[state.anchor_song]
+            expected, window = state.anchor + span, _window(span)
+            low, high = max(expected - window, state.last + _MIN_SONG_FRAMES), expected + window
+            options = [(_State(end, song, end, _Gap(end, end - min(CUT_LEAD_FRAMES, (end - start) // 2), expected, start),
+                               state.cost + ((end - expected) / window) ** 2, state))
                        for start, end in shape.gaps_between(low, high)]
-            # Songs that run into each other: a real gap in reach always wins, so a dip is looked for only without one.
-            if not options and (dip := shape.quietest(low, high)) is not None:
-                options.append((dip, dip, "quietest"))
+            if not options and (dip := shape.quietest(low, high, STRONG_DIP_DB)) is not None:
+                options.append(_State(dip, song, dip, _Gap(dip, dip, expected, dip, dip=True),
+                                      state.cost + ((dip - expected) / window) ** 2 + _DIP_COST, state))
             if low <= expected < count:
-                options.append((expected, expected, "expected"))
-            for sound, cut_frame, method in options:
-                cost = state.cost + ((sound - expected) / window) ** 2 + _WEAKNESS[method]
-                current = found.get(sound)
-                if current is None or cost < current.cost:
-                    cut = Cut(cut_frame, method, method != "silence", sound - expected, expected)
-                    found[sound] = _State(sound, cut, cost, state)
+                options.append(_State(state.anchor, state.anchor_song, expected, None, state.cost + _GUESS_COST,
+                                      state))
+            for option in options:
+                # Paths from the same real start expect the same songs after it: the cheaper one is kept.
+                key = (option.anchor, option.anchor_song)
+                if key not in found or option.cost < found[key].cost:
+                    found[key] = option
         states = sorted(found.values(), key=lambda state: state.cost)[:_MAX_STATES]
         if not states:
             return None
-    # The last song runs to the file's end: shorter than its length costs as any song; longer is a file holding more
-    # than the release, its extra seconds given to the last song at no more than a window's cost.
+    # The last song runs to the file's end: shorter than the lengths after the last real start costs as any song;
+    # longer is a file holding more than the release, its extra seconds given to the last song at no more than a
+    # window's cost.
     best, best_cost = None, math.inf
-    window = _window(lengths[-1])
     for state in states:
-        extra = count - state.sound - lengths[-1]
+        span = ends[-1] - ends[state.anchor_song]
+        extra, window = count - state.anchor - span, _window(span)
         if extra < -window:
             continue
         cost = state.cost + min((extra / window) ** 2, 1.0 if extra > 0 else math.inf)
@@ -366,36 +415,75 @@ def _followed_cuts(shape: "_Shape", lengths: Sequence[int], count: int) -> list[
             best, best_cost = state, cost
     if best is None:
         return None
-    cuts = []
+    gaps: list[_Gap | None] = []
     state: _State | None = best
-    while state is not None:
-        cuts.append(state.cut)
+    while state is not None and state.previous is not None:
+        gaps.append(state.gap)
         state = state.previous
-    cuts.reverse()
-    return cuts
+    gaps.reverse()
+    return gaps
 
 
-def _summed_cuts(shape: "_Shape", lengths: Sequence[int], count: int) -> list[Cut] | None:
-    """Each cut where the release's lengths sum to from the file's start: a real gap within its window wins (the one
-    nearest), else the quietest moment or the place itself, a best guess. None when the songs do not fit in order."""
-    cuts, previous, summed = [Cut(0, "start", False, 0, 0)], 0, 0
-    for length in lengths[:-1]:
-        summed += length
-        window = _window(length)
+def _summed_gaps(shape: "_Shape", ends: Sequence[int]) -> list[_Gap | None]:
+    """Each boundary's real gap or None, looked for where the release's lengths sum to from the file's start: the
+    gap nearest that place within its window."""
+    gaps: list[_Gap | None] = []
+    previous = 0
+    for song in range(1, len(ends) - 1):
+        summed, window = ends[song], _window(ends[song] - ends[song - 1])
         low, high = max(summed - window, previous + _MIN_SONG_FRAMES), summed + window
-        gaps = [(abs(end - summed), end, end - min(CUT_LEAD_FRAMES, (end - start) // 2))
+        near = [(abs(end - summed), end, end - min(CUT_LEAD_FRAMES, (end - start) // 2), start)
                 for start, end in shape.gaps_between(low, high)]
-        if gaps:
-            _distance, sound, cut_frame = min(gaps)
-            cut = Cut(cut_frame, "silence", False, sound - summed, summed)
-        elif (dip := shape.quietest(low, high)) is not None:
-            cut = Cut(dip, "quietest", True, dip - summed, summed)
-        elif low <= summed:
-            cut = Cut(summed, "expected", True, 0, summed)
+        if near:
+            _distance, sound, cut_frame, start = min(near)
+            gaps.append(_Gap(sound, cut_frame, summed, start))
+            previous = sound
         else:
+            gaps.append(None)
+            previous = summed
+    return gaps
+
+
+def _placed(shape: "_Shape", ends: Sequence[int], origin: int, gaps: Sequence[_Gap | None],
+            count: int) -> list[Cut] | None:
+    """Every cut: a real gap where one was found; else a guess, marked uncertain (a strong dip, or where the release's
+    lengths put it from the last real start, ``origin`` before any). Between two real starts the difference between
+    the found and the release's length is shared by the songs in proportion to their lengths. After the last one the
+    end of the sound closes the stretch the same way when the two agree within _CLOSING_SHARE; otherwise nothing is
+    spread and the last song takes the rest. A guess moves to the quietest moment within GUESS_REACH_FRAMES of its
+    place; where the end of the sound spread it, of its length place too, the deeper dip of the two winning. A guess
+    stays before the next real start's silence and at least _MIN_SONG_FRAMES before its cut. None when a guess falls
+    outside the file."""
+    cuts = [Cut(0, "start", False, 0, 0)]
+    anchor, anchor_song = origin, 0
+    for song, gap in enumerate(gaps, start=1):
+        if gap is not None:
+            cuts.append(Cut(gap.cut_frame, "quietest" if gap.dip else "silence", gap.dip, gap.sound - gap.expected,
+                            gap.expected))
+            anchor, anchor_song = gap.sound, song
+            continue
+        span = ends[song] - ends[anchor_song]
+        places = [anchor + span]  # the first one is the guess's place, any other only looked at for a dip
+        following = next(((index, later) for index, later in enumerate(gaps[song:], start=song + 1) if later), None)
+        if following is not None:
+            closing_song, next_start = following
+            places[0] = anchor + round(span * (next_start.sound - anchor) / (ends[closing_song] - ends[anchor_song]))
+            # Before the next real start's silence, and a song's minimum before its cut.
+            limit = min(next_start.silence_start - 1, next_start.cut_frame - _MIN_SONG_FRAMES)
+        else:
+            limit = count - _MIN_SONG_FRAMES
+            rest = ends[-1] - ends[anchor_song]
+            if abs(shape.sound_end - anchor - rest) <= rest * _CLOSING_SHARE:
+                # After the last real start the end of the sound closes the stretch, when it agrees with the lengths.
+                places.insert(0, anchor + round(span * (shape.sound_end - anchor) / rest))
+            if places[0] > limit:
+                return None
+        earliest = cuts[-1].start_frame + _MIN_SONG_FRAMES
+        place = min(places[0], limit)
+        if place < earliest:
             return None
-        if cut.start_frame >= count - _MIN_SONG_FRAMES:
-            return None
-        cuts.append(cut)
-        previous = cut.start_frame
+        dips = [dip for spot in places
+                if (dip := shape.dip(max(earliest, spot - GUESS_REACH_FRAMES), min(limit, spot + GUESS_REACH_FRAMES)))]
+        frame, method = (max(dips, key=lambda dip: dip[1])[0], "quietest") if dips else (place, "expected")
+        cuts.append(Cut(frame, method, True, frame - place, place))
     return cuts

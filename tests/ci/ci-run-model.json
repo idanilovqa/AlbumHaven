@@ -97,7 +97,7 @@
  ],
  "unplannedJobs": {
   "Android Build, Lint and Stable Unit Tests": {
-   "definition": "test_android",
+   "definition": "test_android", "unit": "build",
    "minutes": [
     9.22,
     8.4,
@@ -150,7 +150,7 @@
    "unit": "api36-shell-update"
   },
   "Android Sandbox Unit Tests": {
-   "definition": "test_android",
+   "definition": "test_android", "unit": "sandbox-unit-tests",
    "minutes": [
     0.6,
     0.77,
@@ -198,7 +198,7 @@
    ]
   },
   "Python Tests: 1/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "1",
    "minutes": [
     6.47,
     6.28,
@@ -206,7 +206,7 @@
    ]
   },
   "Python Tests: 2/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "2",
    "minutes": [
     11.25,
     7.7,
@@ -214,7 +214,7 @@
    ]
   },
   "Python Tests: 3/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "3",
    "minutes": [
     8.12,
     5.35,
@@ -222,7 +222,7 @@
    ]
   },
   "Python Tests: 4/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "4",
    "minutes": [
     8.17,
     8.4,
@@ -230,7 +230,7 @@
    ]
   },
   "Python Tests: 5/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "5",
    "minutes": [
     6.0,
     6.77,
@@ -238,7 +238,7 @@
    ]
   },
   "Python Tests: 6/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "6",
    "minutes": [
     9.73,
     7.77,
@@ -246,7 +246,7 @@
    ]
   },
   "Python Tests: 7/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "7",
    "minutes": [
     7.8,
     7.05,
@@ -254,7 +254,7 @@
    ]
   },
   "Python Tests: 8/8": {
-   "definition": "test_python",
+   "definition": "test_python", "unit": "8",
    "minutes": [
     8.9,
     7.45,

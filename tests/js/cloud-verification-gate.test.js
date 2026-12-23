@@ -16,15 +16,28 @@ const OWNERSHIP_JOB = 'ci_ownership';
 const START_WAVE_JOB = 'start_wave_two';
 const START_WAVE_THREE_JOB = 'start_wave_three';
 const ciWaves = require(path.join(root, 'scripts', 'ci', 'ci-waves.cjs'));
-// The split definitions (tests/ci/ci-waves.json) as a plan may split them: performance over both its waves, every
-// instrumentation leg in the original's wave and none in its copy's.
+// The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names) and phone shards.
+const PLANNED_FUNCTIONAL_JOBS = Array.from({ length: 24 }, (_, index) => `functional-job-${index + 1}`);
+const PLANNED_MOBILE_SHARDS = ['1', '2', '3'];
+// The split definitions (tests/ci/ci-waves.json) as a plan may split them: performance, Python and functional over both
+// their waves, every instrumentation leg, Android unit leg and phone shard in the original's wave and none in its copy's.
+// A functional unit is its matrix entry, {name, lanes}.
 const LEGS = ciWaves.unitsOf('test_android_instrumentation');
 const half = Math.ceil(PLANNED_PERFORMANCE_SHARDS.length / 2);
+const FUNCTIONAL_UNITS = PLANNED_FUNCTIONAL_JOBS.map((name) => ({ name, lanes: [`${name}-lane`] }));
 const WAVE_LISTS = {
   e2e_performance_ci: PLANNED_PERFORMANCE_SHARDS.slice(0, half),
   e2e_performance_ci_wave3: PLANNED_PERFORMANCE_SHARDS.slice(half),
   test_android_instrumentation: LEGS,
   test_android_instrumentation_wave2: [],
+  test_python: [6],
+  test_python_wave2: [1, 2, 3, 4, 5, 7, 8],
+  e2e_functional: FUNCTIONAL_UNITS.slice(0, 20),
+  e2e_functional_wave2: FUNCTIONAL_UNITS.slice(20),
+  e2e_mobile: PLANNED_MOBILE_SHARDS,
+  e2e_mobile_wave2: [],
+  test_android: ciWaves.unitsOf('test_android'),
+  test_android_wave2: [],
 };
 // A copy's result as its original's when its list has units, else skipped.
 function withCopies(jobResults) {
@@ -48,8 +61,6 @@ const REQUIRED_JOBS = [
 const REVIEW_JOBS = ['pr_agent_review', 'codex_review'];
 const ANDROID_JOBS = ['test_android', 'test_android_instrumentation'];
 
-// The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names).
-const PLANNED_FUNCTIONAL_JOBS = Array.from({ length: 24 }, (_, index) => `functional-job-${index + 1}`);
 
 function validInput(mode = 'trusted', reviewMode = 'full') {
   const trusted = mode === 'trusted';
@@ -77,22 +88,44 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     plannedFunctionalJobs: PLANNED_FUNCTIONAL_JOBS,
     performanceShards: PLANNED_PERFORMANCE_SHARDS,
     performanceRunShards: PLANNED_PERFORMANCE_SHARDS,
+    mobileShards: PLANNED_MOBILE_SHARDS,
     waveLists: structuredClone(WAVE_LISTS),
     jobResults,
   };
 }
 
+// The run's functional jobs, and the functional lists cut to them as review_scope cuts them (plan-ci.cjs wave-lists).
+function withFunctionalJobs(input, functionalJobs) {
+  const waveLists = { ...input.waveLists };
+  for (const definition of ciWaves.definitionsOf('e2e_functional')) {
+    waveLists[definition] = (WAVE_LISTS[definition] || []).filter(({ name }) => (functionalJobs || []).includes(name));
+  }
+  const extra = (functionalJobs || []).filter((name) => !PLANNED_FUNCTIONAL_JOBS.includes(name));
+  waveLists.e2e_functional = [...waveLists.e2e_functional, ...extra.map((name) => ({ name, lanes: [`${name}-lane`] }))];
+  return { ...input, functionalJobs, waveLists };
+}
+
 test('a trusted full run passes only when its functional matrix was every functional job of the run\'s plan', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
   assert.equal(validateCloudVerificationGate(validInput()).conclusion, 'success');
-  for (const functionalJobs of [undefined, [], PLANNED_FUNCTIONAL_JOBS.slice(1), [...PLANNED_FUNCTIONAL_JOBS, 'functional-job-32']]) {
-    const result = validateCloudVerificationGate({ ...validInput(), functionalJobs });
+  const planned = `e2e_functional must run all ${PLANNED_FUNCTIONAL_JOBS.length} functional jobs of the run's plan`;
+  for (const functionalJobs of [[], PLANNED_FUNCTIONAL_JOBS.slice(1), [...PLANNED_FUNCTIONAL_JOBS, 'functional-job-32']]) {
+    const input = withFunctionalJobs(validInput(), functionalJobs);
+    // With no functional job left, both functional definitions are skipped.
+    if (!functionalJobs.length) Object.assign(input.jobResults, { e2e_functional: 'skipped', e2e_functional_wave2: 'skipped' });
+    const result = validateCloudVerificationGate(input);
     assert.equal(result.conclusion, 'failure');
-    assert.deepEqual(result.errors, [`e2e_functional must run all ${PLANNED_FUNCTIONAL_JOBS.length} functional jobs of the run's plan`]);
+    assert.deepEqual(result.errors.filter((error) => error !== 'full job e2e_functional must be success'), [planned], String(functionalJobs.length));
   }
+  // Without the run's functional jobs the split lists cannot be checked either.
+  assert.deepEqual(validateCloudVerificationGate({ ...validInput(), functionalJobs: undefined }).errors,
+    ['functionalJobs must be an array', 'full job e2e_functional must be success', planned]);
   for (const plannedFunctionalJobs of [undefined, []]) {
-    const result = validateCloudVerificationGate({ ...validInput(), plannedFunctionalJobs, functionalJobs: [] });
-    assert.deepEqual(result.errors, ['e2e_functional was selected, but the run\'s plan has no functional job']);
+    const input = { ...withFunctionalJobs(validInput(), []), plannedFunctionalJobs };
+    Object.assign(input.jobResults, { e2e_functional: 'skipped', e2e_functional_wave2: 'skipped' });
+    const result = validateCloudVerificationGate(input);
+    assert.deepEqual(result.errors.filter((error) => error !== 'full job e2e_functional must be success'),
+      ['e2e_functional was selected, but the run\'s plan has no functional job']);
   }
   const workflow = readPrGates();
   const gate = workflow.slice(workflow.indexOf('- name: Validate trusted cloud conclusion'));
@@ -495,6 +528,38 @@ test('a split job passes only when each unit is in one list and each definition 
   assert.ok(validateCloudVerificationGate(reused).errors.includes(`e2e_performance_ci_wave3 must be skipped: its list has ${WAVE_LISTS.e2e_performance_ci_wave3.length} units`));
 });
 
+// The four copies of 0.12.211 (Python, functional, phone, Android unit): each with all its units in the original and
+// none in the copy, and with none in the original and all in the copy. The gate accepts a skipped definition only for
+// an empty list.
+test('each new copy and its original pass skipped only with an empty list, in both directions', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  for (const original of ['test_python', 'e2e_functional', 'e2e_mobile', 'test_android']) {
+    const { copy } = ciWaves.WAVES.split[original];
+    const all = [...WAVE_LISTS[original], ...WAVE_LISTS[copy]];
+    for (const [empty, full] of [[copy, original], [original, copy]]) {
+      const run = (results) => {
+        const input = validInput();
+        input.selectedJobs = [...input.selectedJobs, ...ANDROID_JOBS];
+        for (const job of ANDROID_JOBS) input.jobResults[job] = 'success';
+        withCopies(input.jobResults);
+        input.waveLists[empty] = [];
+        input.waveLists[full] = all;
+        Object.assign(input.jobResults, { [empty]: 'skipped', [full]: 'success' }, results);
+        return validateCloudVerificationGate(input).errors;
+      };
+      assert.deepEqual(run({}), [], `${empty} empty`);
+      // The empty one ran: red under its own name.
+      assert.ok(run({ [empty]: 'success' }).includes(`${empty} must be skipped: its list has 0 units`), `${empty} ran`);
+      // The one with every unit skipped, cancelled, failed or missing: red under its own name, and the job is red.
+      for (const result of ['skipped', 'cancelled', 'failure', undefined]) {
+        const errors = run({ [full]: result });
+        assert.ok(errors.includes(`${full} must be success: its list has ${all.length} units`), `${full} ${result}`);
+        assert.ok(errors.includes(`full job ${original} must be success`), `${original} ${result}`);
+      }
+    }
+  }
+});
+
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
   const classes = {
@@ -532,11 +597,9 @@ test('the gate accepts skipped test jobs only where the recorded change class sk
 test('workflow runs the Android jobs behind reviews only for Android changes and gates on them', () => {
   const workflow = readPrGates();
   assert.match(workflow, /run_android: \$\{\{ steps\.classify\.outputs\.run_android \}\}/);
-  // The instrumentation job's copy for wave two (tests/ci/ci-waves.json) waits for its start job and runs its own list.
-  for (const job of [...ANDROID_JOBS, ...ciWaves.definitionsOf('test_android_instrumentation').slice(1)]) {
-    const start = workflow.indexOf(`  ${job}:`);
-    const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
-    const block = workflow.slice(start, start + 3 + nextJob.index);
+  // Each Android job's copy for wave two (tests/ci/ci-waves.json) waits for its start job and runs its own list.
+  for (const job of ANDROID_JOBS.flatMap(ciWaves.definitionsOf)) {
+    const block = jobSource(workflow, job);
     assert.match(block, /^      - review_prerequisites\r?$/m);
     const wave = ciWaves.DEFINITION_WAVES[job];
     const startCondition = wave === 1 ? '' : `needs\\.${ciWaves.startJobOf(wave)}\\.result == 'success' && `;
@@ -557,14 +620,19 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.doesNotMatch(unit, /android-unsigned-apks-/);
   assert.match(unit, /sha256sum "\$\{apks\[@\]\}"/);
   assert.match(unit, /unsigned-apk-sha256\.txt/);
-  // The sandbox flavor's unit tests run in their own leg, under the names android-promote requires.
+  // The sandbox flavor's unit tests run in their own leg, under the names android-promote requires. The legs are
+  // tests/ci/ci-waves.json's units of test_android, which the plan splits over the job and its copy for wave two.
   const { BUILD_JOB_SETS } = require(path.join(root, 'scripts', 'ci', 'android-promotion.cjs'));
-  const buildLegs = [...unit.matchAll(/^ {10}- \{ leg: ([\w-]+), title: "?([^"}]+?)"? \}\r?$/gm)].map(([, leg, title]) => [leg, `Android ${title}`]);
+  const buildLegs = ciWaves.unitsOf('test_android').map(({ leg, title }) => [leg, `Android ${title}`]);
   assert.deepEqual(buildLegs, [['build', BUILD_JOB_SETS[0][0]], ['sandbox-unit-tests', BUILD_JOB_SETS[0][1]]]);
-  assert.match(unit, /name: Android \$\{\{ matrix\.title \}\}/);
+  for (const definition of ciWaves.definitionsOf('test_android')) {
+    assert.ok(jobSource(workflow, definition).includes(`\n${ciWaves.matrixLine(definition, 'leg')}\n`), definition);
+  }
+  assert.match(unit, /name: Android \$\{\{ matrix\.leg\.title \}\}/);
   assert.match(unit, /fail-fast: false/);
-  assert.match(unit, /if: \$\{\{ matrix\.leg == 'build' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest\r?\n/);
-  assert.match(unit, /if: \$\{\{ matrix\.leg == 'sandbox-unit-tests' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testSandboxDebugUnitTest\r?\n/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg\.leg == 'build' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest\r?\n/);
+  assert.match(unit, /if: \$\{\{ matrix\.leg\.leg == 'sandbox-unit-tests' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testSandboxDebugUnitTest\r?\n/);
+  assert.doesNotMatch(unit, /matrix\.(leg|title)\b(?!\.)/);
   const instrumentation = jobSource(workflow, 'test_android_instrumentation');
   // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them: the plan splits
   // the file's legs over the job and its copy for wave two (tests/ci/ci-waves.json), each once (the gate's lists check).
@@ -654,14 +722,23 @@ test('a push to main may skip only the jobs its verified reuse names, and must s
   const { validateCloudVerificationGate } = require(validatorPath);
   const FUNCTIONAL_JOBS = PLANNED_FUNCTIONAL_JOBS;
   const reusedRun = (jobs, functionalLegs = []) => JSON.stringify({ runId: 42, runAttempt: 1, jobs, functionalLegs, performanceLegs: [] });
+  // A reused or skipped split job is skipped in both its definitions.
   const push = (jobs, functionalLegs, results = {}, extra = {}) => {
-    const input = { ...validInput('trusted', 'none'), event: 'push', reuseJson: reusedRun(jobs, functionalLegs), ...extra };
+    const base = { ...validInput('trusted', 'none'), event: 'push', reuseJson: reusedRun(jobs, functionalLegs) };
+    const input = { ...(extra.functionalJobs ? withFunctionalJobs(base, extra.functionalJobs) : base), ...extra };
+    if (extra.functionalJobs) input.waveLists = withFunctionalJobs(base, extra.functionalJobs).waveLists;
     input.jobResults = { ...input.jobResults, ...results };
+    for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+      if (results[original] === 'skipped' && !Object.hasOwn(results, copy)) input.jobResults[copy] = 'skipped';
+    }
     return validateCloudVerificationGate(input);
   };
   assert.equal(push(['test_python', 'e2e_phase7', 'e2e_phase7_boundary'], [], {
     test_python: 'skipped', e2e_phase7_auth: 'skipped', e2e_phase7_admin: 'skipped',
   }).conclusion, 'success');
+  // A reused job whose copy still ran is red under the copy's name.
+  assert.ok(push(['test_python'], [], { test_python: 'skipped', test_python_wave2: 'success' }).errors
+    .includes('test_python_wave2 must be skipped: its list has 7 units'));
   // Functional legs: those that ran and those reused are every functional job, each once.
   const [first, ...rest] = FUNCTIONAL_JOBS;
   assert.equal(push([], [first], {}, { functionalJobs: rest }).conclusion, 'success');

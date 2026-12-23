@@ -142,11 +142,14 @@ from music_app.services.tracklist_sections import (
 # an album tagged Various Artists compares
 # every release titled like it, whoever is credited; and a certain release without agreeing lengths
 # gives way to the next whose lengths agree.
+# 13: a release most songs' lengths fit nowhere is refused; the one song of a release may be 15 s longer or
+# shorter, in any year.
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a release whose tracks pair in the release's order. A decision of
 # a version before the last "all" one is always re-checked.
-RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all"}
+RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
+                          13: "all"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # Per artist group: the shared browses plus, per album, its tracklists and the lookups of
 # the chosen release group and release.
@@ -2275,12 +2278,24 @@ def _opens_next_years_release(album: dict[str, object], evidence: dict[str, obje
         and released == int(album["year"]) + 1
 
 
-def _same_song_other_year(album: dict[str, object], evidence: dict[str, object]) -> bool:
-    """One song, the only one of a release titled as the album, its title the same and its length within 3 s."""
+# The one song of a release may differ this much from the album's one song: another rip or fade.
+_ONE_SONG_SECONDS = 15
+
+
+def _one_song_apart(album: dict[str, object], evidence: dict[str, object]) -> float | None:
+    """The seconds between the album's one song and a release's only one; None without both lengths."""
     [song], listed = album["tracks"], (evidence.get("remote") or {}).get("tracks") or []
-    return evidence.get("title") == "exact" and {"track_list", "track_count", "durations"} <= set(evidence["signals"]) \
-        and len(listed) == 1 and bool(listed[0].get("length")) \
-        and abs(float(song.get("duration_seconds") or 0) - float(listed[0]["length"]) / 1000) <= 3
+    if len(listed) != 1 or not listed[0].get("length") or not song.get("duration_seconds"):
+        return None
+    return abs(float(song["duration_seconds"]) - float(listed[0]["length"]) / 1000)
+
+
+def _same_one_song(album: dict[str, object], evidence: dict[str, object]) -> bool:
+    """One song, the only one of a release titled as the album, its title the same and its length within
+    ``_ONE_SONG_SECONDS`` (matcher 13), in whatever year."""
+    apart = _one_song_apart(album, evidence)
+    return evidence.get("title") == "exact" and {"track_list", "track_count"} <= set(evidence["signals"]) \
+        and apart is not None and apart <= _ONE_SONG_SECONDS
 
 
 def _one_song_credited_elsewhere(album: dict[str, object], result: dict[str, object]) -> bool:
@@ -2305,6 +2320,8 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
     if 0 < len(album.get("tracks") or []) <= 2 and "track_list" not in signals and not whole:
         # One or two songs prove nothing by a length, a year or a count: only their titles decide (matcher 12).
         return _unresolved(album, "tracks_differ")
+    if len(album.get("tracks") or []) == 1 and not whole and (_one_song_apart(album, evidence) or 0) > _ONE_SONG_SECONDS:
+        return _unresolved(album, "tracks_differ")
     if whole:
         # One file as long as the whole release, or long works of its lengths, under its title: that release
         # (matcher 12).
@@ -2317,7 +2334,7 @@ def _decision(album: dict[str, object], evidence: dict[str, object]) -> dict[str
         # never outweighs the song's title and length.
         if {"track_list", "track_count", "year", "lengths_unknown"} <= signals:
             signals = signals | {"one_song_length_unknown"}
-        elif not _same_song_other_year(album, evidence):
+        elif not _same_one_song(album, evidence):
             if ("album_version" not in signals or evidence.get("title") != "exact") \
                     and not _opens_next_years_release(album, evidence):
                 return _unresolved(album, "tracks_differ")

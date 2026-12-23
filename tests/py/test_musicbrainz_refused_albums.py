@@ -241,6 +241,18 @@ def test_a_song_whose_length_musicbrainz_lacks_is_matched_as_uncertain():
         assert _one_song(signals - {missing}, listed=None)[0] == "unresolved", missing
 
 
+def test_a_release_of_one_song_matches_when_its_length_is_within_fifteen_seconds():
+    signals = {"track_list", "track_count", "year"}
+    for apart in (5, 7, 10, 15):
+        assert _one_song(signals, seconds=150.0, listed=150.0 + apart)[0] == "release", apart
+        assert _one_song(signals - {"year"}, seconds=150.0 + apart, listed=150.0)[0] == "release", apart
+    for apart in (16, 29, 30, 41):
+        assert _one_song(signals, seconds=2490.0, listed=2490.0 + apart)[0] == "unresolved", apart
+        assert _one_song(signals | {"durations"}, seconds=2490.0, listed=2490.0 + apart)[0] == "unresolved", apart
+    assert _one_song(signals, title="tracks", seconds=150.0, listed=157.0)[0] == "unresolved"
+    assert _one_song(signals - {"track_list"}, seconds=150.0, listed=157.0)[0] == "unresolved"
+
+
 def test_another_year_never_refuses_a_song_of_the_same_title_and_length():
     signals = {"track_list", "track_count", "durations"}
     assert _one_song(signals)[0] == "release"

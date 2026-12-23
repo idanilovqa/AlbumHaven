@@ -245,6 +245,8 @@ def _header_membership_publisher(connection, config, context, keys, affected_alb
             row_aliases = {name: alias_to_canonical[name] for name in shown_names if name in alias_to_canonical}
         else:
             row_aliases = published_aliases(connection, context['library_id'], shown_names)
+        # As in the complete build: collaboration aliases are dropped, so a saved album keeps its own artist.
+        row_aliases = browse._root_browse_alias_to_canonical(row_aliases)
         row_aliases.update(aliases)
         patches = []
         for header, expected, state in targets:

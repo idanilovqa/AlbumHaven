@@ -20,7 +20,33 @@ def gallery_inventory(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     first = fixture.entry("Owner/First/one.flac", album="First")
     second = fixture.entry("Owner/Second/two.flac", album="Second", artist="Owner feat. Guest")
-    fixture.seed(first, second)
+    fixture.second = second
+    return _published_inventory(fixture, first, second)
+
+
+@pytest.fixture
+def collaboration_inventory(watcher_repair_inventory):
+    """Collaboration albums as a library commonly holds them, stored as a scan keeps their joint credits whole."""
+    fixture = watcher_repair_inventory
+    first = fixture.entry("Owner/First/one.flac", album="First")
+    # Its own artist's album, one of its tracks with a guest.
+    fixture.second_solo = [fixture.entry(f"Owner/Second/{number}.flac", album="Second")
+                           for number in ("one", "two", "three", "four")]
+    fixture.second = fixture.entry("Owner/Second/five.flac", album="Second", artist="Owner feat. Guest")
+    # Its artists tag holds the joint credit as one name, so the scan keeps it whole instead of splitting it into
+    # the album's own artist and its guest.
+    fixture.second["artists"] = ["Owner feat. Guest"]
+    # Another artist's album where the joint credit's first part is also a track artist: the scan keeps the credit
+    # whole because it does not lead with the album's own artist.
+    fixture.third = [fixture.entry(f"Host/Third/{number}.flac", album="Third", artist=artist)
+                     for number, artist in (("one", "Host"), ("two", "Owner"), ("three", "Owner feat. Friend"))]
+    for entry in fixture.third:
+        entry["album_artist"] = "Host"
+    return _published_inventory(fixture, first, *fixture.second_solo, fixture.second, *fixture.third)
+
+
+def _published_inventory(fixture, first, *others):
+    fixture.seed(first, *others)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         fixture.first_album_key = connection.execute("""
             select albums.album_key from library.local_albums albums
@@ -38,7 +64,6 @@ def gallery_inventory(watcher_repair_inventory):
     # publishes both root scopes, so this call may build nothing.
     gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
     fixture.first = first
-    fixture.second = second
     fixture.view_state = browse._root_sidebar_view_state({})
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         fixture.context = gallery.gallery_projection_context(connection)
@@ -1047,3 +1072,120 @@ def test_the_header_keeps_its_artist_count_by_key_through_every_patch(gallery_in
     assert payload["album_count"] == 3 and "artist_count" not in payload
     patch(None, [row("Epsilon", "e-1")])
     assert counts() == (1, 1)
+
+
+def _root_artist_ids(connection, fixture):
+    return {row["artist_id"]: row["artist_name"] for row in connection.execute("""
+        select artist_id, artist_name from library.gallery_membership_artists
+        where library_id=%s and scope_key=%s""",
+        (fixture.context["library_id"], gallery.gallery_projection_scope_key(fixture.view_state))).fetchall()}
+
+
+def _patch_collaboration_albums(fixture, *, resolved):
+    """A keyed save of the two collaboration albums: they are touched (which journals it and moves the generation), then
+    patched into every header, with the aliases read from the published entries or handed over as resolved."""
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config)
+    alias_to_canonical = dict(repository._load_relation_alias_maps()["alias_to_canonical"])
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        albums = connection.execute("""
+            select distinct albums.id, albums.album_key from library.local_albums albums
+            join library.local_tracks tracks on tracks.album_id=albums.id
+            join library.local_track_files files on files.track_id=tracks.id where files.private_path = any(%s)
+            order by albums.id
+        """, ([fixture.second["path"], fixture.third[-1]["path"]],)).fetchall()
+        assert len(albums) == 2, albums
+        expected = gallery.gallery_membership_baseline(connection)["headers"][0]["source_generation"]
+        connection.execute("update library.local_albums set title=title where id = any(%s)",
+                           ([album["id"] for album in albums],))
+        gallery.patch_gallery_membership_in_transaction(
+            connection, fixture.config, affected_album_ids=[album["id"] for album in albums],
+            affected_album_keys=[album["album_key"] for album in albums],
+            alias_to_canonical=alias_to_canonical, expected_generation=expected,
+            resolved_alias_names=sorted({*alias_to_canonical, "Owner", "Host", "Owner feat. Guest",
+                                         "Owner feat. Friend"}) if resolved else None,
+        )
+        connection.commit()
+        return _root_artist_ids(connection, fixture)
+
+
+@pytest.mark.parametrize("resolved", [False, True], ids=["published-aliases", "resolved-aliases"])
+def test_a_keyed_save_files_a_collaboration_album_where_the_complete_build_does(collaboration_inventory, resolved):
+    """A keyed save of the album with the "Owner feat. Guest" track lists the artists the complete build lists,
+    whether the aliases come from the published entries or from the caller."""
+    fixture = collaboration_inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        complete = _root_artist_ids(connection, fixture)
+
+    assert _patch_collaboration_albums(fixture, resolved=resolved) == complete
+
+
+def test_an_album_a_keyed_save_filed_under_the_main_artist_returns_to_its_own_at_the_next_save(
+        collaboration_inventory, monkeypatch):
+    """An album an earlier keyed save filed apart from the complete build (every alias applied, collaboration
+    aliases included) is filed as the complete build files it at its next keyed save."""
+    fixture = collaboration_inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        complete = _root_artist_ids(connection, fixture)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(browse, "_root_browse_alias_to_canonical", lambda aliases: dict(aliases))
+        filed = _patch_collaboration_albums(fixture, resolved=False)
+    assert filed != complete, f"the earlier save filed the album apart from the complete build: {filed}"
+
+    assert _patch_collaboration_albums(fixture, resolved=False) == complete
+
+
+def test_a_scan_files_a_collaboration_album_where_the_complete_build_does(collaboration_inventory, monkeypatch):
+    """A scan that finds the album with the "Owner feat. Guest" track changed publishes it through the keyed
+    journal drain it queues, and the list is what a complete build of the same library lists."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+
+    fixture = collaboration_inventory
+    # The drain runs below on this thread, not queued behind the scan's save.
+    monkeypatch.setattr(gallery, "_queue", lambda *_a, **_k: None)
+    # A new track by a new artist is a change the album's relations see (they keep one location per folder, so
+    # another track by its own artist is not), so the scan journals it.
+    added = fixture.entry("Owner/Second/six.flac", album="Second", artist="Newcomer")
+    entries = (fixture.first, *fixture.second_solo, fixture.second, added, *fixture.third)
+    # As a quick scan publishes a changed folder: its entries, by key.
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={item["path"]: item for item in (*fixture.second_solo, fixture.second, added)})
+    drained = drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
+    assert drained.get("updated") and not drained.get("gallery_rebuild_required"), (
+        f"the scan's album is published by the keyed drain: {drained}")
+    keyed = _root_artist_names(fixture)
+
+    fixture.seed(*entries)
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+
+    assert keyed == _root_artist_names(fixture)
+
+
+def _root_artist_names(fixture):
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        return sorted(_root_artist_ids(connection, fixture).values())
+
+
+def test_a_scan_that_splits_a_credit_stored_whole_lists_what_a_complete_build_lists(collaboration_inventory, monkeypatch):
+    """The album's "Owner feat. Guest" track as an older reader stored it, whole: the next scan splits it without a
+    read (reader 10) and its keyed drain lists the artists a complete build of the repaired library lists."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+    from music_app.services.metadata import upgrade_stored_file_entry
+
+    fixture = collaboration_inventory
+    assert "Owner feat. Guest" in _root_artist_names(fixture), "the whole credit has its own entry before the repair"
+    repaired = upgrade_stored_file_entry({**fixture.second, "metadata_schema_version": 9})
+    assert repaired["artists"] == ["Owner", "Guest"] and repaired["artist"] == "Owner feat. Guest"
+    entries = (fixture.first, *fixture.second_solo, repaired, *fixture.third)
+    monkeypatch.setattr(gallery, "_queue", lambda *_a, **_k: None)
+    # As a quick scan publishes the folder whose stored credit the upgrade changed: its entries, by key.
+    fixture.adapter.persist_targeted_inventory_mutation(
+        root_id="repair-main", active_file_entries={item["path"]: item for item in (*fixture.second_solo, repaired)})
+    drained = drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
+    assert drained.get("updated") and not drained.get("gallery_rebuild_required"), drained
+    keyed = _root_artist_names(fixture)
+
+    fixture.seed(*entries)
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+
+    assert "Owner feat. Guest" not in keyed
+    assert keyed == _root_artist_names(fixture)

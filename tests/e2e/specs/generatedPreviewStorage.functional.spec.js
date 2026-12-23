@@ -7,7 +7,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
-import { holdRecordedPreviews, previewTheMoveWaitsOn, waitForRecordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
+import { holdRecordedPreviews, previewTheMoveWaitsOn, releaseTheMove, waitForRecordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
@@ -314,7 +314,7 @@ test(
           fs.mkdirSync(path.join(albumCacheRoot, 'cover_variants', 'ee'), { recursive: true });
           fs.writeFileSync(path.join(albumCacheRoot, lateRelative), regenerated);
           initialHashes[lateRelative] = createHash('sha256').update(regenerated).digest('hex');
-          await hold.release();
+          await releaseTheMove(hold, missingRelative);
         } finally {
           await hold.dispose();
           // A failure before the move reached the held previews puts the album's previews back as they were.

@@ -82,3 +82,39 @@ export async function previewTheMoveWaitsOn({ timeout = 60_000 } = {}) {
   expect(waitingOn, 'the move waits on one held preview').toHaveLength(1);
   return waitingOn[0];
 }
+
+const ALBUM_PREVIEW_PATH = "replace(inventory.album_preview_path, E'\\\\', '/')";
+
+// The move's item for this preview as other sessions see it: its committed status, and its finished_at, which
+// complete_item sets to its own transaction's start, just before it waits on the held row.
+async function heldMoveItem(relative) {
+  likeAnyAlbumPreview([relative]);
+  const [status = '', finishedAt = ''] = lines(await runIsolatedSetupStatement(`
+    select item.status, coalesce(to_char(item.finished_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), '')
+    from app.generated_preview_relocation_items item
+    join app.generated_preview_storage storage on storage.storage_key = 1 and item.operation_id = storage.operation_id
+    join app.generated_preview_inventory inventory on inventory.id = item.inventory_id
+    where ${ALBUM_PREVIEW_PATH} like '%${ALBUM_CACHE}${relative}';
+  `)).join('|').split('|');
+  return { status, finishedAt };
+}
+
+// Releases the hold on the preview the move waits on and records how long the move waited and that it finished
+// only after the release: while held, its item still reads 'running' to everyone else.
+export async function releaseTheMove(hold, relative) {
+  const beforeRelease = await heldMoveItem(relative);
+  expect(beforeRelease.status, 'the move has not finished the held preview before the release').toBe('running');
+  await hold.release();
+  const releasedAt = Date.now();
+  let after = beforeRelease;
+  await expect.poll(async () => (after = await heldMoveItem(relative)).status, {
+    timeout: 30_000, message: 'the move should finish the held preview after the release',
+  }).not.toBe('running');
+  const record = {
+    relative, statusBeforeRelease: beforeRelease.status, statusAfterRelease: after.status,
+    waitedMs: releasedAt - Date.parse(after.finishedAt), releasedAt: new Date(releasedAt).toISOString(),
+    moveWaitStartedAt: after.finishedAt,
+  };
+  console.log(`[preview-hold] ${JSON.stringify(record)}`);
+  return record;
+}

@@ -3250,12 +3250,16 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
     if root is None:
         raise RuntimeError("Canonical cover fixture must resolve to an album root before startup")
     repository = LocalCoverInventoryRepository(inventory_config)
-    candidates = discover_local_cover_inventory(root, inventory_config)
     published = repository.get(root)
-    if (
+    current = (
         published and published["available"] and published["complete"] and not published["error"]
-        and published["candidates"] == candidates and repository.root_for_tracks(paths) == root
-    ):
+        and repository.root_for_tracks(paths) == root
+    )
+    if current and _published_cover_files_unchanged(published["candidates"], root, inventory_config):
+        # An earlier start of this image published this inventory, and its files are byte for byte the same.
+        return
+    candidates = discover_local_cover_inventory(root, inventory_config)
+    if current and published["candidates"] == candidates:
         # An earlier start of this image published exactly this inventory (P9-CI-033).
         return
     pending_before = _pending_relation_marks(database_url)
@@ -3273,6 +3277,35 @@ def seed_cover_lookup_local_inventory(database_url, library_root):
         ensure_pending_relation_projection_ready({"ALBUM_HAVEN_APP_DATABASE_URL": database_url}, keyed_only=True)
         if _pending_relation_marks(database_url):
             raise RuntimeError("The cover inventory seed left pending relation marks after its keyed replay")
+
+
+def _published_cover_files_unchanged(candidates, root, config):
+    """Whether the album folder holds exactly the published cover files, each with its published hash.
+
+    Discovering them again decodes every picture for its signature, about 1.4 s of each start (P9-CI-031). A
+    candidate's dimensions and signature derive only from its bytes and the app code, and the app code is part of
+    the image's key (functional-golden-image.py, appSha256), so the same bytes keep what the earlier start stored.
+    The folder is listed by the app's own lister, from its real spelling as discovery lists it. A disc folder,
+    whose listing also takes in its parent's art, always goes the complete way.
+    """
+    from music_app.services.cover_state import _file_sha256, _iter_local_image_paths
+    from music_app.services.cover_workflow import is_disc_like_folder
+    from music_app.services.local_cover_inventory import root_key
+
+    real = os.path.realpath(str(root))
+    folder = Path(real if root_key(real) == root_key(root) else root)
+    if is_disc_like_folder(folder):
+        return False
+    try:
+        listed = {str(path) for path in _iter_local_image_paths(folder, set(config["IMAGE_EXTENSIONS"]))}
+        return (
+            listed == {str(candidate["path"]) for candidate in candidates}
+            and len(listed) == len(candidates)
+            and all("picture_signature" in candidate for candidate in candidates)
+            and all(_file_sha256(Path(candidate["path"])) == candidate["sha256"] for candidate in candidates)
+        )
+    except OSError:
+        return False
 
 
 def _pending_relation_marks(database_url):

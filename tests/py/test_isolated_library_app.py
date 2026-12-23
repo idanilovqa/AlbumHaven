@@ -6456,6 +6456,92 @@ def test_cover_inventory_seed_republishes_only_what_changed(tmp_path, monkeypatc
     assert done == writes
 
 
+def _seed_with_real_covers(tmp_path, monkeypatch, change=None):
+    """Runs the seed on a real album folder whose inventory an earlier start published; returns the picture
+    signatures it computed and what it wrote. ``change`` alters the folder after the publish."""
+    import hashlib
+    import os
+
+    import psycopg
+    from PIL import Image
+    from music_app.services import cover_workflow, local_cover_inventory, picture_signature
+
+    root = tmp_path / "Mastodon" / "Crack The Skye"
+    root.mkdir(parents=True)
+    Image.new("RGB", (40, 40), (200, 30, 30)).save(root / "cover.jpg")
+    Image.new("RGB", (30, 30), (30, 30, 200)).save(root / "back.png")
+    real = Path(os.path.realpath(root))
+    published = {"available": True, "complete": True, "error": None, "candidates": [
+        {"path": str(real / name), "sha256": hashlib.sha256((real / name).read_bytes()).hexdigest(),
+         "picture_signature": "stored"}
+        for name in ("back.png", "cover.jpg")
+    ]}
+    if change is not None:
+        change(root)
+    signatures, done = [], []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def execute(self, *_args):
+            return [("track.mp3",)]
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def get(self, _root):
+            return published
+
+        def root_for_tracks(self, _paths):
+            return root
+
+        def request_context(self, *_args, **_kwargs):
+            done.append("context")
+
+        def publish_context(self, *_args, **_kwargs):
+            done.append("publish-context")
+
+        def publish(self, *_args, **_kwargs):
+            done.append("publish")
+
+    real_signature = picture_signature.picture_signature
+    monkeypatch.setattr(picture_signature, "picture_signature",
+                        lambda path: signatures.append(path) or real_signature(path))
+    monkeypatch.setattr(psycopg, "connect", lambda _url: Connection())
+    monkeypatch.setattr(cover_workflow, "resolve_album_root_from_track_paths", lambda _config, _paths: root)
+    monkeypatch.setattr(local_cover_inventory, "LocalCoverInventoryRepository", Repository)
+    monkeypatch.setattr(isolatedLibraryApp, "_pending_relation_marks", lambda _url: False)
+    isolatedLibraryApp.seed_cover_lookup_local_inventory("postgresql://fixture", tmp_path)
+    return signatures, done
+
+
+def test_cover_inventory_seed_trusts_an_unchanged_folder_without_decoding_a_picture(tmp_path, monkeypatch):
+    # P9-CI-031: decoding the covers for their signatures took about 1.4 s of every isolated app's start. The same
+    # files, byte for byte, keep the signatures an earlier start of this image stored (the app code is in its key).
+    signatures, done = _seed_with_real_covers(tmp_path, monkeypatch)
+
+    assert signatures == []
+    assert done == []
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda root: (root / "cover.jpg").write_bytes((root / "cover.jpg").read_bytes() + b"\0"), id="changed-file"),
+    pytest.param(lambda root: (root / "back.png").replace(root / "folder.png"), id="renamed-file"),
+    pytest.param(lambda root: (root / "extra.jpg").write_bytes((root / "cover.jpg").read_bytes()), id="added-file"),
+    pytest.param(lambda root: (root / "back.png").unlink(), id="removed-file"),
+])
+def test_cover_inventory_seed_reads_a_changed_folder_the_complete_way(tmp_path, monkeypatch, change):
+    signatures, done = _seed_with_real_covers(tmp_path, monkeypatch, change)
+
+    assert signatures, "a changed folder is discovered again, signatures included"
+    assert done == ["context", "publish-context", "publish"]
+
+
 @pytest.mark.parametrize("pending, drains", [
     # ready: nothing pending before, the publish marks the album -> the seed drains its own mark.
     ([False, True, False], 1),

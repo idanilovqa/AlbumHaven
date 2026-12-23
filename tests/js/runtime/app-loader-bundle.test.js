@@ -110,6 +110,7 @@ const expectedRuntimeOrder = [
   'utility-renderers-and-actions.js',
   'utility-loop-playback.js',
   'tag-editor-reorder.js',
+  'rating-choice-dialog.js',
   'utility-loaders-and-cover-lookup.js',
   'cover-lookup-modal-and-drawer.js',
   'preview-move-attention.js',

@@ -76,6 +76,7 @@
       "js/runtime/utility-renderers-and-actions.js",
       "js/runtime/utility-loop-playback.js",
       "js/runtime/tag-editor-reorder.js",
+      "js/runtime/rating-choice-dialog.js",
       "js/runtime/utility-loaders-and-cover-lookup.js",
       "js/runtime/cover-lookup-modal-and-drawer.js",
       "js/runtime/preview-move-attention.js",
@@ -643,6 +644,15 @@
     }
   },
   "modules": {
+    "js/runtime/rating-choice-dialog.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/session-csrf-fetch.js": {
       "requires": [],
       "hostReads": []
@@ -1506,6 +1516,7 @@
         "js/runtime/player-loop-playback.js",
         "js/runtime/problem-exclusion-mutations.js",
         "js/runtime/problematic-album-helpers.js",
+        "js/runtime/rating-choice-dialog.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/shell-navigation-drawer.js",

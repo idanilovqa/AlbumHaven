@@ -9016,6 +9016,21 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/rating-choice-dialog.js#chooseRatingToKeep",
+      "action": "Pick the copy whose rating to keep in the rating choice dialog",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/rating-choice-dialog.js#chooseRatingToKeep:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/rating-choice-dialog.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/save-fold-decisions.js#<top-level>",
       "action": "Show another page's save in this page: storage listeners installed by <top-level>",
       "entrypoints": [

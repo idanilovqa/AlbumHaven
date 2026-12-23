@@ -390,12 +390,17 @@ test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jo
 // change to the copy, and each definition reads its own list behind the empty-list guard.
 test('a split job and its copy are one source but for id, needs, if and matrix list', () => {
   const validator = require(validatorPath);
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
-  assert.deepEqual(validator.splitDefinitionErrors(workflow), []);
+  // A Windows checkout ends its lines with CRLF (core.autocrlf): the rule holds on both, and each drift below is
+  // written on LF lines and checked with either line end, so no mutation passes because its text was not found.
+  const checkedOut = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = checkedOut.replace(/\r\n/g, '\n');
+  for (const lineEnds of [workflow, workflow.replace(/\n/g, '\r\n')]) assert.deepEqual(validator.splitDefinitionErrors(lineEnds), []);
   const drift = (job, pattern, replacement, expected) => {
     const changed = replaceInJob(workflow, job, pattern, replacement);
     assert.notEqual(changed, workflow);
-    assert.match(validator.splitDefinitionErrors(changed).join('\n'), expected);
+    for (const lineEnds of [changed, changed.replace(/\n/g, '\r\n')]) {
+      assert.match(validator.splitDefinitionErrors(lineEnds).join('\n'), expected);
+    }
   };
   // A key written out instead of aliased, though the same today.
   drift('test_android_instrumentation_wave2', /    runs-on: \*instrumentation-runs-on\n/, '    runs-on: ubuntu-latest\n',

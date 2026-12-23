@@ -1,0 +1,209 @@
+"""Edit Tags asks which rating to keep when a save joins albums, on real Postgres.
+
+An album is joined only when the save leaves it with no tracks, all of them going to one album: an album that
+already exists, or a new one that two or more emptied albums make. Tracks that split off ask nothing. The choice is
+checked against this account's ratings once more inside the structural save's own transaction and written there;
+a rating changed in between writes no choice, so the destination keeps the rating it has.
+"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from music_app.services.rating_choice import CHOSEN_PROVENANCE, RatingChoiceRequired
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_stray_fold_decision import PLAIN, TITLES, _album
+
+SECRET = {"hmac": {"secret": "test-only-secret-for-rating-choice-refs", "key_version": 1}}
+ONE_TRACK = (("Fourth Song", 190),)
+
+
+def _into_an_existing_album(fixture):
+    kept, joining = _album(fixture, "One", PLAIN), _album(fixture, "Two", "Loud Winter", titles=ONE_TRACK)
+    return kept + joining, joining, {"album": PLAIN}, [[kept, joining]]
+
+
+def _one_track_of_three_moves(fixture):
+    kept, leaving = _album(fixture, "One", PLAIN), _album(fixture, "Two", "Loud Winter",
+                                                          titles=(("Fourth Song", 190), *TITLES[1:]))
+    return kept + leaving, leaving[:1], {"album": PLAIN}, []
+
+
+def _two_emptied_into_a_new_album(fixture):
+    first = _album(fixture, "A", "Loud Winter", titles=ONE_TRACK)
+    second = _album(fixture, "B", "Cold Spring", titles=(("Fifth Song", 200),))
+    return first + second, first + second, {"album": "New Harbor"}, [[first, second]]
+
+
+def _a_join_beside_a_split(fixture):
+    kept, joining = _album(fixture, "One", PLAIN), _album(fixture, "Two", "Loud Winter", titles=ONE_TRACK)
+    split = _album(fixture, "Three", "Cold Spring", titles=(("Fifth Song", 200), ("Sixth Song", 180)))
+    return kept + joining + split, joining + split[:1], {"album": PLAIN}, [[kept, joining]]
+
+
+JOINS = [_into_an_existing_album, _one_track_of_three_moves, _two_emptied_into_a_new_album, _a_join_beside_a_split]
+
+
+def _keys_by_path(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return {row["private_path"]: row["album_key"] for row in connection.execute(
+            """select files.private_path, albums.album_key from library.local_track_files files
+               join library.local_tracks tracks on tracks.id = files.track_id
+               join library.local_albums albums on albums.id = tracks.album_id""")}
+
+
+def _entries(edited, changes):
+    previous = {entry["path"]: dict(entry) for entry in edited}
+    return previous, {path: {**entry, **changes} for path, entry in previous.items()}
+
+
+@pytest.mark.parametrize("edit", JOINS, ids=lambda edit: edit.__name__.strip("_"))
+def test_live_only_albums_the_save_empties_into_one_album_are_joined(watcher_repair_inventory, edit):
+    from music_app.services.stray_fold_decision import joined_albums
+
+    fixture = watcher_repair_inventory
+    seeded, edited, changes, expected = edit(fixture)
+    fixture.seed(*seeded)
+    keys = _keys_by_path(fixture)
+    previous, updated = _entries(edited, changes)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        connection.execute("set transaction read only")
+        joins = joined_albums(connection, previous_entries=previous, updated_entries=updated,
+                              changed_fields=set(changes))
+
+    assert sorted(sorted(join["album_keys"]) for join in joins) == sorted(
+        sorted({keys[entries[0]["path"]] for entries in albums}) for albums in expected)
+
+
+def _account(fixture, name="Second Listener"):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return connection.execute("insert into app.accounts (display_name, account_kind) values (%s, 'user')"
+                                  " returning id", (name,)).fetchone()["id"]
+
+
+@pytest.fixture
+def joined(watcher_repair_inventory):  # noqa: F811 - fixture
+    fixture = watcher_repair_inventory
+    seeded, edited, changes, _expected = _into_an_existing_album(fixture)
+    fixture.seed(*seeded)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    return SimpleNamespace(fixture=fixture, edited=edited, changes=changes, account_id=owner["account_id"],
+                           library_id=owner["id"], kept=keys[seeded[0]["path"]], joining=keys[edited[0]["path"]])
+
+
+def _rate(joined, ratings, account_id=None, provenance="file_tag_scan"):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        for key, rating in ratings.items():
+            connection.execute(
+                """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+                   values (%s, %s, %s, %s, %s)
+                   on conflict (account_id, library_id, album_key)
+                   do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()""",
+                (account_id or joined.account_id, joined.library_id, key, rating, provenance))
+
+
+def _ratings(joined, account_id=None):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        return {row["album_key"]: (row["rating"], row["provenance"]) for row in connection.execute(
+            "select album_key, rating, provenance from app.album_ratings where account_id = %s",
+            (account_id or joined.account_id,))}
+
+
+def _chosen_entries(joined):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        return [row["payload"]["message"] for row in connection.execute(
+            "select payload from ops.log_history_events where payload ->> 'event_type' = 'album_rating_chosen'")]
+
+
+def _rule(joined):
+    from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
+
+    return EditTagsRatingChoice({**joined.fixture.config, **SECRET}, connect=isolatedPostgres._connect)
+
+
+def _check(joined, choice=None):
+    previous, updated = _entries(joined.edited, joined.changes)
+    return _rule(joined).check(account_id=joined.account_id, previous_entries=previous, updated_entries=updated,
+                               changed_fields=set(joined.changes), choice=choice)
+
+
+def _save(joined, plan):
+    from music_app.services.edit_tags_rating_choice import apply_in_transaction
+
+    previous, updated = _entries(joined.edited, joined.changes)
+    joined.fixture.adapter.persist_structural_tag_edit(
+        changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
+        changed_field_names=set(joined.changes), rebuild_relation_projection=True,
+        before_commit=lambda connection: apply_in_transaction(connection, plan))
+    return _keys_by_path(joined.fixture)[joined.edited[0]["path"]]
+
+
+def _choose(joined, key):
+    with pytest.raises(RatingChoiceRequired) as raised:
+        _check(joined)
+    return raised.value.payload, _check(joined, {"copy_ref": key, "ratings_ref": raised.value.payload["ratings_ref"]})
+
+
+@pytest.mark.parametrize("ratings", [(6, 6), (6, None), (None, 8), (None, None)],
+                         ids=["same", "kept-only", "joining-only", "none"])
+def test_live_equal_ratings_or_one_rated_album_ask_nothing_and_write_nothing(joined, ratings):
+    _rate(joined, {key: rating for key, rating in zip((joined.kept, joined.joining), ratings) if rating})
+    before = _ratings(joined)
+
+    assert _check(joined) is None
+    assert _ratings(joined) == before
+
+
+def test_live_the_chosen_rating_commits_with_the_join_and_this_account_keeps_one_entry(joined):
+    listener = _account(joined.fixture)
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _rate(joined, {joined.joining: 4}, account_id=listener)
+
+    payload, plan = _choose(joined, joined.joining)
+    assert sorted(copy["rating"] for copy in payload["copies"]) == [6, 8]
+    assert _ratings(joined)[joined.kept] == (6, "file_tag_scan"), "asking wrote a rating"
+    destination = _save(joined, plan)
+
+    assert destination == joined.kept
+    assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}, "the emptied album's row was left"
+    assert len(_chosen_entries(joined)) == 1
+    # Another account's rating of the emptied album is carried as the join always carried it.
+    assert _ratings(joined, listener)[joined.kept] == (4, "file_tag_scan")
+
+
+def test_live_a_rating_changed_after_the_check_writes_no_choice_and_the_destination_keeps_its_own(joined):
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _payload, plan = _choose(joined, joined.joining)
+    _rate(joined, {joined.kept: 3}, provenance="user")
+
+    _save(joined, plan)
+
+    assert _ratings(joined)[joined.kept] == (3, "user")
+    assert _ratings(joined)[joined.joining] == (8, "file_tag_scan"), "a rating the choice did not resolve went"
+    assert _chosen_entries(joined) == []
+
+
+def test_live_two_albums_emptied_into_a_new_album_take_the_chosen_rating(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    seeded, edited, changes, _expected = _two_emptied_into_a_new_album(fixture)
+    fixture.seed(*seeded)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    first, second = keys[edited[0]["path"]], keys[edited[1]["path"]]
+    joined = SimpleNamespace(fixture=fixture, edited=edited, changes=changes, account_id=owner["account_id"],
+                             library_id=owner["id"], kept=first, joining=second)
+    _rate(joined, {first: 5, second: 9})
+
+    _payload, plan = _choose(joined, second)
+    destination = _save(joined, plan)
+
+    assert _keys_by_path(fixture)[edited[1]["path"]] == destination
+    assert _ratings(joined) == {destination: (9, CHOSEN_PROVENANCE)}
+    assert len(_chosen_entries(joined)) == 1

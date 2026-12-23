@@ -1448,6 +1448,63 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
     assert queued[0]["exception_updates"] == {track_path: ""}
 
 
+def _rating_choice_save(config, check):
+    track_path = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "song.mp3").resolve())
+    events: list[object] = []
+    queued: list[dict[str, object]] = []
+    result = handle_edit_tags_request(
+        album={"name": "Album Two", "album_artist": "Artist", "tracks": [{"path": track_path}]},
+        updates={track_path: {"album": "Album"}},
+        requested_track_paths={track_path},
+        config=config,
+        logger=_logger_stub(),
+        get_state=lambda: {"file_cache": {track_path: {"path": track_path, "album": "Album Two",
+                                                        "album_artist": "Artist"}},
+                           "separate_release_keys": set()},
+        create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **kwargs: queued.append(dict(kwargs)),
+        apply_repairs_worker=lambda path, repairs: events.append(("media", path)) or (path, True, list(repairs)),
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs, "path": str(path)},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [],
+        load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=lambda value: str(value or "").strip(),
+        append_log_history=lambda *_args, **_kwargs: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        structural_edit_fields={"album"},
+        edit_write_workers=1,
+        save_track_exception_override=lambda *_args: None,
+        prevalidate_structural_tag_edit=lambda **_kwargs: None,
+        prepare_tag_edit_intent=lambda *, changes: events.append(("prepared",)) or "intent-1",
+        mark_tag_edit_files_verified=lambda intent_id: events.append(("verified",)),
+        check_rating_choice=lambda updates: events.append(("checked", sorted(updates))) or check(),
+    )
+    return track_path, result, events, queued
+
+
+def test_edit_tags_asks_which_rating_to_keep_before_it_journals_or_writes_anything(config):
+    from music_app.services.rating_choice import RatingChoiceRequired
+
+    def refuse():
+        raise RatingChoiceRequired({"error": "rating_choice_required", "ratings_ref": "rc1.1.x", "copies": []})
+
+    track_path, result, events, queued = _rating_choice_save(config, refuse)
+
+    assert result == ({"ok": False, "error": "rating_choice_required", "ratings_ref": "rc1.1.x", "copies": []}, 409)
+    assert events == [("checked", [track_path])], "the save journaled or wrote before asking"
+    assert queued == []
+
+
+def test_edit_tags_hands_the_checked_choice_to_the_save_task_and_none_when_nothing_was_asked(config):
+    plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}
+
+    track_path, _result, events, queued = _rating_choice_save(config, lambda: plan)
+    assert events[:2] == [("checked", [track_path]), ("prepared",)]
+    assert queued[0]["rating_choice"] == plan
+
+    _track_path, _result, _events, queued = _rating_choice_save(config, lambda: None)
+    assert "rating_choice" not in queued[0]
+
+
 def test_edit_tags_checkpoint_failure_after_media_write_still_queues_intent_finalization(
     config,
 ):

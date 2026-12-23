@@ -50,6 +50,16 @@ const refusal = ref => ({
 const plain = value => JSON.parse(JSON.stringify(value));
 const done = { status: 200, json: async () => ({ ok: true, moved: 5 }) };
 
+test('with multiple, each join is asked in turn and every answer goes with the next send', async () => {
+  const { context } = load(() => 1);
+  const sent = [];
+  const replies = [refusal('rc1.1.a'), refusal('rc1.1.b'), done];
+  await context.sendWithRatingChoice(async extra => { sent.push(extra); return replies.shift(); }, { multiple: true });
+
+  assert.deepEqual(plain(sent), [{}, { rating_choice: [{ copy_ref: 'copy-1', ratings_ref: 'rc1.1.a' }] },
+    { rating_choice: [{ copy_ref: 'copy-1', ratings_ref: 'rc1.1.a' }, { copy_ref: 'copy-1', ratings_ref: 'rc1.1.b' }] }]);
+});
+
 test('a refused request asks once and goes again with the chosen copy and the ratings ref', async () => {
   const { context, dialogs } = load(() => 1);
   const sent = [];

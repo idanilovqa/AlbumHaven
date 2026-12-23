@@ -697,8 +697,10 @@ class _TagEditIntentFinalizer:
     never lists them even when the save's own narrowing write failed. Without an intent the commit and failure
     steps do nothing, and there is no step that completes it on its own."""
 
-    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str]) -> None:
+    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str],
+                 rating_choice: object = None) -> None:
         self._config = config
+        self._rating_choice = rating_choice
         self._intent_id = intent_id
         self._exception_updates = exception_updates
         self._narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
@@ -714,9 +716,15 @@ class _TagEditIntentFinalizer:
             intent_id if isinstance(config, Mapping) else "",
             dict(options.pop("exception_updates", {}) or {}),
             list(options.pop("tag_edit_unsaved_paths", ()) or ()),
+            options.pop("rating_choice", None),
         )
 
     def before_commit(self, connection) -> object:
+        if self._rating_choice:
+            from music_app.services.edit_tags_rating_choice import apply_in_transaction
+
+            # Marked for a future tag write: the choice stays in the app, the files' rating tags as they are.
+            apply_in_transaction(connection, self._rating_choice)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(
@@ -735,6 +743,31 @@ class _TagEditIntentFinalizer:
             )
         else:
             self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
+
+
+def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object):
+    """The rating question of a save that joins albums: read once, by the edited files, right before the save
+    writes anything (edit_tags_rating_choice)."""
+    def check(updates):
+        from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
+        from music_app.services.library_roots import get_library_roots
+        from music_app.services.stray_fold_decision import save_entries
+
+        from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
+
+        # A save that moves no track to another album joins nothing: it reads nothing.
+        if not any(set(values) - _TARGETED_INVENTORY_EDIT_FIELDS for values in updates.values()
+                   if isinstance(values, Mapping)):
+            return None
+        entries = save_entries(config, {str(path): values for path, values in updates.items()})
+        if entries is None or not entries[2] - _TARGETED_INVENTORY_EDIT_FIELDS:
+            return None
+        previous, updated, changed_fields = entries
+        return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
+            account_id=account_id, previous_entries=previous, updated_entries=updated,
+            changed_fields=changed_fields, choice=choice)
+
+    return check
 
 
 def _verified_save_catch_up(config, tag_edit_intent_id: str):
@@ -2710,6 +2743,10 @@ async def _run_edit_tags_payload(
             return verified
 
         handler_options["validate_proposals"] = validate_proposals
+    account_id = getattr(getattr(request.state, "current_actor", None), "account_id", None)
+    if account_id is not None:
+        handler_options["check_rating_choice"] = _edit_tags_rating_check(
+            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"))
     handler_options["reservation_wait_ms"] = reservation_wait_ms
     handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(

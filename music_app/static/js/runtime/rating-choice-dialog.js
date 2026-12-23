@@ -53,12 +53,15 @@ function chooseRatingToKeep(payload, { album = null } = {}) {
 // choice; the server asks again when the ratings changed meanwhile. Resolves to {response, payload}, or null
 // when the user cancelled (nothing was changed).
 async function sendWithRatingChoice(send, options = {}) {
-  let choice = null;
+  // `multiple`: one action may join several albums, each asked in turn; every answer goes with the next send.
+  const choices = [];
   for (;;) {
-    const response = await send(choice ? { rating_choice: choice } : {});
+    const choice = options.multiple ? choices.slice() : choices[choices.length - 1];
+    const response = await send(choices.length ? { rating_choice: choice } : {});
     const payload = await response.json().catch(() => ({}));
     if (response.status !== 409 || payload?.error !== 'rating_choice_required') return { response, payload };
-    choice = await chooseRatingToKeep(payload, options);
-    if (!choice) return null;
+    const answer = await chooseRatingToKeep(payload, options);
+    if (!answer) return null;
+    choices.push(answer);
   }
 }

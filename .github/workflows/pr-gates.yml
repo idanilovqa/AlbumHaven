@@ -1975,13 +1975,10 @@ jobs:
           PLAN_SHA256: ${{ needs.review_scope.outputs.plan_sha256 }}
           LANES_JSON: ${{ toJSON(matrix.job.lanes) }}
         run: |
-          # The plan's shortest functional job also measures restoring a migrated cluster after its lanes (run-functional-job.ps1).
-          $shortest = node scripts/ci/plan-ci.cjs shortest-functional-job --plan "$env:RUNNER_TEMP\ci-plan\ci-plan.json"
           .\scripts\ci\run-functional-job.ps1 `
             -Lanes @($env:LANES_JSON | ConvertFrom-Json) `
             -DatabaseSuffix "f_${{ github.run_id }}_${{ github.run_attempt }}_${{ strategy.job-index }}" `
-            -RunArguments @("--plan=$env:RUNNER_TEMP\ci-plan\ci-plan.json", "--plan-sha256=$env:PLAN_SHA256") `
-            -MeasureRestore:($shortest -ceq '${{ matrix.job.name }}')
+            -RunArguments @("--plan=$env:RUNNER_TEMP\ci-plan\ci-plan.json", "--plan-sha256=$env:PLAN_SHA256")
 
       # The job's time report (scripts/ci/functional-times-report.cjs): each planned case its lanes ran, from their
       # blobs, with the job's time from the runner's start of the job, for the gate's exactly-once check and ci_times;
@@ -3846,7 +3843,9 @@ jobs:
   # Start order (P9 CI follow-up): GitHub has no job priority, and jobs created together start in no set order
   # (run 50980247423 started the functional matrix last). The account runs 40 jobs at once, so the long jobs
   # must take the first slots. The jobs of wave two in tests/ci/ci-waves.json need this job, so GitHub creates
-  # them, and queues them behind the long jobs, about a minute later.
+  # them only when it ends, after the long jobs. No timer: GitHub starts queued jobs in the order it created them
+  # (run 51250441294, with the account full, started its last queued wave-one jobs at 277-359 s, before any job of
+  # wave two, created at 54 s), so the order of creation is the order of start.
   start_wave_two:
     name: Start Wave Two
     needs:
@@ -3857,10 +3856,10 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Let the long jobs queue first
-        run: sleep 45
+      - name: Let the long jobs be created first
+        run: echo "wave one is created; wave two follows"
 
-  # Wave three (tests/ci/ci-waves.json): the shortest jobs, created when this job ends, about a minute after wave two.
+  # Wave three (tests/ci/ci-waves.json): the shortest jobs, created when this job ends, after wave two.
   start_wave_three:
     name: Start Wave Three
     needs:
@@ -3872,8 +3871,8 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Let wave two queue first
-        run: sleep 45
+      - name: Let wave two be created first
+        run: echo "wave two is created; wave three follows"
 
   # The CI planner's time store (scripts/ci/ci-times.cjs): each run merges the units its jobs ran into the times it
   # planned from and saves them in the Actions cache, whose scope is the trust rule (main's entries are read by all,

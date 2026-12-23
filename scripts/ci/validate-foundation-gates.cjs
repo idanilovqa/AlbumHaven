@@ -52,7 +52,11 @@ function startOrderErrors(workflow) {
     }
     const needs = ['review_scope', 'review_prerequisites', ...starts.slice(index - 1, index)];
     if (needsOf(source).join(',') !== needs.join(',')) errors.push(`${start} must need only ${needs.join(', ')}`);
-    if (!/runs-on: ubuntu-latest/.test(source) || !/run: sleep \d+\n/.test(source)) errors.push(`${start} must only wait, on ubuntu-latest`);
+    // It only orders the waves: one step that echoes, no timer (GitHub starts queued jobs in the order it created them).
+    const runs = [...source.matchAll(/^ +run: (.*)$/gm)].map((match) => match[1]);
+    if (!/runs-on: ubuntu-latest/.test(source) || runs.length !== 1 || !/^echo "[^"$`\\]*"$/.test(runs[0])) {
+      errors.push(`${start} must only order the waves, on ubuntu-latest: one step that echoes, no timer`);
+    }
   });
   for (const [definition, wave] of Object.entries(ciWaves.DEFINITION_WAVES)) {
     const source = jobSource(workflow, definition);

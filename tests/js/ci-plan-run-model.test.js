@@ -170,7 +170,7 @@ test('the run summary sets the real end of the tests against the prediction and 
   assert.match(summary, /\| this run \| 21\.5 \| \|/);
 });
 
-// The account's 40 slots are shared with other runs (orchestrator, 2026-12-23): the slots this run held while one of its
+// The account's 40 slots are shared with other runs: the slots this run held while one of its
 // jobs waited are measured from its jobs, and the summary replays the plan's waves with them as well as with 38.
 test('the run summary says how many slots other runs took and replays the waves with the slots this run had', () => {
   const at = (minutes) => new Date(Date.parse('2026-12-23T04:00:00Z') + minutes * 60000).toISOString();
@@ -198,21 +198,3 @@ test('the run summary says how many slots other runs took and replays the waves 
   assert.match(model.formatRunAgainstModel(plan, running(30, 1, 12), []), /No job of this run waited for a slot\./);
 });
 
-test('the plan\'s shortest functional job measures one migrated-cluster restore after its lanes, and it never fails the job', () => {
-  const { shortestFunctionalJob } = require('../../scripts/ci/plan-ci.cjs');
-  const job = (name, seconds) => ({ suite: 'functional', name, predicted: { usual: seconds } });
-  assert.equal(shortestFunctionalJob({ jobs: [job('functional-job-2', 600), job('functional-job-9', 300), job('functional-job-3', 300),
-    { suite: 'performance', name: 'p', predicted: { usual: 1 } }] }), 'functional-job-3');
-  const fs = require('node:fs');
-  const path = require('node:path');
-  const root = path.join(__dirname, '..', '..');
-  const runner = fs.readFileSync(path.join(root, 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(runner, /\n    if \(\$MeasureRestore\) \{ Measure-MigratedClusterRestore \}\n/);
-  const measure = runner.slice(runner.indexOf('function Measure-MigratedClusterRestore'), runner.indexOf('# A lane server listens'));
-  assert.match(measure, /\} catch \{\n        \$result\.error = \$_\.Exception\.GetType\(\)\.Name\n        Write-Host "::warning::/);
-  assert.match(measure, /'-SkipFixtureLoad'/);
-  for (const step of ['basebackup', 'provision', 'archive', 'extract', 'restoredStart', 'ledger']) assert.match(measure, new RegExp(`& \\$timed '${step}'`));
-  const workflow = readPrGates();
-  assert.match(workflow, /\$shortest = node scripts\/ci\/plan-ci\.cjs shortest-functional-job --plan /);
-  assert.match(workflow, /-MeasureRestore:\(\$shortest -ceq '\$\{\{ matrix\.job\.name \}\}'\)/);
-});

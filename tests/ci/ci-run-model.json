@@ -1,7 +1,8 @@
 {
  "purpose": "The whole-run model the CI planner (scripts/ci/plan-run-model.cjs) uses to choose the functional target and the waves: jobs on the account's slots in the waves of tests/ci/ci-waves.json, each functional and planned job its predicted seconds on the reference machine times a drawn machine's factor (tests/ci/ci-cpu-factors.json) and a drawn residual, each job outside the plan drawn from its measured minutes.",
  "measuredFrom": "pr-gates runs 51232546184, 51240326961, 51250441294 (#518; jobs' started to completed minutes), with the prelude and tail of 51163929914 and 51154232605; residuals are the 52 functional jobs of 51232546184 and 51240326961 with their machine and the run's level taken out (in-sample)",
- "waveStartMinutes": 0.8,
+ "waveStartMinutes": 0.17,
+ "waveStartReason": "A start job only echoes: created to completed it took 54, 54 and 56 s in runs 51250441294, 51277030796 and 51282626774 with a 45 s timer, so 9 to 11 s without it.",
  "preludeMinutes": [
   1.28,
   1.08,
@@ -269,5 +270,5 @@
   "stepSeconds": 60
  },
  "slowestFunctionalP90Seconds": 1050,
- "ruleReason": "Orchestrator, 2026-12-22: of the functional targets whose slowest functional job stays within 17.5 min at p90 (half a minute for the model's own error under the 18-min limit), the plan takes the one with the shortest whole-run p90."
+ "ruleReason": "Of the functional targets whose slowest functional job stays within 17.5 min at p90 (half a minute for the model's own error under the 18-min limit), the plan takes the one with the shortest whole-run p90."
 }

@@ -139,12 +139,6 @@ function waveListOutputs(plan, { performanceRun, copies = '' }) {
   return outputs;
 }
 
-function shortestFunctionalJob(plan) {
-  const jobs = plan.jobs.filter((job) => job.suite === 'functional')
-    .sort((left, right) => left.predicted.usual - right.predicted.usual || left.name.localeCompare(right.name));
-  return jobs[0]?.name || '';
-}
-
 function selectedTargets(selection) {
   return [...new Set(Object.values(selection.performance || {}).flat())];
 }
@@ -442,12 +436,6 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     fs.appendFileSync(argument(rest, '--github-output'), Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8');
     return 0;
   }
-  if (command === 'shortest-functional-job') {
-    // The functional job of the plan that measures a migrated-cluster restore: the shortest predicted, the first by name on a tie.
-    const plan = JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8'));
-    process.stdout.write(shortestFunctionalJob(plan));
-    return 0;
-  }
   if (command === 'local') {
     const all = (name) => rest.flatMap((value, index) => (rest[index - 1] === name ? [value] : []));
     const out = argument(rest, '--out');
@@ -570,7 +558,6 @@ module.exports = {
   matrixOutputs,
   planRun,
   reusedJobIds,
-  shortestFunctionalJob,
   waveListOutputs,
   functionalCoverageErrors,
   verifyRan,

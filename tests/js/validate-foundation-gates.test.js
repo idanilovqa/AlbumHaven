@@ -371,8 +371,12 @@ test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jo
     replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
     /e2e_functional starts in wave one and must not wait for start_wave_two/);
   assertWorkflowDrift(validator, workflow,
-    replaceInJob(workflow, 'start_wave_two', /run: sleep 45/, 'run: npm ci && sleep 45'),
-    /start_wave_two must only wait, on ubuntu-latest/);
+    replaceInJob(workflow, 'start_wave_two', /run: echo "[^"]*"/, 'run: npm ci'),
+    /start_wave_two must only order the waves, on ubuntu-latest: one step that echoes, no timer/);
+  // A timer is back.
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_three', /run: echo "[^"]*"/, 'run: sleep 45'),
+    /start_wave_three must only order the waves, on ubuntu-latest: one step that echoes, no timer/);
   assertWorkflowDrift(validator, workflow,
     replaceInJob(workflow, 'start_wave_three', /      - start_wave_two\r?\n/, ''),
     /start_wave_three must need only review_scope, review_prerequisites, start_wave_two/);
@@ -385,7 +389,7 @@ test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jo
     /names e2e_production_parity, which pr-gates.yml does not define\ne2e_production_parity_two runs with the tests but has no wave/);
 });
 
-// Condition 1 of the copies (orchestrator, 2026-12-22): one source. A copy differs from its original only in its id,
+// One source. A copy differs from its original only in its id,
 // needs, if and matrix list; every other key is an alias of the original's anchor, so a change to the original is a
 // change to the copy, and each definition reads its own list behind the empty-list guard.
 test('a split job and its copy are one source but for id, needs, if and matrix list', () => {

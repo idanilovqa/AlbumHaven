@@ -88,3 +88,15 @@ test('the functional job samples its memory while its lanes run and writes the p
   const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
   assert.match(workflow, /functional-times-report\.cjs --plan [^\n]*`\r?\n\s+--started-at [^\n]*`\r?\n\s+--memory "\$env:RUNNER_TEMP\\functional-job-memory\.json" --summary \$env:GITHUB_STEP_SUMMARY\r?\n/);
 });
+
+test('the report carries the CPU model of the machine the job ran on, only when it is given', () => {
+  const lanes = { 'functional-5': [], 'functional-9': [] };
+  assert.equal(finishFunctionalReport({ plan, job: 'functional-job-3', seconds: 600, lanes, cpu: 'AMD EPYC 7763 64-Core Processor' }).cpu,
+    'AMD EPYC 7763 64-Core Processor');
+  assert.equal('cpu' in finishFunctionalReport({ plan, job: 'functional-job-3', seconds: 600, lanes }), false);
+  const { cpuModel } = require('../../scripts/ci/cpu-sample.cjs');
+  assert.equal(cpuModel(), require('node:os').cpus()[0].model.trim());
+  // The performance shard's report names it the same way.
+  const runner = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'scripts', 'ci', 'run-performance-shard.ps1'), 'utf8');
+  assert.match(runner, /cpu = \[string\]\(& \$nodePath -e "process\.stdout\.write\(require\(process\.argv\[1\]\)\.cpuModel\(\)\)"/);
+});

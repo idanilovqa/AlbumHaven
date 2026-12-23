@@ -14,6 +14,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { cpuModel } = require('./cpu-sample.cjs');
 const { readShardBlobs } = require('./playwright-blob-timings.cjs');
 
 function median(values) {
@@ -28,7 +29,7 @@ function resultKey(config, project, file, title) {
   return [config, project, path.posix.basename(String(file).replaceAll('\\', '/')), title].join('\u0000');
 }
 
-function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memory = null }) {
+function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memory = null, cpu = null }) {
   const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
   if (!planned) throw new Error(`the run's plan has no functional job ${job}`);
   // Every case of the plan by its blob name, so a case that ran in another job keeps its unit and the check names
@@ -68,6 +69,7 @@ function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memor
       'functional:job': Math.max(0, Math.round(seconds - longest)),
     },
     ...(memory ? { memory } : {}),
+    ...(cpu ? { cpu } : {}),
   };
 }
 
@@ -122,6 +124,7 @@ function main(args = process.argv.slice(2), { env = process.env, now = Date.now(
   const memory = memoryFile && fs.existsSync(memoryFile) ? JSON.parse(fs.readFileSync(memoryFile, 'utf8').replace(/^\uFEFF/, '')) : null;
   const report = finishFunctionalReport({
     plan, job, seconds: (now - started) / 1000, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, lanes, memory,
+    cpu: cpuModel(),
   });
   const out = argument(args, '--out');
   fs.mkdirSync(path.dirname(out), { recursive: true });

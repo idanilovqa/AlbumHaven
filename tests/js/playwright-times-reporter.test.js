@@ -78,7 +78,9 @@ test('finish writes the report from the job\'s start time, and a job whose suite
     Reporter.main(['finish', '--parts', path.join(directory, 'none'), '--job', 'phase7:boundary', '--started-at', '2026-12-22T20:00:00Z', '--out', out],
       { env: { GITHUB_RUN_ID: '5', GITHUB_RUN_ATTEMPT: '1' }, now: Date.parse('2026-12-22T20:07:30Z') });
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')),
-      { run: '5', attempt: '1', job: 'phase7:boundary', imageCase: 'usual', seconds: 450, units: [], setups: { 'phase7:job': 450 } });
+      // With the machine's CPU model: one hosted job runs on several models of different speed.
+      { run: '5', attempt: '1', job: 'phase7:boundary', imageCase: 'usual', seconds: 450, units: [], setups: { 'phase7:job': 450 },
+        cpu: require('node:os').cpus()[0].model.trim() });
     assert.throws(() => Reporter.main(['finish', '--parts', directory, '--job', 'phase7:main', '--out', out], { env: {} }), /--started-at/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

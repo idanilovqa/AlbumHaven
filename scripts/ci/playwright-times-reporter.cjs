@@ -50,7 +50,7 @@ function withTimesReporter(reporters, suite, env = process.env) {
 }
 
 // The job's report from its suites' parts.
-function finishReport({ parts, job, seconds, run, attempt, partial = false }) {
+function finishReport({ parts, job, seconds, run, attempt, partial = false, cpu = null }) {
   const { BROWSER_CONSTRAINTS, lanesSeconds } = require('./plan-browser-suites.cjs');
   const group = job.slice(0, job.indexOf(':'));
   const workers = BROWSER_CONSTRAINTS[group]?.workers;
@@ -66,6 +66,7 @@ function finishReport({ parts, job, seconds, run, attempt, partial = false }) {
     run: String(run ?? ''), attempt: String(attempt ?? ''), job, imageCase: 'usual', seconds: Math.round(seconds), units,
     setups: { [`${group}:job`]: Math.max(0, Math.round(seconds - tests)) },
     ...(partial ? { partial: true } : {}),
+    ...(cpu ? { cpu } : {}),
   };
 }
 
@@ -84,7 +85,7 @@ function main(args = process.argv.slice(2), { env = process.env, now = Date.now(
   if (!Number.isFinite(started)) throw new Error('--started-at needs the job\'s start time');
   const report = finishReport({
     parts, job: argument(rest, '--job'), seconds: (now - started) / 1000, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
-    partial: rest.includes('--partial'),
+    partial: rest.includes('--partial'), cpu: require('./cpu-sample.cjs').cpuModel(),
   });
   const out = argument(rest, '--out');
   fs.mkdirSync(path.dirname(out), { recursive: true });

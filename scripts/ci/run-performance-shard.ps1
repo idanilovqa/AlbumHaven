@@ -749,6 +749,8 @@ if ($TimesReport) {
         seconds = [Math]::Round($(if ($null -ne $jobSetupSeconds) { $jobSetupSeconds } else { 0 }) + $shardClock.Elapsed.TotalSeconds, 1)
         units = @($unitTimes)
         setups = $setups
+        # The machine's CPU model (scripts/ci/cpu-sample.cjs), as every time report records it.
+        cpu = [string](& $nodePath -e "process.stdout.write(require(process.argv[1]).cpuModel())" (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs'))
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $TimesReport -Encoding utf8
 }
 

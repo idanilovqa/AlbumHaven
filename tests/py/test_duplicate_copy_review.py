@@ -321,13 +321,12 @@ class RequestBoundaryHelperTests(unittest.TestCase):
                     if value.value:
                         opted_in[owner.name] += 1
         self.assertEqual(forwarded, 1)
-        # Album Details answers from Postgres or, through its file-backed helper, from the library;
-        # the problematic detail query also answers by track path.
+        # Each detail route answers only from Postgres (its file-backed fallback is gone); the problematic
+        # detail query also answers by track path.
         self.assertEqual(opted_in, {
             "album_details": 1,
-            "_file_backed_album_details_response": 1,
-            "utilities_problematic_file_detail_query": 3,
-            "utilities_problematic_file_detail": 2,
+            "utilities_problematic_file_detail_query": 2,
+            "utilities_problematic_file_detail": 1,
         })
 
 

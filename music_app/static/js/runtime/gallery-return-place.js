@@ -168,7 +168,10 @@ function canLoadReturnArtist(artist) {
     && !state.view?.selected_artist && !state.view?.query;
   if (!artist || !(unreachableRoot || isPagedRootGallery())) return false;
   const sidebar = state.view?.artists_sidebar;
-  return !sidebar?.length || Boolean(state.ui.rootArtistTreeDeferred) || sidebar.some(item => item.artist === artist);
+  // A window of the tree (0374) cannot tell an artist outside it is gone: the anchored request answers that.
+  return !sidebar?.length || Boolean(state.ui.rootArtistTreeDeferred)
+    || Number.isSafeInteger(state.view?.artists_sidebar_start)
+    || sidebar.some(item => item.artist === artist);
 }
 
 async function returnToGalleryPlace(attempt, place) {

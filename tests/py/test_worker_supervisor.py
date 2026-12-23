@@ -1,7 +1,9 @@
-"""The launcher's worker supervisor: restart with back-off, stop with CTRL_BREAK, never outlive the launcher."""
+"""The launcher's worker supervisor: restart with back-off, stop through the worker's stdin, never outlive the
+launcher."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -15,21 +17,20 @@ from music_app.worker.supervisor import WorkerSupervisor
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# A stand-in worker: records its pid, exits on CTRL_BREAK/SIGTERM with 0, or after `seconds` with 7.
+# A stand-in worker: records its pid, exits with 0 once its stdin closes (the supervisor's stop), or after
+# `seconds` with 7.
 _CHILD = """
-import signal, sys, time
+import os, sys, threading
 from pathlib import Path
-import os
 with Path(sys.argv[1]).open("a") as handle:
     handle.write(str(os.getpid()) + " ")
-stop = []
-for name in ("SIGBREAK", "SIGTERM"):
-    if hasattr(signal, name):
-        signal.signal(getattr(signal, name), lambda *_: stop.append(1))
-deadline = time.monotonic() + float(sys.argv[2])
-while not stop and time.monotonic() < deadline:
-    time.sleep(0.05)
-sys.exit(0 if stop else 7)
+stop = threading.Event()
+def watch():
+    while os.read(0, 4096):
+        pass
+    stop.set()
+threading.Thread(target=watch, daemon=True).start()
+sys.exit(0 if stop.wait(float(sys.argv[2])) else 7)
 """
 
 
@@ -106,3 +107,97 @@ def test_the_worker_never_outlives_a_killed_launcher(tmp_path):
 def test_inprocess_mode_starts_no_worker(monkeypatch):
     monkeypatch.delenv("ALBUM_HAVEN_BACKGROUND_MODE", raising=False)
     assert supervisor_module.start_worker_supervisor({}, source=REPO_ROOT) is None
+
+
+# A stand-in worker that stops the way the real one does: the worker's own stdin helper, no signal handler.
+_STDIN_CHILD = """
+import os, sys, threading
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from music_app.worker.__main__ import _stop_when_stdin_closes
+with Path(sys.argv[2]).open("a") as handle:
+    handle.write(str(os.getpid()) + " ")
+stopped = threading.Event()
+_stop_when_stdin_closes(lambda cause: (Path(sys.argv[3]).write_text(cause), stopped.set()))
+sys.exit(0 if stopped.wait(120) else 7)
+"""
+
+# A launcher with no console, as production's: it runs the real supervisor and reports what its stop did.
+_WINDOWLESS_LAUNCHER = """
+import json, sys, time, traceback
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from music_app.worker.supervisor import WorkerSupervisor
+pids, cause, report = sys.argv[3], sys.argv[4], Path(sys.argv[5])
+supervisor = WorkerSupervisor(source=Path(sys.argv[1]), command=[sys.executable, "-c", sys.argv[2], sys.argv[1], pids, cause]).start()
+deadline = time.monotonic() + 60
+while not Path(pids).exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+started = time.monotonic()
+try:
+    result = {"code": supervisor.stop(timeout_seconds=10)}
+except BaseException:
+    result = {"raised": traceback.format_exc()}
+result["seconds"] = time.monotonic() - started
+report.write_text(json.dumps(result))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pythonw.exe, a launcher with no console, is Windows only.")
+def test_a_launcher_with_no_console_stops_its_worker_cleanly(tmp_path):
+    """Production runs the launcher under pythonw.exe: CTRL_BREAK raises there (no console), so the worker was
+    killed at every service stop. Its stop now goes through the worker's stdin, which needs no console."""
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    if not pythonw.exists():
+        pytest.skip("pythonw.exe is not next to this Python")
+    pids, cause, report = tmp_path / "pids", tmp_path / "cause", tmp_path / "report.json"
+    launcher = subprocess.run(
+        [str(pythonw), "-c", _WINDOWLESS_LAUNCHER, str(REPO_ROOT), _STDIN_CHILD, str(pids), str(cause), str(report)],
+        cwd=str(REPO_ROOT), timeout=120,
+    )
+
+    assert launcher.returncode == 0
+    result = json.loads(report.read_text())
+    assert result.get("code") == 0, result
+    assert result["seconds"] < 5
+    assert cause.read_text() == "stdin closed"
+    assert not _alive(_pids(pids)[0])
+
+
+# The worker's stdin helper running, then a child that inherits stdin (only its stdout is redirected).
+_CHILD_STARTS_A_CHILD = """
+import subprocess, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from music_app.worker.__main__ import _stop_when_stdin_closes
+_stop_when_stdin_closes(lambda cause: None)
+time.sleep(0.5)  # the helper's read is pending
+started = time.monotonic()
+try:
+    out = subprocess.run([sys.executable, "-c", "print('ready')"], stdout=subprocess.PIPE, timeout=10).stdout
+    Path(sys.argv[2]).write_text("started %.2f %s" % (time.monotonic() - started, out.decode().strip()))
+except subprocess.TimeoutExpired:
+    Path(sys.argv[2]).write_text("hung")
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="The pending-read hang is a Windows pipe behaviour.")
+@pytest.mark.parametrize("executable", ["python.exe", "pythonw.exe"])
+def test_a_child_the_worker_starts_does_not_hang_on_the_worker_stop_pipe(tmp_path, executable):
+    """A child that inherits a synchronous pipe as stdin blocks at start while another thread has a read
+    pending on it (GetFileType). The worker reads its stop pipe from a private copy; children inherit NUL."""
+    python = Path(sys.executable).with_name(executable)
+    if not python.exists():
+        pytest.skip(f"{executable} is not next to this Python")
+    report = tmp_path / "report"
+    worker = subprocess.Popen(
+        [str(python), "-c", _CHILD_STARTS_A_CHILD, str(REPO_ROOT), str(report)], cwd=str(REPO_ROOT),
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        assert _wait(lambda: report.exists(), timeout=60)  # the stop pipe stays open meanwhile
+    finally:
+        worker.stdin.close()
+        worker.wait(30)
+
+    assert report.read_text().endswith("ready"), report.read_text()

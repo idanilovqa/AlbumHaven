@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -284,7 +285,43 @@ def test_health_asks_for_a_server_restart_only_when_the_watcher_cannot_recover()
     status, body = _request(app, "/health")
 
     assert status == 503
-    assert body == b'{"status":"unhealthy","reason":"library_watcher"}'
+    assert json.loads(body) == {
+        "status": "unhealthy", "reason": "library_watcher",
+        "problems": [{"reason": "library_watcher", "process": "web"}],
+    }
+
+
+def _health_with_worker_problem(monkeypatch, problem, *, web_watcher_stuck):
+    from types import SimpleNamespace
+
+    import music_app.worker.status as worker_status
+
+    app, _ = _app(CurrentActor.anonymous())
+    app.state.library_watch_supervisor = SimpleNamespace(requires_server_restart=web_watcher_stuck)
+    monkeypatch.setattr(worker_status, "worker_problem", lambda _config: problem)
+    status, body = _request(app, "/health")
+    return status, json.loads(body)
+
+
+def test_health_names_a_background_problem_with_the_worker_process_so_a_service_restart_is_not_asked_for(
+    monkeypatch,
+):
+    """Owner decision (2026-12-22): the service watchdog restarts the server only for the web process's own
+    problems; a worker that is missing or whose watcher is stuck is the worker supervisor's to recover."""
+    for reason in ("background_worker", "library_watcher"):
+        assert _health_with_worker_problem(monkeypatch, reason, web_watcher_stuck=False) == (503, {
+            "status": "unhealthy", "reason": reason, "problems": [{"reason": reason, "process": "worker"}],
+        })
+
+
+def test_health_lists_a_web_problem_first_and_never_hides_it_behind_a_worker_problem(monkeypatch):
+    assert _health_with_worker_problem(monkeypatch, "background_worker", web_watcher_stuck=True) == (503, {
+        "status": "unhealthy", "reason": "library_watcher",
+        "problems": [
+            {"reason": "library_watcher", "process": "web"},
+            {"reason": "background_worker", "process": "worker"},
+        ],
+    })
 
 
 def test_reset_link_query_is_removed_from_downstream_scope_before_dispatch():

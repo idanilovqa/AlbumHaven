@@ -5,6 +5,11 @@ Owner decisions 2026-12-04: a watcher that stops is restarted while the Server s
 server unhealthy so the external health watchdog restarts the whole server. With the switch
 off nothing is restarted; the app shows "Some library changes may have been missed".
 The catch-up runs at startup, after each restart and every 15 minutes.
+
+Owner Q57, 2026-12-21: each check also probes the roots the watcher could not read when it started (one directory
+check each), watches those readable again and catches up only those roots at once. Root catch-ups that failed are
+retried with the 15-minute catch-up (a whole-root catch-up reads the root, so never every minute), so a warning
+clears once its root is back without waiting for an event the unwatched root cannot send.
 """
 
 from __future__ import annotations
@@ -44,6 +49,10 @@ class LibraryWatchSupervisor:
         report_missed_changes: Callable[..., None],
         logger,
         ready: Callable[[], bool] = lambda: True,
+        # Queue a whole-root catch-up of these roots (the targeted scheduler's serial recovery lane).
+        request_root_recovery: Callable[[frozenset[str]], object] = lambda _root_ids: None,
+        # Queue again the root catch-ups that failed, except these roots the watcher still cannot read.
+        retry_failed_root_recovery: Callable[[frozenset[str]], object] = lambda _skipped: None,
         clock: Callable[[], float] = monotonic,
         check_seconds: float = CHECK_SECONDS,
         catch_up_seconds: float = CATCH_UP_SECONDS,
@@ -55,6 +64,8 @@ class LibraryWatchSupervisor:
         self._report_missed_changes = report_missed_changes
         self._logger = logger
         self._ready = ready
+        self._request_root_recovery = request_root_recovery
+        self._retry_failed_root_recovery = retry_failed_root_recovery
         self._clock = clock
         self._check_seconds = check_seconds
         self._catch_up_seconds = catch_up_seconds
@@ -66,6 +77,7 @@ class LibraryWatchSupervisor:
         self._failed_restarts = 0
         self._next_restart_at = 0.0
         self._last_catch_up_at: float | None = None
+        self._last_failed_root_retry_at: float | None = None
 
     @property
     def status(self) -> str:
@@ -117,11 +129,25 @@ class LibraryWatchSupervisor:
                 self._logger.info("Library watcher is running again.")
             self._status = HEALTHY
             self._failed_restarts = 0
+            self._recover_roots(now)
             if (
                 self._last_catch_up_at is None
                 or now - self._last_catch_up_at >= self._catch_up_seconds
             ):
                 self._run_catch_up(include_journal_less_roots=False)
+
+    def _recover_roots(self, now: float) -> None:
+        attach = getattr(self._watch_service, "attach_recovered_roots", None)
+        recovered = frozenset(attach()) if callable(attach) else frozenset()
+        if recovered:
+            self._logger.info("%s library root(s) can be read again; catching up on them.", len(recovered))
+            self._request_root_recovery(recovered)
+        if (
+            self._last_failed_root_retry_at is None
+            or now - self._last_failed_root_retry_at >= self._catch_up_seconds
+        ):
+            self._last_failed_root_retry_at = now
+            self._retry_failed_root_recovery(frozenset(getattr(self._watch_service, "skipped_root_ids", ())))
 
     def _recover(self, now: float) -> None:
         if not self._automatic_recovery():

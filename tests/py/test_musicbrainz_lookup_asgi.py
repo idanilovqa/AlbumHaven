@@ -175,15 +175,15 @@ def test_musicbrainz_sync_starts_the_queued_lookups_before_queueing_the_library(
             calls.append(("start_queued", kwargs))
 
     class Repository:
-        def enqueue_eligible_artists(self, **kwargs):
-            calls.append(("enqueue_eligible_artists", kwargs))
-            return {"enqueued_count": 3}
+        def request_artist_sync(self, **kwargs):
+            calls.append(("request_artist_sync", kwargs))
+            return {"enqueued_count": 0, "completed": False}
 
     service = MusicBrainzEnrichmentApiService(Repository(), None, lookups=Lookups(), now=lambda: now)
 
-    assert service.enqueue_eligible_artists(reason="library_menu_sync") == {"enqueued_count": 3}
+    assert service.request_artist_sync(reason="library_menu_sync") == {"enqueued_count": 0, "completed": False}
     assert calls == [("start_queued", {"observed_at": now, "due_only": False}),
-                     ("enqueue_eligible_artists", {"reason": "library_menu_sync", "observed_at": now})]
+                     ("request_artist_sync", {"reason": "library_menu_sync", "observed_at": now})]
 
 
 def test_the_target_says_whether_musicbrainz_info_may_edit_the_album():

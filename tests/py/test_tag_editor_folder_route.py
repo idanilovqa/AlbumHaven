@@ -42,6 +42,20 @@ def _actions(**values):
     return SimpleNamespace(as_payload=lambda: values)
 
 
+def _authoritative_album(monkeypatch, album):
+    """The Postgres inventory holds the album by its key (persistence is Postgres-only)."""
+
+    class Repository:
+        def __init__(self, _config):
+            pass
+
+        def build_album_detail_payload(self, album_key, *, client_surface_class=None):
+            assert album_key == album["key"]
+            return album
+
+    monkeypatch.setattr(routes, "PostgresLibraryBrowseRepository", Repository)
+
+
 def test_folder_files_route_requires_path_read(monkeypatch):
     monkeypatch.setattr(
         routes,
@@ -60,11 +74,7 @@ def test_folder_files_route_validates_source_and_returns_service_payload(monkeyp
         "allowed_actions_for_request",
         lambda *_args: _actions(**{"library.files.edit_tags": True, "library.paths.read": True}),
     )
-    monkeypatch.setattr(
-        routes,
-        "_is_selected_postgres_library_browse_request",
-        lambda _request: False,
-    )
+    _authoritative_album(monkeypatch, album)
     monkeypatch.setattr(
         routes,
         "load_tag_editor_folder_files",
@@ -74,7 +84,7 @@ def test_folder_files_route_validates_source_and_returns_service_payload(monkeyp
         },
     )
 
-    request = RequestStub({"source_path": source, "album": album}, library_state={"albums": [album]})
+    request = RequestStub({"source_path": source, "album": album})
     response = asyncio.run(routes.tag_editor_folder_files(request))
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -94,7 +104,7 @@ def test_folder_files_route_names_the_listed_paths_of_the_load_all_check(monkeyp
         "allowed_actions_for_request",
         lambda *_args: _actions(**{"library.files.edit_tags": True, "library.paths.read": True}),
     )
-    monkeypatch.setattr(routes, "_is_selected_postgres_library_browse_request", lambda _request: False)
+    _authoritative_album(monkeypatch, album)
     monkeypatch.setattr(
         routes,
         "load_tag_editor_folder_files",
@@ -103,7 +113,7 @@ def test_folder_files_route_names_the_listed_paths_of_the_load_all_check(monkeyp
         ),
     )
 
-    request = RequestStub({"source_path": source, "album": album, "paths_only": True}, library_state={"albums": [album]})
+    request = RequestStub({"source_path": source, "album": album, "paths_only": True})
     response = asyncio.run(routes.tag_editor_folder_files(request))
     assert response.status_code == 200, response.body
     assert b'"paths":["C:/Music/Album/one.mp3","C:/Music/Album/two.mp3"]' in response.body

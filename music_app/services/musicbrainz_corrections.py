@@ -218,8 +218,8 @@ class MusicBrainzCorrectionService:
                            "start": start, "note": None}
                           for name, track, start in zip(names, tracks, starts)]}
 
-    def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
-        return self._settings_payload(self._repository.save_settings(
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None) -> dict[str, object]:
+        return self._settings_payload(self._repository.save_queue_settings(
             auto_submit_bulks=auto_submit_bulks, actor_account_id=actor_account_id, observed_at=self._now()))
 
     def submit_due_bulk_corrections(self) -> int:

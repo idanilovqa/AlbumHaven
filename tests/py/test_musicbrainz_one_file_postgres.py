@@ -14,6 +14,7 @@ from music_app.services.musicbrainz_one_file import CUE_EXISTS
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_corrections_postgres import _corrections, _decide, _medium, _store_release, _credit
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 WHOLE = "00000000-0000-4000-8000-0000000000d3"
 TRACKS = [("Harbor Gate", "Amberline"), ("Low Tide", "Amberline"), ("Copper Morning", "Amberline")]
@@ -425,3 +426,30 @@ def test_a_sheet_counts_as_the_apps_own_only_while_it_holds_the_apps_last_write(
         read = connection.execute(musicbrainz_history_undo._CUE_TAGS_SQL, {
             "ids": [first], "undo_ref": f"cue_tags:{first}"}).fetchone()
     assert read["inactive_path"] is None and bytes(read["previous"]) == b"app sheet"
+
+
+def test_live_a_sheet_the_app_writes_for_an_image_on_a_disc_keeps_its_tracks_on_that_disc(
+        watcher_repair_inventory, monkeypatch):
+    """The sheet write_cue creates is indexed as a scan indexes it (reconcile_external_cue): each track on the disc
+    of the image it plays."""
+    from pathlib import Path
+
+    from music_app.services import scan_cache_persistence
+    from music_app.services.cue_external_writer import create_external_cue, reconcile_external_cue
+    from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
+    from tests.py.test_cue_image_disc_postgres import _cue_tracks
+
+    fixture = watcher_repair_inventory
+    image = fixture.entry("Harbor Ensemble/Tide Hours/Tide Hours (CD2).flac", album="Tide Hours", artist="Harbor Ensemble")
+    image.update(disc_number=2, duration_seconds=120)
+    fixture.seed(image)
+    sheet = Path(cue_path_for(image["path"]))
+    create_external_cue(sheet, render_release_cue(
+        audio_name=Path(image["path"]).name, album_title="Tide Hours", album_artist="Harbor Ensemble",
+        tracks=[{"disc_number": 2, "track_number": number, "title": title, "artist": "", "length_ms": 60_000}
+                for number, title in enumerate(["Gull", "Heron"], start=1)], starts=[0, 4500]))
+    monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: fixture.adapter)
+    reconcile_external_cue(fixture.config, root_path=Path(fixture.roots[0]["path"]), root_id=fixture.roots[0]["id"],
+                           source_path=sheet, media_durations={image["path"]: 120.0})
+    assert [(row["disc_number"], row["track_number"], row["title"]) for row in _cue_tracks(fixture)] == [
+        (2, 1, "Gull"), (2, 2, "Heron")]

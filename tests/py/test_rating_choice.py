@@ -41,6 +41,13 @@ def test_a_choice_keeps_the_chosen_copys_rating():
     assert _decide(_copies(8, 6), {"copy_ref": "copy-1", "ratings_ref": ref}) == 6
 
 
+def test_one_answer_among_several_keeps_the_rating_of_the_join_it_was_made_for():
+    ref = _required(_copies(8, 6)).payload["ratings_ref"]
+    other = {"copy_ref": "copy-0", "ratings_ref": "rc1.1.another-join"}
+    assert _decide(_copies(8, 6), [other, {"copy_ref": "copy-1", "ratings_ref": ref}]) == 6
+    assert _required(_copies(8, 6), [other]).payload["ratings_ref"] == ref
+
+
 def test_ratings_that_changed_since_the_dialog_ask_again_with_the_current_ones():
     ref = _required(_copies(8, 6)).payload["ratings_ref"]
     refusal = _required(_copies(8, 5), {"copy_ref": "copy-1", "ratings_ref": ref})

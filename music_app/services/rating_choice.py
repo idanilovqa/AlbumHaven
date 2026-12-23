@@ -82,18 +82,19 @@ class RatingChoiceService:
     def decide(self, *, library_id: int, album_key: str, copies: Sequence[Mapping[str, object]],
                choice: object) -> int | None:
         """The rating that stays, or None when the copies carry no more than one rating. Raises
-        RatingChoiceRequired when they differ and ``choice`` ({copy_ref, ratings_ref}) names no rated copy of
-        exactly these ratings."""
+        RatingChoiceRequired when they differ and ``choice`` ({copy_ref, ratings_ref}, or a list of them, as one
+        action that joins several albums answers) names no rated copy of exactly these ratings."""
         ratings = {_rating(copy.get("rating")) for copy in copies} - {None}
         if len(ratings) < 2:
             return None
         ref = self._ref(library_id, album_key, copies)
-        if isinstance(choice, Mapping) and isinstance(choice.get("ratings_ref"), str) and hmac.compare_digest(
-                choice["ratings_ref"], ref):
-            chosen = next((_rating(copy.get("rating")) for copy in copies
-                           if str(copy["ref"]) == str(choice.get("copy_ref"))), None)
-            if chosen is not None:
-                return chosen
+        for answer in choice if isinstance(choice, list) else [choice]:
+            if isinstance(answer, Mapping) and isinstance(answer.get("ratings_ref"), str) and hmac.compare_digest(
+                    answer["ratings_ref"], ref):
+                chosen = next((_rating(copy.get("rating")) for copy in copies
+                               if str(copy["ref"]) == str(answer.get("copy_ref"))), None)
+                if chosen is not None:
+                    return chosen
         raise RatingChoiceRequired({
             "error": "rating_choice_required", "message": MESSAGE, "ratings_ref": ref,
             "copies": [{**copy, "rating": _rating(copy.get("rating"))} for copy in copies]})

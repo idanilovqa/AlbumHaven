@@ -129,6 +129,18 @@ _ALBUM_COVER_METADATA_FIELDS = (
 _ORDERED_COVER_IDENTITY_EDIT_FIELDS = frozenset(
     {"album", "artist", "album_artist", "year", "edition", "exception_type"}
 )
+class SaveTransactionHook:
+    """A structural save's ``before_commit`` with work that must come first in the same transaction: right after
+    the save takes its inventory lock, before any track moves or any album is retired."""
+
+    def __init__(self, after_inventory_lock: Callable[[Any], object], before_commit: Callable[[Any], object]):
+        self.after_inventory_lock = after_inventory_lock
+        self._before_commit = before_commit
+
+    def __call__(self, connection: Any) -> object:
+        return self._before_commit(connection)
+
+
 _TARGETED_INVENTORY_EDIT_FIELDS = frozenset(
     {"title", "genre", "track_number", "disc_number", "total_discs", "disc_subtitle", "album_type", "album_rating"}
 )
@@ -2757,6 +2769,8 @@ class PostgresScanCacheAdapter:
         with self._connect_to_database() as connection:
             with persistence_stage("inventory_lock_wait"):
                 _take_inventory_lock_for_a_save(connection)
+            if isinstance(caller_before_commit, SaveTransactionHook):
+                caller_before_commit.after_inventory_lock(connection)
             with persistence_stage("edit_grouping"):
                 _partition_edited_physical_copies(connection, changed_paths, previous_file_entries,
                                                  updated_file_entries, apply=True)

@@ -2,26 +2,31 @@
 from __future__ import annotations
 
 
-def test_the_finalizer_writes_the_choice_in_the_save_transaction_before_completing_the_intent(monkeypatch):
+def test_the_finalizer_holds_the_choice_first_in_the_save_transaction_and_finishes_it_last(monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as routes
     from music_app.services import edit_tags_rating_choice
+    from music_app.services.scan_cache_persistence import SaveTransactionHook
 
     plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}
-    applied = []
-    monkeypatch.setattr(edit_tags_rating_choice, "apply_in_transaction",
-                        lambda connection, value: applied.append((connection, value)))
+    steps = []
+    monkeypatch.setattr(edit_tags_rating_choice, "hold_in_transaction",
+                        lambda connection, value: steps.append(("hold", connection, value)) or [True])
+    monkeypatch.setattr(edit_tags_rating_choice, "finish_in_transaction",
+                        lambda connection, value, written: steps.append(("finish", connection, written)))
     options = {"tag_edit_intent_id": "", "rating_choice": plan}
     finalizer = routes._TagEditIntentFinalizer.from_save_options({}, options)
 
     assert "rating_choice" not in options, "the choice leaked into the persistence options"
+    assert isinstance(finalizer.before_commit, SaveTransactionHook)
+    finalizer.before_commit.after_inventory_lock("the save's connection")
     finalizer.before_commit("the save's connection")
-    assert applied == [("the save's connection", plan)]
+    assert steps == [("hold", "the save's connection", plan), ("finish", "the save's connection", [True])]
 
 
 def test_a_save_without_a_choice_writes_no_rating():
     from music_app.routes import api_wave_a_asgi_routes as routes
-    from music_app.services.edit_tags_rating_choice import apply_in_transaction
+    from music_app.services.scan_cache_persistence import SaveTransactionHook
 
     finalizer = routes._TagEditIntentFinalizer.from_save_options({}, {"tag_edit_intent_id": ""})
+    assert not isinstance(finalizer.before_commit, SaveTransactionHook)
     assert finalizer.before_commit(object()) is None
-    assert apply_in_transaction(object(), None) == []

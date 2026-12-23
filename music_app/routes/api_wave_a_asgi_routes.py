@@ -707,6 +707,13 @@ class _TagEditIntentFinalizer:
         self._repository = PostgresTagEditIntentRepository(config) if intent_id else None
         self.complete = self._complete if self._repository is not None else None
         self.catch_up = _verified_save_catch_up(config, intent_id)
+        # Marked for a future tag write: a rating choice stays in the app, the files' rating tags as they are.
+        self.before_commit = self._before_commit
+        if rating_choice:
+            from music_app.services.scan_cache_persistence import SaveTransactionHook
+
+            self._rating_written: list[bool] = []
+            self.before_commit = SaveTransactionHook(self._hold_rating_choice, self._before_commit)
 
     @classmethod
     def from_save_options(cls, config, options: dict) -> "_TagEditIntentFinalizer":
@@ -719,12 +726,16 @@ class _TagEditIntentFinalizer:
             options.pop("rating_choice", None),
         )
 
-    def before_commit(self, connection) -> object:
-        if self._rating_choice:
-            from music_app.services.edit_tags_rating_choice import apply_in_transaction
+    def _hold_rating_choice(self, connection) -> None:
+        from music_app.services.edit_tags_rating_choice import hold_in_transaction
 
-            # Marked for a future tag write: the choice stays in the app, the files' rating tags as they are.
-            apply_in_transaction(connection, self._rating_choice)
+        self._rating_written = hold_in_transaction(connection, self._rating_choice)
+
+    def _before_commit(self, connection) -> object:
+        if self._rating_choice:
+            from music_app.services.edit_tags_rating_choice import finish_in_transaction
+
+            finish_in_transaction(connection, self._rating_choice, self._rating_written)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(

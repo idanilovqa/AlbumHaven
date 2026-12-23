@@ -120,6 +120,14 @@ def _chosen_entries(joined):
             "select payload from ops.log_history_events where payload ->> 'event_type' = 'album_rating_chosen'")]
 
 
+def _rating_entries(joined):
+    """Every rating entry: "Rating chosen", and "Rating dropped" from the retirement's hook where it is merged."""
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        return [row["payload"]["action"] for row in connection.execute(
+            "select payload from ops.log_history_events"
+            " where payload ->> 'event_type' in ('album_rating_chosen', 'album_rating_dropped')")]
+
+
 def _rule(joined):
     from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
 
@@ -133,13 +141,16 @@ def _check(joined, choice=None):
 
 
 def _save(joined, plan):
-    from music_app.services.edit_tags_rating_choice import apply_in_transaction
+    from music_app.services.edit_tags_rating_choice import finish_in_transaction, hold_in_transaction
+    from music_app.services.scan_cache_persistence import SaveTransactionHook
 
     previous, updated = _entries(joined.edited, joined.changes)
+    written = []
     joined.fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
         changed_field_names=set(joined.changes), rebuild_relation_projection=True,
-        before_commit=lambda connection: apply_in_transaction(connection, plan))
+        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
+                                          lambda connection: finish_in_transaction(connection, plan, written)))
     return _keys_by_path(joined.fixture)[joined.edited[0]["path"]]
 
 
@@ -171,7 +182,8 @@ def test_live_the_chosen_rating_commits_with_the_join_and_this_account_keeps_one
 
     assert destination == joined.kept
     assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}, "the emptied album's row was left"
-    assert len(_chosen_entries(joined)) == 1
+    # Owed after Grouping's _log_dropped_ratings is merged: with it active, still this one entry.
+    assert _rating_entries(joined) == ["Rating chosen"], "the user was told twice about one choice"
     # Another account's rating of the emptied album is carried as the join always carried it.
     assert _ratings(joined, listener)[joined.kept] == (4, "file_tag_scan")
 

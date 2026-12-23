@@ -370,6 +370,21 @@ test('as many waiting saves as the device keeps all settle in the same pass (6.5
   assert.deepEqual(api.list(), [], 'every save settled in the same pass');
 });
 
+test('a resend that would join albums rated differently fails readably in the Edit Queue, with nothing written', async () => {
+  const { api, timers, runNext } = loadPendingTagEdits({
+    answers: [
+      known(false, null),
+      { status: 409, body: { ok: false, error: 'rating_choice_required', ratings_ref: 'rc1.1.x', copies: [] } },
+    ],
+    stored: [{ id: SAVE_ID, payload, album: { name: 'Album' }, state: 'waiting', scope: '', created_at: Date.now() }],
+  });
+  await runNext();
+  assert.equal(api.list()[0].state, 'failed');
+  assert.equal(api.list()[0].last_error,
+    'These albums have different ratings, so nothing was saved. Edit the tags again to choose the rating to keep.');
+  assert.equal(timers.length, 0, 'nothing is resent on its own');
+});
+
 test('a late resend says when the page made the save, and a refusal for newer changes is never sent again', async () => {
   const savedAt = Date.now() - 5000;
   const { api, requests, timers, runNext } = loadPendingTagEdits({

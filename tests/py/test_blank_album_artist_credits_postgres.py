@@ -20,14 +20,15 @@ _GUESTS = {"added": (f"{_OWNER} feat. Wick Guest",),
 
 
 def _stored(fixture, path):
-    """The edited track's album and artist, and that album's credits."""
+    """The edited track's album, its owner and the track's artist, and that album's credits."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         track = connection.execute("""
-            select tracks.album_id, albums.title, artist.name as artist
+            select tracks.album_id, albums.title, owner.name as owner, artist.name as artist
             from library.local_track_files files
             join library.local_tracks tracks on tracks.id = files.track_id
             join library.local_artists artist on artist.id = tracks.artist_id
             left join library.local_albums albums on albums.id = tracks.album_id
+            left join library.local_artists owner on owner.id = albums.artist_id
             where files.private_path = %s
         """, (path,)).fetchone()
         assert track is not None and track["album_id"] is not None, track
@@ -37,7 +38,8 @@ def _stored(fixture, path):
             join library.local_artists artist on artist.id = credit.artist_id
             where credit.album_id = %s
         """, (track["album_id"],)).fetchall()
-    return track["title"], track["artist"], {(row["name"], row["featured_kind"]) for row in credits}
+    return (track["title"], track["owner"], track["artist"],
+            {(row["name"], row["featured_kind"]) for row in credits})
 
 
 def _entries(fixture, folder, album, count):
@@ -91,7 +93,7 @@ def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repai
     complete = _stored(fixture, selected["path"])
     # The complete build does split the joint credit: the comparison is about the split, not two empty sets.
     expected_guest = {"added": "Wick Guest", "replaced": "Ember Guest", "removed": None}[guest]
-    guests = {name for name, kind in complete[2] if kind == "featured_track_artist"}
+    guests = {name for name, kind in complete[3] if kind == "featured_track_artist"}
     assert guests == ({expected_guest} if expected_guest else set()), complete
     assert edited == complete
 
@@ -105,12 +107,41 @@ def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_cred
     entries, selected, _album = _seeded(fixture, "blank_album_kept")
     fixture.seed(*entries)
     ready(fixture)
-    _title, _artist, credits_before = _stored(fixture, selected["path"])
+    *_kept, credits_before = _stored(fixture, selected["path"])
     updated = {**selected, "album": "", "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
     result = _edit(fixture, selected, updated)
     assert result["retained_album_membership"] is True, result
     ready(fixture)
-    title, artist, credits = _stored(fixture, selected["path"])
+    title, _owner, artist, credits = _stored(fixture, selected["path"])
     assert (title, artist) == ("Shared Light", "Ember Guest")
     assert credits_before <= credits, (credits_before, credits)
     assert {("Wick Guest", "featured_track_artist")} <= credits, credits
+
+    # What the edit leaves short of a complete build (the track kept under the old owner, its guest on the old
+    # album) is repaired by the next complete build of that folder.
+    republish_loaded_snapshot(fixture)
+    title, owner, artist, credits = _stored(fixture, selected["path"])
+    assert (owner, artist) == ("Ember Guest", "Ember Guest"), (title, owner)
+    assert ("Wick Guest", "featured_track_artist") in credits, credits
+    shared = _stored(fixture, entries[0]["path"])
+    assert shared[0] == "Shared Light" and not any(name == "Wick Guest" for name, _kind in shared[3]), shared
+
+
+def test_live_restore_that_changes_artist_and_album_artist_stores_the_complete_builds_owner_and_credits(
+        watcher_repair_inventory):
+    """A loose track restored to a named album under a new album artist: one built album, so its owner row and
+    the album's synchronized credits are written under the stored key, and they agree with a complete build."""
+    fixture = watcher_repair_inventory
+    entries, selected, album = _seeded(fixture, "loose_track_restored")
+    fixture.seed(*entries)
+    ready(fixture)
+    updated = {**selected, "album": album, "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
+    _edit(fixture, selected, updated)
+    ready(fixture)
+    edited = _stored(fixture, selected["path"])
+
+    republish_loaded_snapshot(fixture)
+    complete = _stored(fixture, selected["path"])
+    assert complete[1:3] == ("Ember Guest", "Ember Guest"), complete
+    assert ("Wick Guest", "featured_track_artist") in complete[3], complete
+    assert edited == complete

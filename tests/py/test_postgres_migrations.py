@@ -771,6 +771,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0472_keep_series_marks_and_skip_repeated_relation_marks.sql",
         "0473_add_musicbrainz_one_file_sheet_catch_up.sql",
         "0474_keep_musicbrainz_corrected_cue_sheet_copy_path.sql",
+        "0479_name_the_songs_each_file_of_an_album_holds.sql",
     ]
 
 
@@ -4592,6 +4593,18 @@ def test_editions_musicbrainz_lacks_migration_adds_the_reasons_the_fact_and_queu
     assert sql.casefold().count("insert into") == 1
     assert "insert into ops.metadata_enrichment_jobs" in sql and "on conflict do nothing;" in sql
     for forbidden in ("update library.", "delete from", "create trigger", "create or replace function"):
+        assert forbidden not in sql.casefold(), forbidden
+
+
+def test_file_runs_migration_adds_one_bounded_list_per_decision_and_one_cause_and_changes_no_row():
+    sql = (MIGRATIONS_DIR / "0479_name_the_songs_each_file_of_an_album_holds.sql").read_text(encoding="utf-8")
+
+    assert sql.startswith("-- depends on: 0452_record_editions_musicbrainz_lacks.sql")
+    assert sql.count("add column if not exists file_runs jsonb not null default '[]'::jsonb") == 3
+    assert sql.count("jsonb_array_length(file_runs) <= 500") == 3
+    # 0410's causes are kept and one is added.
+    assert "in ('alphabetical_order', 'titles_on_wrong_files', 'songs_exchanged')" in sql
+    for forbidden in ("insert into", "update library.", "delete from", "create trigger", "create or replace function"):
         assert forbidden not in sql.casefold(), forbidden
 
 

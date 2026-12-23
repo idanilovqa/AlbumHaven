@@ -200,7 +200,8 @@ def joined_suites(local_tracks: list[dict[str, object]], remote_tracks: list[dic
     merged = joins(local_tracks, remote_tracks, "duration_seconds", "length")
     split = [(whole, run) for run, whole in joins(remote_tracks, local_tracks, "length", "duration_seconds")]
     taken = {index for _whole, run in split for index in run}
-    split += [(whole, run) for whole, run in _listed_songs(local_tracks, remote_tracks) if not taken & set(run)]
+    split += [(whole, run) for whole, run in [*_listed_songs(local_tracks, remote_tracks),
+                                              *_numbered_tracks(local_tracks, remote_tracks)] if not taken & set(run)]
     if not merged and not split:
         merged = _discs_as_tracks(local_tracks, remote_tracks) or _unnamed_join(local_tracks, remote_tracks)
     return merged, split
@@ -231,6 +232,25 @@ def _listed_songs(local_tracks: list[dict[str, object]], remote_tracks: list[dic
                         and abs(seconds - total) <= max(3.0, 0.03 * total):
                     found.append((index, run))
                 break
+    return found
+
+
+# The tracks a file says it holds by their numbers: "World Suite Track 1-5".
+NUMBERED_TRACKS = re.compile(r"\btracks?\s*(?P<first>\d{1,2})\s*[-–—]\s*(?P<last>\d{1,2})\s*\)?\s*$", re.IGNORECASE)
+
+
+def _numbered_tracks(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]
+                     ) -> list[tuple[int, range]]:
+    """A file named by the track numbers it holds ("Track 1-5") holds those release tracks when their lengths, all
+    known, add up within 1 % or 3 s."""
+    found = []
+    for index, track in enumerate(local_tracks):
+        named = NUMBERED_TRACKS.search(str(track.get("title") or ""))
+        run = range(int(named["first"]) - 1, int(named["last"])) if named else range(0)
+        if len(run) < 2 or run.start < 0 or run.stop > len(remote_tracks):
+            continue
+        if whole_release_length(_seconds(track, "duration_seconds"), [remote_tracks[other] for other in run]):
+            found.append((index, run))
     return found
 
 

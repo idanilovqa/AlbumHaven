@@ -405,6 +405,8 @@ def test_a_reordered_release_proposes_its_track_order_per_album_until_the_files_
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select track_order_cause from library.local_album_musicbrainz_releases"
                                   " where album_key = 'rel-cedar'").fetchone()["track_order_cause"] == "alphabetical_order"
+    # Two files holding each other's song move, unlike crossed title tags.
+    assert match("reordered", swapped, "songs_exchanged") == match("reordered", swapped)
     assert match("order_exact", []) == []
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(

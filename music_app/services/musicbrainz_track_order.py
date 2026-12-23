@@ -550,6 +550,56 @@ def _slots(order: list[int], pairs: dict[int, int], ends: dict[int, int], taken:
     return slots if close(remote_count) else None
 
 
+# Two songs' audio exchanged: each file misses its own title's track by at least this many seconds.
+_EXCHANGED_SECONDS = 15
+
+
+def exchanged_songs(local_tracks: list[dict[str, object]], release: dict[str, object],
+                    editions: Iterable[dict[str, object]] = ()) -> dict[str, object] | None:
+    """The pairing (``pair_tracks``) of an album two of whose files hold each other's song: "Low Fern" is as long as
+    the release's "Paper Heron" and the other way round. None unless that is certain: as many files as tracks; every
+    other file agrees with the track at its place in title and length (3 s); each of the two is titled as its own
+    place, fits the other's track within 3 s and misses its own by ``_EXCHANGED_SECONDS`` or more; and every edition
+    of the group listing these songs with known lengths (``editions``) says the same. The pair crosses:
+    "reordered", for ``cause`` "songs_exchanged"."""
+    crossed = _crossed_places(local_tracks, _flat_remote(release))
+    if not crossed:
+        return None
+    for edition in editions:
+        listed = _flat_remote(edition)
+        if any(_fits(local_tracks[index], track) and fold(local_tracks[index].get("title")) == fold(track.get("title"))
+               for index in crossed for track in listed):
+            return None
+        if len(listed) == len(local_tracks) and all(track.get("length") for track in listed) \
+                and all(same_track_title(track.get("title"), other.get("title")) for track, other in zip(local_tracks, listed)) \
+                and _crossed_places(local_tracks, listed) != crossed:
+            return None
+    first, second = crossed
+    held = list(local_tracks)
+    held[first] = {**held[first], "title": local_tracks[second].get("title")}
+    held[second] = {**held[second], "title": local_tracks[first].get("title")}
+    paired = pair_tracks(held, release)
+    return {**paired, "cause": "songs_exchanged"} if paired["quality"] == "reordered" and not paired["unpaired"] else None
+
+
+def _crossed_places(local_tracks: list[dict[str, object]], remote: list[dict[str, object]]) -> tuple[int, int] | None:
+    if len(local_tracks) != len(remote) or len(remote) < 3:
+        return None
+    if not all(same_track_title(local.get("title"), track.get("title")) for local, track in zip(local_tracks, remote)):
+        return None
+    apart = [index for index in range(len(remote)) if not _fits(local_tracks[index], remote[index])]
+    if len(apart) != 2:
+        return None
+    first, second = apart
+    if fold(local_tracks[first].get("title")) == fold(local_tracks[second].get("title")) or any(
+            fold(local_tracks[index].get("title")) != fold(remote[index].get("title")) for index in apart):
+        return None
+    if not (_fits(local_tracks[first], remote[second]) and _fits(local_tracks[second], remote[first])):
+        return None
+    gaps = [_difference(local_tracks[index], remote[index]) for index in apart]
+    return (first, second) if all(gap is not None and abs(gap) >= _EXCHANGED_SECONDS for gap in gaps) else None
+
+
 def _order_cause(local_tracks: list[dict[str, object]], remote: list[dict[str, object]],
                  pairs: dict[int, int]) -> str | None:
     """Why a reordered album's files differ, where it is not simply another order:

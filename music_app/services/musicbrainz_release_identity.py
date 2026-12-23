@@ -35,6 +35,7 @@ from music_app.services.filename_evidence import identify_by_disc_toc, is_placeh
 from music_app.services.musicbrainz_album_credit_match import credit_names_artist, is_generic_artist
 from music_app.services.musicbrainz_client import is_video_medium
 from music_app.services.musicbrainz_evidence import (
+    NUMBERED_TRACKS,
     another_version,
     edition_held,
     version_kinds,
@@ -74,6 +75,7 @@ from music_app.services.musicbrainz_enrichment import (
 from music_app.services.musicbrainz_discogs_fallback import search_certain_release
 from music_app.services.musicbrainz_leftovers import MAX_CANDIDATES, MAX_SEARCHES, album_leftovers, on_discogs_release
 from music_app.services.musicbrainz_track_order import (
+    exchanged_songs,
     lengths_agree_in_place,
     pair_copies,
     pair_tracks,
@@ -1140,6 +1142,8 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
         found = _ask_once(asked, mirror, "lookup_release_tracklist", original["id"]) if original else None
         if found and found.get("release"):
             best_release = found["release"]
+    if not disc:
+        best = exchanged_songs(tracks, best_release, editions) or best
     releases[best_release["id"]] = best_release
     result["release_mbid"] = best_release["id"]
     result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
@@ -1581,7 +1585,8 @@ def sampled_titles(album: dict[str, object], *, after: int = 0) -> list[str]:
     ``_SAMPLED_SONGS`` (the next ones ``after`` that many): brackets dropped, each once, none generic or shorter
     than six letters; without their performers where every track names one ("Fen Arbour - Copper Tide")."""
     seen, titles = set(), []
-    tracks = album.get("tracks") or []
+    # A file named by the track numbers it holds names no song.
+    tracks = [track for track in album.get("tracks") or [] if not NUMBERED_TRACKS.search(str(track.get("title") or ""))]
     performed = len(tracks) > 1 and all(_PERFORMER.match(str(track.get("title") or "")) for track in tracks)
     for track in tracks:
         title = " ".join((without_brackets(track.get("title")) or str(track.get("title") or "")).split())

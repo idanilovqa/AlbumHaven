@@ -256,11 +256,13 @@ class TcpRelay : AutoCloseable {
         }
     }
 
-    /** Resets every connection open now; new ones still connect. */
-    fun cut() = open.toList().forEach { socket ->
-        open -= socket
-        reset(socket)
-    }
+    /**
+     * Resets every connection open now; new ones still connect. The snapshot is taken under the set's
+     * lock: the accept and connect threads add to it meanwhile, and an unlocked iteration threw
+     * ConcurrentModificationException in close (CI, run 51282626774). A socket added after it sees
+     * the closed listener when close runs and resets itself (connect).
+     */
+    fun cut() = synchronized(open) { open.toList().also { open.clear() } }.forEach(::reset)
 
     private fun reset(socket: Socket) = runCatching {
         socket.setSoLinger(true, 0)

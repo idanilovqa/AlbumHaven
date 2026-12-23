@@ -252,13 +252,28 @@ class Device:
         self.run("reverse", f"tcp:{device_port}", f"tcp:{host_port}")
 
     def clean_up(self):
-        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own."""
+        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own.
+        What adb answered is printed, so a cleanup that left the app shows (leave_without_the_app)."""
         self.reverse_ports = None
         for args in (["reverse", "--remove", f"tcp:{DEV_PORT}"], ["uninstall", PACKAGE]):
             try:
-                self.attempt(args, 60)
+                result = self.attempt(args, 60)
+                answer = f"exit {result.returncode}: {(result.stdout + result.stderr).strip()}"
             except subprocess.TimeoutExpired:
-                pass
+                answer = "no answer within 60 s"
+            print(f"  clean up: adb {' '.join(args)}: {answer}", flush=True)
+
+    def leave_without_the_app(self):
+        """When the leg ends the app is gone: the instrumentation step after it installs a lower version
+        code, which Android refuses over the offered one (run 51282626774: no stable test ran). Its only
+        install session is committed once install_confirmed sees the new version, and uninstalling an
+        installer abandons its sessions, so nothing lands after this check."""
+        self.recover()
+        if "package:" in self.shell(f"pm path {PACKAGE}", check=False):
+            self.run("uninstall", PACKAGE)
+        left = self.shell(f"pm path {PACKAGE}", check=False).strip()
+        if "package:" in left:
+            raise RuntimeError(f"{PACKAGE} is still installed after its uninstall: {left}")
 
     def shell(self, command: str, check: bool = True) -> str:
         return self.run("shell", command, check=check)
@@ -588,6 +603,11 @@ def main():
                 print(f"  processes unavailable: {unavailable}", flush=True)
             origin.shutdown()
             device.clean_up()
+    try:
+        device.leave_without_the_app()
+    except Exception as failure:
+        failures += 1
+        print(f"FAIL the update leg leaves the device without the app: {failure}", flush=True)
     sys.exit(1 if failures else 0)
 
 

@@ -4,12 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import minidumpSummary from './minidumpSummary.cjs';
+
 // Evidence for a browser that goes away in the middle of a test (FTC-ANCHOR-JOIN-001: Chrome closed during
 // page.screenshot twice in CI). The project launches Chrome with crash reporting off, so without this a failure
 // says only that the target closed. Everything here is collected after a failed test; a passing test only
 // records the page's close events in memory. Chrome for Testing (CI) writes the log; the headless shell that a
 // default local run uses writes none, and the attachment then says the log is unreadable.
 const chromeLogFile = path.join(os.tmpdir(), `album-haven-chrome-${process.pid}.log`);
+// Where this worker's Chrome writes a minidump when it crashes (Chrome reads BREAKPAD_DUMP_LOCATION; it ignores
+// --crash-dumps-dir and would otherwise write into the profile Playwright deletes). A dump holds process memory and
+// the repository is public: it is summarized (exception, module, offset) and deleted, never attached.
+const chromeDumpFolder = path.join(os.tmpdir(), `album-haven-chrome-dumps-${process.pid}`);
 
 const CHROME_LOG_TAIL_LINES = 200;
 // How each Chrome of this worker started and ended. The exit code tells a crash (0xC0000005 and the like) from a
@@ -74,6 +80,13 @@ function windowsEvidence(since) {
   ].join('\n');
 }
 
+function crashSummaryLines() {
+  const summaries = minidumpSummary.summarizeAndRemoveDumps(chromeDumpFolder);
+  // One line per dump in the job log too, so the crash is findable without the report.
+  for (const summary of summaries) process.stderr.write(`[chrome-crash-dump] ${JSON.stringify(summary)}\n`);
+  return summaries.length ? summaries.map((summary) => JSON.stringify(summary)).join('\n') : 'none written';
+}
+
 function createChromeFailureDiagnostics() {
   const startedAt = Date.now();
   const lifecycle = [];
@@ -96,6 +109,8 @@ function createChromeFailureDiagnostics() {
         windowsEvidence(startedAt),
         `--- chrome log tail (${chromeLogFile}) ---`,
         chromeLogTail(),
+        '--- crash dumps (summary only; each dump is deleted) ---',
+        crashSummaryLines(),
       ].join('\n');
       await testInfo.attach('chrome-failure-diagnostics.txt', { body: Buffer.from(body), contentType: 'text/plain' });
     },
@@ -106,8 +121,15 @@ function createChromeFailureDiagnostics() {
 // chromeLogFile in a worker of their own and no other spec's browser pays for it (only test.use may replace an
 // option the project config sets), and with base.extend(chromeFailureDiagnosticsFixtures) to watch its page.
 export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
+  fs.mkdirSync(chromeDumpFolder, { recursive: true });
+  // Playwright turns Chrome's crash handler off; only this opted-in spec turns it back on.
+  const ignoreDefaultArgs = launchOptions?.ignoreDefaultArgs === true
+    ? true
+    : [...(launchOptions?.ignoreDefaultArgs || []), '--disable-breakpad'];
   await use({
     ...launchOptions,
+    ignoreDefaultArgs,
+    env: { ...(launchOptions?.env || process.env), BREAKPAD_DUMP_LOCATION: chromeDumpFolder },
     args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
   });
   // After a browser that went away mid-test, its child processes can still hold the log for a moment.
@@ -118,6 +140,13 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
     if (error.code !== 'ENOENT') {
       process.stderr.write(`[chrome-log-cleanup] ${chromeLogFile} kept: ${error.code || error.message}\n`);
     }
+  }
+  // A dump no failed test read (a crash after its test passed) is summarized here and goes too.
+  try {
+    crashSummaryLines();
+    fs.rmSync(chromeDumpFolder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${error.code || error.message}\n`);
   }
 }, { scope: 'worker' }];
 

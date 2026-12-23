@@ -1,15 +1,15 @@
 """Which local song an imported Last.fm play or love belongs to.
 
-One play belongs to exactly one local song or to none: a title several songs share is never credited to all of
-them. A play nothing decides still counts for its artist, and for its album when that is known. Pure: the caller
-reads the songs and the plays, and stores the answers.
+A play goes to the one song its evidence names. Plays of a title several songs share, where nothing names one,
+are divided between those songs by estimate (`count_plays`): never copied to each, so the counts add up to the
+real total. Pure: the caller reads the songs and the plays, and stores the answers.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 
@@ -63,6 +63,17 @@ class Match:
     song_id: int | None = None
     album_id: int | None = None
     candidates: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class SongPlays:
+    """A song's plays: `exact` ones the history places, and its `estimated` share of undecided ones."""
+    exact: int = 0
+    estimated: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.exact + self.estimated
 
 
 def name_key(value: object) -> str:
@@ -132,6 +143,40 @@ class PlayMatcher:
             if song is not None:
                 matches[index] = self._placed(song, "length", left)
         return matches
+
+    def count_plays(self, matches: Iterable[Match]) -> dict[int, SongPlays]:
+        """Every song's plays, with undecided plays divided between the songs they could be."""
+        exact: Counter[int] = Counter()
+        undecided: Counter[tuple[int, ...]] = Counter()
+        for match in matches:
+            if match.song_id is not None:
+                exact[match.song_id] += 1
+            elif match.evidence == "ambiguous":
+                undecided[match.candidates] += 1
+        album_songs: dict[int | None, list[int]] = defaultdict(list)
+        for song in self._songs.values():
+            album_songs[song.album_id].append(song.id)
+        estimated: Counter[int] = Counter()
+        for song_ids, plays in undecided.items():
+            estimated.update(self._divide(plays, song_ids, exact, album_songs))
+        return {song_id: SongPlays(exact[song_id], estimated[song_id])
+                for song_id in sorted(exact.keys() | estimated.keys())}
+
+    def _divide(self, plays: int, song_ids: Sequence[int], exact: Counter[int],
+                album_songs: dict[int | None, list[int]]) -> dict[int, int]:
+        """An album's part follows how often its other songs are played; within one album, the title's own placed
+        plays decide. Without either, the parts are equal."""
+        by_album: dict[int | None, list[int]] = defaultdict(list)
+        for song_id in song_ids:
+            by_album[self._songs[song_id].album_id].append(song_id)
+        weights = {}
+        for album_id, own in by_album.items():
+            others = [song_id for song_id in album_songs[album_id] if song_id not in own]
+            weights[album_id] = sum(exact[song_id] for song_id in others) / len(others) if others else 0.0
+        shares: dict[int, int] = {}
+        for album_id, part in _whole_shares(plays, weights).items():
+            shares.update(_whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))
+        return shares
 
     def match_love(self, artist: str, title: str, loved_at: int, plays: Sequence[Play],
                    matches: Sequence[Match]) -> Match:
@@ -228,3 +273,16 @@ def _clear_best(songs: Sequence[LocalSong], scores: dict[int, int]) -> LocalSong
     top = max(scores.values(), default=0)
     best = [song for song in songs if scores[song.id] == top]
     return best[0] if top and len(best) == 1 else None
+
+
+def _whole_shares(total: int, weights: dict) -> dict:
+    """`total` in whole parts by weight; what rounding leaves goes to the largest remainders."""
+    weight_sum = sum(weights.values())
+    if not weight_sum:
+        weights, weight_sum = dict.fromkeys(weights, 1), len(weights)
+    quotas = {key: total * weight / weight_sum for key, weight in weights.items()}
+    shares = {key: int(quota) for key, quota in quotas.items()}
+    by_remainder = sorted(quotas, key=lambda key: shares[key] - quotas[key])
+    for key in by_remainder[:total - sum(shares.values())]:
+        shares[key] += 1
+    return shares

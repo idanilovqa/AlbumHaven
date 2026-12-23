@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.lastfm_play_matching import LocalSong, Play, PlayMatcher, album_key, artist_key, title_key
+from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher, SongPlays, album_key, artist_key, title_key
 
 T = 1_700_000_000
 
@@ -29,10 +29,50 @@ def test_the_album_name_places_a_title_several_albums_share():
     assert (other.song_id, other.evidence) == (11, "album")
 
 
-def test_a_shared_title_without_any_evidence_is_credited_to_no_song():
+def test_a_shared_title_without_any_evidence_names_no_song():
     [match] = _match(FIRST + OTHER, (T, "Artist", "Overture"))
     assert (match.song_id, match.album_id, match.evidence) == (None, None, "ambiguous")
     assert match.candidates == (1, 11)
+
+
+def _placed(song_id, plays):
+    return [Match("album", song_id)] * plays
+
+
+def test_undecided_plays_follow_how_often_each_albums_other_songs_are_played():
+    # First's other songs: 30 and 10 plays, 20 each on average. Other's: 5 and 5.
+    matches = _placed(2, 30) + _placed(3, 10) + _placed(12, 5) + _placed(13, 5)
+    counts = PlayMatcher(FIRST + OTHER).count_plays(matches + [Match("ambiguous", None, None, (1, 11))] * 10)
+
+    assert (counts[1], counts[11]) == (SongPlays(0, 8), SongPlays(0, 2))
+    assert sum(song.total for song in counts.values()) == 60
+
+
+def test_an_estimate_is_added_to_the_plays_the_history_places():
+    counts = PlayMatcher(FIRST + OTHER).count_plays(
+        _placed(1, 3) + _placed(2, 4) + [Match("ambiguous", None, None, (1, 11))] * 2)
+    assert counts[1] == SongPlays(3, 2)
+    assert 11 not in counts or counts[11].total == 0
+
+
+def test_a_title_used_twice_on_one_album_follows_its_placed_plays_or_is_halved():
+    undecided = [Match("ambiguous", None, 30, (21, 24))] * 9
+    guided = PlayMatcher(FRAMED).count_plays(_placed(21, 2) + _placed(24, 1) + undecided)
+    assert (guided[21], guided[24]) == (SongPlays(2, 6), SongPlays(1, 3))
+    even = PlayMatcher(FRAMED).count_plays(undecided)
+    assert sorted((even[21].estimated, even[24].estimated)) == [4, 5]
+
+
+@pytest.mark.parametrize("plays", [1, 2, 7, 100])
+def test_estimated_shares_always_add_up_to_the_real_plays(plays):
+    third = _album(41, 40, "Third", ["Overture", "Last"])
+    counts = PlayMatcher(FIRST + OTHER + third).count_plays(
+        _placed(2, 3) + _placed(12, 2) + _placed(42, 1) + [Match("ambiguous", None, None, (1, 11, 41))] * plays)
+    assert sum(song.estimated for song in counts.values()) == plays
+
+
+def test_plays_from_an_album_not_in_the_library_are_not_divided():
+    assert PlayMatcher(FIRST).count_plays([Match("other_album", None, None, (1,)), Match("not_in_library")]) == {}
 
 
 def test_a_play_from_an_album_not_in_the_library_is_not_given_to_another_albums_song():

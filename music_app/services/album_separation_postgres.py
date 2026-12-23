@@ -21,7 +21,7 @@ from collections.abc import Iterable, Mapping
 
 from psycopg.rows import dict_row
 
-from music_app.services.album_local_membership import physical_album_folder_sql
+from music_app.services.album_local_membership import album_tracks_sql, physical_album_folder_sql
 from music_app.services.album_separation import folder_separation_parts
 from music_app.services.album_part_carry_over import (
     CHOICES_DIFFER_SQL, MANUAL_DECISIONS_SQL, carry_on_join, carry_to_parts, choices_conflict)
@@ -36,9 +36,9 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 # later than the scan that saw it, so a file dated in the future (a wrong clock, a copy) never keeps it waiting.
 _LAST_CHANGED_SQL = """greatest(family.first_seen_at, (
     select max(greatest(tracks.first_seen_at, files.first_seen_at, least(files.modified_at, files.last_seen_at)))
-    from library.local_tracks tracks
+    from """ + album_tracks_sql("family") + """
     left join library.local_track_files files on files.track_id = tracks.id
-    where tracks.library_id = family.library_id and tracks.album_id = family.id))"""
+    where tracks.library_id = family.library_id))"""
 
 
 def _waiting_sql() -> str:
@@ -63,8 +63,8 @@ def _waiting_sql() -> str:
         and not exists (select 1 from library.local_album_musicbrainz_releases decisions
                         where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
         and (case when family.artist_id is null
-                  then (select count(*) from library.local_tracks tracks
-                        where tracks.library_id = family.library_id and tracks.album_id = family.id) >= 2
+                  then (select count(*) from {album_tracks_sql("family")}
+                        where tracks.library_id = family.library_id) >= 2
                   else {_ARTIST_WITH_IDENTITY_SQL} end)
         and not exists (select 1 from ops.metadata_enrichment_jobs jobs
                         where jobs.library_id = family.library_id and jobs.job_kind = '{JOB_KIND}' and {ended}
@@ -142,8 +142,7 @@ with families as (
   left join library.local_artists artists on artists.id = family.artist_id
   left join library.local_artist_musicbrainz_matches matches
     on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-  where exists (select 1 from library.local_tracks tracks
-                where tracks.album_id = family.id and tracks.library_id = family.library_id)
+  where exists (select 1 from {album_tracks_sql("family")} where tracks.library_id = family.library_id)
   group by families.base_key
 ), family_state as (
   select families.base_key, {CHOICES_DIFFER_SQL} as choices_differ, {MANUAL_DECISIONS_SQL} as manual_decisions,
@@ -167,12 +166,7 @@ left join family_waiting on family_waiting.base_key = families.base_key
 join family_state on family_state.base_key = families.base_key
 join library.local_albums albums
   on albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = families.base_key
--- Each album's own tracks by album_id: without statistics a join may read the library's tracks.
-left join lateral (
-  select tracks.id, tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds
-  from library.local_tracks tracks
-  where tracks.album_id = albums.id and tracks.library_id = albums.library_id offset 0
-) tracks on true
+left join lateral {album_tracks_sql("albums")} on tracks.library_id = albums.library_id
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 union all
 select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, null, false, false
@@ -527,7 +521,7 @@ with destination as (
 ), folders as (
   select distinct files.library_root_id::text || '/' || {_FOLDER} as folder
   from destination
-  join library.local_tracks tracks on tracks.album_id = destination.id and tracks.library_id = destination.library_id
+  join lateral {album_tracks_sql("destination")} on tracks.library_id = destination.library_id
   join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 )
 insert into library.album_keep_together (library_id, album_key, folder, account_id)

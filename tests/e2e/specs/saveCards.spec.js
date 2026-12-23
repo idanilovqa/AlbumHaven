@@ -105,7 +105,7 @@ async function waitForSeededPair(galleryActions, album = TWIN) {
 
 const renameTo = album => actions => actions.setAlbumName(album);
 
-// Shown within the budget, and never anything else in a later frame.
+// Shown within the budget, and never anything else in a later frame; returns when it was first shown.
 async function expectFromTheClick(frames, albums, { within = BUDGET_MS, note = '' } = {}) {
   const wanted = JSON.stringify([...albums].sort());
   const shows = frame => JSON.stringify(frame.albums) === wanted;
@@ -116,6 +116,7 @@ async function expectFromTheClick(frames, albums, { within = BUDGET_MS, note = '
     .toBeGreaterThanOrEqual(0);
   expect(seen[first].at, `The cards changed too long after the Save click.${note}`).toBeLessThanOrEqual(within);
   expect(seen.slice(first).filter(frame => !shows(frame)), 'A later frame went back on the change.').toEqual([]);
+  return seen[first].at;
 }
 
 async function finishSave(page) {
@@ -240,7 +241,11 @@ test.describe('Cards change at Save', () => {
         // Information only (run 51282626774): where the commit fell between the click and the change.
         const note = ` Save click ${await frames.clickedAtWallClock()}, decidedAt ${decidedAt.toFixed(1)} ms, `
           + `the release committed ${committedAt} (Postgres clock).`;
-        await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS, note });
+        const shownAt = await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS, note });
+        // Information only, on a pass too, so repeated runs show how close each came to the budget.
+        const margin = { decidedAtMs: decidedAt, shownAfterDecidedMs: shownAt - decidedAt, budgetMs: BUDGET_MS, committedAt };
+        test.info().annotations.push({ type: 'fold-outdated-margin', description: JSON.stringify(margin) });
+        console.log(`[fold-outdated-margin] ${JSON.stringify(margin)}`);
         await expect(foldUncheckedNotice).toHaveCount(0);
       } else {
         await expect(foldUncheckedNotice).toBeVisible();

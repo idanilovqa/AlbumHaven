@@ -40,9 +40,10 @@ def physical_album_folder(path: object) -> str:
 
 
 def rejected_local_album_paths(
-    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False,
+    entries: Iterable[Mapping[str, object]], *, cooperative: bool = False, own_folder_copies: bool = True,
 ) -> dict[str, str]:
-    """Exclude redundant subset copies while preserving distinct tagged releases."""
+    """Exclude redundant subset copies while preserving distinct tagged releases. ``own_folder_copies=False`` is
+    the rule before a folder of one album's songs counted as its copy, for the one-time copy label pass."""
     from music_app.services.non_album_view_payloads import is_loose_track_album_value
     from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
 
@@ -122,7 +123,7 @@ def rejected_local_album_paths(
         # album names, and that never turns a copy into a mixed-folder problem (owner, 2026-11-24).
         for files, signatures in copies:
             fuller = [other_files for other_files, other in copies if signatures and signatures < other]
-            if fuller and _outside_its_album(files, fuller, placement):
+            if fuller and (not own_folder_copies or _outside_its_album(files, fuller, placement)):
                 rejected.update((str(entry["path"]), "Duplicate track outside album folder") for entry in files)
     rejected.update(_lone_tracks_in_mixed_folders(
         [(entry, folder) for entry, folder in placed if str(entry["path"]) not in rejected],

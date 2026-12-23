@@ -1197,7 +1197,7 @@ def _choose_edition(album: dict[str, object], result: dict[str, object], release
     result["edition"] = _edition_fields(best, tracks, {"media": [medium]} if medium else best_release)
     if _every_song_fits(album, result):
         # The signals are the group's first release's; the edition chosen may fit where that one did not.
-        result["signals"] = sorted(set(result["signals"]) - {"lengths_differ", "lengths_unknown"} | {"durations"})
+        result["signals"] = sorted(set(result.get("signals") or ()) - {"lengths_differ", "lengths_unknown"} | {"durations"})
     return best_release
 
 

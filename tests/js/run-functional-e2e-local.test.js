@@ -415,7 +415,10 @@ test('focused selection plans exact titles, refuses ambiguous, empty, conflictin
   ]) {
     const result = run(...args);
     assert.notEqual(result.status, 0, args.join(' '));
-    assert.match(`${result.stdout}${result.stderr}`.replace(/\s+/gu, ' '), reason, args.join(' '));
+    // pwsh on Linux colours its error view and wraps the message at the console width, each continuation line
+    // after a '| '; Windows PowerShell writes it plainly.
+    const output = `${result.stdout}${result.stderr}`.replace(/\u001b\[[0-9;]*m/gu, '').replace(/\r?\n\s*\| /gu, ' ');
+    assert.match(output.replace(/\s+/gu, ' '), reason, args.join(' '));
     assert.doesNotMatch(result.stdout, /Provisioning|Preparing/i);
   }
   const source = fs.readFileSync(runnerPath, 'utf8');

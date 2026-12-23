@@ -408,7 +408,8 @@ def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
 def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> None:
     """A second copy ``fold_copies`` left as it is for a song or two ripped or spelled differently: once the
     release is decided, each file with the title or the length of the paired file at its place takes that
-    song's release track, when enough of the second set's files have both (``_COPIED_SHARE``). It is no other
+    song's release track, when enough of the second set's files have both (``_COPIED_SHARE``), or three or more
+    have the length, every one of them, whatever their titles add ("01.Glass Harbour (Mira Solane)"). It is no other
     edition of the album then (``editions_aside``)."""
     pairing = (result.get("edition") or {}).get("track_pairing") or []
     tracks = {track["id"]: track for track in album.get("tracks") or [] if track.get("id") is not None}
@@ -419,7 +420,7 @@ def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> No
 
     songs = {place(tracks[entry["local_track_id"]]): tracks[entry["local_track_id"]]
              for entry in pairing if entry.get("local_track_id") in tracks}
-    pairs, both, held_twice = [], 0, 0
+    pairs, both, as_long, held_twice = [], 0, 0, 0
     for track in tracks.values():
         song = songs.get(place(track))
         if track["id"] in named or song is None or not place(track)[1]:
@@ -427,10 +428,10 @@ def _pair_second_copy(album: dict[str, object], result: dict[str, object]) -> No
         titled = same_track_title(track.get("title"), song.get("title")) \
             and part_numbers(str(track.get("title") or "")) == part_numbers(str(song.get("title") or ""))
         timed = abs(float(track.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0)) <= _COPY_SECONDS
-        held_twice, both = held_twice + 1, both + (titled and timed)
+        held_twice, both, as_long = held_twice + 1, both + (titled and timed), as_long + timed
         if titled or timed:
             pairs.append((track, song))
-    if not both or both < _COPIED_SHARE * held_twice:
+    if not both or both < _COPIED_SHARE * held_twice and not as_long == held_twice >= 3:
         return
     _pair_copies({**album, "copies": pairs}, result)
     copied = {track["id"] for track, _song in pairs}

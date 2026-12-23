@@ -30,6 +30,11 @@ create table if not exists library.album_separation_due (
   primary key (library_id, album_id)
 );
 
+-- A writer decides the albums its own transaction queued (album_separation_drain.decide_own_marks) by this
+-- index, so a large queue left by a first build is never read by a save or scan batch.
+create index if not exists album_separation_due_marked_xid_idx
+  on library.album_separation_due (marked_xid);
+
 create table if not exists library.album_separation_joins (
   library_id bigint not null,
   -- The family's base key, as album_separation_parts keys a family.

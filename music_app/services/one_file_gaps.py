@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import bisect
 import math
+import os
 import re
+import shutil
 import subprocess
 import threading
 from collections import deque
@@ -61,6 +63,10 @@ _MUSIC_BLOCKS = 10
 _WINDOW_FRAMES = 5 * FRAMES_PER_SECOND
 _WINDOW_SHARE = 0.03
 _MIN_SONG_FRAMES = FRAMES_PER_SECOND
+# A file this close to the release's total, max(1 %, 10 s), is placed by the release's lengths when its songs cannot be
+# followed: "no CUE sheet when the songs cannot be placed" holds only when the lengths differ.
+_SAME_TOTAL_SHARE = 0.01
+_SAME_TOTAL_FRAMES = 10 * FRAMES_PER_SECOND
 # What each way of finding a cut costs beside its distance from the expected place (distance at the window's edge
 # costs 1): a real gap first, then the quietest moment, then the expected place.
 _WEAKNESS = {"silence": 0.0, "quietest": 0.6, "expected": 1.2}
@@ -176,8 +182,13 @@ def measure_levels(path: Path, *, ffmpeg_executable: str) -> Levels:
     command = [ffmpeg_executable, "-hide_banner", "-nostdin", "-v", "error", *ffmpeg_input_arguments(Path(path)),
                "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(LEVEL_SAMPLE_RATE), "-c:a", "pcm_s16le",
                "-bitexact", "-f", "wav", "-"]
+    # Below normal priority: a long measurement never takes the processor from playback.
+    if os.name == "nt":
+        flags = hidden_subprocess_creation_flags() | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    else:
+        flags, command = 0, (["nice", "-n", "10", *command] if shutil.which("nice") else command)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                               creationflags=hidden_subprocess_creation_flags())
+                               creationflags=flags)
     # A damaged file can report an error per frame: its messages are drained beside the audio, the last few kept,
     # so a full error pipe never stalls the decode.
     errors: deque[bytes] = deque(maxlen=5)
@@ -295,14 +306,26 @@ def find_cuts(levels: Levels, lengths_ms: Sequence[int]) -> CutPlan:
     song's next start is looked for within max(5 s, 3 % of its length) of where its length puts it, counted from its
     own real start. The plan does not fit only when a song's expected start falls past the file's end, or the last
     song is shorter than its length by more than that window. A file longer than the release gives the rest to the
-    last song."""
+    last song. A file as long as the release, within max(1 %, 10 s), is not refused for that: where its songs cannot
+    be followed, its cuts go where the release's lengths sum to from the file's start (_summed_cuts)."""
     lengths = [round(int(length) * FRAMES_PER_SECOND / 1000) for length in lengths_ms]
     if not lengths or min(lengths) <= 0 or not levels.frame_count:
         return CutPlan(False, NOT_PLACED, [])
     shape = _Shape(levels)
     if shape.first_sound is None:
         return CutPlan(False, NOT_PLACED, [])
-    count = levels.frame_count
+    if (followed := _followed_cuts(shape, lengths, levels.frame_count)) is not None:
+        # However many cuts are guesses, the plan fits.
+        return CutPlan(True, None, followed)
+    total = sum(lengths)
+    if abs(levels.frame_count - total) <= max(_SAME_TOTAL_FRAMES, round(total * _SAME_TOTAL_SHARE)):
+        if (summed := _summed_cuts(shape, lengths, levels.frame_count)) is not None:
+            return CutPlan(True, None, summed)
+    return CutPlan(False, NOT_PLACED, [])
+
+
+def _followed_cuts(shape: "_Shape", lengths: Sequence[int], count: int) -> list[Cut] | None:
+    """Each song followed from the real start of the one before it (Viterbi over the boundaries), or None."""
     states = [_State(shape.first_sound, Cut(0, "start", False, 0, 0), 0.0, None)]
     for length in lengths[:-1]:
         window = _window(length)
@@ -325,7 +348,7 @@ def find_cuts(levels: Levels, lengths_ms: Sequence[int]) -> CutPlan:
                     found[sound] = _State(sound, cut, cost, state)
         states = sorted(found.values(), key=lambda state: state.cost)[:_MAX_STATES]
         if not states:
-            return CutPlan(False, NOT_PLACED, [])
+            return None
     # The last song runs to the file's end: shorter than its length costs as any song; longer is a file holding more
     # than the release, its extra seconds given to the last song at no more than a window's cost.
     best, best_cost = None, math.inf
@@ -338,12 +361,37 @@ def find_cuts(levels: Levels, lengths_ms: Sequence[int]) -> CutPlan:
         if cost < best_cost:
             best, best_cost = state, cost
     if best is None:
-        return CutPlan(False, NOT_PLACED, [])
+        return None
     cuts = []
     state: _State | None = best
     while state is not None:
         cuts.append(state.cut)
         state = state.previous
     cuts.reverse()
-    # However many cuts are guesses, the plan fits: the user sees each one marked and decides.
-    return CutPlan(True, None, cuts)
+    return cuts
+
+
+def _summed_cuts(shape: "_Shape", lengths: Sequence[int], count: int) -> list[Cut] | None:
+    """Each cut where the release's lengths sum to from the file's start: a real gap within its window wins (the one
+    nearest), else the quietest moment or the place itself, a best guess. None when the songs do not fit in order."""
+    cuts, previous, summed = [Cut(0, "start", False, 0, 0)], 0, 0
+    for length in lengths[:-1]:
+        summed += length
+        window = _window(length)
+        low, high = max(summed - window, previous + _MIN_SONG_FRAMES), summed + window
+        gaps = [(abs(end - summed), end, end - min(CUT_LEAD_FRAMES, (end - start) // 2))
+                for start, end in shape.gaps_between(low, high)]
+        if gaps:
+            _distance, sound, cut_frame = min(gaps)
+            cut = Cut(cut_frame, "silence", False, sound - summed, summed)
+        elif (dip := shape.quietest(low, high)) is not None:
+            cut = Cut(dip, "quietest", True, dip - summed, summed)
+        elif low <= summed:
+            cut = Cut(summed, "expected", True, 0, summed)
+        else:
+            return None
+        if cut.start_frame >= count - _MIN_SONG_FRAMES:
+            return None
+        cuts.append(cut)
+        previous = cut.start_frame
+    return cuts

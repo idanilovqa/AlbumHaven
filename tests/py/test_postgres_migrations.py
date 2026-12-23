@@ -4408,17 +4408,34 @@ def test_decoded_lengths_are_one_row_per_track_file_validated_by_its_size_and_ti
 def test_one_file_levels_are_one_row_per_track_file_validated_by_its_size_time_and_analyzer():
     """A one-file album's loudness is measured once in the background and kept while the file is unchanged."""
     source = (MIGRATIONS_DIR / "0466_create_local_track_file_levels.sql").read_text(encoding="utf-8")
-    assert source.startswith("-- depends on: 0364_create_local_track_decoded_lengths.sql\n")
+    assert source.startswith("-- depends on: 0403_queue_albums_without_an_artist.sql\n")
     sql = _normalized_sql(source)
     assert "track_file_id bigint primary key references library.local_track_files(id) on delete cascade" in sql
     for column in ("file_size_bytes bigint not null", "modified_at_ns bigint not null",
-                   "analyzer_version text not null", "frame_count integer not null", "levels bytea not null",
-                   "check (frame_count > 0 and octet_length(levels) = frame_count)"):
+                   "analyzer_version text not null", "frame_count integer,", "levels bytea,", "problem text,",
+                   "(levels is not null and frame_count > 0 and octet_length(levels) = frame_count and problem is null)",
+                   "or (levels is null and frame_count is null and char_length(problem) between 1 and 1024)"):
         assert column in sql
     assert "grant select, insert, update on library.local_track_file_levels to album_haven_app" in sql
     assert "grant select on library.local_track_file_levels to album_haven_readonly" in sql
+    assert "revoke all on table library.local_track_file_levels from public" in sql
+    # The app is granted no delete because it never deletes there; the cascade removes a gone file's levels.
     assert "grant delete" not in sql
-    assert "update library." not in sql and "insert into" not in sql, "the migration changes no rows"
+    services = Path(__file__).parents[2] / "music_app"
+    assert not [path for path in services.rglob("*.py")
+                if "delete from library.local_track_file_levels" in path.read_text(encoding="utf-8").casefold()]
+    # Measuring jobs share the enrichment queue, keyed by their file; the one-time backfill only inserts them.
+    assert ("add column if not exists local_track_file_id bigint references library.local_track_files(id)"
+            " on delete cascade") in sql
+    assert "check (target_kind in ('artist', 'album', 'track_file'))" in sql
+    assert ("on ops.metadata_enrichment_jobs (library_id, local_track_file_id, job_kind) where state in ('queued',"
+            " 'leased', 'retry_wait') and local_track_file_id is not null") in sql
+    assert sql.count("insert into") == 1 and "insert into ops.metadata_enrichment_jobs" in sql
+    # Every album decided as one file holding its whole release, whatever its format, with or without a waiting
+    # Edits Queue row, behind the albums the matcher queues from now on.
+    assert "'whole_release_in_one_file' = any(decision.signals)" in sql and "corrections" not in sql
+    assert "'one_file_backfill', 'queued', 0," in sql
+    assert "update library." not in sql and "delete from" not in sql, "no row changes but the queued jobs"
 
 
 def test_musicbrainz_info_migration_adds_provenance_group_credit_and_bounded_release_suggestions():

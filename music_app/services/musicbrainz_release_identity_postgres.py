@@ -364,6 +364,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+                    # An album decided as one file holding its whole release: its file is measured in the
+                    # background to find the gaps between its songs (one_file_levels_jobs).
+                    from music_app.services.one_file_levels_jobs import queue_one_file_levels
+
+                    queue_one_file_levels(connection, album_ids=album_ids, now=observed)
                 _store_leftovers(connection, albums, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:

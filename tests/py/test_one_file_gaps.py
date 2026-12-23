@@ -191,9 +191,10 @@ def test_a_release_whose_songs_cannot_be_placed_in_the_file_does_not_fit():
     pcm, _firsts = _album([part for seconds in (20, 20, 20) for part in (_song(seconds), _gap(2))])
     levels = _levels(pcm)
 
-    # The third song would start at 120 s of a 66 s file; the last song would be 14 s short of its 30 s.
+    # The third song would start at 120 s of a 66 s file; the last song would be 24 s short of its 40 s, and the
+    # release 18 s longer than the file, past the 10 s its total may differ by.
     past_the_end = find_cuts(levels, _ms([60, 60, 60]))
-    last_too_short = find_cuts(levels, _ms([22, 22, 30]))
+    last_too_short = find_cuts(levels, _ms([22, 22, 40]))
 
     assert (past_the_end.fits, past_the_end.reason, past_the_end.cuts) == (False, NOT_PLACED, [])
     assert (last_too_short.fits, last_too_short.reason) == (False, NOT_PLACED)
@@ -210,6 +211,59 @@ def test_lengths_that_miss_the_files_gaps_but_fit_its_length_are_placed_as_guess
     assert plan.fits, plan.reason
     assert [(cut.start_frame, cut.method, cut.uncertain) for cut in plan.cuts] == [
         (0, "start", False), (750, "expected", True), (3750, "expected", True)]
+
+
+def test_songs_of_a_file_as_long_as_the_release_without_any_silence_are_placed_by_its_lengths_as_guesses():
+    pcm, _firsts = _album([_song(25, frequency=330), _song(35, frequency=440), _song(30, frequency=262)])
+
+    plan = find_cuts(_levels(pcm), _ms([25, 35, 30]))
+
+    assert plan.fits, plan.reason
+    assert all(cut.uncertain for cut in plan.cuts[1:]), "every cut a best guess"
+    assert [abs(cut.start_frame - expected) <= 5 * FRAMES_PER_SECOND
+            for cut, expected in zip(plan.cuts[1:], (25 * FRAMES_PER_SECOND, 60 * FRAMES_PER_SECOND))] == [True, True]
+
+
+def test_a_release_as_long_as_the_file_with_one_badly_wrong_length_keeps_every_real_gap_it_reaches():
+    pcm, firsts = _album([part for seconds in (20, 20, 20, 20) for part in (_song(seconds), _gap(2))])
+
+    # The third song is listed as 2 s instead of 22 s and the last as 42 s: the total is still the file's 88 s.
+    plan = find_cuts(_levels(pcm), _ms([22, 22, 2, 42]))
+
+    assert plan.fits, plan.reason
+    assert [(cut.start_frame, cut.uncertain) for cut in plan.cuts[:3]] == [
+        (0, False), (firsts[2] - CUT_LEAD_FRAMES, False), (firsts[4] - CUT_LEAD_FRAMES, False)]
+    assert plan.cuts[3].uncertain, "the wrong length's cut is a best guess"
+
+
+def test_songs_that_cannot_be_followed_from_the_first_sound_are_placed_by_the_releases_lengths_when_totals_agree():
+    # The release counts the file's 20 s of leading silence in its first song, so counting from the first sound
+    # puts the last song 20 s short; the totals agree, so the songs are placed from the file's start.
+    songs = [30, 25, 35]
+    pcm, firsts = _album([_gap(20), *(part for seconds in songs for part in (_song(seconds), _gap(2)))])
+    levels = _levels(pcm)
+
+    plan = find_cuts(levels, _ms([52, 27, 37]))
+
+    assert plan.fits, plan.reason
+    assert starts(plan) == [0, firsts[3] - CUT_LEAD_FRAMES, firsts[5] - CUT_LEAD_FRAMES]
+    assert [cut.uncertain for cut in plan.cuts] == [False, False, False], "real gaps win where they are found"
+    # Without a gap in reach each cut is the summed place, a best guess.
+    guessed = find_cuts(levels, _ms([45, 40, 31]))
+    assert guessed.fits and [cut.uncertain for cut in guessed.cuts[1:]] == [True, True]
+    assert [abs(cut.start_frame - summed * FRAMES_PER_SECOND) <= 5 * FRAMES_PER_SECOND
+            for cut, summed in zip(guessed.cuts[1:], (45, 85))] == [True, True]
+
+
+def test_a_release_whose_total_is_outside_the_tolerance_is_never_placed_by_its_lengths():
+    pcm, _firsts = _album([_gap(20), *(part for seconds in (30, 25, 35) for part in (_song(seconds), _gap(2)))])
+    levels = _levels(pcm)  # 116 s
+
+    # 11 s more than the file: past max(1 %, 10 s).
+    assert (find_cuts(levels, _ms([52, 38, 37])).fits, find_cuts(levels, _ms([52, 38, 37])).reason) == (
+        False, NOT_PLACED)
+    # A length not known is never summed.
+    assert find_cuts(levels, [52000, 0, 64000]).reason == NOT_PLACED
 
 
 def test_a_short_gap_keeps_half_of_itself_before_the_cut():
@@ -393,9 +447,10 @@ def test_the_trial_tool_compares_found_cuts_with_a_sheets_starts_per_boundary(tm
     assert tool.sheet_starts(cue) == [0, 14 * 75, 25 * 75]
     assert tool.main([str(albums)]) == 0
     out = capsys.readouterr().out
-    assert f"album 1: methods silence,silence; differences [{-CUT_LEAD_FRAMES}, {-CUT_LEAD_FRAMES}];" in out
-    assert '"boundaries": 2' in out.splitlines()[-2]
-    assert out.splitlines()[-1] == "silence cuts over 2 s from the sheet: 0; from their expected place (frames): []"
+    assert f"album 1: methods silence,silence; uncertain 0; differences [{-CUT_LEAD_FRAMES}, {-CUT_LEAD_FRAMES}];" in out
+    assert '"boundaries": 2' in out.splitlines()[-3]
+    assert out.splitlines()[-2:] == ["silence cuts over 2 s from the sheet: 0; from their expected place (frames): []",
+                                     "albums with at least one uncertain cut: 0 of 1 that fit"]
     assert audio.name not in out and "Hedgehog" not in out
 
 

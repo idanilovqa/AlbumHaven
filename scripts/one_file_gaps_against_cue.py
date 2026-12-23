@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from music_app.services.one_file_gaps import Cut  # noqa: E402
+
 
 def boundary_differences(found: Sequence[int], reference: Sequence[int]) -> list[int]:
     """Each boundary's found start minus the sheet's (track 2 onwards); empty when the track counts differ."""
@@ -51,12 +53,12 @@ def summary(differences: Sequence[int]) -> dict[str, object]:
 FAR_FRAMES = 2 * 75
 
 
-def far_silence_cuts(cuts: Sequence[object], differences: Sequence[int]) -> list[dict[str, int]]:
+def far_silence_cuts(cuts: Sequence[Cut], differences: Sequence[int]) -> list[dict[str, int]]:
     """The cuts found in silence more than 2 s from the sheet: each boundary's difference from the sheet and its
     distance from its expected place, in frames."""
-    return [{"boundary": number, "from_sheet": difference, "from_expected": int(cut.offset_frames)}  # type: ignore[attr-defined]
+    return [{"boundary": number, "from_sheet": difference, "from_expected": cut.offset_frames}
             for number, (cut, difference) in enumerate(zip(cuts[1:], differences), start=2)
-            if cut.method == "silence" and abs(difference) > FAR_FRAMES]  # type: ignore[attr-defined]
+            if cut.method == "silence" and abs(difference) > FAR_FRAMES]
 
 
 def sheet_starts(cue_path: Path) -> list[int]:
@@ -79,6 +81,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     every: list[int] = []
     far: list[dict[str, int]] = []
+    # The sheet is written without anyone looking at the cuts first, so the albums with any uncertain cut count.
+    uncertain_albums = fitted = 0
     lines = arguments.albums.read_text(encoding="utf-8").splitlines()
     for number, line in enumerate((line for line in lines if line.strip()), start=1):
         album = json.loads(line)
@@ -91,6 +95,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not plan.fits:
             print(f"album {number}: does not fit", flush=True)
             continue
+        fitted += 1
+        uncertain = sum(cut.uncertain for cut in plan.cuts[1:])
+        uncertain_albums += bool(uncertain)
         differences = boundary_differences(starts(plan), reference)
         if not differences and len(reference) > 1:
             print(f"album {number}: {len(reference)} sheet tracks, {len(plan.cuts)} release tracks", flush=True)
@@ -98,11 +105,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         every.extend(differences)
         far.extend(far_cuts := far_silence_cuts(plan.cuts, differences))
         methods = ",".join(cut.method for cut in plan.cuts[1:])
-        print(f"album {number}: methods {methods}; differences {differences}; {json.dumps(summary(differences))}"
+        print(f"album {number}: methods {methods}; uncertain {uncertain}; differences {differences}; {json.dumps(summary(differences))}"
               + (f"; silence cuts over 2 s from the sheet: {json.dumps(far_cuts)}" if far_cuts else ""), flush=True)
     print(f"all: {json.dumps(summary(every))}")
     print(f"silence cuts over 2 s from the sheet: {len(far)}; from their expected place (frames): "
           f"{[cut['from_expected'] for cut in far]}")
+    print(f"albums with at least one uncertain cut: {uncertain_albums} of {fitted} that fit")
     return 0
 
 

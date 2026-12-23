@@ -30,7 +30,8 @@ ROW_ACTIONS = {
 }
 _FIELD_LABELS = {"album": "Album title", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
-                 "year": "Year", "disc_subtitle": "disc name"}
+                 "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
+                 "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "bonus_disc": "bonus disc"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -42,7 +43,8 @@ def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
         if row.get("kind") == "track_order":
             row["label"] = str(row.get("track_title") or "")
         elif not row.get("track_number"):
-            row["label"] = _FIELD_LABELS[row["field"]]
+            label = _FIELD_LABELS[row["field"]]
+            row["label"] = label[:1].upper() + label[1:]
         else:
             place = f"Disc {row['disc_number']}, track" if several_discs else "Track"
             row["label"] = f"{place} {row['track_number']} {_FIELD_LABELS[row['field']]}"

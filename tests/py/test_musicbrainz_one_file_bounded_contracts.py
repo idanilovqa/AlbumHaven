@@ -46,6 +46,9 @@ class _WrittenConnection(_CueConnection):
         self._written = written
 
     def execute(self, sql, params=None):
+        if "select revision from moved" in str(sql):
+            self._counts.count("sql_statements")
+            return _Cursor([{"revision": 1}])  # begin_file_change: its locks and the inventory revision
         if "musicbrainz_written_cue_sheets" in str(sql) and "select" in str(sql).casefold():
             self._counts.count("sql_statements")
             self._counts.returned_rows += 1
@@ -66,6 +69,17 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
     # The keyed library reconcile the app installs at startup indexes the file again; its call is recorded here.
     queued = []
     monkeypatch.setattr(OneFileSteps, "_queue", lambda _self, path: queued.append(path))
+    # The album's publication in the Undo's transaction is recorded, not run: its own cost is the Postgres row
+    # contract's. Asked for this one album, once, and published in the transaction (nothing deferred).
+    from music_app.services import scoped_relation_projection
+
+    published = []
+
+    def publish(_connection, **options):
+        published.append((set(options["album_ids"]), options.get("reason")))
+        return {"published": True, "deferred": False}
+
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection_or_defer", publish)
 
     def run(album_count: int) -> OperationCounts:
         root = (tmp_path / f"library-{album_count}").resolve()
@@ -90,6 +104,8 @@ def test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_p
         assert (status, payload) == (200, {"undone": True})
         assert not sheet.exists() and image.exists()
         assert queued[-1] == str(image)
+        assert published == [({1}, "file_change")]
+        published.clear()
         return counts
 
     measure_scale_pair(run=run, **in_process_proof("py:routes/musicbrainz_corrections_asgi.py#undo_written_cue"))

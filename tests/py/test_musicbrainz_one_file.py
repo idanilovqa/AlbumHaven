@@ -498,7 +498,9 @@ def _steps(database, **options):
     reconciled = []
     options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
-    # The album published in the step's transaction (library_file_changes), recorded with the statements so far.
+    # The file change begun and the album published in the step's transaction (library_file_changes), recorded with
+    # the statements so far.
+    options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
     options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
         {"published": album_key, "action": action, "after": len(connection.statements)}))
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
@@ -716,11 +718,10 @@ def test_the_sheet_its_record_its_step_and_its_album_publication_commit_together
     steps._reconcile_cue = lambda **kwargs: reconciled.append(kwargs) or {"read": kwargs["source_path"]}
     assert steps.write_cue(_plan(tmp_path)) is None
     statements = [sql for sql, _params in database.statements]
-    lock = next(index for index, sql in enumerate(statements) if "local-inventory-publication" in sql)
+    lock = next(index for index, sql in enumerate(statements) if "begin_file_change" in sql)
     record = next(index for index, sql in enumerate(statements) if "insert into library.musicbrainz_written_cue_sheets" in sql)
-    # Under both publication locks, taken in one statement, the inventory's first: the sheet indexed, then
+    # The file change begun first (both publication locks, the inventory revision): the sheet indexed, then
     # recorded, its step done, then the album published.
-    assert statements[lock].index("local-inventory-publication") < statements[lock].index("local-relation-projection")
     assert published == [("indexed", lock + 1)] and lock < record
     assert reconciled[-1] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet written",
                               "after": len(database.statements)}

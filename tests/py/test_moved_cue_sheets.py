@@ -296,3 +296,23 @@ def test_a_read_only_sheet_is_carried_as_the_audio_writes_carry_it(tmp_path):
     assert left == []
     assert _files(tmp_path) == {"Lantern Suite.cue": _sheet("Lantern Suite.flac"),
                                 "Lantern Suite.cue.inactive": original, "Lantern Suite.flac": b"audio"}
+
+
+@pytest.mark.parametrize("separator", ["\\", "/"])
+def test_songs_renamed_inside_a_subfolder_keep_their_lines_folder_part_and_the_sheet_stays(tmp_path, separator):
+    names = [f"CD1{separator}01 Dune.flac", f"CD1{separator}02 Lantren.flac"]
+    original = _sheet(*names)
+    (tmp_path / "CD1").mkdir()
+    _songs(tmp_path / "CD1", "01 Dune.flac", "02 Lantren.flac")
+    (tmp_path / "Tidewater Hours.cue").write_bytes(original)
+    sheets = [{"sheet": str(tmp_path / "Tidewater Hours.cue"), "own_sha256": None}]
+    left = []
+
+    _rename_some(tmp_path / "CD1", [("02 Lantren.flac", "02 Lantern.flac")], sheets, left=left)
+
+    assert left == []
+    assert _files(tmp_path) == {"Tidewater Hours.cue": _sheet(names[0], f"CD1{separator}02 Lantern.flac"),
+                                "Tidewater Hours.cue.inactive": original}
+    # Undone: the original back byte for byte, and no copy left.
+    _rename_some(tmp_path / "CD1", [("02 Lantern.flac", "02 Lantren.flac")], sheets, left=left)
+    assert left == [] and _files(tmp_path) == {"Tidewater Hours.cue": original}

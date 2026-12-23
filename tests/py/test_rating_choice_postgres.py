@@ -49,7 +49,14 @@ def _apply(albums, choice=None):
     listed = [{"album_key": key, "album": f"Tidal Atlas (CD {index})", "folder": "",
                "tracks": 1} for index, key in enumerate(albums.keys, 1)]
     return _choice(albums).apply(library_id=albums.library_id, account_id=albums.account_id,
-                                 album_key=albums.keys[0], albums=listed, choice=choice)
+                                 album_key=albums.keys[0], title="Tidal Atlas", albums=listed, choice=choice)
+
+
+def _chosen_entries(albums):
+    with isolatedPostgres._connect(albums.url) as connection:
+        return [row["payload"]["message"] for row in connection.execute(
+            """select payload from ops.log_history_events where library_id = %s
+               and payload ->> 'event_type' = 'album_rating_chosen' order by revision""", (albums.library_id,))]
 
 
 def _ref(albums):
@@ -62,9 +69,10 @@ def test_live_the_chosen_rating_is_written_on_every_album_as_the_users_own(album
     _rate(albums, [8, 6])
     applied = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": _ref(albums)})
 
-    assert applied["rating"] == 6 and applied["replaced"] == [
-        {"album": "Tidal Atlas (CD 1)", "artist": "Harbor Field", "rating": 8}]
+    assert applied["rating"] == 6 and applied["replaced"] == [{"album": "Tidal Atlas (CD 1)", "rating": 8}]
     assert _ratings(albums) == {key: (6, CHOSEN_PROVENANCE) for key in albums.keys}
+    assert _chosen_entries(albums) == ["Kept rating 6; replaced Tidal Atlas (CD 1): 8."], (
+        "the replaced rating left no record with the change")
 
 
 @pytest.mark.parametrize("ratings", [[8, 8], [8, None], [None, None]], ids=["same", "one-unrated", "none-rated"])
@@ -72,7 +80,7 @@ def test_live_one_rating_or_one_rated_album_writes_nothing(albums, ratings):
     _rate(albums, ratings)
     before = _ratings(albums)
     assert _apply(albums) is None
-    assert _ratings(albums) == before
+    assert _ratings(albums) == before and _chosen_entries(albums) == []
 
 
 def test_live_a_rating_saved_after_the_dialog_asks_again(albums):
@@ -113,6 +121,7 @@ def test_live_putting_the_choice_back_restores_the_ratings_and_keeps_one_saved_s
     applied = _apply(albums, {"copy_ref": albums.keys[1], "ratings_ref": _ref(albums)})
     _choice(albums).put_back(library_id=albums.library_id, account_id=albums.account_id, applied=applied)
     assert _ratings(albums) == {albums.keys[0]: (8, "file_tag_scan"), albums.keys[1]: (6, "file_tag_scan")}
+    assert _chosen_entries(albums) == [], "a choice that was put back left its entry"
 
     applied = _apply(albums, {"copy_ref": albums.keys[0], "ratings_ref": _ref(albums)})
     with isolatedPostgres._connect(albums.url) as connection:

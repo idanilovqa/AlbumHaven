@@ -393,16 +393,20 @@ class AlbumFolderCombineService:
         self._read_edition = read_edition
 
     def _move_and_publish(self, library_id: int, album_key: str, plan: list[tuple[str, str]],
-                          kept_folder: str, album: str) -> Mapping[str, object]:
+                          kept_folder: str, album: str, *,
+                          nothing_moved: Callable[[], None] | None = None) -> Mapping[str, object]:
         """The planned moves as one recorded relocation under the caller's reservation, then the moved files'
         reread tags and covers published (the relocation repointed their rows and released the publication lock,
-        so this never repoints them again)."""
+        so this never repoints them again). ``nothing_moved`` runs when the relocation stopped with every file
+        back in its place, and only then."""
         track_ids = self._track_ids([source for source, _destination in plan])
         try:
             self._relocate(library_id=library_id, album_key=album_key, reserved=True, moves=[
                 {"source": source, "target": destination, "track_id": track_ids.get(source)}
                 for source, destination in plan])
         except FileStepFailed as error:
+            if nothing_moved is not None:
+                nothing_moved()
             reason = str(error)
             raise AlbumCombineConflict(
                 reason if "nothing was moved" in reason.casefold() else f"{reason} Nothing was moved.") from error
@@ -484,29 +488,27 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_edition_combine(members, keep, edition, positions)
-            # The rating to keep, before anything moves (RatingChoiceRequired refuses with nothing changed). The
-            # files' rating tags stay as they are; a tag write would join plan.tag_writes here.
+            # The rating to keep, before anything moves (RatingChoiceRequired refuses with nothing changed); its
+            # Log History entry commits with it. The files' rating tags stay as they are; a tag write would join
+            # plan.tag_writes here.
+            title = str(edition.get("title") or "")
             applied = None if self._ratings is None or account_id is None else self._ratings.apply(
-                library_id=library_id, account_id=account_id, album_key=album_key,
+                library_id=library_id, account_id=account_id, album_key=album_key, title=title,
                 albums=_rated_albums(members), choice=rating_choice)
-            try:
-                if plan.moves:
-                    self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]),
-                                           str(edition.get("title") or ""))
-            except BaseException:
+
+            def nothing_moved():
+                # Every file is back in its place: the choice goes too. Moved files (a failed publish, a crash)
+                # keep it, so the join that follows still carries the chosen rating.
                 if applied is not None:
                     try:
                         self._ratings.put_back(library_id=library_id, account_id=account_id, applied=applied)
                     except Exception:
                         # The move's own error is the one the user reads.
                         logging.getLogger(__name__).exception("Combine moved nothing; its rating choice stayed")
-                raise
-            if applied is not None and applied["replaced"] and self._append_history is not None:
-                from music_app.services.rating_choice import ratings_replaced_history_entry
-                try:
-                    self._append_history(ratings_replaced_history_entry(str(edition.get("title") or ""), applied))
-                except Exception:
-                    pass  # The rating is kept; a history write never undoes that.
+
+            if plan.moves:
+                self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]), title,
+                                       nothing_moved=nothing_moved)
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
         finally:
             reservation.release()

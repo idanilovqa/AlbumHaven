@@ -9,8 +9,10 @@ import base64
 import hmac
 import json
 from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 
 from music_app.services.auth_tokens import keyed_bucket_digest
+from music_app.services.log_history_postgres import APPEND_CTE, append_params
 
 MESSAGE = "These copies have different ratings. Choose the rating to keep."
 
@@ -112,10 +114,11 @@ class AlbumRatingChoice:
         self._url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or pooled_connection
 
-    def apply(self, *, library_id: int, account_id: int, album_key: str,
+    def apply(self, *, library_id: int, account_id: int, album_key: str, title: str,
               albums: Sequence[Mapping[str, object]], choice: object) -> dict[str, object] | None:
-        """``albums``: {album_key, album, folder, tracks} each; their artists are read by key. None when no choice was needed; otherwise
-        what ``put_back`` needs and the ratings it replaced. Raises RatingChoiceRequired before writing anything."""
+        """``albums``: {album_key, album, folder, tracks} each; their artists are read by key. None when no choice
+        was needed; otherwise what ``put_back`` needs. Raises RatingChoiceRequired before writing anything. The
+        Log History entry naming the ratings it replaced (under ``title``) commits with them."""
         keys = [str(album["album_key"]) for album in albums]
         parameters = {"account_id": int(account_id), "library_id": int(library_id), "album_keys": keys}
         with self._connect(self._url) as connection, connection.transaction():
@@ -128,10 +131,19 @@ class AlbumRatingChoice:
             rating = self._rule.decide(library_id=library_id, album_key=album_key, copies=copies, choice=choice)
             if rating is None:
                 return None
-            connection.execute(_WRITE_CHOSEN_SQL, {**parameters, "rating": rating, "provenance": CHOSEN_PROVENANCE})
+            replaced = [{"album": copy["album"], "rating": copy["rating"]}
+                        for copy in copies if copy["rating"] not in (None, rating)]
+            write = {**parameters, "rating": rating, "provenance": CHOSEN_PROVENANCE}
+            entry = None
+            if replaced:
+                entry = append_params(ratings_replaced_history_entry(title, rating, replaced),
+                                      scope=SimpleNamespace(library_id=int(library_id)))
+                connection.execute(f"with {APPEND_CTE}, written as ({_WRITE_CHOSEN_SQL})"
+                                   " select (select count(*) from logged) as logged", {**write, **entry})
+            else:
+                connection.execute(_WRITE_CHOSEN_SQL, write)
         return {"rating": rating, "previous": list(held.values()), "added": [key for key in keys if key not in held],
-                "replaced": [{"album": copy["album"], "artist": copy["artist"], "rating": copy["rating"]}
-                             for copy in copies if copy["rating"] not in (None, rating)]}
+                "replaced": replaced, "log_event_id": entry and entry["log_event_id"]}
 
     def put_back(self, *, library_id: int, account_id: int, applied: Mapping[str, object]) -> None:
         from psycopg.types.json import Jsonb
@@ -142,10 +154,14 @@ class AlbumRatingChoice:
             connection.execute(_PUT_BACK_SQL, {
                 "account_id": int(account_id), "library_id": int(library_id), "previous": Jsonb(previous),
                 "added": list(applied["added"]), "rating": applied["rating"], "provenance": CHOSEN_PROVENANCE})
+            # Nothing was replaced after all: the entry that said so goes with it.
+            if applied.get("log_event_id"):
+                connection.execute("delete from ops.log_history_events where library_id = %s and event_id = %s",
+                                   (int(library_id), applied["log_event_id"]))
 
 
-def ratings_replaced_history_entry(album: str, applied: Mapping[str, object]) -> dict[str, object]:
-    """One Log History entry naming the ratings the choice replaced, written once the action is done."""
-    replaced = "; ".join(f"{entry['album']}: {entry['rating']}" for entry in applied["replaced"])
+def ratings_replaced_history_entry(album: str, rating: int, replaced: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """The Log History entry naming the ratings the choice replaced."""
+    listed = "; ".join(f"{entry['album']}: {entry['rating']}" for entry in replaced)
     return {"action": "Rating chosen", "event_type": "album_rating_chosen", "source": "combine", "level": "info",
-            "album": album, "message": f"Kept rating {applied['rating']}; replaced {replaced}."}
+            "album": album, "message": f"Kept rating {rating}; replaced {listed}."}

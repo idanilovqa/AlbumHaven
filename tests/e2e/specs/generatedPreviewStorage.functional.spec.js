@@ -7,7 +7,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
-import { holdRecordedPreviews, previewTheMoveWaitsOn, recordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
+import { holdRecordedPreviews, previewTheMoveWaitsOn, waitForRecordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
@@ -275,10 +275,10 @@ test(
         // inventory rows of the album's recorded previews, and their files are away while the move searches album
         // folders for previews, so it records none of them again. The move stages its list, then waits on the first
         // held preview it reaches, which it found missing; nothing else of the album has moved.
-        const recorded = await recordedAlbumPreviews(Object.keys(initialHashes)
-          .filter((relative) => relative.startsWith('cover_variants/') && relative !== conflictRelative));
+        // Every generated preview, once its row is written; the pre-feature one has none until the move finds it.
+        const recorded = await waitForRecordedAlbumPreviews(Object.keys(initialHashes).filter((relative) => (
+          relative.startsWith('cover_variants/') && relative !== conflictRelative && !relative.includes('f'.repeat(40)))));
         expect(recorded.length).toBeGreaterThanOrEqual(150);
-        expect(recorded).not.toContain(`cover_variants/fe/${'f'.repeat(40)}.webp`);
         // A real preview of another size stands in for the regenerated one: a valid image with a new checksum.
         const regenerated = fs.readFileSync(path.join(albumCacheRoot, recorded[0]));
         const setAside = path.join(tempRoot, 'generated-preview-storage-held');

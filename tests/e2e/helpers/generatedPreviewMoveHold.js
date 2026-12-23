@@ -20,16 +20,28 @@ function likeAnyAlbumPreview(relatives) {
 }
 
 const SLASHED_PATH = "replace(inventory.current_path, E'\\\\', '/')";
+const RELATIVE_PATH = `substring(${SLASHED_PATH} from '${ALBUM_CACHE}(.*)$')`;
 
-// The previews among these that have an inventory row: only those does the move list.
-export async function recordedAlbumPreviews(relatives) {
-  const output = await runIsolatedSetupStatement(`
-    select distinct substring(${SLASHED_PATH} from '${ALBUM_CACHE}(.*)$')
-    from app.generated_preview_inventory inventory
-    where ${SLASHED_PATH} like any (${likeAnyAlbumPreview(relatives)})
-    order by 1;
-  `);
+function lines(output) {
   return output.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+}
+
+// Waits until every one of these previews has its inventory row. The app writes a new preview's row after the
+// cover answered, from a queue, so a row can still be waiting; one written while the test holds the rows would
+// wait on them with the storage row locked, and the move could not stage its list.
+export async function waitForRecordedAlbumPreviews(relatives, { timeout = 30_000 } = {}) {
+  const expected = [...new Set(relatives)].sort();
+  let recorded = [];
+  await expect.poll(async () => {
+    recorded = lines(await runIsolatedSetupStatement(`
+      select distinct ${RELATIVE_PATH}
+      from app.generated_preview_inventory inventory
+      where ${SLASHED_PATH} like any (${likeAnyAlbumPreview(expected)})
+      order by 1;
+    `));
+    return expected.filter((relative) => !recorded.includes(relative));
+  }, { timeout, intervals: [100, 250, 500], message: 'every generated preview should have its inventory row' }).toEqual([]);
+  return recorded;
 }
 
 // Holds the inventory rows of these previews until release() commits or dispose() rolls back.
@@ -40,23 +52,31 @@ export function holdRecordedPreviews(relatives) {
   });
 }
 
-// The held preview the move waits on: the session that waits for a row lock holds the row's tuple lock.
+// The held preview the move waits on. A session that waits for a row lock holds that row's tuple lock; the move
+// is the one whose own transaction has already marked this operation's item for that preview (complete_item
+// updates the item before its inventory row), so a recorder waiting on a held row is never taken for the move.
 export async function previewTheMoveWaitsOn({ timeout = 60_000 } = {}) {
   let waitingOn = [];
   await expect.poll(async () => {
-    const output = await runIsolatedSetupStatement(`
-      select substring(${SLASHED_PATH} from '${ALBUM_CACHE}(.*)$')
+    waitingOn = lines(await runIsolatedSetupStatement(`
+      select ${RELATIVE_PATH}
       from pg_locks waiting
       join app.generated_preview_inventory inventory
         on inventory.ctid = format('(%s,%s)', waiting.page, waiting.tuple)::tid
+      join pg_locks own
+        on own.pid = waiting.pid and own.locktype = 'transactionid' and own.granted
+      join app.generated_preview_storage storage on storage.storage_key = 1
+      join app.generated_preview_relocation_items item
+        on item.operation_id = storage.operation_id
+        and item.inventory_id = inventory.id
+        and item.xmax::text = own.transactionid::text
       where waiting.locktype = 'tuple'
         and waiting.granted
         and waiting.database = (select oid from pg_database where datname = current_database())
         and waiting.relation = 'app.generated_preview_inventory'::regclass;
-    `);
-    waitingOn = output.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+    `));
     return waitingOn.length;
   }, { timeout, intervals: [100, 250, 500], message: 'the preview move should wait on a held preview' }).toBeGreaterThan(0);
-  expect(waitingOn, 'one session waits on the held previews: the move').toHaveLength(1);
+  expect(waitingOn, 'the move waits on one held preview').toHaveLength(1);
   return waitingOn[0];
 }

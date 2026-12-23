@@ -8,8 +8,8 @@ bytes change keeps its original once, as an inactive copy no player reads ("<nam
 new names are the original's (the rename undone) puts that original back byte for byte, while the sheet is still
 exactly what the move made of it.
 
-A sheet some of whose files are renamed in its folder stays there, the renamed files' FILE lines rewritten and the
-others kept. A sheet whose files go to different folders is left as it is, and named as no longer matching them.
+A sheet some of whose files are renamed, each in its own folder (the sheet's, or a subfolder its FILE lines name),
+stays there: the renamed files' FILE lines name their new file names, folder parts kept, and the others are kept. A sheet whose files go to different folders is left as it is, and named as no longer matching them.
 
 ``plan_sheets`` reads the sheets and refuses a move that would replace another sheet before any file moves; the plan
 is recorded with the step's moves. ``carry_sheets`` runs it after the files moved, and again in recovery: each sheet
@@ -95,6 +95,11 @@ def _beside(path: str, sheet: str, target_sheet: str) -> str:
     return target_sheet + path[len(sheet):]
 
 
+def _with_file_name(name: str, file_name: str) -> str:
+    """A FILE line's name with its file name replaced, its folder part ("CD1\\") as it is written."""
+    return name[:max(name.rfind("/"), name.rfind("\\")) + 1] + file_name
+
+
 # ``left``'s reason for a sheet whose files went to different folders.
 MISMATCH = "mismatch"
 
@@ -119,7 +124,7 @@ def plan_sheets(moves: Iterable[Mapping[str, object]], sheets: Iterable[Mapping[
                 left: list | None = None) -> list[dict]:
     """How each sheet playing the moved files goes with them ({sheet, own_sha256, own_inactive} for each, as
     FileStepsPostgres reads them): one plan per sheet whose every file moves into one folder, or whose moved files
-    stay in its folder. A sheet that cannot be read, or whose files go to different folders, is named in ``left``.
+    each stay in their own folder. A sheet that cannot be read, or whose files go to different folders, is named in ``left``.
     Raises FileStepFailed when a sheet or its copy would replace another file."""
     from music_app.services.musicbrainz_file_steps import FileStepFailed
     from music_app.services.musicbrainz_one_file import cue_path_for
@@ -146,16 +151,16 @@ def plan_sheets(moves: Iterable[Mapping[str, object]], sheets: Iterable[Mapping[
         if not played:
             continue
         targets = {os.path.normcase(paths.dirname(move[1])) for _name, move in played}
-        # Renamed in its folder (some of its files or all), or every file, each named in the folder, into one other.
-        stays = targets == {os.path.normcase(folder)}
+        # Each renamed in its own folder (some of its files or all), or every file, each named in the sheet's folder,
+        # into one other.
+        stays = all(_same(paths.dirname(move[0]), paths.dirname(move[1])) for _name, move in played)
         if not stays and not (len(targets) == 1 and len(played) == len(names)
                               and all(paths.basename(name) == name for name in names)):
             _leave(left, sheet, MISMATCH)
             continue
-        new_folder = paths.dirname(played[0][1][1])
         target = cue_path_for(played[0][1][1]) if len(names) == 1 and _same(cue_path_for(played[0][1][0]), sheet) \
-            else paths.join(new_folder, paths.basename(sheet))
-        changes = {name: paths.basename(move[1]) for name, move in played}
+            else sheet if stays else paths.join(paths.dirname(played[0][1][1]), paths.basename(sheet))
+        changes = {name: _with_file_name(name, paths.basename(move[1])) for name, move in played}
         new_content = renamed(content, changes)
         own = entry.get("own_sha256") == _digest(content)
         copies = [str(entry["own_inactive"])] if own and entry.get("own_inactive") and \

@@ -259,7 +259,7 @@ def test_preview_relocation_contract_moves_each_claimed_batch_with_fixed_work_at
         class Repository:
             state = {"operation_id": "move-1", "operation_state": "running"}
 
-            def load(self):
+            def load_state(self):
                 return dict(self.state)
 
             def operation_lock(self):

@@ -565,7 +565,7 @@ def create_asgi_app():
         preview_storage_state = None
         if preview_storage_repository is not None:
             try:
-                preview_storage_state = preview_storage_repository.load()
+                preview_storage_state = preview_storage_repository.load_state()
             except Exception:
                 runtime.logger.exception(
                     "Generated preview storage state was unavailable at startup."
@@ -578,7 +578,7 @@ def create_asgi_app():
                     preview_storage_repository, source_path, preview_path
                 )
                 relocation_worker = _app.state.generated_preview_relocation
-                # Each wake counts the whole inventory, so a recording wakes the worker only for a move.
+                # The worker has nothing to do for a recording unless a move is requested or running.
                 if move_pending and relocation_worker is not None:
                     relocation_worker.wake()
 

@@ -379,7 +379,7 @@ def test_a_move_off_a_custom_folder_takes_the_previews_still_queued_when_it_star
     worker.start()
     try:
         deadline = time.monotonic() + 60
-        while (state := repository.load())["requested_mode"] is not None and time.monotonic() < deadline:
+        while (state := repository.load_state())["requested_mode"] is not None and time.monotonic() < deadline:
             time.sleep(0.05)
     finally:
         asyncio.run(worker.stop(timeout_seconds=20))
@@ -390,6 +390,104 @@ def test_a_move_off_a_custom_folder_takes_the_previews_still_queued_when_it_star
     moved = {new_root / "v1" / "cover_variants" / name / f"{name}{name}.jpg" for name in names}
     assert {path for path in moved if path.is_file()} == moved
     assert _recorded_paths(setup_url) == moved
+
+
+def test_an_idle_worker_and_a_batch_of_a_move_read_no_more_inventory_rows_in_a_production_inventory(
+    tmp_path, preview_database,
+):
+    # Real Postgres. The worker counted the whole inventory every 5 seconds while idle and after each batch.
+    from contextlib import contextmanager
+    import hashlib
+    from uuid import uuid4
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from music_app.services.generated_preview_relocation import GeneratedPreviewRelocationWorker
+    from music_app.services.generated_preview_storage_postgres import PostgresGeneratedPreviewStorageRepository
+
+    setup_url, runtime_url = preview_database
+    batch = 20
+    reads: list[tuple[str, int]] = []  # each statement's text and the inventory rows its connection read so far
+
+    @contextmanager
+    def counted_connection(url):
+        with psycopg.connect(url, row_factory=dict_row) as connection:
+            connection.execute("select 1")  # one transaction, so its own statistics cover the whole lease
+            seen = []
+
+            class Counted:
+                transaction = connection.transaction
+
+                def execute(self, sql, params=None):
+                    seen.append(" ".join(sql.split()))
+                    return connection.execute(sql, params)
+
+            yield Counted()
+            row = connection.execute(
+                "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows_read"
+                " from pg_stat_xact_user_tables where relid = 'app.generated_preview_inventory'::regclass"
+            ).fetchone()
+            reads.extend((sql, int(row["rows_read"]) if index == 0 else 0) for index, sql in enumerate(seen))
+
+    def work(inventory_size: int) -> dict[str, tuple[int, int, int]]:
+        repository = PostgresGeneratedPreviewStorageRepository(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}, connect=counted_connection)
+        worker = GeneratedPreviewRelocationWorker(repository, batch_size=batch, sync_grace_seconds=0)
+        source_root, target_root = tmp_path / f"from-{inventory_size}", tmp_path / f"to-{inventory_size}"
+        source_root.mkdir()
+        payload = b"preview"
+        digest = hashlib.sha256(payload).hexdigest()
+        with psycopg.connect(setup_url) as connection:
+            connection.execute("delete from app.generated_preview_relocation_items")
+            connection.execute("delete from app.generated_preview_inventory")
+            connection.execute("update app.generated_preview_storage set mode = 'album_folders', active_root = null,"
+                               " requested_mode = null, requested_root = null, operation_id = null, operation_state = 'idle'")
+            connection.execute(
+                "insert into app.generated_preview_inventory"
+                " (current_path, album_preview_path, managed_relative_path, byte_count, sha256)"
+                " select path, path, 'v1/cover_variants/ab/' || lpad(to_hex(n), 8, '0') || '.jpg', %s, %s"
+                " from (select n, %s || '/' || n || '.jpg' as path from generate_series(1, %s) n) rows",
+                (len(payload), digest, source_root.as_posix(), inventory_size))
+
+        def measured() -> tuple[int, int, int]:
+            reads.clear()
+            worker._drain()
+            naming = [sql for sql, _rows in reads if "generated_preview_inventory" in sql]
+            return len(reads), len(naming), sum(rows for _sql, rows in reads)
+
+        with psycopg.connect(setup_url, autocommit=True) as connection:
+            connection.execute("analyze app.generated_preview_inventory")
+        idle = measured()
+        operation_id = str(uuid4())
+        with psycopg.connect(setup_url) as connection:
+            connection.execute(
+                "update app.generated_preview_storage set requested_mode = 'custom', requested_root = %s,"
+                " operation_id = %s, operation_state = 'running', total_count = %s, total_bytes = %s,"
+                " completed_count = 0, completed_bytes = 0, failed_count = 0",
+                (str(target_root), operation_id, batch, batch * len(payload)))
+            connection.execute(
+                "insert into app.generated_preview_relocation_items"
+                " (operation_id, inventory_id, source_path, target_path, expected_bytes, expected_sha256)"
+                " select %s, id, current_path, %s || '/' || managed_relative_path, byte_count, sha256"
+                " from app.generated_preview_inventory order by id limit %s",
+                (operation_id, target_root.as_posix(), batch))
+            for (path,) in connection.execute(
+                "select source_path from app.generated_preview_relocation_items").fetchall():
+                Path(path).write_bytes(payload)
+        moved = measured()
+        assert repository.load_state()["operation_state"] == "completed"
+        assert len(list(target_root.rglob("*.jpg"))) == batch
+        return {"idle": idle, "batch": moved}
+
+    small, production = work(batch), work(20_000)
+
+    print("statements, statements naming the inventory, inventory rows read:", small, production)
+    assert small["idle"] == production["idle"] == (1, 0, 0)
+    # A move's batch names the inventory once per moved preview, to update that preview's own row.
+    assert small["batch"][:2] == production["batch"][:2]
+    assert production["batch"][1] == batch
+    assert production["batch"][2] <= 2 * batch
 
 
 def test_a_recording_reports_a_move_only_while_one_is_requested_or_running(tmp_path, preview_database):

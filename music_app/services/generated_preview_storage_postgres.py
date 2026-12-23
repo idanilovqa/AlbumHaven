@@ -50,8 +50,16 @@ class PostgresGeneratedPreviewStorageRepository:
         self._lock_connect = connect or _lock_session_connect
 
     def load(self) -> dict[str, object]:
+        """The storage state with the inventory's counts, for the Server page: it reads every recorded preview."""
+        return self._load(_load_sql())
+
+    def load_state(self) -> dict[str, object]:
+        """The storage row alone, for the relocation worker, which reads it every few seconds and after each batch."""
+        return self._load("select * from app.generated_preview_storage where storage_key = 1;")
+
+    def _load(self, sql: str) -> dict[str, object]:
         with self._connect_to_database() as connection:
-            row = _first_row(connection.execute(_load_sql()))
+            row = _first_row(connection.execute(sql))
         if row is None:
             raise RuntimeError("Generated preview storage singleton is missing.")
         return _row_mapping(row)

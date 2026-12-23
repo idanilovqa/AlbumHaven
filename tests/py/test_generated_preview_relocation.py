@@ -41,7 +41,7 @@ class FakeRepository:
         self.staged = []
         self.cleanup_failures = []
 
-    def load(self):
+    def load_state(self):
         return {
             "mode": self.mode,
             "active_root": self.active_root,
@@ -82,7 +82,7 @@ class FakeRepository:
     def finish_operation(self, operation_id):
         self.finished.append(operation_id)
         self.operation_state = "completed"
-        return self.load()
+        return self.load_state()
 
 
 def run_worker(repository):
@@ -98,6 +98,29 @@ def run_worker(repository):
         time.sleep(0.01)
     asyncio.run(worker.stop(timeout_seconds=2))
     assert repository.finished == [repository.operation_id]
+
+
+def test_an_idle_worker_reads_the_storage_row_alone():
+    from music_app.services.generated_preview_storage_postgres import PostgresGeneratedPreviewStorageRepository
+
+    statements = []
+
+    class Connection:
+        def execute(self, sql, _params=None):
+            statements.append(" ".join(sql.split()))
+            return self
+
+        def fetchone(self):
+            return {"mode": "album_folders", "operation_id": None, "operation_state": "idle", "requested_mode": None}
+
+    repository = PostgresGeneratedPreviewStorageRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app@localhost/app"},
+        connect=lambda _url: nullcontext(Connection()),
+    )
+
+    GeneratedPreviewRelocationWorker(repository)._drain()
+
+    assert statements == ["select * from app.generated_preview_storage where storage_key = 1;"]
 
 
 def test_a_move_lets_the_queued_previews_be_recorded_before_it_searches_and_stages():
@@ -140,7 +163,7 @@ def test_finished_move_off_a_custom_root_clears_only_its_preview_cache(
         repository.active_root = None
         finish_operation(operation_id)
         repository.operation_state = final_state
-        return repository.load()
+        return repository.load_state()
 
     repository.finish_operation = finish_with_new_root
 
@@ -614,7 +637,7 @@ def test_worker_recovers_requested_location_left_before_operation_start():
             self.operation_id = None
             self.started = []
 
-        def load(self):
+        def load_state(self):
             return {
                 "operation_id": self.operation_id,
                 "operation_state": self.operation_state,
@@ -627,7 +650,7 @@ def test_worker_recovers_requested_location_left_before_operation_start():
             self.started.append(operation_id)
             self.operation_id = operation_id
             self.operation_state = "queued"
-            return self.load()
+            return self.load_state()
 
     repository = InterruptedRequestRepository()
 
@@ -713,8 +736,8 @@ def test_finishing_a_custom_move_cleans_its_album_folders_and_retries_unreachabl
     root = tmp_path / "custom"
 
     class CustomMove(FakeRepository):
-        def load(self):
-            return {**super().load(), "requested_mode": "custom", "requested_root": str(root)}
+        def load_state(self):
+            return {**super().load_state(), "requested_mode": "custom", "requested_root": str(root)}
 
         def covered_source_paths(self, *, operation_id):
             assert operation_id == self.operation_id
@@ -749,8 +772,8 @@ class _CustomMoveOfOnePreview(FakeRepository):
         self._source = source
         self._root = root
 
-    def load(self):
-        return {**super().load(), "requested_mode": "custom", "requested_root": str(self._root)}
+    def load_state(self):
+        return {**super().load_state(), "requested_mode": "custom", "requested_root": str(self._root)}
 
     def covered_source_paths(self, *, operation_id):
         assert operation_id == self.operation_id

@@ -98,7 +98,7 @@ class GeneratedPreviewRelocationWorker:
                 self._wake_requested.set()
 
     def _drain(self) -> bool:
-        state = self._repository.load()
+        state = self._repository.load_state()
         if self._on_state is not None:
             self._on_state(state)
         operation_id = str(state.get("operation_id") or "").strip()
@@ -130,7 +130,7 @@ class GeneratedPreviewRelocationWorker:
             if operation_state == "queued" and self._sync_grace_seconds:
                 if self._stop_requested.wait(self._sync_grace_seconds):
                     return False
-                state = self._repository.load()
+                state = self._repository.load_state()
                 operation_state = str(state.get("operation_state") or "idle")
                 if self._on_state is not None:
                     self._on_state(state)
@@ -167,7 +167,7 @@ class GeneratedPreviewRelocationWorker:
                         "staged_count": staged_count,
                     },
                 )
-                state = self._repository.load()
+                state = self._repository.load_state()
                 if (
                     state.get("cancel_requested")
                     or state.get("operation_state") == "cancel_requested"
@@ -195,7 +195,7 @@ class GeneratedPreviewRelocationWorker:
                         quiet_sweep_complete = True
                         continue
                     previous_state = state
-                    state = self._repository.load()
+                    state = self._repository.load_state()
                     if state.get("requested_mode") == "custom" and state.get("requested_root"):
                         self._clean_album_folders(operation_id, str(state["requested_root"]))
                     state = self._repository.finish_operation(operation_id)
@@ -240,7 +240,7 @@ class GeneratedPreviewRelocationWorker:
                     self._repository.complete_item(operation_id=operation_id, **result)
                     if self._stop_requested.is_set():
                         return False
-                state = self._repository.load()
+                state = self._repository.load_state()
                 if state.get("cancel_requested"):
                     state = self._repository.finish_operation(operation_id)
                     if self._on_state is not None:

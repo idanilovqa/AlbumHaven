@@ -626,7 +626,7 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
         def __init__(self, config):
             self.config = config
 
-        def load(self):
+        def load_state(self):
             return {
                 "mode": "custom",
                 "active_root": str(tmp_path / "Generated"),
@@ -703,7 +703,7 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
     )
     assert len(recorded) == 2
     assert asgi_app.state.generated_preview_relocation.flush_recordings is not None
-    # The worker counts the whole inventory each time it wakes, so only a move that is pending wakes it.
+    # Only a move that is pending gives the worker something to do.
     assert asgi_app.state.generated_preview_relocation.wake_count == (2 if move_pending else 0)
     assert recorded[0]["managed_relative_path"] == "v1/cover_variants/aa/aabb.jpg"
 
@@ -737,7 +737,7 @@ def test_preview_relocation_coordinates_cover_backfill_start(
         def __init__(self, _config):
             pass
 
-        def load(self):
+        def load_state(self):
             return queued if active_relocation is True else completed
 
     class FakeBackfill:

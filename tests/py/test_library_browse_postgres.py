@@ -9719,7 +9719,7 @@ def test_postgres_cover_variant_queue_uses_preview_and_full_card_sizes(monkeypat
     _queue_display_cover_variants_for_groups(
         {
             "DATA_DIR": r"C:\AlbumHavenData",
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [
             {
@@ -9764,7 +9764,7 @@ def test_postgres_cover_variant_queue_records_revisioned_policy_previews(monkeyp
             "_GENERATED_PREVIEW_STORAGE_POLICY": PreviewStoragePolicy(
                 PreviewStorageSnapshot(mode="album_folders")
             ),
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [{"albums": [{"cover_path": str(source), "cover_revision": "a" * 64}]}],
     )

@@ -100,6 +100,23 @@ def run_worker(repository):
     assert repository.finished == [repository.operation_id]
 
 
+def test_a_move_lets_the_queued_previews_be_recorded_before_it_searches_and_stages():
+    steps = []
+    repository = FakeRepository([])
+    stage_inventory, claim_batch = repository.stage_inventory, repository.claim_batch
+    repository.stage_inventory = lambda **options: (steps.append("stage"), stage_inventory(**options))[1]
+    repository.claim_batch = lambda **options: (steps.append("claim"), claim_batch(**options))[1]
+    worker = GeneratedPreviewRelocationWorker(
+        repository, sync_grace_seconds=0,
+        discover_inventory=lambda: steps.append("search") or 0,
+        flush_recordings=lambda: steps.append("flush") or 0,
+    )
+
+    worker._drain()
+
+    assert steps[:4] == ["flush", "search", "stage", "claim"]
+
+
 @pytest.mark.parametrize(
     ("final_state", "cache_removed"),
     [("completed", True), ("completed_with_failures", False)],

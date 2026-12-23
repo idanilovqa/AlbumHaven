@@ -30,6 +30,7 @@ class GeneratedPreviewRelocationWorker:
         logger=None,
         on_state=None,
         discover_inventory=None,
+        flush_recordings=None,
         retry_seconds: float = 5.0,
         refresh_seconds: float = 5.0,
         sync_grace_seconds: float = 1.0,
@@ -39,6 +40,7 @@ class GeneratedPreviewRelocationWorker:
         self._logger = logger or logging.getLogger("music_app")
         self._on_state = on_state
         self._discover_inventory = discover_inventory
+        self._flush_recordings = flush_recordings
         self._retry_seconds = max(0.01, float(retry_seconds))
         self._refresh_seconds = max(0.01, float(refresh_seconds))
         self._sync_grace_seconds = max(0.0, float(sync_grace_seconds))
@@ -139,6 +141,14 @@ class GeneratedPreviewRelocationWorker:
                 if self._on_state is not None:
                     self._on_state(state)
                 return False
+            if self._flush_recordings is not None:
+                # The search below does not cover a custom folder, which is cleared once the move ends: previews
+                # still waiting for their inventory row are recorded first (bounded).
+                unrecorded = self._flush_recordings()
+                if unrecorded:
+                    self._logger.warning(
+                        "Generated preview relocation started with %s previews not yet recorded.", unrecorded,
+                    )
             if (
                 self._discover_inventory is not None
                 and self._discovered_operation_id != operation_id

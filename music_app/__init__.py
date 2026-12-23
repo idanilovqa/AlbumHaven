@@ -495,6 +495,7 @@ def create_asgi_app():
         PostgresGeneratedPreviewStorageRepository,
         is_generated_preview_storage_postgres_available,
     )
+    from music_app.services.preview_inventory_recorder import PreviewInventoryRecorder
     from music_app.services.auth_welcome_worker import start_welcome_retry_worker
     from music_app.services.library_watch_host import MANUAL_RECOVERY_CALLBACK_KEY, LibraryWatchHost
     from music_app.services.runtime_shutdown import request_runtime_shutdown
@@ -570,22 +571,33 @@ def create_asgi_app():
                     "Generated preview storage state was unavailable at startup."
                 )
         preview_inventory_recorder = None
+        preview_inventory_queue = None
         if preview_storage_repository is not None:
+            def write_preview_inventory(source_path, preview_path) -> None:
+                record_generated_preview(
+                    preview_storage_repository, source_path, preview_path
+                )
+                relocation_worker = _app.state.generated_preview_relocation
+                if relocation_worker is not None:
+                    relocation_worker.wake()
+
             def preview_inventory_recorder(source_path, preview_path) -> None:
                 try:
-                    record_generated_preview(
-                        preview_storage_repository, source_path, preview_path
-                    )
-                    relocation_worker = _app.state.generated_preview_relocation
-                    if relocation_worker is not None:
-                        relocation_worker.wake()
+                    write_preview_inventory(source_path, preview_path)
                 except Exception:
                     runtime.logger.exception(
                         "Generated preview inventory record failed for %s.",
                         preview_path,
                     )
 
-        _app.state.generated_preview_inventory_recorder = preview_inventory_recorder
+            preview_inventory_queue = PreviewInventoryRecorder(
+                write_preview_inventory, logger=runtime.logger
+            )
+
+        # /cover and the gallery's own generation queue the row, so no cover waits for it. A storage move's
+        # search and the idle backfill write it directly: the move stages those rows right afterwards.
+        _app.state.generated_preview_inventory_recorder = preview_inventory_queue
+        runtime.config["_GENERATED_PREVIEW_INVENTORY_QUEUE"] = preview_inventory_queue
         runtime.config["_GENERATED_PREVIEW_INVENTORY_RECORDER"] = (
             preview_inventory_recorder
         )
@@ -631,6 +643,7 @@ def create_asgi_app():
                 discover_inventory=(
                     _app.state.cover_preview_backfill.inventory_existing_previews
                 ),
+                flush_recordings=preview_inventory_queue.flush,
             )
             update_preview_storage_policy(preview_storage_state or {})
             _app.state.generated_preview_relocation.start()
@@ -761,6 +774,11 @@ def create_asgi_app():
                     "relation start-up retry",
                     lambda: asyncio.to_thread(runtime.relation_startup_retry.stop)
                     if getattr(runtime, "relation_startup_retry", None) is not None else None,
+                ),
+                (
+                    "preview inventory recorder",
+                    lambda: asyncio.to_thread(preview_inventory_queue.stop)
+                    if preview_inventory_queue is not None else None,
                 ),
                 (
                     "generated preview relocation",

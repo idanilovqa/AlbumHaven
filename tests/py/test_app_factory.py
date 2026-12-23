@@ -618,6 +618,8 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
     from music_app.services import generated_preview_storage_postgres
 
     recorded = []
+    writing, release = threading.Event(), threading.Event()
+
     class FakeRepository:
         def __init__(self, config):
             self.config = config
@@ -630,11 +632,15 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
             }
 
         def record_inventory(self, **metadata):
+            writing.set()
+            assert release.wait(30)
             recorded.append(metadata)
+            return dict(metadata)
 
     class FakeWorker:
-        def __init__(self, repository, *, logger, on_state, **_kwargs):
+        def __init__(self, repository, *, logger, on_state, flush_recordings=None, **_kwargs):
             self.on_state = on_state
+            self.flush_recordings = flush_recordings
             self.wake_count = 0
 
         def start(self):
@@ -663,24 +669,38 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
     )
 
     asgi_app = music_app.create_asgi_app()
-    messages = _run_asgi_lifespan(asgi_app)
-    assert asgi_app.state.generated_preview_storage_policy.snapshot.mode == "custom"
     source_path = tmp_path / "Music" / "Artist" / "Album" / "cover.jpg"
     preview_path = (
         tmp_path / "Generated" / "v1" / "cover_variants" / "aa" / "aabb.jpg"
     )
     preview_path.parent.mkdir(parents=True)
     preview_path.write_bytes(b"preview")
+    recorded_while_running = []
 
+    async def show_a_cover_then_stop() -> None:
+        async with asgi_app.router.lifespan_context(asgi_app):
+            recorder = asgi_app.state.generated_preview_inventory_recorder
+            assert asgi_app.state.config["_GENERATED_PREVIEW_INVENTORY_QUEUE"] is recorder
+            # The row's write is held open: the cover's thread must go on without it.
+            await asyncio.wait_for(asyncio.to_thread(recorder, source_path, preview_path), timeout=10)
+            assert await asyncio.to_thread(writing.wait, 10)
+            recorded_while_running.extend(recorded)
+            release.set()
+
+    try:
+        asyncio.run(show_a_cover_then_stop())
+    finally:
+        release.set()
+    assert asgi_app.state.generated_preview_storage_policy.snapshot.mode == "custom"
+    assert recorded_while_running == []
+    assert len(recorded) == 1, "the stop writes what is still queued"
+
+    # The move's own search records directly: it stages those rows right afterwards.
     asgi_app.state.config["_GENERATED_PREVIEW_INVENTORY_RECORDER"](
         source_path, preview_path
     )
-    asgi_app.state.config["_GENERATED_PREVIEW_INVENTORY_RECORDER"](
-        source_path, preview_path
-    )
-
-    assert messages[-1] == {"type": "lifespan.shutdown.complete"}
     assert len(recorded) == 2
+    assert asgi_app.state.generated_preview_relocation.flush_recordings is not None
     assert asgi_app.state.generated_preview_relocation.wake_count == 2
     assert recorded[0]["managed_relative_path"] == "v1/cover_variants/aa/aabb.jpg"
 

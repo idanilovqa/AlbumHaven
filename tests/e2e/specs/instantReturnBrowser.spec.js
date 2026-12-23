@@ -94,7 +94,8 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     // The page takes changes again only once the server answered: read the albums then.
     await expect(scanControl).toBeVisible({ timeout: 35_000 });
     await expect(galleryPage.appCopyOfflineNotice).toBeHidden();
-    const lineSinceOnline = (await line.read()).slice((await line.read()).findIndex(entry => entry.what === 'online'));
+    const record = await line.read();
+    const lineSinceOnline = record.slice(record.findIndex(entry => entry.what === 'online'));
     expect(lineSinceOnline.filter(entry => entry.shown && entry.reason === 'server'), 'the line said Server unavailable while the server answered')
       .toEqual([]);
     expect(navigations).toEqual([]);

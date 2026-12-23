@@ -120,7 +120,7 @@
 
     function wordNotice(notice = document.getElementById('app-copy-offline-notice')) {
       if (!notice?.setAttribute) return;
-      if (navigator.onLine !== false && reconnecting && !notice.hidden) return;
+      if (reconnecting && navigator.onLine !== false) return;
       const reason = navigator.onLine === false ? 'offline' : 'server';
       notice.setAttribute('data-reason', reason);
       for (const length of ['full', 'short']) {

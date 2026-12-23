@@ -118,6 +118,11 @@ class PostgresMissingAlbumRemovalService:
                     if not healthy:
                         # This also rolls back changes made by the SQL function.
                         raise MissingAlbumRootUnavailable()
+                # The removal's own track deletes queued the album for separation (0464); it is gone, so
+                # nothing of it is left to decide.
+                from music_app.services.album_separation_drain import drop_own_marks_of_gone_albums
+
+                drop_own_marks_of_gone_albums(connection)
                 publish_affected_relation_projection_or_defer(
                     connection, album_keys=(normalized_key,), reason="missing_album_removal",
                     config=self._config,

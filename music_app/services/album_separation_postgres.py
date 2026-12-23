@@ -105,12 +105,17 @@ def separation_tracks_sql(album_ids: str) -> str:
     _WAITING_SQL = _waiting_sql()
     return f"""
 with families as materialized (
-  -- Each family with its albums, read here once.
+  -- Each family with its albums, read here once. Of an album's metadata only its chosen cover is carried (what
+  -- CHOICES_DIFFER_SQL reads): whole, 250 families spilled to disk.
   select given.base_key, members.albums
   from (select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
         where library_id = %(library_id)s and id = any({album_ids})) given
   cross join lateral (
-    select array_agg(albums) as albums from library.local_albums albums
+    select array_agg(jsonb_populate_record(albums, jsonb_build_object('metadata', jsonb_build_object(
+      'cover_selection_origin', albums.metadata -> 'cover_selection_origin',
+      'remote_cover_url', albums.metadata -> 'remote_cover_url',
+      'selected_local_cover_source_path', albums.metadata -> 'selected_local_cover_source_path')))) as albums
+    from library.local_albums albums
     where albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = given.base_key
   ) members
 ), family_releases as (

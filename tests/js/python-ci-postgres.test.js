@@ -78,6 +78,12 @@ test('the plain migrations run in order in one psql session, each file in its ow
   assert.match(session, /& \$Psql -X -w -q -At -v ON_ERROR_STOP=1 [^\n]*-f \$driverPath/);
   assert.match(session, /throw "Migration failed: \$\(\$migration\.name\)"/, 'an error names its file');
   assert.match(session, /if \(\$migration\.name -notmatch '\^\[\\w\.-\]\+\$'\)/, 'a file name is checked before it reaches SQL');
+  // The files' NOTICE lines stay out of the log as the session's start value, which DISCARD ALL keeps (a SET in the
+  // driver would hold for the first file only); warnings and errors still print, and the caller's PGOPTIONS returns.
+  assert.doesNotMatch(session, /client_min_messages[^\n]*AppendLine|AppendLine[^\n]*client_min_messages/);
+  const quiet = session.indexOf('$env:PGOPTIONS = "$previousPgOptions -c client_min_messages=warning".Trim()');
+  assert.ok(quiet > session.indexOf('$previousPgOptions = $env:PGOPTIONS') && quiet < session.indexOf('& $Psql '), 'set for the one psql call');
+  assert.ok(session.indexOf('$env:PGOPTIONS = $previousPgOptions') > session.indexOf('} finally {'), 'restored afterwards, also on failure');
   // Only a migration that needs nothing around it joins the session; the others keep their own path, in order.
   const loop = text.slice(text.indexOf('foreach ($migration in $Contract.migrations)'), text.indexOf('$slowest = [ordered]@{}'));
   assert.match(loop, /if \(\$migration\.transactional -and -not \$migration\.prerequisite -and \$migration\.requiredValidIndexes\.Count -eq 0\) \{\n\s+\$session\.Add\(\$migration\)\n\s+continue\n\s+\}\n\s+Invoke-MigrationSession \$psql \$names \$migrationRoot \$session\.ToArray\(\) \$migrationSeconds\n\s+\$session\.Clear\(\)/);

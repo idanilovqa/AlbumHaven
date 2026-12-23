@@ -237,7 +237,10 @@ function Invoke-PsqlText([string]$Psql, [string]$Role, [string]$Database, [strin
 # 32 s. Each file keeps its own transaction, with its ledger row inside it, and DISCARD ALL after its commit gives
 # the next file a clean session (a file's SET, temporary table or advisory lock does not reach it). An error stops
 # the session (ON_ERROR_STOP); its message names the file, and so does the exception. Each file's time is the
-# server clock between the end of the file before and its own.
+# server clock between the end of the file before and its own. The session starts with client_min_messages=warning
+# (PGOPTIONS, for this one psql call): the files' thousands of NOTICE lines stay out of the log, while warnings and
+# errors still print. A start option is the session's default, so DISCARD ALL's RESET ALL keeps it for every file,
+# where a SET in the driver would hold for the first file only.
 function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]]$Migrations, $Seconds) {
     if ($Migrations.Count -eq 0) { return }
     $driver = [Text.StringBuilder]::new()
@@ -255,8 +258,10 @@ function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]
     $started = $null
     $done = @{}
     $previousErrorActionPreference = $ErrorActionPreference
+    $previousPgOptions = $env:PGOPTIONS
     try {
         $ErrorActionPreference = 'Continue'
+        $env:PGOPTIONS = "$previousPgOptions -c client_min_messages=warning".Trim()
         & $Psql -X -w -q -At -v ON_ERROR_STOP=1 -h $HostName -p "$Port" -U $Names.Roles.migrator -d $Names.Database -f $driverPath 2>&1 | ForEach-Object {
             if ("$_" -match '^\[migration-start\] ([\d.]+)$') { $started = [double]$Matches[1] }
             elseif ("$_" -match '^\[migration-done\] (\S+) ([\d.]+)$') { $done[$Matches[1]] = [double]$Matches[2] }
@@ -265,6 +270,7 @@ function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]
         $exitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousErrorActionPreference
+        $env:PGOPTIONS = $previousPgOptions
         Remove-Item -LiteralPath $driverPath -Force -ErrorAction SilentlyContinue
     }
     $previous = $started

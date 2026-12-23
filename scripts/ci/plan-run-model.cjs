@@ -162,21 +162,30 @@ const round = (value) => Math.round(value * 100) / 100;
 
 // The functional target the rule takes: of the targets whose slowest functional job stays within the model's limit at
 // p90, the one with the shortest whole-run p90; when none does, the one with the shortest slowest-job p90, and a warning.
+// planAt gives null for a target the functional suite cannot be planned at: it stays a candidate, never chosen.
 function chooseFunctionalTarget(planAt, model = MODEL) {
   const { fromSeconds, toSeconds, stepSeconds } = model.functionalTargets;
   const candidates = [];
+  const planned = [];
   for (let target = fromSeconds; target <= toSeconds; target += stepSeconds) {
-    const predicted = predictRun(planAt(target), model);
-    candidates.push({
+    const plan = planAt(target);
+    if (!plan) {
+      candidates.push({ targetSeconds: target, unplannable: true });
+      continue;
+    }
+    const predicted = predictRun(plan, model);
+    planned.push({
       targetSeconds: target, jobs: predicted.jobs, medianMinutes: round(predicted.medianMinutes),
       p90Minutes: round(predicted.p90Minutes), slowestFunctionalP90Minutes: round(predicted.slowestFunctionalP90Minutes),
     });
+    candidates.push(planned[planned.length - 1]);
   }
+  if (!planned.length) throw new Error(`functional cannot be planned at any target from ${fromSeconds / 60} to ${toSeconds / 60} min`);
   const limit = model.slowestFunctionalP90Seconds / 60;
-  const within = candidates.filter((candidate) => candidate.slowestFunctionalP90Minutes <= limit);
+  const within = planned.filter((candidate) => candidate.slowestFunctionalP90Minutes <= limit);
   const chosen = within.length
     ? within.reduce((best, candidate) => (candidate.p90Minutes < best.p90Minutes ? candidate : best))
-    : candidates.reduce((best, candidate) => (candidate.slowestFunctionalP90Minutes < best.slowestFunctionalP90Minutes ? candidate : best));
+    : planned.reduce((best, candidate) => (candidate.slowestFunctionalP90Minutes < best.slowestFunctionalP90Minutes ? candidate : best));
   return {
     targetSeconds: chosen.targetSeconds,
     candidates,

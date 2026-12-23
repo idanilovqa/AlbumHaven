@@ -40,7 +40,7 @@ const { planPerformance } = require('./pack-performance-shards.cjs');
 const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { targetVariants } = require('../run-performance-playwright.cjs');
 const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
-const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readPlanLanes, readRegistry } = require('./plan-functional-suite.cjs');
+const { FUNCTIONAL_LIMITS, MAXIMUM_LANES, functionalUnit, planFunctional, readPlanLanes, readRegistry } = require('./plan-functional-suite.cjs');
 const { MODEL: RUN_MODEL, chooseFunctionalTarget, predictRun } = require('./plan-run-model.cjs');
 const ciWaves = require('./ci-waves.cjs');
 const { proveRegistry } = require('./prove-functional-registry.cjs');
@@ -60,10 +60,17 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   // The functional target from the whole-run model (plan-run-model.cjs): each candidate planned afresh, then the
   // chosen one planned against the previous plan.
   const others = [...performance.jobs, ...browser.jobs];
-  const target = cases.length ? chooseFunctionalTarget((targetSeconds) => ({
-    times: { source: timesSource },
-    jobs: [...others, ...planFunctional({ cases, store, registry, limits: { ...FUNCTIONAL_LIMITS, targetSeconds } }).jobs],
-  })) : null;
+  const target = cases.length ? chooseFunctionalTarget((targetSeconds) => {
+    try {
+      return {
+        times: { source: timesSource },
+        jobs: [...others, ...planFunctional({ cases, store, registry, limits: { ...FUNCTIONAL_LIMITS, targetSeconds } }).jobs],
+      };
+    } catch (error) {
+      if (error.code === 'FUNCTIONAL_LANES_EXCEEDED') return null;
+      throw error;
+    }
+  }) : null;
   const functional = planFunctional({
     cases, store, previousPlan, registry,
     ...(target ? { limits: { ...FUNCTIONAL_LIMITS, targetSeconds: target.targetSeconds } } : {}),
@@ -359,6 +366,10 @@ function formatSummary(plan) {
       '| functional target min | jobs | median min | p90 min | slowest functional p90 min |', '|---|---|---|---|---|');
       for (const candidate of run.candidates) {
         const mark = candidate.targetSeconds === run.functionalTargetSeconds ? ' (chosen)' : '';
+        if (candidate.unplannable) {
+          lines.push(`| ${candidate.targetSeconds / 60} | cannot be planned in ${MAXIMUM_LANES} lanes of one kind | | | |`);
+          continue;
+        }
         lines.push(`| ${candidate.targetSeconds / 60}${mark} | ${candidate.jobs} | ${candidate.medianMinutes} | ${candidate.p90Minutes} | `
           + `${candidate.slowestFunctionalP90Minutes} |`);
       }

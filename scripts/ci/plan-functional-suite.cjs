@@ -100,7 +100,10 @@ function fewestLanes(items, exclusive, weights, limits, oversized) {
     const bins = packLanes(items, count, exclusive, weights);
     if (bins && bins.every((bin) => laneFits(bin, oversized, limits))) return bins;
   }
-  if (items.length) throw new Error(`functional cannot be planned in ${MAXIMUM_LANES} lanes of one kind`);
+  // A code of its own: the target chooser skips a target that cannot be planned (plan-ci.cjs).
+  if (items.length) {
+    throw Object.assign(new Error(`functional cannot be planned in ${MAXIMUM_LANES} lanes of one kind`), { code: 'FUNCTIONAL_LANES_EXCEEDED' });
+  }
   return [];
 }
 
@@ -272,4 +275,4 @@ function readPlanLanes(planFile, expectedSha256) {
   return JSON.parse(bytes.toString('utf8')).jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
 }
 
-module.exports = { FUNCTIONAL_LIMITS, MAXIMUM_FUNCTIONAL_JOBS, functionalUnit, nameLanes, pairLanes, planFunctional, readPlanLanes, readRegistry };
+module.exports = { FUNCTIONAL_LIMITS, MAXIMUM_FUNCTIONAL_JOBS, MAXIMUM_LANES, functionalUnit, nameLanes, pairLanes, planFunctional, readPlanLanes, readRegistry };

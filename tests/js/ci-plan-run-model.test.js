@@ -128,6 +128,28 @@ test('the rule takes the shortest whole-run p90 among the targets whose slowest 
   assert.equal(chosen.warning, null);
 });
 
+// Run 51303958530: with the times of 51282626774 the functional suite needed more than 60 shared lanes at 10 min, and
+// that one candidate stopped the whole plan. A target that cannot be planned is now named, never chosen.
+test('a functional target that cannot be planned is skipped and named; with none plannable the plan fails', () => {
+  const chosen = model.chooseFunctionalTarget((target) => (target === 600 ? null : planAt(target)));
+  assert.deepEqual(chosen.candidates.find((candidate) => candidate.targetSeconds === 600), { targetSeconds: 600, unplannable: true });
+  assert.notEqual(chosen.targetSeconds, 600);
+  assert.equal(chosen.candidates.length, (1080 - 600) / 60 + 1, 'every target stays a candidate row');
+  assert.throws(() => model.chooseFunctionalTarget(() => null), /^Error: functional cannot be planned at any target from 10 to 18 min$/);
+
+  const { planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const ciTimes = require('../../scripts/ci/ci-times.cjs');
+  const registry = readRegistry();
+  // Shorter than one job's setup: no lane fits, so far more than 60 would be needed.
+  assert.throws(() => planFunctional({ cases: registry.cases, store: ciTimes.readStore(null).store, registry,
+    limits: { ...ciTimes.JOB_LIMITS, targetSeconds: 120 } }), (error) => error.code === 'FUNCTIONAL_LANES_EXCEEDED');
+
+  const ci = require('../../scripts/ci/plan-ci.cjs');
+  const plan = ci.fallbackPlan();
+  plan.run.candidates.unshift({ targetSeconds: 540, unplannable: true });
+  assert.match(ci.formatSummary(plan), /\n\| 9 \| cannot be planned in 60 lanes of one kind \| \| \| \|\n/);
+});
+
 test('when no target keeps the slowest functional job within the limit, the rule takes the safest and warns', () => {
   // A case too long for any target: one job of 20 min whatever the target.
   const chosen = model.chooseFunctionalTarget((target) => ({

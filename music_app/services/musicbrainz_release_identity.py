@@ -381,21 +381,24 @@ def _without_aside(album: dict[str, object], aside: list[list[dict[str, object]]
 
 
 def _pair_copies(album: dict[str, object], result: dict[str, object]) -> None:
-    """Each folded copy takes its song's release track in the pairing, so the pairing names every
-    copy's file: a place two files share is never one file's move."""
+    """Each folded copy takes its song's release track in the pairing, at the copy's own place (an untagged
+    copy beside a tagged disc is at disc 0), so the pairing names every copy's file: a place two files share
+    is never one file's move."""
     pairing = (result.get("edition") or {}).get("track_pairing")
     if not pairing or not album.get("copies"):
         return
     # By the song's file, else (a caller without ids) by its place, where an untagged disc is disc 1.
     found = {item.get("local_track_id") or (int(item["disc_number"] or 1), int(item["track_number"])): item
              for item in pairing}
+    untagged = untagged_disc(track.get("disc_number") for track in [*album["tracks"], *(copy for copy, _song in album["copies"])])
     for copy, song in album["copies"]:
         paired = found.get(song.get("id") or (int(song.get("disc_number") or 1), int(song.get("track_number") or 0)))
         if paired:
             delta = paired.get("length_delta_s")
             if delta is not None:
                 delta = round(delta + float(copy.get("duration_seconds") or 0) - float(song.get("duration_seconds") or 0), 1)
-            pairing.append({**paired, "length_delta_s": delta,
+            pairing.append({**paired, "length_delta_s": delta, "track_number": int(copy.get("track_number") or 0),
+                            "disc_number": local_disc_number(copy.get("disc_number"), untagged),
                             **({"local_track_id": copy["id"]} if copy.get("id") is not None else {})})
 
 

@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from music_app.services.musicbrainz_enrichment import _fetch_tracks
 from music_app.services.musicbrainz_evidence import _another_work_in_place, album_signals
 from music_app.services.musicbrainz_client import MusicBrainzClient
+from music_app.services.musicbrainz_correction_kinds import compare_album
+from music_app.services.musicbrainz_corrections_write import album_updates
 from music_app.services.musicbrainz_enrichment import _provider_outcome
 from music_app.services.musicbrainz_release_identity import (
     _decision,
@@ -15,7 +17,7 @@ from music_app.services.musicbrainz_release_identity import (
     certainty_marker,
     fold_copies,
 )
-from music_app.services.musicbrainz_track_order import pair_tracks
+from music_app.services.musicbrainz_track_order import pair_tracks, track_order_proposals
 from music_app.services.tracklist_sections import matchable_tracks, tag_places
 
 GROUP = "5d0f3f0a-7a51-4c7e-8f7c-000000900400"
@@ -304,3 +306,40 @@ def test_half_a_page_out_of_time_too_is_an_outage_whose_reason_is_kept():
     failed = client.browse_release_discs(NEAR)
     assert failed["classification"] == "provider_unavailable" and asked == [(100, 0), (50, 0)]
     assert _provider_outcome(failed)["safe_error"] == "MusicBrainz provider is temporarily unavailable (timeout)."
+
+
+def _tagged_and_untagged_copy():
+    """An album tagged disc 1, and its copy in another folder whose files carry no disc tag and one lower-case title."""
+    songs = [("Copper Tide", 200), ("Willow Stair", 240)]
+    tagged = _files(songs, disc=1)
+    bare = [{**track, "id": track["id"] + 50, "disc_number": None, "folder": "Other"} for track in _files(songs)]
+    bare[1]["title"] = "willow stair"
+    media = [{"position": 1, "tracks": _listed(songs)}]
+    folded = fold_copies({"title": "Tide", "tracks": [*tagged, *bare]})
+    result = {"edition": {"track_pairing": pair_tracks(folded["tracks"], {"media": media})["pairing"]}}
+    _pair_copies(folded, result)
+    return [*tagged, *bare], media, result["edition"]["track_pairing"]
+
+
+def test_a_correction_of_an_untagged_copy_is_written_to_that_copys_file_alone():
+    files, media, pairing = _tagged_and_untagged_copy()
+    assert [(entry["disc_number"], entry["track_number"], entry["local_track_id"]) for entry in pairing] == [
+        (1, 1, 900101), (1, 2, 900102), (0, 1, 900151), (0, 2, 900152)]
+    tracks = [{**track, "track_id": track["id"], "artist": "Fen Arbour", "path": f"/music/{track['id']}.flac"} for track in files]
+    credit = [{"name": "Fen Arbour"}]
+    rows = compare_album({
+        "title": "Tide", "artist_name": "Fen Arbour", "release_title": "Tide", "release_credit": "Fen Arbour",
+        "media": [{**medium, "tracks": [{**track, "artist_credit": credit} for track in medium["tracks"]]} for medium in media],
+        "tracks": tracks, "pairing_entries": pairing, "pairing": {"match_quality": "order_exact", "pairing": {
+            (entry["disc_number"], entry["track_number"]): (entry["release_disc"], entry["release_position"])
+            for entry in pairing}}})["rows"]
+    titles = [row for row in rows if row["field"] == "title"]
+    assert [(row["disc_number"], row["track_number"], row["proposed_value"]) for row in titles] == [(0, 2, "Willow Stair")]
+    assert album_updates({"rows": titles, "tracks": tracks})[0] == {"/music/900152.flac": {"title": "Willow Stair"}}
+
+
+def test_the_missing_disc_tag_of_an_untagged_copy_is_proposed_for_that_copy():
+    _files_held, _media, pairing = _tagged_and_untagged_copy()
+    assert [(row["field"], row["disc_number"], row["track_number"], row["proposed_value"])
+            for row in track_order_proposals(pairing, one_disc=False, in_order=True)] == [
+        ("disc_number", 0, 1, "1"), ("disc_number", 0, 2, "1")]

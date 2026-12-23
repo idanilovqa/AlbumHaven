@@ -44,11 +44,13 @@ export async function waitForRecordedAlbumPreviews(relatives, { timeout = 30_000
   return recorded;
 }
 
-// Holds the inventory rows of these previews until release() commits or dispose() rolls back.
+// Holds the inventory rows of these previews until release() commits or dispose() rolls back. FOR NO KEY UPDATE, not
+// FOR UPDATE: staging inserts the move's items, whose foreign key takes FOR KEY SHARE on these rows and must pass
+// (run 51310082298 waited there until the hold ended); the move's own update of a row in complete_item still waits.
 export function holdRecordedPreviews(relatives) {
   return holdStructuralSavePersistence({
     lockSql: `SELECT count(*) FROM (SELECT inventory.id FROM app.generated_preview_inventory inventory
-      WHERE ${SLASHED_PATH} LIKE ANY (${likeAnyAlbumPreview(relatives)}) FOR UPDATE) held;`,
+      WHERE ${SLASHED_PATH} LIKE ANY (${likeAnyAlbumPreview(relatives)}) FOR NO KEY UPDATE) held;`,
   });
 }
 

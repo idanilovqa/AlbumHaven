@@ -7,6 +7,7 @@ import math
 import re
 from typing import Any
 
+from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -80,7 +81,8 @@ class SavedLoopsPostgresAdapter:
 
     def load_scoped_loops(self, *, account_id, library_id):
         with self._connect_to_database() as connection:
-            return _scoped_items(connection, account_id, library_id)
+            return read_without_sequential_scans(
+                connection, lambda: _scoped_items(connection, account_id, library_id), reset=False)
 
     def get_scoped_loop(self, *, account_id, library_id, loop_id):
         with self._connect_to_database() as connection:
@@ -119,10 +121,12 @@ class SavedLoopsPostgresAdapter:
 
     def resolve_scoped_source(self, *, account_id, library_id, item):
         with self._connect_to_database() as connection:
-            return _resolve_scoped_source(connection, account_id, library_id, item)
+            return read_without_sequential_scans(
+                connection, lambda: _resolve_scoped_source(connection, account_id, library_id, item), reset=False)
 
     def add_scoped_loop(self, *, account_id, library_id, item):
         with self._connect_to_database() as connection, _transaction(connection):
+            _plan_keyed_reads(connection)
             track_id, parent_id = _resolve_scoped_source(connection, account_id, library_id, item)
             _lock_song(connection, account_id, library_id, track_id)
             # Parent membership may change while waiting for the song lock.
@@ -527,6 +531,12 @@ class LoopOrderError(ValueError):
         self.payload = {'ok': False, 'error': message, **(payload or {})}
 
 
+def _plan_keyed_reads(connection):
+    """Each read and write of a loop transaction is keyed by its account, library, song or loop. On a small
+    library the planner would rather scan whole tables, so sequential scans stay off to the transaction's end."""
+    connection.execute("SET LOCAL enable_seqscan = off")
+
+
 def _song_track_id(song_key):
     if not isinstance(song_key, str) or not re.fullmatch(r'track:[1-9][0-9]*', song_key):
         raise LoopOrderError(404, 'Song was not found')
@@ -538,10 +548,14 @@ def _scoped_items(connection, account_id, library_id):
         t.id as valid_track_id, a.release_year as source_album_year,
         coalesce(o.revision,0) as order_revision
         from app.saved_loops s
-        left join library.local_tracks t on t.id=s.track_id and t.library_id=s.library_id
-        left join library.local_albums a on a.id=t.album_id and a.library_id=s.library_id
+        -- Each loop's track, album and parent by primary key (a merge join walked the track key up to the loop's track).
+        left join lateral (select keyed.id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=s.track_id and keyed.library_id=s.library_id offset 0) t on true
+        left join lateral (select keyed.release_year from library.local_albums keyed
+            where keyed.id=t.album_id and keyed.library_id=s.library_id offset 0) a on true
         left join app.saved_loop_orders o on o.account_id=s.account_id and o.library_id=s.library_id and o.track_id=t.id
-        left join app.saved_loops p on p.id=s.parent_loop_id and p.account_id=s.account_id and p.library_id=s.library_id
+        left join lateral (select keyed.loop_key from app.saved_loops keyed where keyed.id=s.parent_loop_id
+            and keyed.account_id=s.account_id and keyed.library_id=s.library_id offset 0) p on true
         where s.account_id=%s and s.library_id=%s and s.metadata->>'removed' is distinct from 'true'
         order by case when s.metadata->>'source_index' ~ '^[0-9]+$' then (s.metadata->>'source_index')::numeric end nulls last,
         s.created_at desc,s.loop_key""", (account_id,library_id)).fetchall()

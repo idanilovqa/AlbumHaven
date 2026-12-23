@@ -19,6 +19,8 @@ _LIBRARY = """select libraries.id from library.libraries as libraries
 join app.bootstrap_owners as owners on owners.account_id = libraries.owner_account_id
 where owners.owner_key = 'local-bootstrap-owner' and libraries.name = 'Local Library'
 and libraries.library_kind = 'local' limit 1"""
+# Names one publish of one listing: its time, which two folders' listings do not share as their revisions do.
+_VERSION = "(extract(epoch from updated_at) * 1000000)::bigint::text"
 
 
 # A listing published before images carried a picture signature (an unreadable image's is null, which counts).
@@ -320,7 +322,7 @@ class LocalCoverInventoryRepository:
             return None  # nothing at, above or outside the configured roots is shown or served
         with self._connection() as connection:
             row = connection.execute(
-                f"""select candidates, error, indexed_revision > 0 as available,
+                f"""select candidates, error, {_VERSION} as version, indexed_revision > 0 as available,
                     indexed_revision = revision as complete, {_UNSIGNED} as unsigned
                     from library.local_cover_inventories
                     where library_id = ({_LIBRARY}) and root_path = %(root)s""",
@@ -419,6 +421,21 @@ class LocalCoverInventoryRepository:
             ).fetchone()
             stored = self._usable_root(connection, key, row, roots)
         return Path(stored) if stored else None
+
+    def listing_version(self, paths):
+        """The version of the listing these tracks' album shows, or None while it has none.
+
+        One statement over two primary keys, for an open lookup that asks whether its folder changed."""
+        roots = self._roots()
+        with self._connection() as connection:
+            row = connection.execute(
+                f"""select listed.root_path, {_VERSION} as version
+                    from library.local_cover_inventory_contexts as context
+                    join library.local_cover_inventories as listed using (library_id, root_path)
+                    where context.library_id = ({_LIBRARY}) and context.context_key = %(key)s""",
+                {"key": context_key(paths)},
+            ).fetchone()
+        return row["version"] if row and _strictly_below_a_root(row["root_path"], roots) else None
 
     def stored_context(self, key):
         with self._connection() as connection:

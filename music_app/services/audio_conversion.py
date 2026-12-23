@@ -364,7 +364,7 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
         raise ConversionRefused("not_read", NOT_READ)
     _run(command)
     for number, part in numbered:
-        _write_tags(temp_path(plan.step_id, number, part.final_path), part.tags)
+        write_tags(temp_path(plan.step_id, number, part.final_path), part.tags)
     if plan.target == FLAC:
         lengths = _prove_flac(ffmpeg, inputs, filters, bits or 16, audio.channels, numbered, plan)
     else:
@@ -374,7 +374,7 @@ def _write_source(plan: ConversionPlan, index: int, numbered: list[tuple[int, Pa
     results = []
     for (number, part), samples in zip(numbered, lengths):
         path = temp_path(plan.step_id, number, part.final_path)
-        _flush(path)
+        flush(path)
         identity = file_identity(path)
         results.append(WrittenPart(path, part.final_path, plan.target, rate, bits, round(samples * 1000 / rate),
                                    int(identity["file_size_bytes"]), identity, index, part.start_frame,
@@ -401,8 +401,10 @@ def _command(head: list[str], batch: list[tuple[int, Part]], filters: list[str],
     return [*head, "-filter_complex", ";".join(graph), *outputs]
 
 
-def _write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
-    """A part's tags, every value of each kept, read back to be sure."""
+def write_tags(path: Path, tags: Mapping[str, str | Sequence[str]]) -> None:
+    """A part's tags (mutagen's easy names, lower case), every value of each kept, read back to be sure; a tag it cannot
+    keep refuses (tags_not_kept). Shared with the split step's MP3 cut, so every part is tagged alike. An MP3 takes any
+    name: one EasyID3 does not know becomes a TXXX frame of that name."""
     from mutagen import File
 
     wanted = {name.casefold(): [value] if isinstance(value, str) else [str(item) for item in value]
@@ -440,10 +442,10 @@ def _id3_numbers(wanted: dict[str, list[str]]) -> dict[str, list[str]]:
 
 @cache
 def _part_mp3():
-    """MP3 with EasyID3 that also knows a comment and lyrics, for the parts alone: the app's own EasyID3 keys stay as
-    they are."""
+    """MP3 with EasyID3 that also knows a comment, lyrics and any other name (a TXXX frame of that name), for the parts
+    alone: the app's own EasyID3 keys stay as they are."""
     from mutagen.easyid3 import EasyID3
-    from mutagen.id3 import COMM, USLT
+    from mutagen.id3 import COMM, TXXX, USLT
     from mutagen.mp3 import MP3
 
     class PartID3(EasyID3):
@@ -462,11 +464,25 @@ def _part_mp3():
                         write_comment, lambda id3, _key: id3.delall("COMM"))
     PartID3.RegisterKey("lyrics", lambda id3, _key: [frame.text for frame in id3.getall("USLT")], write_lyrics,
                         lambda id3, _key: id3.delall("USLT"))
+
+    def read_custom(id3, key):
+        frame = id3.get(f"TXXX:{key}")
+        if frame is None:
+            raise KeyError(key)
+        return list(frame.text)
+
+    def write_custom(id3, key, value):
+        id3.delall(f"TXXX:{key}")
+        id3.add(TXXX(encoding=3, desc=key, text=list(value)))
+
+    PartID3.GetFallback, PartID3.SetFallback = staticmethod(read_custom), staticmethod(write_custom)
+    PartID3.DeleteFallback = staticmethod(lambda id3, key: id3.delall(f"TXXX:{key}"))
     return type("PartMP3", (MP3,), {"ID3": PartID3})
 
 
-def _flush(path: Path) -> None:
-    """``path`` on the disk itself, so a power cut after the originals go never leaves an empty part."""
+def flush(path: Path) -> None:
+    """``path`` on the disk itself, so a power cut after the originals go never leaves an empty part. Shared with the
+    split step's MP3 cut."""
     with open(path, "r+b") as handle:
         os.fsync(handle.fileno())
     if os.name != "nt":

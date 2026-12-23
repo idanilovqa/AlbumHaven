@@ -457,6 +457,10 @@ FULL_TAGS = {
     "musicbrainz_releasetrackid": "00000000-0000-4000-8000-00000000000a",
     "musicbrainz_artistid": ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000c"],
     "musicbrainz_albumartistid": "00000000-0000-4000-8000-00000000000d",
+    # The original's album-wide tags the split step carries over, a custom one among them.
+    "organization": "Amberline Records", "catalognumber": "AMB-007", "barcode": "0123456789012",
+    "composer": ["Rhys Calloway", "Mara Dune"], "copyright": "Amberline Records", "albumartistsort": "Kale Ensemble",
+    "compilation": "1", "media": "CD", "discogs_release_id": "4242",
 }
 
 
@@ -480,6 +484,9 @@ def test_mp3_parts_keep_the_full_set_of_tags_the_split_step_passes(tmp_path):
     assert tags["TXXX:MusicBrainz Artist Id"].text == ["00000000-0000-4000-8000-00000000000b",
                                                        "00000000-0000-4000-8000-00000000000c"]
     assert tags["UFID:http://musicbrainz.org"].data == b"00000000-0000-4000-8000-000000000009"
+    assert (tags["TPUB"].text, tags["TCOM"].text, tags["TMED"].text) == (
+        ["Amberline Records"], ["Rhys Calloway", "Mara Dune"], ["CD"])
+    assert tags["TXXX:discogs_release_id"].text == ["4242"], "a custom tag keeps its own name"
     from mutagen.easyid3 import EasyID3
     assert "comment" not in EasyID3.Get and "lyrics" not in EasyID3.Get, "the app's own EasyID3 keys are unchanged"
 
@@ -494,7 +501,21 @@ def test_flac_parts_keep_the_full_set_of_tags_the_split_step_passes(tmp_path):
 
 
 def test_a_tag_a_part_cannot_keep_refuses_with_its_code(tmp_path):
-    result = convert_album(_one_song(tmp_path, MP3, {"title": "Song 1", "no such tag": "x"}), ffmpeg_executable=FFMPEG)
+    # A Vorbis comment's name holds no "=".
+    result = convert_album(_one_song(tmp_path, FLAC, {"title": "Song 1", "a=b": "x"}), ffmpeg_executable=FFMPEG)
 
     assert (result.ok, result.code) == (False, "tags_not_kept")
     _assert_nothing_written(tmp_path)
+
+
+def test_the_tag_writer_and_flush_are_shared_with_the_split_steps_mp3_cut(tmp_path):
+    part = _encode(tmp_path / "cut.mp3", seconds=0.2, codec="libmp3lame", sample_format="s16p", tones=(330,))
+
+    audio_conversion.write_tags(part, {"artist": ["Mara Dune", "Fen Ash"], "comment": "Recorded at Hollow Pines."})
+    audio_conversion.flush(part)
+
+    tags = _tags(part).tags
+    assert tags["TPE1"].text == ["Mara Dune", "Fen Ash"]
+    with pytest.raises(ConversionRefused) as refused:
+        audio_conversion.write_tags(part, {"tracktotal": "12"})
+    assert refused.value.code == "tags_not_kept", "a total without its number"

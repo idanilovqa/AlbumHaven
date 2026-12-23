@@ -26,6 +26,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.album_local_extras import write_album_leftovers
+from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
 from music_app.services.musicbrainz_evidence import has_non_latin_letters
@@ -123,7 +124,7 @@ class EnrichmentJobQueue:
         claimed_at = _aware_utc(now)
         params = {"worker_id": _bounded_text(worker_id, 128, required=True), "now": claimed_at,
                   "lease_expires_at": claimed_at + lease_duration, "job_kind": self.job_kind,
-                  "min_priority": min_priority}
+                  "min_priority": min_priority, "in_work": jobs_in_work()}
         sql = _active_library_cte() + """
             , due_job as (
               select jobs.id from ops.metadata_enrichment_jobs jobs
@@ -131,7 +132,8 @@ class EnrichmentJobQueue:
               where jobs.job_kind = %(job_kind)s
                 and (%(min_priority)s::integer is null or jobs.priority >= %(min_priority)s::integer)
                 and ((jobs.state in ('queued', 'retry_wait') and jobs.next_attempt_at <= %(now)s)
-                     or (jobs.state = 'leased' and jobs.lease_expires_at <= %(now)s))
+                     or (jobs.state = 'leased' and jobs.lease_expires_at <= %(now)s
+                         and not (jobs.id = any(%(in_work)s::bigint[]))))
               order by jobs.priority desc, jobs.next_attempt_at, jobs.id
               for update skip locked
               limit 1
@@ -142,7 +144,9 @@ class EnrichmentJobQueue:
             from due_job where jobs.id = due_job.id
             returning jobs.*;
         """
-        return self._one(sql, params) or None
+        job = self._one(sql, params) or None
+        job_claimed(job)
+        return job
 
     def finish(self, *, job_id: int, worker_id: str, state: str, classification: str, observed_at: datetime,
                retry_at: datetime | None = None, safe_error: str | None = None) -> bool:
@@ -360,6 +364,11 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                 if album_ids:
                     connection.execute(_FILE_SPLIT_ALBUMS_BY_RELEASE, {
                         "album_ids": album_ids, "observed_at": observed, "matcher_version": RELEASE_MATCHER_VERSION})
+                    # An album decided as one file holding its whole release: its file is measured in the
+                    # background to find the gaps between its songs (one_file_levels_jobs).
+                    from music_app.services.one_file_levels_jobs import queue_one_file_levels
+
+                    queue_one_file_levels(connection, album_ids=album_ids, now=observed)
                 _store_leftovers(connection, albums, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:

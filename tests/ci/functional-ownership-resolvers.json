@@ -890,6 +890,14 @@
         ]
       ]
     },
+    "library.local_track_file_levels": {
+      "owner": [
+        [
+          "track_file_id",
+          "track_file"
+        ]
+      ]
+    },
     "library.local_track_file_moves": {
       "owner": [
         [

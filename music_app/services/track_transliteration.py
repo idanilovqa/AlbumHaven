@@ -66,6 +66,11 @@ def _letters(text: object) -> list[str]:
 def needs_transliteration(title: object) -> bool:
     """A letter in any script but Latin and Cyrillic: Japanese, Chinese, Korean, Greek,
     Arabic… A title mixing Latin and Japanese needs one; digits and punctuation never do."""
+    return _needs_transliteration(str(title or ""))
+
+
+@lru_cache(maxsize=8192)
+def _needs_transliteration(title: str) -> bool:
     return any(not _within(letter, _LATIN) and not _within(letter, _CYRILLIC) for letter in _letters(title))
 
 
@@ -309,18 +314,24 @@ def _reading_key(title: str) -> str | None:
     return _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(latin)) if latin else None
 
 
+@lru_cache(maxsize=8192)
+def _latin_reading_key(title: str) -> str:
+    """A Latin title outside its brackets, folded as ``_reading_key`` folds a reading."""
+    return _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(_bracketed(title)[0]))
+
+
 def romaji_reads_as(local: object, remote: object, share: float = _READING_SHARE) -> bool:
     """A title in Latin letters that reads as a Japanese one (matcher 12): the Japanese title's romaji
     and the Latin title, outside its brackets (an English translation), agree with long vowels written
     or not and spacing aside ("Aoi Todai" is 青い灯台, read "Aoi toudai"); ``share`` of the letters
     agree."""
     latin_text, japanese = str(local or ""), str(remote or "")
-    if needs_transliteration(latin_text) or not needs_transliteration(japanese):
-        latin_text, japanese = japanese, latin_text
-    if needs_transliteration(latin_text):
+    if needs_transliteration(latin_text) == needs_transliteration(japanese):
+        # Two Latin titles hold no Japanese to read, and two others no Latin title.
         return False
-    reading = _reading_key(japanese)
-    latin = _LONG_VOWELS.sub(lambda found: found.group()[0], latin_search_key(_bracketed(latin_text)[0]))
+    if needs_transliteration(latin_text):
+        latin_text, japanese = japanese, latin_text
+    reading, latin = _reading_key(japanese), _latin_reading_key(latin_text)
     if not reading or len(latin) < 3:
         return False
     return reading == latin or SequenceMatcher(None, reading, latin).ratio() >= share

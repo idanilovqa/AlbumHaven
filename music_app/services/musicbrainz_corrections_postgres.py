@@ -41,6 +41,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
+from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 
 # The stored group of every album needing a correction, for Problematic Files.
 NEEDED_SECTION, NEEDED_GROUP = "needed", "album"
@@ -1168,17 +1169,18 @@ _SYNC_SQL = _active_library_cte() + f"""
     select album_key from albums_changed union select album_key from tracks_changed;
 """
 
-# With the settings, the library's open refresh of every compared album (0456), by key on its partial index.
+# With the settings, the library's open refresh of every compared album (0456), by key on its partial index, and how
+# far the measuring of one-file albums is (0466).
 _SETTINGS_SQL = _active_library_cte() + """
     select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
-           refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total
+           refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total,
+           measuring.checked as measuring_checked, measuring.total as measuring_total
     from active_library
     left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id
     left join lateral (
       select run.checked_albums, run.total_albums from library.musicbrainz_correction_refresh_runs run
       where run.library_id = active_library.library_id and run.completed_at is null order by run.id limit 1
-    ) refresh on true;
-"""
+    ) refresh on true""" + MEASURING_PROGRESS_SQL + ";\n"
 # A repeated save of the same value keeps the hour it counts from.
 _SAVE_SETTINGS_SQL = _active_library_cte() + """
     , saved as (

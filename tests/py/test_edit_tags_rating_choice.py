@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 
-def test_the_finalizer_holds_the_choice_first_in_the_save_transaction_and_finishes_it_last(monkeypatch):
+def test_the_finalizer_holds_and_writes_the_choice_right_after_the_save_takes_its_inventory_lock(monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as routes
     from music_app.services import edit_tags_rating_choice
     from music_app.services.scan_cache_persistence import SaveTransactionHook
@@ -11,8 +11,6 @@ def test_the_finalizer_holds_the_choice_first_in_the_save_transaction_and_finish
     steps = []
     monkeypatch.setattr(edit_tags_rating_choice, "hold_in_transaction",
                         lambda connection, value: steps.append(("hold", connection, value)) or [True])
-    monkeypatch.setattr(edit_tags_rating_choice, "finish_in_transaction",
-                        lambda connection, value, written: steps.append(("finish", connection, written)))
     options = {"tag_edit_intent_id": "", "rating_choice": plan}
     finalizer = routes._TagEditIntentFinalizer.from_save_options({}, options)
 
@@ -20,7 +18,7 @@ def test_the_finalizer_holds_the_choice_first_in_the_save_transaction_and_finish
     assert isinstance(finalizer.before_commit, SaveTransactionHook)
     finalizer.before_commit.after_inventory_lock("the save's connection")
     finalizer.before_commit("the save's connection")
-    assert steps == [("hold", "the save's connection", plan), ("finish", "the save's connection", [True])]
+    assert steps == [("hold", "the save's connection", plan)], "the choice ran at commit, after the retirement"
 
 
 def test_a_save_without_a_choice_writes_no_rating():

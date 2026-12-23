@@ -3,11 +3,12 @@
 A save joins albums when it leaves an album with no tracks, all of them going to one album (``joined_albums``).
 When this account rates the joined albums differently, the save asks which rating to keep before any file is
 written (``check``, the same 409 and dialog as Combine). The choice is written inside the structural save's own
-transaction: first, before any album moves or retires (``hold_in_transaction``), after this account's ratings
-are held and found unchanged, so the join carries the chosen rating and logs no "Rating dropped" for this
-account; last, the joined album holds it and this account's leftover rows go (``finish_in_transaction``). A
-rating changed in between writes no choice, and the join carries ratings as it always has (the destination
-keeps its own). A file write is never undone for a rating: once the files are written the save completes.
+transaction, before any track moves or album retires (``hold_in_transaction``), once this account's ratings are
+held and found unchanged: every joined album takes the chosen rating, so the join carries it, and the emptied
+albums' rows go with them, with no "Rating dropped" for this account. A rating changed in between writes no
+choice, and the join carries ratings as it always has (the destination keeps its own). A file write is never
+undone for a rating: once the files are written the save completes, and a catch-up that finishes the join
+instead writes no choice either.
 
 Future tag write: the chosen rating stays in the app; the files' rating tags are not rewritten (one place, here).
 """
@@ -38,26 +39,24 @@ _ALBUMS_SQL = """
     left join library.local_artists artists on artists.id = albums.artist_id
     where albums.library_id = %(library_id)s and albums.album_key = any(%(album_keys)s::text[])
 """
-# This account's ratings of the joined albums, held for the rest of the save's transaction.
+# This account's ratings of the joined albums, and of their discs, held for the rest of the save's transaction.
 _LOCKED_SQL = """
-    select id, rating, provenance from app.album_ratings
+    select id, album_key, rating, provenance from app.album_ratings
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
     order by id for update
 """
-# The album the moved tracks are in now, read after the save's writes.
-_FINAL_ALBUM_SQL = """
-    select distinct albums.album_key from library.local_track_files files
-    join library.local_tracks tracks on tracks.id = files.track_id
-    join library.local_albums albums on albums.id = tracks.album_id
-    where albums.library_id = %(library_id)s and files.private_path = any(%(paths)s::text[])
-"""
-# This account's rows that still hold the choice on albums that are now the joined one.
-_DELETE_RESOLVED_SQL = """
-    delete from app.album_ratings
+_DISCS_SQL = """
+    select id, album_key, disc_key, rating, provenance from app.album_disc_ratings
     where account_id = %(account_id)s and library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
-      and album_key <> %(final_key)s and provenance = %(provenance)s and rating = %(rating)s
+    order by id for update
 """
-
+_WRITE_DISC_SQL = """
+    insert into app.album_disc_ratings (account_id, library_id, album_key, disc_key, rating, provenance)
+    select %(account_id)s, %(library_id)s, album_key, %(disc_key)s, %(rating)s, %(provenance)s
+    from unnest(%(album_keys)s::text[]) as chosen(album_key)
+    on conflict (account_id, library_id, album_key, disc_key)
+    do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()
+"""
 
 class EditTagsRatingChoice:
     def __init__(self, config: Mapping[str, object], *, connect=None, roots: Sequence[Mapping[str, object]] = ()):
@@ -70,7 +69,7 @@ class EditTagsRatingChoice:
 
     def check(self, *, account_id: int, previous_entries, updated_entries, changed_fields,
               choice: object) -> dict[str, object] | None:
-        """What ``hold_in_transaction`` and ``finish_in_transaction`` need, or None when the save joins no albums
+        """What ``hold_in_transaction`` needs, or None when the save joins no albums
         this account rates differently. Raises RatingChoiceRequired for the first such join ``choice`` (one
         {copy_ref, ratings_ref} or a list of them) does not answer for exactly these ratings. Read-only; bounded
         by the edited albums."""
@@ -92,11 +91,13 @@ class EditTagsRatingChoice:
                     continue
                 read = {row["album_key"]: row for row in connection.execute(_ALBUMS_SQL, parameters)}
                 copies = [self._copy(key, read.get(key) or {}, rating_of.get(key)) for key in keys]
-                rating = self._rule.decide(library_id=library_id, album_key=keys[0], copies=copies, choice=choice)
+                chosen = self._rule.chosen_copy(library_id=library_id, album_key=keys[0], copies=copies,
+                                                choice=choice)
+                rating = _rating(chosen["rating"])
                 planned.append({
-                    "album_keys": keys, "title": join["title"] or copies[0]["album"],
-                    "rating": rating, "held": [{**row, "rating": _rating(row["rating"])} for row in held],
-                    "track_paths": list(join["track_paths"]),
+                    "album_keys": keys, "title": join["title"] or copies[0]["album"], "chosen_key": chosen["ref"],
+                    "rating": rating, "held": _held(held),
+                    "held_discs": _held(connection.execute(_DISCS_SQL.replace(" for update", ""), parameters)),
                     "replaced": [{"album": copy["album"], "rating": copy["rating"]} for copy in copies
                                  if copy["rating"] not in (None, rating)]})
         return {"account_id": int(account_id), "library_id": library_id, "joins": planned} if planned else None
@@ -109,43 +110,54 @@ class EditTagsRatingChoice:
                 "folder": folder, "tracks": int(album.get("tracks") or 0)}
 
 
+
+def _held(rows) -> dict[int, tuple]:
+    return {int(row["id"]): (row["album_key"], row.get("disc_key"), _rating(row["rating"]), row["provenance"])
+            for row in rows}
+
+
+def _disc_winners(join, discs) -> list[tuple[str, int, list[dict[str, object]]]]:
+    """Each disc the joined albums rate differently: the chosen album's disc rating stays; a disc it does not rate
+    keeps the destination's, or else the first album's that rates it. With the ratings it replaces."""
+    rated: dict[str, dict[str, int]] = {}
+    for album_key, disc_key, rating, _provenance in discs.values():
+        if rating is not None:
+            rated.setdefault(str(disc_key), {})[album_key] = rating
+    winners = []
+    for disc_key, by_album in sorted(rated.items()):
+        if len(set(by_album.values())) < 2:
+            continue
+        keeper = next(key for key in (join["chosen_key"], *join["album_keys"]) if key in by_album)
+        kept = by_album[keeper]
+        replaced = [{"album": f"{join['title']} disc {disc_key}", "rating": rating}
+                    for key, rating in by_album.items() if rating != kept]
+        winners.append((disc_key, kept, replaced))
+    return winners
+
+
 def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[bool]:
-    """First in the save's transaction, before any album moves or retires: this account's ratings of each join
-    are held and compared, by row, with those the choice was made on. Unchanged: the chosen rating is written on
-    every joined album with its "Rating chosen" entry in the same statement, so the join carries it and drops
-    nothing of this account's. Changed: nothing is written and the join carries ratings as it always has. One
-    flag per join: whether the choice was written."""
+    """In the save's transaction right after its inventory lock, before any track moves or album retires (their
+    rows cascade away with the albums): this account's ratings of each join and of its discs are held and compared,
+    by row, with those the choice was made on. Unchanged: the chosen rating, and each disc's kept rating
+    (``_disc_winners``), are written on every joined album with one "Rating chosen" entry, so the join carries
+    them and drops nothing of this account's. Changed: nothing is written, and the join carries ratings as it
+    always has (the destination keeps its own). One flag per join: whether the choice was written."""
     written = []
     for join in plan["joins"]:
         base = {"account_id": plan["account_id"], "library_id": plan["library_id"], "album_keys": join["album_keys"]}
-        held = {int(row["id"]): (row["rating"], row["provenance"]) for row in join["held"]}
-        locked = {int(row["id"]): (_rating(row["rating"]), row["provenance"])
-                  for row in connection.execute(_LOCKED_SQL, base)}
-        if locked != held:
+        discs = _held(connection.execute(_DISCS_SQL, base))
+        if _held(connection.execute(_LOCKED_SQL, base)) != join["held"] or discs != join["held_discs"]:
             written.append(False)
             continue
+        winners = _disc_winners(join, discs)
+        replaced = [*join["replaced"], *(entry for _disc, _kept, entries in winners for entry in entries)]
         write = {**base, "rating": join["rating"], "provenance": CHOSEN_PROVENANCE}
-        entry = append_params(ratings_replaced_history_entry(join["title"], join["rating"], join["replaced"],
+        entry = append_params(ratings_replaced_history_entry(join["title"], join["rating"], replaced,
                                                              source="edit_tags"),
                               scope=SimpleNamespace(library_id=int(plan["library_id"])))
         connection.execute(f"with {APPEND_CTE}, written as ({_WRITE_CHOSEN_SQL})"
                            " select (select count(*) from logged) as logged", {**write, **entry})
+        for disc_key, kept, _entries in winners:
+            connection.execute(_WRITE_DISC_SQL, {**write, "disc_key": disc_key, "rating": kept})
         written.append(True)
     return written
-
-
-def finish_in_transaction(connection, plan: Mapping[str, object], written: Sequence[bool]) -> None:
-    """Last in the save's transaction: for each join whose choice was written, the joined album holds it and this
-    account's rows on the albums that became it go."""
-    for join, chosen in zip(plan["joins"], written):
-        if not chosen:
-            continue
-        base = {"account_id": plan["account_id"], "library_id": plan["library_id"]}
-        final = connection.execute(_FINAL_ALBUM_SQL, {**base, "paths": join["track_paths"]}).fetchall()
-        if len(final) != 1:
-            continue
-        final_key = final[0]["album_key"]
-        connection.execute(_WRITE_CHOSEN_SQL, {**base, "album_keys": [final_key], "rating": join["rating"],
-                                               "provenance": CHOSEN_PROVENANCE})
-        connection.execute(_DELETE_RESOLVED_SQL, {**base, "album_keys": join["album_keys"], "final_key": final_key,
-                                                  "rating": join["rating"], "provenance": CHOSEN_PROVENANCE})

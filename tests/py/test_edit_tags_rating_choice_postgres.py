@@ -2,8 +2,9 @@
 
 An album is joined only when the save leaves it with no tracks, all of them going to one album: an album that
 already exists, or a new one that two or more emptied albums make. Tracks that split off ask nothing. The choice is
-checked against this account's ratings once more inside the structural save's own transaction and written there;
-a rating changed in between writes no choice, so the destination keeps the rating it has.
+checked against this account's ratings once more inside the structural save's own transaction, before any album
+retires, and written there; a rating changed in between writes no choice, so the destination keeps the rating it
+has. The emptied albums' rows go with the albums (their foreign key cascades).
 """
 from __future__ import annotations
 
@@ -140,17 +141,18 @@ def _check(joined, choice=None):
                                changed_fields=set(joined.changes), choice=choice)
 
 
-def _save(joined, plan):
-    from music_app.services.edit_tags_rating_choice import finish_in_transaction, hold_in_transaction
+def _save(joined, plan, *, tags=None):
+    from music_app.services.edit_tags_rating_choice import hold_in_transaction
     from music_app.services.scan_cache_persistence import SaveTransactionHook
 
     previous, updated = _entries(joined.edited, joined.changes)
-    written = []
+    for entry in (*previous.values(), *updated.values()):
+        entry.update(tags or {})
     joined.fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
         changed_field_names=set(joined.changes), rebuild_relation_projection=True,
-        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
-                                          lambda connection: finish_in_transaction(connection, plan, written)))
+        before_commit=SaveTransactionHook(lambda connection: hold_in_transaction(connection, plan),
+                                          lambda _connection: None))
     return _keys_by_path(joined.fixture)[joined.edited[0]["path"]]
 
 
@@ -195,8 +197,8 @@ def test_live_a_rating_changed_after_the_check_writes_no_choice_and_the_destinat
 
     _save(joined, plan)
 
-    assert _ratings(joined)[joined.kept] == (3, "user")
-    assert _ratings(joined)[joined.joining] == (8, "file_tag_scan"), "a rating the choice did not resolve went"
+    # The emptied album's row goes with it (and, with the retirement's hook merged, is logged as dropped).
+    assert _ratings(joined) == {joined.kept: (3, "user")}
     assert _chosen_entries(joined) == []
 
 
@@ -219,3 +221,40 @@ def test_live_two_albums_emptied_into_a_new_album_take_the_chosen_rating(watcher
     assert _keys_by_path(fixture)[edited[1]["path"]] == destination
     assert _ratings(joined) == {destination: (9, CHOSEN_PROVENANCE)}
     assert len(_chosen_entries(joined)) == 1
+
+
+def _rate_discs(joined, ratings):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        for (key, disc), rating in ratings.items():
+            connection.execute(
+                """insert into app.album_disc_ratings (account_id, library_id, album_key, disc_key, rating, provenance)
+                   values (%s, %s, %s, %s, %s, 'user')""", (joined.account_id, joined.library_id, key, disc, rating))
+
+
+def _disc_ratings(joined):
+    with isolatedPostgres._connect(joined.fixture.setup_url) as connection:
+        return {(row["album_key"], row["disc_key"]): row["rating"] for row in connection.execute(
+            "select album_key, disc_key, rating from app.album_disc_ratings where account_id = %s",
+            (joined.account_id,))}
+
+
+def test_live_each_disc_keeps_the_chosen_albums_rating_and_a_disc_only_the_other_rates_carries(joined):
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _rate_discs(joined, {(joined.kept, "1"): 7, (joined.joining, "1"): 9, (joined.joining, "2"): 4,
+                         (joined.kept, "3"): 5})
+    _payload, plan = _choose(joined, joined.joining)
+
+    _save(joined, plan)
+
+    assert _disc_ratings(joined) == {(joined.kept, "1"): 9, (joined.kept, "2"): 4, (joined.kept, "3"): 5}
+    assert len(_chosen_entries(joined)) == 1
+    assert "disc 1: 7" in _chosen_entries(joined)[0], "the replaced disc rating is not named"
+
+
+def test_live_a_tag_rating_on_the_moved_files_never_replaces_the_chosen_one(joined):
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _payload, plan = _choose(joined, joined.joining)
+
+    _save(joined, plan, tags={"album_rating": 3})
+
+    assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}

@@ -574,11 +574,12 @@ def create_asgi_app():
         preview_inventory_queue = None
         if preview_storage_repository is not None:
             def write_preview_inventory(source_path, preview_path) -> None:
-                record_generated_preview(
+                move_pending = record_generated_preview(
                     preview_storage_repository, source_path, preview_path
                 )
                 relocation_worker = _app.state.generated_preview_relocation
-                if relocation_worker is not None:
+                # Each wake counts the whole inventory, so a recording wakes the worker only for a move.
+                if move_pending and relocation_worker is not None:
                     relocation_worker.wake()
 
             def preview_inventory_recorder(source_path, preview_path) -> None:

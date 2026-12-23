@@ -392,6 +392,46 @@ def test_a_move_off_a_custom_folder_takes_the_previews_still_queued_when_it_star
     assert _recorded_paths(setup_url) == moved
 
 
+def test_a_recording_reports_a_move_only_while_one_is_requested_or_running(tmp_path, preview_database):
+    # Real Postgres.
+    from uuid import uuid4
+
+    import psycopg
+
+    from music_app.services.generated_preview_storage import record_generated_preview
+
+    setup_url, runtime_url = preview_database
+    repository = _repository(runtime_url)
+    source = tmp_path / "music" / "Album" / "cover.jpg"
+    root = tmp_path / "custom"
+
+    def record(name: str, *, under: Path = source.parent / ".album-haven") -> bool:
+        preview = under / "cover_variants" / name / f"{name}{name}.jpg"
+        preview.parent.mkdir(parents=True, exist_ok=True)
+        _write_image(preview, index=int(name, 16))
+        return record_generated_preview(repository, source, preview)
+
+    def set_state(state: str, mode=None, requested_root=None, operation_id=None) -> None:
+        with psycopg.connect(setup_url) as connection:
+            connection.execute(
+                "update app.generated_preview_storage set operation_state = %s, requested_mode = %s, requested_root = %s,"
+                " operation_id = %s", (state, mode, requested_root, operation_id))
+
+    assert record("01") is False, "no move"
+    set_state("idle", "custom", str(root))
+    assert record("02") is True, "requested, not begun"
+    for state in ("queued", "running", "cancel_requested"):
+        set_state(state, "custom", str(root), str(uuid4()))
+        assert record("03") is True, state
+    for state in ("canceled", "failed", "completed_with_failures"):
+        set_state(state, "custom", str(root), str(uuid4()))
+        assert record("04") is False, f"{state}: it waits for its Retry"
+    set_state("completed", operation_id=str(uuid4()))
+    assert record("05") is False
+    # A preview found outside the active location asks for a move of its own.
+    assert record("06", under=root / "v1") is True
+
+
 def _write_image(path: Path, *, index: int) -> None:
     from PIL import Image
 

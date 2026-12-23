@@ -610,7 +610,9 @@ def test_create_asgi_app_lifespan_starts_and_stops_cover_preview_backfill(
     assert calls[0][2] is asgi_app.state.logger
 
 
+@pytest.mark.parametrize("move_pending", [False, True])
 def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
+    move_pending,
     monkeypatch, tmp_path
 ):
     import music_app
@@ -635,7 +637,7 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
             writing.set()
             assert release.wait(30)
             recorded.append(metadata)
-            return dict(metadata)
+            return {**metadata, "move_pending": move_pending}
 
     class FakeWorker:
         def __init__(self, repository, *, logger, on_state, flush_recordings=None, **_kwargs):
@@ -701,7 +703,8 @@ def test_create_asgi_app_lifespan_exposes_preview_inventory_recorder(
     )
     assert len(recorded) == 2
     assert asgi_app.state.generated_preview_relocation.flush_recordings is not None
-    assert asgi_app.state.generated_preview_relocation.wake_count == 2
+    # The worker counts the whole inventory each time it wakes, so only a move that is pending wakes it.
+    assert asgi_app.state.generated_preview_relocation.wake_count == (2 if move_pending else 0)
     assert recorded[0]["managed_relative_path"] == "v1/cover_variants/aa/aabb.jpg"
 
 

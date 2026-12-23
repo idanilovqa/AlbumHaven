@@ -599,7 +599,13 @@ def _record_inventory_sql() -> str:
                 replace(desired.active_target_path, E'\\\\', '/')
           returning storage.storage_key
         )
-        select * from inventory;
+        select inventory.*,
+               -- Whether the relocation worker has something to do; it needs no wake otherwise.
+               desired.operation_state in ('queued', 'running', 'cancel_requested')
+                 or (desired.operation_state = 'idle' and desired.requested_mode is not null)
+                 or exists (select 1 from reconciliation_requested) as move_pending
+        from inventory
+        join desired on desired.inventory_id = inventory.id;
     """
 
 

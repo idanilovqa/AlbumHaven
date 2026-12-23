@@ -334,7 +334,7 @@ def test_preview_recorder_contract_writes_each_queued_preview_once_with_fixed_wo
             def execute(self, _sql, _params=None):
                 counts.sql_statements += 1
                 counts.affected_rows += 1
-                return _Rows([{"id": 1}])
+                return _Rows([{"id": 1, "move_pending": False}])
 
         repository = PostgresGeneratedPreviewStorageRepository(
             {"ALBUM_HAVEN_APP_DATABASE_URL": _DATABASE_URL}, connect=lambda *_args, **_kwargs: Connection(),

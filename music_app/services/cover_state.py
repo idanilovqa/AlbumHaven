@@ -489,6 +489,8 @@ def serialize_cover_gallery_payload(
         "local_inventory_available": True,
         "local_inventory_pending": local_inventory is not None and not bool(local_inventory.get("complete")),
         "local_inventory_error": str(local_inventory.get("error") or "") if local_inventory is not None else "",
+        # What an open lookup compares with /utilities/cover-lookup/gallery/listing-version.
+        "local_listing_version": local_inventory.get("version") if local_inventory is not None else None,
         "active_cover_path": str(active_cover_path) if active_cover_path else None,
         "selected_source_cover_path": selected_source_path,
         # What the current cover.jpg becomes when a save replaces it, so a pending save can show final names.

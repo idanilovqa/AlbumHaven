@@ -353,8 +353,8 @@ def repoint_renamed(connection, moves: list[Mapping[str, object]]) -> int:
         return target[len(root):] if target.startswith(root) else None
 
     repoint_track_files(connection, [{"old_path": move["source"], "new_path": move["temp"]} for move in moves])
-    return len(repoint_track_files(connection, [
-        {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves]))
+    return repoint_track_files(connection, [
+        {"old_path": move["temp"], "new_path": move["target"], "relative_path": renamed(move)} for move in moves])
 
 
 # A moved file's old path names its track for this long: a page loaded before the move plays it from its new file.

@@ -439,7 +439,7 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
       sections: { review: [{ kind: 'album_folder', albums: 1, rows: 1 }] }, lookups: [],
       kinds: [{ kind: 'album_folder', albums: 1, rows: 1, sections: ['review'] }],
       pages: { 'review:album_folder': { rows: [listed], nextAfter: null } } });
-    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+    renderUtilityEditsQueue();
   });
   const detail = page.locator('#utility-problematic-detail');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
@@ -451,9 +451,16 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   await expect(summary.locator('> *')).toHaveCount(2);
   await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-  const [icon, from, to] = await Promise.all([summary.locator('.ui-external-link').first(),
-    summary.locator('.alert-label-change__from'), summary.locator('.alert-label-change .alert-label')].map(box));
-  expect(Math.abs((icon.top + icon.bottom) / 2 - (from.top + from.bottom) / 2), 'source icon beside its folder').toBeLessThanOrEqual(4);
+  // A folder name too long for a phone wraps: the icon sits beside its first line.
+  const firstLine = (locator) => locator.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return range.getClientRects()[0].toJSON();
+  });
+  const [icon, from, to, fromLine] = await Promise.all([...[summary.locator('.ui-external-link').first(),
+    summary.locator('.alert-label-change__from'), summary.locator('.alert-label-change .alert-label')].map(box),
+  firstLine(summary.locator('.alert-label-change__from'))]);
+  expect(Math.abs((icon.top + icon.bottom) / 2 - (fromLine.top + fromLine.bottom) / 2), 'source icon beside its folder').toBeLessThanOrEqual(4);
   expect(from.left).toBeGreaterThan(icon.right);
   expect(to.top, 'New folder on the change line or right under it').toBeLessThan(from.bottom + from.height + 6);
   const rowBox = await box(row);
@@ -524,7 +531,7 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
       sections: { review: [{ kind: 'one_file_split', albums: 1, rows: 1 }, { kind: 'one_file_cue', albums: 2, rows: 2 }] },
       kinds: [{ kind: 'one_file_split', albums: 1, rows: 1, sections: ['review'] }, { kind: 'one_file_cue', albums: 2, rows: 2, sections: ['review'] }],
       pages: { 'review:one_file_split': { rows: split, nextAfter: null }, 'review:one_file_cue': { rows: cue, nextAfter: null } } });
-    document.getElementById('utility-problematic-detail').innerHTML = buildEditsQueueHtml();
+    renderUtilityEditsQueue();
   });
   const detail = page.locator('#utility-problematic-detail');
   await insideScreen(page, detail);
@@ -543,17 +550,17 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   const detail = page.locator('#utility-problematic-detail');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
-  const [controls, write, auto, top] = await Promise.all([detail.locator('.edits-queue-controls'),
+  const [controls, write, auto, top, view] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
-    detail.locator('[data-edits-queue-top]')].map(box));
+    detail.locator('[data-edits-queue-top]'), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
   expect(Math.abs(write.left - controls.left), 'Write to files flush left').toBeLessThanOrEqual(1);
   expect(Math.abs(controls.right - auto.right), 'Auto submit flush right').toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
-  // No dead space above the controls: no margin over the queue on a phone, and the first buttons sit within the
-  // controls' own padding.
+  // No dead space above the controls: no margin over the queue on a phone, and the first line (the View switch, with
+  // the top pair beside it or on the line under it) sits within the controls' own padding.
   await expect(detail.locator('.edits-queue-body')).toHaveCSS('margin-top', '0px');
-  expect(top.top - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
+  expect(Math.min(top.top, view.top) - controls.top, 'little space above the first buttons').toBeLessThanOrEqual(16);
 
   // A change label wrapped to a second line stays under its row's first line, which ends with the source badge, and
   // clear of the buttons beside it.
@@ -630,6 +637,8 @@ for (const phone of [false, true]) {
     const pinned = async () => {
       const { scrolled, top } = await scrollToEnd();
       expect(scrolled).toBeGreaterThan(0);
+      // The list mounts the rows of the new range on its next frame: measure once the last row is mounted.
+      await expect(detail.locator('[data-edits-queue-row]').filter({ hasText: 'Album 79' })).toHaveCount(1);
       const bar = await controls.boundingBox();
       expect(Math.abs(bar.y - top), 'the controls sit at the top of the scroll area').toBeLessThanOrEqual(1);
       // The first row below them is not under them: the point just below the bar is that row's.
@@ -713,8 +722,14 @@ for (const phone of [false, true]) {
     }, kind);
     const { stride, spacer } = await strideOf('case');
     expect(Math.abs(spacer - stride)).toBeLessThan(0.5);
-    // At most a screen and its overscan per kind, however many rows each holds.
-    expect(await mounted(), 'only the rows near the screen').toBeLessThan(phone ? 45 : 70);
+    // At most a screen and its overscan per kind, however many rows each holds. The bound follows the rows' measured
+    // height (rows were made shorter, so a screen holds more of them): each open kind's list (case and accents;
+    // spacing is collapsed) mounts the rows a window holds and the shared list's overscan of 6 on each side. What it
+    // stands for is checked at the end: the same bound holds once the kind has read many more rows.
+    const nearScreen = 2 * (Math.ceil(await page.evaluate(() => window.innerHeight) / stride) + 2 * 6);
+    const readRows = () => page.evaluate(() => editsQueue.pages['applied:case'].rows.length);
+    const readFirst = await readRows();
+    expect(await mounted(), 'only the rows near the screen').toBeLessThanOrEqual(nearScreen);
     const reads = await page.evaluate(() => window.pageReads);
     expect(reads.filter((url) => !url.includes('/case?')), 'the kinds below the screen or collapsed read nothing yet').toEqual([]);
     expect(reads.length, 'the kind on screen reads a few screens ahead, not to its end').toBeLessThanOrEqual(3);
@@ -747,7 +762,8 @@ for (const phone of [false, true]) {
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const shown = page.locator('#edits-queue-case [data-edits-queue-row]').last();
     await expect(shown).toContainText(/case album \d+.*Song \d+/s);
-    expect(await mounted()).toBeLessThan(phone ? 45 : 90);
+    expect(await readRows(), 'the kind now holds many more rows than it first read').toBeGreaterThanOrEqual(2 * readFirst);
+    expect(await mounted(), 'and still mounts only the rows near the screen').toBeLessThanOrEqual(nearScreen);
 
     // The collapsed kind, opened, reads its first page once and mounts its rows at their own height.
     const spacing = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
@@ -850,7 +866,9 @@ test('R7: opened at a change on a later page, the queue reads on through its alb
       if (url.startsWith('/api/musicbrainz/lookups')) return json({ queued: [] });
       if (url.startsWith('/api/musicbrainz/corrections/edits/')) {
         window.pageReads.push(url);
-        return json({ albums: numbered(31), next_after: '["harbor song 60","harbor-60"]', reached: true });
+        // Each page follows its cursor, as the server's do: the read through the album, then the list's read-ahead.
+        return url.includes('through=') ? json({ albums: numbered(31), next_after: '["harbor song 60","harbor-60"]', reached: true })
+          : json({ albums: numbered(61), next_after: null });
       }
       return json({ write_count: 0, settings: { auto_submit_bulks: false, next_run_at: null }, sections: {
         review: { kinds: [{ kind: 'track_title', albums: 90, rows: 90 }],
@@ -863,8 +881,12 @@ test('R7: opened at a change on a later page, the queue reads on through its alb
 
   const row = page.locator('#utility-problematic-detail').getByRole('row').filter({ hasText: 'Harbor Song 52' });
   await expect(row).toHaveClass(/album-track-table__row--found/);
-  expect(await page.evaluate(() => window.pageReads)).toEqual([
-    `/api/musicbrainz/corrections/edits/track_title?section=review&after=${encodeURIComponent(firstCursor)}&limit=50&through=harbor-52`]);
+  // One read through the album; a screen near the end of what is read then reads its next page ahead, as scrolling does.
+  const [through, ...ahead] = await page.evaluate(() => window.pageReads);
+  expect(through).toBe(`/api/musicbrainz/corrections/edits/track_title?section=review&after=${encodeURIComponent(firstCursor)}&limit=50&through=harbor-52`);
+  expect(ahead.every((url) => url === `/api/musicbrainz/corrections/edits/track_title?section=review&after=${
+    encodeURIComponent('["harbor song 60","harbor-60"]')}&limit=50`)).toBe(true);
+  expect(ahead.length).toBeLessThanOrEqual(1);
   // Whole and on top: inside what scrolls it, and its own top and bottom edges are under the pointer, not the header.
   const placement = await row.evaluate((node) => {
     const box = node.getBoundingClientRect();
@@ -941,7 +963,8 @@ for (const width of [1024, 1280]) {
     const actions = await page.locator('#utility-problematic-detail .compact-data-table[data-cdt-overflow="local"]').evaluateAll((all) => all.map((table) => {
       table.scrollLeft = table.scrollWidth;
       const right = table.getBoundingClientRect().left + table.clientLeft + table.clientWidth;
-      const buttons = [...table.querySelectorAll('.compact-data-table-row:last-child button')].filter((button) => button.getClientRects().length);
+      const rows = table.querySelectorAll('[data-edits-queue-row]');
+      const buttons = [...(rows[rows.length - 1]?.querySelectorAll('button') || [])].filter((button) => button.getClientRects().length);
       return buttons.map((button) => {
         button.scrollIntoView({ block: 'center', inline: 'nearest' });
         const box = button.getBoundingClientRect();

@@ -227,7 +227,11 @@ async def decide_rows(action: str, request: Request):
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
     section = body.get("section") if isinstance(body, Mapping) and isinstance(body.get("section"), str) else None
-    rows = _picked_rows(body.get("rows")) if isinstance(body, Mapping) and set(body) == {"section", "rows"} else None
+    # An album in one file approved from its dialog also names the format the dialog showed ("split_format"); the
+    # service keeps it only for a file that is converted, and only as one of the allowed formats.
+    picking = isinstance(body, Mapping) and set(body) in ({"section", "rows"}, {"section", "rows", "split_format"})
+    rows = _picked_rows(body.get("rows")) if picking else None
+    chosen = body.get("split_format") if picking and isinstance(body.get("split_format"), str) else None
     everything = isinstance(body, Mapping) and set(body) == {"section", "all"} and body["all"] is True
     if action not in ROW_ACTIONS or section not in ROW_ACTIONS[action][1] or (rows is None and not everything):
         raise HTTPException(400, "Invalid data correction request.")
@@ -239,7 +243,7 @@ async def decide_rows(action: str, request: Request):
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
     return {"decided": await _call(request, "decide_rows", action=action, section=section, rows=rows,
-                                   actor_account_id=actor.account_id)}
+                                   actor_account_id=actor.account_id, split_format=chosen)}
 
 
 @router.get("/split-plan")
@@ -403,7 +407,7 @@ async def save_correction_settings(request: Request):
     if not isinstance(body, Mapping) or set(body) != {"auto_submit_bulks"} \
             or not isinstance(body["auto_submit_bulks"], bool):
         raise HTTPException(400, "Invalid Edits Queue settings.")
-    settings = await _call(request, "save_settings", auto_submit_bulks=body["auto_submit_bulks"],
+    settings = await _call(request, "save_queue_settings", auto_submit_bulks=body["auto_submit_bulks"],
                            actor_account_id=actor.account_id)
     if not isinstance(settings, Mapping):
         raise _unavailable()

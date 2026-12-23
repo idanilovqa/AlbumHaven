@@ -3768,6 +3768,8 @@ jobs:
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
+          CI_OWNERSHIP_RESULT: ${{ needs.ci_ownership.result }}
+          START_WAVE_TWO_RESULT: ${{ needs.start_wave_two.result }}
           PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
@@ -3806,6 +3808,8 @@ jobs:
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
+              ci_ownership = $env:CI_OWNERSHIP_RESULT
+              start_wave_two = $env:START_WAVE_TWO_RESULT
               test_android = $env:ANDROID_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT

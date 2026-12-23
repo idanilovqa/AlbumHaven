@@ -571,7 +571,8 @@ LABEL_PARAMETERS = {"no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOC
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
     """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
-    The batch adds no statement for them (the bounded maintenance contract)."""
+    The batch adds no statement for them (the bounded maintenance contract). The caller's row must not be named
+    ``albums``: the statement names its own albums so, and would then compare each album with itself."""
     return f"""(
       select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
         where albums.library_id = {library_id} and albums.id = {album_id}) labelled

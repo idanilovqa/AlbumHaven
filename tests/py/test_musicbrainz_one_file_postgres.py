@@ -57,6 +57,69 @@ def test_an_mp3_in_one_file_gets_one_split_waiting(monkeypatch):
     assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
 
 
+def test_the_split_plan_carries_the_librarys_convert_rare_lossless_formats_choice(monkeypatch):
+    setup_url, repository, library_id = _one_file_album(monkeypatch)
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] is None, "nothing stored: FLAC"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.library_root_settings (library_id, settings_payload) values (%s, %s::jsonb)"
+            " on conflict (library_id) do update set settings_payload ="
+            " library.library_root_settings.settings_payload || excluded.settings_payload",
+            (library_id, json.dumps({"rare_lossless_format": "mp3"})))
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] == "mp3"
+
+
+def test_a_one_file_approval_keeps_its_plan_until_unapproved_and_a_new_approval_keeps_the_new_one(monkeypatch):
+    import psycopg
+
+    setup_url, repository, _library_id = _one_file_album(monkeypatch, name="Amber Cedar.iso.wv")
+    repository.refresh(observed_at=NOW)
+    split = {"album_key": "rel-cedar", "field": "split", "disc_number": 0, "track_number": 0,
+             "current_value": "Amber Cedar.iso.wv", "proposed_value": "3"}
+
+    def decide(decision, states, plan=None):
+        return repository.decide(decision=decision, from_states=states, rows=[split], actor_account_id=None,
+                                 observed_at=NOW, plan=plan)
+
+    def kept():
+        found = repository.one_file_plan(library_id=None, album_key="rel-cedar")
+        return found["format"], found["approved"]
+
+    mtime = 1_700_000_000_123_456_789
+    assert decide("approved", ("pending",), {"split_format": "mp3", "approved_starts": [0, 15000, 30000],
+                                             "file_size_bytes": 1234, "file_mtime_ns": mtime}) == 1
+    assert kept() == ("mp3", {"approved_starts": [0, 15000, 30000], "file_size_bytes": 1234, "file_mtime_ns": mtime})
+    assert decide(None, ("approved",)) == 1
+    assert kept() == (None, None), "unapproved: its plan went with it"
+    assert decide("approved", ("pending",), {"split_format": "flac", "approved_starts": None,
+                                             "file_size_bytes": 99, "file_mtime_ns": 5}) == 1
+    assert kept() == ("flac", {"approved_starts": None, "file_size_bytes": 99, "file_mtime_ns": 5})
+
+    # What 0467 refuses: another format, starts not from 0, starts without their file, half a file.
+    for change in ("split_format = 'wav'", "approved_starts = array[5, 150]",
+                   "approved_starts = array[0, 150], file_size_bytes = null, file_mtime_ns = null",
+                   "file_mtime_ns = null"):
+        with isolatedPostgres._connect(setup_url) as connection, pytest.raises(psycopg.errors.CheckViolation):
+            connection.execute(f"update library.local_album_musicbrainz_correction_decisions set {change}"
+                               " where album_key = 'rel-cedar' and field = 'split'")
+
+
+def test_an_approval_cleared_for_a_changed_file_is_left_alone_by_the_next_write_to_files(monkeypatch):
+    _setup_url, repository, _library_id = _one_file_album(monkeypatch, name="Amber Cedar.iso.wv")
+    repository.refresh(observed_at=NOW)
+    split = {"album_key": "rel-cedar", "field": "split", "disc_number": 0, "track_number": 0,
+             "current_value": "Amber Cedar.iso.wv", "proposed_value": "3"}
+    assert repository.decide(decision="approved", from_states=("pending",), rows=[split], actor_account_id=None,
+                             observed_at=NOW, plan={"split_format": "flac", "approved_starts": None,
+                                                    "file_size_bytes": 99, "file_mtime_ns": 5}) == 1
+    assert [album["album_key"] for album in repository.write_albums(after=None, limit=5)] == ["rel-cedar"]
+    # The writer's answer to a file changed before or during its step (musicbrainz_corrections_writer_asgi).
+    assert repository.decide(decision=None, from_states=("approved",), rows=[split], actor_account_id=None,
+                             observed_at=NOW) == 1
+    assert repository.write_albums(after=None, limit=5) == [], "the next Write to files leaves it alone"
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["approved"] is None
+
+
 def test_a_flac_in_one_file_gets_its_cue_sheet_waiting(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     repository.refresh(observed_at=NOW)
@@ -225,3 +288,25 @@ def test_an_undone_replacement_stays_undone_though_the_sheet_put_back_is_not_ind
     assert [(row[1], row[-1]) for row in _one_file_rows(repository) if row[0] == "one_file_cue"] == [
         ("cue_replace", "undone")]
 
+
+def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_that_name(monkeypatch):
+    from music_app.services import musicbrainz_history_undo, musicbrainz_one_file_steps as steps
+
+    setup_url, _repository, library_id = _one_file_album(monkeypatch, name=FLAC)
+    folder = "/fixture-library/Amberline/Amber Cedar"
+    content, previous = b"\xef\xbb\xbfFILE \"Amber Cedar.flac\" WAVE\r\n", b"FILE \"Other.wav\" WAVE\r\n"
+    with isolatedPostgres._connect(setup_url) as connection:
+        written = connection.execute(steps._RECORD_CUE_SQL, {
+            "library_id": library_id, "album_key": "rel-cedar", "cue_path": f"{folder}/Amber Cedar.cue",
+            "audio_path": f"{folder}/{FLAC}", "content": content, "sha256": hashlib.sha256(content).hexdigest(),
+            "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
+            "tracks": json.dumps([])}).fetchone()
+        active = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar"}).fetchone()
+        # As Log History's load() reads it: by the entry's ids and its undo_ref.
+        logged = connection.execute(musicbrainz_history_undo._CUE_SHEET_SQL, {
+            "ids": [written["id"]], "undo_ref": f"cue_sheet:{written['id']}"}).fetchone()
+    assert active["inactive_path"] == logged["inactive_path"] == f"{folder}/Amber Cedar.cue.2.inactive"
+    assert bytes(active["previous"]) == previous
+    with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):
+        connection.execute("update library.musicbrainz_written_cue_sheets set inactive_path = '' where id = %s",
+                           (written["id"],))

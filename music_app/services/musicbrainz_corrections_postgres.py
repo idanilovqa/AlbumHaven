@@ -28,7 +28,8 @@ from music_app.services.discogs_correction_source import SOURCE as DISCOGS, disc
 from music_app.services.musicbrainz_correction_kinds import (
     WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
-    CUE_EXISTS, CUE_KIND, CUE_STEP, SPLIT_KIND, SPLIT_STEP, WHOLE_RELEASE_SIGNAL)
+    CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SPLIT_FIELD, SPLIT_KIND, SPLIT_STEP,
+    WHOLE_RELEASE_SIGNAL)
 from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -932,7 +933,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its
 # written sheet plays) with its length and root, its decided release, and the sheet the app wrote. Read by keys.
-_ONE_FILE_PLAN_SQL = _active_library_cte() + """
+_ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
     select albums.library_id, albums.album_key, coalesce(written.audio_path, one.private_path) as path,
            coalesce(one.duration_seconds, (select max(media.decoded_duration_frames) / 75.0
                                            from library.cue_media_sources media
@@ -941,7 +942,12 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + """
            releases.title as album_title, releases.artist_credit, releases.media,
            left(releases.release_date, 4) as year, decision.release_mbid::text as release_mbid,
            releases.release_group_mbid::text as release_group_mbid,
-           written.cue_path as written_cue_path, written.content as written_content, written.tracks as written_tracks
+           written.cue_path as written_cue_path, written.content as written_content, written.tracks as written_tracks,
+           -- The library's "Convert rare lossless formats to": the format a converted file's parts are made in.
+           (select settings.settings_payload ->> 'rare_lossless_format' from library.library_root_settings settings
+            where settings.library_id = albums.library_id) as setting_format,
+           approval.split_format as approved_format, approval.approved_starts, approval.file_size_bytes,
+           approval.file_mtime_ns
     from library.local_albums albums
     join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
@@ -954,6 +960,14 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + """
       where tracks.album_id = albums.id order by file.id limit 1
     ) one on true
     left join library.library_roots roots on roots.id = one.library_root_id
+    -- The plan its approval kept (0467): an album in one file has one approved split or CUE sheet row at a time.
+    left join lateral (
+      select decision.split_format, decision.approved_starts, decision.file_size_bytes, decision.file_mtime_ns
+      from library.local_album_musicbrainz_correction_decisions decision
+      where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+        and decision.field in ('{SPLIT_FIELD}', '{CUE_FIELD}', '{CUE_REPLACE_FIELD}') and decision.decision = 'approved'
+      order by decision.decided_at desc limit 1
+    ) approval on true
     where albums.library_id = coalesce(%(library_id)s, (select library_id from active_library))
       and albums.album_key = %(album_key)s
 """
@@ -971,13 +985,17 @@ _RECORD_DECISION_SQL = """
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
-        decided_by_account_id, decided_at)
+        decided_by_account_id, decided_at, split_format, approved_starts, file_size_bytes, file_mtime_ns)
       select library_id, album_key, field, disc_number, track_number, current_value, proposed_value,
-             %(decision)s, %(account_id)s, %(now)s
+             %(decision)s, %(account_id)s, %(now)s,
+             -- An album in one file, approved alone from its dialog, keeps the plan it showed (0467); null otherwise.
+             %(split_format)s, %(approved_starts)s::integer[], %(file_size_bytes)s, %(file_mtime_ns)s
       from chosen
       on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
       do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
-                    decided_at = excluded.decided_at
+                    decided_at = excluded.decided_at, split_format = excluded.split_format,
+                    approved_starts = excluded.approved_starts, file_size_bytes = excluded.file_size_bytes,
+                    file_mtime_ns = excluded.file_mtime_ns
       returning album_key
     )
 """ + _DECIDED_SQL
@@ -1012,6 +1030,8 @@ _RECORD_CLEAR_SQL = """
     )
 """ + _DECIDED_SQL
 # Approval is cleared by removing the decision: the row waits again.
+# What an approval of one album in one file keeps (0467).
+_APPROVED_PLAN_KEYS = ("split_format", "approved_starts", "file_size_bytes", "file_mtime_ns")
 _CLEAR_DECISION_SQL = """
     ), decided as (
       delete from library.local_album_musicbrainz_correction_decisions decision
@@ -1478,6 +1498,10 @@ class MusicBrainzCorrectionsPostgresRepository:
         return {**{key: found[key] for key in ("library_id", "album_key", "path", "duration_seconds", "root_path",
                                                "root_id", "album_title", "year", "release_mbid",
                                                "release_group_mbid")},
+                # The format a converted file's parts are made in: its approval's, else the library's choice.
+                "format": found.get("approved_format") or found.get("setting_format"),
+                "approved": {key: found.get(key) for key in ("approved_starts", "file_size_bytes", "file_mtime_ns")}
+                if found.get("file_size_bytes") is not None else None,
                 "album_artist": credited_album_artist(list(_json(found.get("artist_credit")) or [])),
                 "tracks": release_tracks(_json(found.get("media"))), "written": written}
 
@@ -1515,16 +1539,18 @@ class MusicBrainzCorrectionsPostgresRepository:
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], actor_account_id: int | None,
                observed_at: datetime, rows: list[Mapping[str, object]] | None = None,
-               section: str | None = None) -> int:
+               section: str | None = None, plan: Mapping[str, object] | None = None) -> int:
         """Record ``decision`` ("approved" or "undone"), or with None clear an approval, for the picked
         ``rows`` (each named by its change) or every row of one Edits Queue ``section``, in one of
-        ``from_states``. Returns how many rows were decided."""
+        ``from_states``. An approval of one album in one file keeps ``plan`` (0467: split_format, approved_starts,
+        file_size_bytes, file_mtime_ns). Returns how many rows were decided."""
         if (decision is not None and decision not in DECISIONS) or (rows is None) == (section is None):
             raise ValueError("Name the rows or one section.")
         tail = _CLEAR_DECISION_SQL if decision is None else _RECORD_DECISION_SQL
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
-                  "approval": decision in ("approved", None)}
+                  "approval": decision in ("approved", None),
+                  **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
         if rows is not None:
             statement = _CHOSEN_ROWS_SQL + tail
             params.update(rows=json.dumps([dict(row) for row in rows]),
@@ -1699,7 +1725,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             return _row_mapping(connection.execute(_SETTINGS_SQL).fetchone()) or {
                 "auto_submit_bulks": False, "changed_at": None}
 
-    def save_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
+    def save_queue_settings(self, *, auto_submit_bulks: bool, actor_account_id: int | None,
                       observed_at: datetime) -> dict[str, object]:
         params = {"auto_submit_bulks": bool(auto_submit_bulks), "account_id": actor_account_id,
                   "observed_at": _aware_utc(observed_at)}

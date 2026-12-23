@@ -23,9 +23,7 @@ from __future__ import annotations
 
 import bisect
 import math
-import os
 import re
-import shutil
 import subprocess
 import threading
 from collections import deque
@@ -113,6 +111,16 @@ def starts(plan: CutPlan) -> list[int]:
     return [cut.start_frame for cut in plan.cuts] if plan.fits else []
 
 
+# Sound before a song that adds up to less than this is a click or a breath, not music (1 s, in CUE frames).
+_SOUND_FRAMES = FRAMES_PER_SECOND
+
+
+def sounds_before(levels: Levels, frame: int) -> bool:
+    """Whether the file holds sound before ``frame`` that adds up to 1 s or more: frames that are not silence as
+    ``find_cuts`` reads silence (the local floor, at least 35 dB under the local music). A click is not."""
+    return _Shape(levels).silent[:frame].count(b"\x00") >= _SOUND_FRAMES
+
+
 def _frame_value(mean_square: float) -> int:
     if mean_square <= 0:
         return 0
@@ -175,18 +183,14 @@ def measure_levels(path: Path, *, ffmpeg_executable: str) -> Levels:
     """Decode ``path`` once with FFmpeg into its loudness (``levels_from_pcm``), streamed: the album is never held in
     memory. Blocking, seconds to minutes: for a background worker only, never a request. RuntimeError names why a
     file could not be decoded."""
-    from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
+    from music_app.services.ffmpeg_runtime import background_command
     from music_app.services.playback_own_lossless import ffmpeg_input_arguments
 
     # Every channel kept, so none cancels another; a streamed WAVE header says how many there are.
     command = [ffmpeg_executable, "-hide_banner", "-nostdin", "-v", "error", *ffmpeg_input_arguments(Path(path)),
                "-map", "0:a:0", "-map_metadata", "-1", "-ar", str(LEVEL_SAMPLE_RATE), "-c:a", "pcm_s16le",
                "-bitexact", "-f", "wav", "-"]
-    # Below normal priority: a long measurement never takes the processor from playback.
-    if os.name == "nt":
-        flags = hidden_subprocess_creation_flags() | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    else:
-        flags, command = 0, (["nice", "-n", "10", *command] if shutil.which("nice") else command)
+    command, flags = background_command(command)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
                                creationflags=flags)
     # A damaged file can report an error per frame: its messages are drained beside the audio, the last few kept,

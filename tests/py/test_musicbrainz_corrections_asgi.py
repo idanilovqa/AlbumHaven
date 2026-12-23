@@ -132,8 +132,8 @@ class Corrections:
         return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
             if album_key == "harbor" else None
 
-    def save_settings(self, *, auto_submit_bulks, actor_account_id):
-        self.calls.append(("save_settings", {"auto_submit_bulks": auto_submit_bulks,
+    def save_queue_settings(self, *, auto_submit_bulks, actor_account_id):
+        self.calls.append(("save_queue_settings", {"auto_submit_bulks": auto_submit_bulks,
                                              "actor_account_id": actor_account_id}))
         return {"auto_submit_bulks": auto_submit_bulks, "next_run_at": NOW.isoformat() if auto_submit_bulks else None}
 
@@ -201,6 +201,9 @@ PICKED = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "trac
     ("undo", {"section": "review", "rows": [PICKED, {**PICKED, "field": "album"}]}),
     ("approve", {"section": "review", "rows": [PICKED]}),
     ("unapprove", {"section": "review", "rows": [PICKED]}),
+    # A split approved from its dialog names the format the dialog showed; anything but text is no format.
+    ("approve", {"section": "review", "rows": [PICKED], "split_format": "mp3"}),
+    ("approve", {"section": "review", "rows": [PICKED], "split_format": 5}),
 ])
 def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_session(action, body):
     corrections = Corrections()
@@ -209,8 +212,9 @@ def test_row_decisions_name_the_picked_changes_and_the_actor_comes_from_the_sess
                               json_body=body)
 
     assert (status, payload) == (200, {"decided": 2})
+    chosen = body.get("split_format") if isinstance(body.get("split_format"), str) else None
     assert corrections.calls == [("decide_rows", {"action": action, "section": body["section"], "rows": body["rows"],
-                                                  "actor_account_id": 7})]
+                                                  "actor_account_id": 7, "split_format": chosen})]
 
 
 @pytest.mark.parametrize("action,section", [("approve", "review"), ("unapprove", "review"), ("undo", "review"),
@@ -223,7 +227,7 @@ def test_all_decides_every_row_of_the_section(action, section):
 
     assert (status, payload) == (200, {"decided": 2})
     assert corrections.calls == [("decide_rows", {"action": action, "section": section, "rows": None,
-                                                  "actor_account_id": 7})]
+                                                  "actor_account_id": 7, "split_format": None})]
 
 
 @pytest.mark.parametrize("action,body", [
@@ -352,7 +356,7 @@ def test_auto_submit_bulks_is_saved_by_the_session_actor():
                               json_body={"auto_submit_bulks": True})
 
     assert (status, payload["settings"]["auto_submit_bulks"]) == (200, True)
-    assert corrections.calls == [("save_settings", {"auto_submit_bulks": True, "actor_account_id": 7})]
+    assert corrections.calls == [("save_queue_settings", {"auto_submit_bulks": True, "actor_account_id": 7})]
 
 
 def test_a_failing_store_is_unavailable_not_an_error_page():

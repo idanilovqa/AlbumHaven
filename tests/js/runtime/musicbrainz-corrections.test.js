@@ -363,6 +363,13 @@ test('Write to files writes all as a background run: the button counts it, its c
   });
   await context.loadUtilityEditsQueue(true);
   assert.match(detail.innerHTML, /<button[^>]*data-edits-queue-write="1"><span class="ui-button__content">Write to files \(7\)/);
+  // As small as Approve all, Undo all and Clear applied, the buttons it shares its bar with.
+  const html = detail.innerHTML;
+  const bar = html.slice(html.indexOf('edits-queue-controls'), html.indexOf('</button>', html.indexOf('data-edits-queue-write=')));
+  const sizes = [...bar.matchAll(/<button[^>]*class="([^"]*\bui-button\b[^"]*)"/g)]
+    .map(([, classes]) => classes.match(/ui-button--(small|medium)/)?.[1]);
+  assert.ok(sizes.length >= 3);
+  assert.deepEqual([...new Set(sizes)], ['small']);
 
   await context.startEditsQueueWrite();
   assert.deepEqual(requests.at(-1), ['POST', '/api/musicbrainz/corrections/write', { all: true }]);
@@ -1637,7 +1644,7 @@ test('a CUE sheet already there that the app does not play waits in review as it
 
 test('a FLAC image in one file waits as one CUE sheet row with Split, its dialog listing the tracks', async () => {
   const flac = { ...CUE_ROW, current_value: 'Harbor Lights.flac', mode: 'review', state: 'pending' };
-  const plan = { file_name: 'Harbor Lights.flac', cue: true, reencoded: false, parts: [{ name: 'Harbor Gate', length_seconds: 185 },
+  const plan = { file_name: 'Harbor Lights.flac', cue: true, format: null, parts: [{ name: 'Harbor Gate', length_seconds: 185 },
     { name: 'Low Tide', length_seconds: 62 }, { name: 'Copper Morning', length_seconds: 240 }] };
   const { context, detail, requests } = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
@@ -1692,6 +1699,35 @@ test('without moving files allowed a split row offers no Split, and without writ
 
   assert.doesNotMatch(split, /data-edits-queue-row-action="approve"/);
   assert.match(oneFileRow(detail.innerHTML, 'tracks'), /<button[^>]*disabled[^>]*data-edits-queue-row-action="undo"|data-edits-queue-row-action="undo"[^>]*disabled/);
+});
+
+test('the Split dialog says how its new files are made, and its approval keeps a disc image\'s FLAC or MP3', async () => {
+  const said = {};
+  const sent = {};
+  for (const [key, format, dsd] of [['copy', 'copy', false], ['flac', 'flac', false], ['mp3', 'mp3', false],
+    ['dsd', 'flac', true], ['dsdMp3', 'mp3', true]]) {
+    const plan = { file_name: 'Harbor Lights.iso.wv', cue: false, format, dsd,
+      parts: [{ name: 'Harbor Gate', length_seconds: 185 }] };
+    const { context, detail, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
+    context.showAppFormDialog = async (options) => { said[key] = options.description; return true; };
+    await context.loadUtilityEditsQueue(true);
+    const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_split');
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+    for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(detail);
+    sent[key] = requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
+      .map(([, , body]) => body.split_format ?? null);
+  }
+  assert.deepEqual(sent, { copy: [null], flac: ['flac'], mp3: ['mp3'], dsd: ['flac'], dsdMp3: ['mp3'] },
+    'an MP3 only cut has no format');
+  assert.match(said.copy, /^Harbor Lights\.iso\.wv is cut into the release's 1 tracks without re-encoding\. /);
+  assert.match(said.flac, /tracks as FLAC files, without quality loss\. Each new file gets its track's tags\./);
+  assert.match(said.mp3, /tracks as MP3 files \(320 kbps\), with some quality loss\. Each new file/);
+  // DSD has no PCM form to keep exactly: its FLAC files make no promise of no loss.
+  assert.match(said.dsd, /tracks as 24-bit FLAC files\. Each new file gets its track's tags\./);
+  assert.doesNotMatch(said.dsd, /without quality loss/);
+  assert.match(said.dsdMp3, /tracks as MP3 files \(320 kbps\), with some quality loss\. Each new file/);
 });
 
 test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it was, and a green Split offers Unapprove', async () => {
@@ -1750,4 +1786,43 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
     [{ album_key: 'harbor' }]);
   assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
+});
+
+test('an undo from Log History reads the queue again: at once while it is shown, else when it is next opened', async () => {
+  const { context, requests } = queueContext();
+  await context.loadUtilityEditsQueue(true);
+  const reads = () => requests.filter(([, url]) => url === QUEUE_URL).length;
+  await context.refreshEditsQueueAfterChange();
+  assert.equal(reads(), 2, 'shown: read again at once');
+  context.state.utility.activeTab = 'log-history';
+  assert.equal(context.refreshEditsQueueAfterChange(), null);
+  assert.equal(reads(), 2, 'not shown: nothing read');
+  context.state.utility.activeTab = 'edits-queue';
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 3, 'opened again: read once, with the undone changes');
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 3);
+});
+
+test('an undo while the queue is still being read marks that read outdated: shown or not, the undone changes are read', async () => {
+  const { context, requests } = queueContext();
+  const reads = () => requests.filter(([, url]) => url === QUEUE_URL).length;
+  const queue = (expression) => vm.runInContext(`editsQueue.${expression}`, context);
+  // Hidden: the read on its way ends, and the next opening reads again.
+  context.state.utility.activeTab = 'log-history';
+  const hidden = context.loadUtilityEditsQueue(true);
+  context.refreshEditsQueueAfterChange();
+  await hidden;
+  assert.equal(reads(), 1);
+  assert.equal(queue('kinds'), null, 'the rows read before the undo are not kept');
+  context.state.utility.activeTab = 'edits-queue';
+  await context.loadUtilityEditsQueue();
+  assert.equal(reads(), 2, 'opened: read once, with the undone changes');
+  // Shown: read again as soon as the read on its way ends.
+  const shown = context.loadUtilityEditsQueue(true);
+  context.refreshEditsQueueAfterChange();
+  await shown;
+  await queue('loading');
+  assert.equal(reads(), 4);
+  assert.equal(queue('loading'), null);
 });

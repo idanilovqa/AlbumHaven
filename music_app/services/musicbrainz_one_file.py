@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import posixpath
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from music_app.services.cue_program import parse_cue_program
 
@@ -27,9 +27,16 @@ CUE_REPLACE_FIELD = "cue_replace"
 SPLIT_FIELD = "split"
 FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
-# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a PCM WavPack stream
-# (".iso.wv") is re-encoded losslessly, each part a plain WavPack file. FLAC, WAV, other WavPack, TTA and APE stay whole.
-SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "wavpack"}
+# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a WavPack stream
+# (".iso.wv", PCM or DSD) is converted, its parts written in the library's "Convert rare lossless formats to" choice
+# (FLAC or MP3). FLAC, WAV, other WavPack, TTA and APE stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert"}
+
+
+def part_format(how: str, chosen: str | None) -> str:
+    """The format of a split's parts, "flac" or "mp3": an MP3 cut as it is stays MP3; a converted file takes the
+    format its approval kept (or the setting's, ``chosen``), FLAC when none is given."""
+    return "mp3" if how == "copy" else "mp3" if chosen == "mp3" else "flac"
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
@@ -111,6 +118,49 @@ def track_starts(tracks: list[Mapping[str, object]], duration_seconds: float) ->
     return starts if starts and starts[-1] < limit else []
 
 
+def valid_starts(starts: object, count: int) -> bool:
+    """Whether ``starts`` are a start in CUE frames for each of ``count`` songs: from 0, rising (0467 checks the
+    first; this checks the order, which SQL does not express simply)."""
+    return (isinstance(starts, (list, tuple)) and len(starts) == count > 0 and starts[0] == 0
+            and all(isinstance(start, int) for start in starts)
+            and all(earlier < later for earlier, later in zip(starts, starts[1:])))
+
+
+def plan_starts(plan: Mapping[str, object], tracks: list[Mapping[str, object]]) -> list[int]:
+    """The songs' starts in CUE frames: those the approval kept (as its dialog showed them), else worked out from the
+    release's track lengths (``track_starts``); empty when neither fits."""
+    kept = (plan.get("approved") or {}).get("approved_starts")
+    if kept is not None and valid_starts(list(kept), len(tracks)):
+        return list(kept)
+    return track_starts(tracks, float(plan.get("duration_seconds") or 0))
+
+
+# Audio this short before the first song's INDEX 01 is no song of its own (CUE frames: 2 s).
+_LEAD_IN_FRAMES = 2 * _FRAMES
+
+
+HIDDEN_TRACK = "hidden_track"
+NOT_MEASURED = "not_measured"
+
+
+def first_song_starts(starts: list[int], levels: Callable[[], object | None]) -> list[int] | str:
+    """The songs' starts for a split, with the audio before the first one's INDEX 01 given to the first song (start 0)
+    when it is shorter than 2 s or silent, so they start from 0 as ``valid_starts`` requires; HIDDEN_TRACK when it
+    holds music no song plays, NOT_MEASURED when the file cannot be measured. ``levels`` gives the file's measured
+    loudness (``one_file_gaps.Levels``), asked only for a longer lead-in. Starts from 0 are as they are. Sheet starts
+    pass through here before anything checks or keeps them."""
+    from music_app.services.one_file_gaps import sounds_before
+
+    if not starts or starts[0] == 0:
+        return list(starts)
+    if starts[0] < _LEAD_IN_FRAMES:
+        return [0, *starts[1:]]
+    measured = levels()
+    if measured is None:
+        return NOT_MEASURED
+    return HIDDEN_TRACK if sounds_before(measured, starts[0]) else [0, *starts[1:]]
+
+
 def _quoted(value: object) -> str:
     # A CUE value is one quoted line: quotes and line breaks cannot be held, so they become plain characters.
     return '"' + " ".join(str(value or "").replace('"', "'").split()) + '"'
@@ -152,12 +202,12 @@ def cue_path_for(audio_path: str) -> str:
     return path.replace("/", "\\") if "\\" in str(audio_path) else path
 
 
-def part_names(audio_path: str, tracks: list[Mapping[str, object]]) -> list[str]:
+def part_names(tracks: list[Mapping[str, object]], suffix: str) -> list[str]:
     """Each part's file name, as Combine names a moved file ("07 - Title.mp3"; "2-07 - Title.mp3" on a multi-disc
-    release), made safe for the file system."""
+    release), made safe for the file system. ``suffix`` is the parts' format (".mp3", ".flac"), whatever the split
+    file is."""
     from music_app.services.album_folder_combine import combined_file_name
 
-    suffix = posixpath.splitext(file_name(audio_path))[1]
     multi_disc = len({int(track["disc_number"]) for track in tracks}) > 1
     return [combined_file_name({"path": f"part{suffix}", "title": track["title"],
                                 "track_number": track["track_number"], "disc_number": track["disc_number"]},

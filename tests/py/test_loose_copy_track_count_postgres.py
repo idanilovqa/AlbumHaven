@@ -56,7 +56,13 @@ def test_live_a_loose_partial_copy_beside_the_album_folder_is_flagged_not_a_copy
     _ready_problematic_index(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
     repository = PostgresLibraryBrowseRepository({**fixture.config, problematic_index.ENABLED_KEY: "1"})
 
-    cards = _cards(repository.build_root_album_browse_payload(), album_key)
+    # The gallery shows the card from its published page, as the root gallery does.
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services import relation_projection_postgres as relations
+
+    assert relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect).get("ready")
+    gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)
+    cards = _cards(repository.build_root_startup_preview_payload(query_params={"gallery_page_size": 50}), album_key)
     detail = repository.build_album_detail_payload(album_key)
 
     assert [(card["track_count_preview"], card["has_duplicate_files"]) for card in cards] == [(15, False)], (

@@ -258,11 +258,11 @@ def test_live_startup_serves_once_ready_and_again_after_a_restart(library, monke
     assert _run_step(library) == 0
     filled = _stored(library)
 
-    for name in ("_backfill", "_backfill_duplicate_results"):
+    for name in ("_backfill", "_backfill_duplicate_results", "_backfill_reason_counts"):
         monkeypatch.setattr(problematic_index, name, lambda *_args: pytest.fail("startup never fills"))
     assert _startup() is None
     # A restarted process has seen nothing.
-    for seen in ("_READY", "_DUPLICATES_READY", "_WARMED"):
+    for seen in ("_READY", "_DUPLICATES_READY", "_REASON_COUNTS_READY", "_WARMED"):
         monkeypatch.setattr(problematic_index, seen, set())
     assert _startup() is None
     assert _stored(library) == filled

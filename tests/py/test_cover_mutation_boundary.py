@@ -7,7 +7,7 @@ import pytest
 
 from tests.py.cover_unit_safety import cover_unit_transports  # noqa: F401
 from music_app.services import cover_mutation as mutation
-from music_app.services import cover_workflow, scan_cache_persistence as persistence
+from music_app.services import cover_workflow, ordered_cover_sources, scan_cache_persistence as persistence
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 
 
@@ -69,7 +69,7 @@ class Connection:
         elif sql == persistence._load_inventory_mutation_revision_sql():
             event = "inventory-revision"
             self.rows = [{"inventory_mutation_revision": self.revision}]
-        elif sql == persistence._load_ordered_cover_source_owners_sql():
+        elif sql == ordered_cover_sources._OWNERS_SQL:
             event = "owners"
             self.rows = self.owners
         elif sql == persistence._record_album_cover_changes_sql():
@@ -408,7 +408,7 @@ def test_identity_rechecked_after_waiting_for_folder_before_media(boundary, monk
 
 
 def test_owner_query_crosses_library_boundaries_but_tracks_remain_owner_scoped():
-    sql = " ".join(persistence._load_ordered_cover_source_owners_sql().lower().split())
+    sql = " ".join(ordered_cover_sources._OWNERS_SQL.lower().split())
     assert "bootstrap" not in sql
     assert "track.album_id = album.id" in sql
     assert "track.library_id = album.library_id" in sql

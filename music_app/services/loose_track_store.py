@@ -28,9 +28,9 @@ from typing import Any
 BUILDER_VERSION = 6
 # The collection key of the Interviews page (the client's LOOSE_TRACKS_INTERVIEWS_KEY).
 INTERVIEWS_COLLECTION_KEY = "@interviews"
-# Tracks one page of the library-wide list holds (owner, 2026-12-08: page Loose Tracks); a page re-read after
-# the list changed asks for the rows already shown, up to the loader's cap.
-PAGE_SIZE = 200
+# Tracks one page of the library-wide list holds: a round 100, which keeps a page's read within its 120-row budget;
+# a page re-read after the list changed asks for the rows already shown, up to the loader's cap.
+PAGE_SIZE = 100
 # Separates the parts of a list key; below every character a tag holds, so a shorter part sorts first.
 _KEY_SEPARATOR = "\x01"
 # A read drains inline only while this few tracks wait; more wait for the background drain.

@@ -147,7 +147,9 @@ def test_live_copy_folder_reads_stay_flat_at_two_library_sizes(seeded_app):
             twin_rows = connection.execute(twin_sql, {"album_key": keys["Album One"]}).fetchone()["n"]
 
         # Problematic Files: only the real multi-album folder keeps the mixed-folder type (the row SQL's strict rule).
-        status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files")
+        # The list is paged and the unrelated albums' missing covers fill its first page, so it is read through
+        # the mixed-folder filter, which lists every album of that type.
+        status, _headers, body = run_asgi_request(app, "GET", "/utilities/problematic-files", query={"reason": MIXED})
         assert status == 200, body
         reasons = {item["name"]: set(item.get("problem_reasons") or []) for item in decode_json(body)["items"]}
         assert MIXED in reasons.get("Fourth Album", set()) and MIXED in reasons.get("Fifth Album", set())

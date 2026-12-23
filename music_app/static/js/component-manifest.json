@@ -644,15 +644,6 @@
     }
   },
   "modules": {
-    "js/runtime/rating-choice-dialog.js": {
-      "requires": [
-        "js/navigation-tree.js",
-        "js/runtime/album-artbox.js",
-        "js/runtime/browser-dialog-helpers.js",
-        "js/runtime/markup-format-helpers.js"
-      ],
-      "hostReads": []
-    },
     "js/runtime/session-csrf-fetch.js": {
       "requires": [],
       "hostReads": []
@@ -1495,6 +1486,15 @@
     },
     "js/runtime/tag-editor-reorder.js": {
       "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/rating-choice-dialog.js": {
+      "requires": [
+        "js/navigation-tree.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
       "hostReads": []
     },
     "js/runtime/utility-loaders-and-cover-lookup.js": {

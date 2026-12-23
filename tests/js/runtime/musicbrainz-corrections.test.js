@@ -1824,6 +1824,41 @@ test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it
   assert.equal(row().state, 'pending', 'a suggestion again, still listed');
 });
 
+test('Split of an album in several files shows one table per file under its name and approves each file', async () => {
+  const sideA = { ...SPLIT_ROW, track_number: 1, current_value: 'Side A.mp3', proposed_value: '2' };
+  const sideB = { ...SPLIT_ROW, track_number: 2, current_value: 'Side B.mp3', proposed_value: '1' };
+  const planA = { file_name: 'Side A.mp3', format: 'copy', parts: [{ name: '01 - Lantern Suite.mp3', length_seconds: 281 },
+    { name: '02 - Ferry Song.mp3', length_seconds: 281, start: 21075, note: 'best_guess' }] };
+  const planB = { file_name: 'Side B.mp3', format: 'copy', parts: [{ name: '03 - Harbor Gate.mp3', length_seconds: 611 }] };
+  const { context, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW,
+      kinds: [{ kind: 'one_file_split', albums: 1, rows: 2 }],
+      pages: { one_file_split: { albums: [{ ...ONE_FILE_ALBUM, rows: [sideA, sideB] }], next_after: null } } } },
+    [`${SPLIT_PLAN_URL}&part=1`]: { status: 200, body: planA },
+    [`${SPLIT_PLAN_URL}&part=2`]: { status: 200, body: planB } },
+  { allowed: [MOVE_ACTION, 'library.files.edit_tags'] });
+  const dialogs = [];
+  context.showAppFormDialog = async (options) => { dialogs.push(options); return true; };
+  await context.loadUtilityEditsQueue(true);
+  const second = context.editsQueueShownListedRows().find((entry) => entry.current_value === 'Side B.mp3');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'approve',
+    'data-edits-queue-row-id': second.id }), preventDefault() {} });
+  for (let turn = 0; turn < 8; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+
+  // Each file read alone; one dialog for the album, with a table per file under its name, the tracks numbered on.
+  assert.deepEqual(requests.filter(([method, url]) => method === 'GET' && url.includes('/split-plan')).map(([, url]) => url),
+    ['/api/musicbrainz/corrections/split-plan?album_key=harbor&part=1', '/api/musicbrainz/corrections/split-plan?album_key=harbor&part=2']);
+  assert.equal(dialogs.length, 1);
+  assert.equal(dialogs[0].title, 'Split into 3 files?');
+  assert.match(dialogs[0].description, /^Side A\.mp3 and Side B\.mp3 are cut into the release's 3 tracks without re-encoding\./);
+  assert.equal((dialogs[0].contentHtml.match(/class="compact-data-table"/g) || []).length, 2);
+  assert.match(text(dialogs[0].contentHtml),
+    /Side A\.mp3 .*1 01 - Lantern Suite\.mp3 4:41 .*2 02 - Ferry Song\.mp3 4:41 Best guess .*Side B\.mp3 .*3 03 - Harbor Gate\.mp3 10:11/);
+  // Each file's approval keeps its own file's plan: one approval per file, in file order.
+  assert.deepEqual(requests.filter(([method, url]) => method === 'POST' && url.endsWith('/rows/approve'))
+    .map(([, , body]) => body.rows.map((entry) => [entry.field, entry.track_number])), [[['split', 1]], [['split', 2]]]);
+});
+
 test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown as its reason', async () => {
   const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
   const { context, requests, toasts } = oneFileQueue({ extra: { [url]: { status: 409,
@@ -1835,9 +1870,26 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
   for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 
   assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
-    [{ album_key: 'harbor' }]);
+    [{ album_key: 'harbor', part: 0, file: 'Harbor Lights.mp3' }]);
   assert.ok(!requests.some(([method, path]) => method === 'POST' && path.endsWith('/rows/undo')), 'not a row undo');
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
+});
+
+test('a file of several names its part to the Undo of its CUE sheet and to its Split dialog', async () => {
+  const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
+  const planUrl = 'GET /api/musicbrainz/corrections/split-plan?album_key=harbor&part=2';
+  const sideB = { ...CUE_ROW, track_number: 2, current_value: 'Side B.mp3' };
+  const { context, requests } = oneFileQueue({ cue: sideB, extra: { [url]: { status: 200, body: { undone: true } },
+    [planUrl]: { status: 404, body: { detail: 'This album has no file to split.' } } } });
+  await context.loadUtilityEditsQueue(true);
+  const row = context.editsQueueShownListedRows().find((entry) => entry.kind === 'one_file_cue');
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo',
+    'data-edits-queue-row-id': row.id }), preventDefault() {} });
+  for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests.filter(([method, path]) => `${method} ${path}` === url).map(([, , body]) => body),
+    [{ album_key: 'harbor', part: 2, file: 'Side B.mp3' }]);
+  await context.confirmEditsQueueSplit(row);
+  assert.ok(requests.some(([method, path]) => `${method} ${path}` === planUrl), 'the dialog reads that file alone');
 });
 
 test('an undo from Log History reads the queue again: at once while it is shown, else when it is next opened', async () => {

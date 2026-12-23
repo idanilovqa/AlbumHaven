@@ -1,6 +1,7 @@
 """Measuring one-file albums in the background, one file at a time, in a lane of its own.
 
-The file of each album the matcher decides is one file holding its whole release, whatever its format, gets one job
+The file of each album the matcher decides is one file holding its whole release, whatever its format (and each file
+of an album it decides is several files each holding a run of it), gets one job
 of the kind ``one_file_levels`` in the shared enrichment queue (``ops.metadata_enrichment_jobs``, 0466), keyed by its
 track file. The matcher queues it in the transaction that stores its decision, before the backfill's (0466 queued
 the albums already decided once). The lane claims only this kind, and the matching lanes claim only theirs. A job
@@ -23,7 +24,7 @@ from typing import Any
 from music_app.services.enrichment_job_leases import RENEWED_LEASE
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _positive_id
 from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJobQueue
-from music_app.services.musicbrainz_one_file import WHOLE_RELEASE_SIGNAL
+from music_app.services.musicbrainz_one_file import SEVERAL_FILES_SIGNAL, WHOLE_RELEASE_SIGNAL
 from music_app.services.one_file_gaps import measure_levels
 from music_app.services.one_file_levels_postgres import PostgresOneFileLevels, file_identity
 
@@ -38,6 +39,22 @@ ONE_FILE_ALBUM_SQL = f"""exists (
       where decision.library_id = albums.library_id and decision.album_key = albums.album_key
         and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals))
     and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1"""
+# A file to measure (aliased ``tracks``, of ``albums``): the album's one file, or a file one of its decisions names
+# in its runs (an album held as several files: its MusicBrainz decision's, or a Discogs match's), each by key.
+LEVELS_FILE_SQL = f"""(({ONE_FILE_ALBUM_SQL}) or exists (
+      select 1 from (
+        select decision.file_runs, decision.signals from library.local_album_musicbrainz_releases decision
+        where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+          and decision.state = 'release'
+        union all
+        select fallback.file_runs, fallback.signals from library.local_album_discogs_releases fallback
+        where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key
+        union all
+        select lookup.file_runs, lookup.signals from library.local_album_discogs_lookups lookup
+        where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key and lookup.state = 'found'
+      ) found
+      cross join lateral jsonb_array_elements(found.file_runs) run
+      where '{SEVERAL_FILES_SIGNAL}' = any(found.signals) and (run ->> 'local_track_id')::bigint = tracks.id))"""
 # A file is current while its stored row (levels or reason) has its size and, to the microsecond the scan keeps, its
 # modification time.
 _CURRENT_ROW_SQL = """
@@ -46,7 +63,8 @@ _CURRENT_ROW_SQL = """
       and (file.modified_at is null
            or abs(levels.modified_at_ns / 1000 - (extract(epoch from file.modified_at) * 1000000)::bigint) <= 1)"""
 
-# The one file of each given album the matcher decided is one file, unless its stored row is current: one job each,
+# The one file of each given album the matcher decided is one file (or each file its runs name), unless its stored
+# row is current: one job each,
 # by key, beside any it already has (a waiting backfill job takes the matched priority).
 QUEUE_SQL = f"""
     insert into ops.metadata_enrichment_jobs (
@@ -57,7 +75,7 @@ QUEUE_SQL = f"""
     from library.local_albums albums
     join library.local_tracks tracks on tracks.album_id = albums.id
     join library.local_track_files file on file.track_id = tracks.id
-    where albums.id = any(%(album_ids)s::bigint[]) and {ONE_FILE_ALBUM_SQL}
+    where albums.id = any(%(album_ids)s::bigint[]) and {LEVELS_FILE_SQL}
       and not exists ({_CURRENT_ROW_SQL})
     on conflict (library_id, local_track_file_id, job_kind)
       where state in ('queued', 'leased', 'retry_wait') and local_track_file_id is not null
@@ -66,7 +84,7 @@ QUEUE_SQL = f"""
 
 _LOAD_SQL = _active_library_cte() + f"""
     select file.id as track_file_id, file.private_path, roots.root_path, albums.album_key,
-           {ONE_FILE_ALBUM_SQL} as one_file
+           {LEVELS_FILE_SQL} as one_file
     from active_library
     join ops.metadata_enrichment_jobs jobs
       on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s and jobs.job_kind = '{JOB_KIND}'

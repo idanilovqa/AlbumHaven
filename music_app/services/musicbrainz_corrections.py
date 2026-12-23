@@ -170,7 +170,8 @@ class MusicBrainzCorrectionService:
 
         if len(rows) != 1 or rows[0].get("field") not in (SPLIT_FIELD, CUE_FIELD, CUE_REPLACE_FIELD):
             return None
-        plan = self._repository.one_file_plan(library_id=None, album_key=str(rows[0]["album_key"]))
+        plan = self._repository.one_file_plan(library_id=None, album_key=str(rows[0]["album_key"]),
+                                              part=int(rows[0].get("track_number") or 0))
         if plan is None:
             return None
         path = str(plan["path"])
@@ -197,8 +198,9 @@ class MusicBrainzCorrectionService:
             album_key=album_key, local_track_id=local_track_id, parent_path=parent_path, folder_name=folder_name,
             folder_name_custom=folder_name_custom, actor_account_id=actor_account_id, observed_at=self._now())
 
-    def split_plan(self, *, album_key: str) -> dict[str, object] | None:
-        """What the album's one file becomes (its Split dialog), read by the album's key: the files a split makes, or
+    def split_plan(self, *, album_key: str, part: int = 0) -> dict[str, object] | None:
+        """What the album's one file becomes (its Split dialog; of several files, the file of ``part``), read by the
+        album's key: the files a split makes, or
         for a file the app does not cut the tracks its CUE sheet plays (``cue``); each part's name, length, start (CUE
         frames, as its CUE sheet and split place them; None when they cannot be placed) and note ("best_guess": a cut
         where no gap was found), and
@@ -207,7 +209,7 @@ class MusicBrainzCorrectionService:
         are 24-bit PCM rather than its exact audio. None when the album is not one file."""
         from music_app.services.musicbrainz_one_file import file_name, part_format, part_names, split_format
 
-        plan = self._repository.one_file_plan(library_id=None, album_key=album_key)
+        plan = self._repository.one_file_plan(library_id=None, album_key=album_key, part=part)
         if plan is None:
             return None
         how = split_format(str(plan["path"]))

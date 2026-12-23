@@ -822,8 +822,9 @@ class PostgresScanCacheAdapter:
         with self._connect_to_database() as connection:
             return self._write_cue_program_revision(connection, prepared)
 
-    def _write_cue_program_revision(self, connection, prepared: tuple) -> CueReconciliationResult:
-        """Write one validated CUE program revision in its own transaction on the caller's connection."""
+    def _write_cue_program_revision(self, connection, prepared: tuple, *, commit: bool = True) -> CueReconciliationResult:
+        """Write one validated CUE program revision in its own transaction on the caller's connection; with no
+        ``commit``, in the caller's transaction, which commits it."""
         (normalized_root_id, program, source_kind, source_identity, source_bytes, revision,
          media_paths, track_rows, track_keys) = prepared
         # CUE tracks are inventory rows: written under the inventory publication lock like every other writer.
@@ -939,7 +940,8 @@ class PostgresScanCacheAdapter:
                     "source_status": "invalid",
                     "source_problems": json.dumps(list(problems)),
                 })
-            connection.commit()
+            if commit:
+                connection.commit()
             return CueReconciliationResult((), (), (), str(previous.get("revision_sha256") or "") or None)
 
         media_ids: dict[str, int] = {}
@@ -1096,7 +1098,8 @@ class PostgresScanCacheAdapter:
             "program_id": program_id,
             "last_valid_program_id": previous.get("id") if previous.get("id") != program_id else None,
         })
-        connection.commit()
+        if commit:
+            connection.commit()
 
         preserved = tuple(track_id for key, track_id in existing_by_key.items() if key in track_keys)
         new = tuple(track_id for track_id in persisted_ids if track_id not in set(preserved))
@@ -1131,60 +1134,20 @@ class PostgresScanCacheAdapter:
         })
         if missing_paths:
             with self._connect_to_database() as connection:
-                connection.execute(r"""
-                    /* cue_mark_missing_sources */
-                    update library.cue_programs program
-                       set source_status = 'offline',
-                           source_problems = '["CUE source is unavailable."]'::jsonb,
-                           updated_at = now()
-                      from library.library_roots root
-                     where root.id = program.library_root_id
-                       and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
-                       -- Also a sheet stored only with a problem (never active), so Problematic Files drops it.
-                       and (program.is_active is true or program.is_valid is false)
-                       and (
-                         library.local_path_key(
-                           root.root_path || '/' || split_part(program.source_identity, '#embedded-cue', 1)
-                         ) = any(array(
-                           select library.local_path_key(path)
-                           from unnest(%(missing_paths)s::text[]) path
-                         ))
-                         or exists (
-                           select 1
-                           from unnest(%(missing_paths)s::text[]) path
-                           where starts_with(
-                             replace(library.local_path_key(
-                               root.root_path || '/' || split_part(program.source_identity, '#embedded-cue', 1)
-                             ), E'\\', '/'),
-                             rtrim(replace(library.local_path_key(path), E'\\', '/'), '/') || '/'
-                           )
-                         )
-                         or exists (
-                           select 1
-                           from library.cue_track_segments segment
-                           join library.cue_media_sources media on media.id = segment.media_source_id
-                           where segment.program_id = program.id
-                             and (
-                               library.local_path_key(media.private_path) = any(array(
-                                 select library.local_path_key(path)
-                                 from unnest(%(missing_paths)s::text[]) path
-                               ))
-                               or exists (
-                                 select 1
-                                 from unnest(%(missing_paths)s::text[]) path
-                                 where starts_with(
-                                   replace(library.local_path_key(media.private_path), E'\\', '/'),
-                                   rtrim(replace(library.local_path_key(path), E'\\', '/'), '/') || '/'
-                                 )
-                               )
-                             )
-                         )
-                       );
-                """, {
-                    "root_id": root_id,
-                    "missing_paths": missing_paths,
-                })
+                _mark_missing_cue_sources(connection, root_id, missing_paths)
                 connection.commit()
+        return results
+
+    def write_cue_sources_in(self, connection, *, root_id: str, candidates: tuple[object, ...],
+                             missing_paths: tuple[str, ...] = ()) -> tuple[CueReconciliationResult, ...]:
+        """The CUE programs of ``candidates`` written, and the sheets at ``missing_paths`` (already resolved: gone
+        from disk) marked unavailable, in the caller's transaction, which commits them: the app's own CUE sheet step
+        publishes its sheet with its record and its album at once. Reads no file; a program that cannot be persisted
+        raises ValueError, so nothing of the step is kept."""
+        results = tuple(self._write_cue_program_revision(connection, _prepare_cue_program_revision(root_id, candidate),
+                                                         commit=False) for candidate in candidates)
+        if missing_paths:
+            _mark_missing_cue_sources(connection, root_id, sorted(missing_paths))
         return results
 
     def mark_root_change_pending(self, root_identity: str) -> None:
@@ -4276,6 +4239,61 @@ def is_scan_cache_postgres_available(config: dict[str, object] | None) -> bool:
         return False
     database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
     return bool(database_url) and psycopg is not None and callable(getattr(psycopg, "connect", None))
+
+
+def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list[str]) -> None:
+    """The CUE programs of the sheets at ``missing_paths`` (or playing media under them) marked unavailable, in the
+    caller's transaction."""
+    connection.execute(r"""
+                    /* cue_mark_missing_sources */
+                    update library.cue_programs program
+                       set source_status = 'offline',
+                           source_problems = '["CUE source is unavailable."]'::jsonb,
+                           updated_at = now()
+                      from library.library_roots root
+                     where root.id = program.library_root_id
+                       and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
+                       -- Also a sheet stored only with a problem (never active), so Problematic Files drops it.
+                       and (program.is_active is true or program.is_valid is false)
+                       and (
+                         library.local_path_key(
+                           root.root_path || '/' || split_part(program.source_identity, '#embedded-cue', 1)
+                         ) = any(array(
+                           select library.local_path_key(path)
+                           from unnest(%(missing_paths)s::text[]) path
+                         ))
+                         or exists (
+                           select 1
+                           from unnest(%(missing_paths)s::text[]) path
+                           where starts_with(
+                             replace(library.local_path_key(
+                               root.root_path || '/' || split_part(program.source_identity, '#embedded-cue', 1)
+                             ), E'\\', '/'),
+                             rtrim(replace(library.local_path_key(path), E'\\', '/'), '/') || '/'
+                           )
+                         )
+                         or exists (
+                           select 1
+                           from library.cue_track_segments segment
+                           join library.cue_media_sources media on media.id = segment.media_source_id
+                           where segment.program_id = program.id
+                             and (
+                               library.local_path_key(media.private_path) = any(array(
+                                 select library.local_path_key(path)
+                                 from unnest(%(missing_paths)s::text[]) path
+                               ))
+                               or exists (
+                                 select 1
+                                 from unnest(%(missing_paths)s::text[]) path
+                                 where starts_with(
+                                   replace(library.local_path_key(media.private_path), E'\\', '/'),
+                                   rtrim(replace(library.local_path_key(path), E'\\', '/'), '/') || '/'
+                                 )
+                               )
+                             )
+                         )
+                       );
+                """, {"root_id": root_id, "missing_paths": missing_paths})
 
 
 def select_scan_cache_adapter(config: dict[str, object]) -> ScanCacheAdapter:

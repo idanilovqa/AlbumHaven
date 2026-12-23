@@ -81,13 +81,13 @@ def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_con
 
 
 def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks():
-    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.flac", "track_count": 12}},
+    rows = one_file_rows({"written_cues": [{"file_name": "Northbound Static.flac", "track_count": 12}]},
                          source="musicbrainz", exceptions={})
     assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "review")]
 
 
 def test_a_written_cue_sheet_is_listed_with_its_undo_whatever_its_recorded_track_count():
-    rows = one_file_rows({"written_cue": {"file_name": "Northbound Static.flac", "track_count": 0, "replaced": True}},
+    rows = one_file_rows({"written_cues": [{"file_name": "Northbound Static.flac", "track_count": 0, "replaced": True}]},
                          source="musicbrainz", exceptions={})
     assert [(row["kind"], row["field"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD)]
 
@@ -107,7 +107,7 @@ def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_repla
                          source="musicbrainz", exceptions={})
     assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "review")]
     # Written over the old sheet, it keeps its field: its Undo puts the old sheet back.
-    written = one_file_rows({"written_cue": {"file_name": "Salt and Cedar.flac", "track_count": 10, "replaced": True}},
+    written = one_file_rows({"written_cues": [{"file_name": "Salt and Cedar.flac", "track_count": 10, "replaced": True}]},
                             source="musicbrainz", exceptions={})
     assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review")]
 
@@ -120,11 +120,85 @@ def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
                          source="musicbrainz", exceptions={}) == []
 
 
+# Several long files, each holding a run of the release's tracks: two MP3s of 1412 s and 611 s for a release of 7
+# songs, 5 of 281 s and 2 of 304.5 s.
+_HEADINGS = [{"position": 1, "tracks": [
+    *({"position": n, "title": f"Lantern Suite {n}", "length": 281_000, "artist_credit": []} for n in range(1, 6)),
+    *({"position": n, "title": f"Ferry Song {n - 5}", "length": 304_500, "artist_credit": []} for n in range(6, 8))]}]
+_RUNS = [{"local_track_id": 501, "release_disc": 1, "release_position": 1, "count": 5,
+          "file_name": "Side A.mp3", "duration_seconds": 1412},
+         {"local_track_id": 502, "release_disc": 1, "release_position": 6, "count": 2,
+          "file_name": "Side B.mp3", "duration_seconds": 611}]
+
+
+def test_several_files_each_get_their_own_row_numbered_by_their_part():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    parts = file_parts(_RUNS, _HEADINGS)
+    assert [(part["part"], part["file_name"], part["track_count"], part["fits"]) for part in parts] == [
+        (1, "Side A.mp3", 5, True), (2, "Side B.mp3", 2, True)]
+    rows = one_file_rows({"several_files": parts}, source="discogs", exceptions={})
+    assert [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"], row["mode"])
+            for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "5", "review"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
+    # The same name in two folders is two rows: each file is its part.
+    flacs = [{**part, "file_name": "image.flac"} for part in parts]
+    assert [(row["kind"], row["track_number"]) for row in one_file_rows(
+        {"several_files": flacs, "written_cues": [{"part": 2, "file_part": 2, "file_name": "image.flac",
+                                                   "track_count": 2}]},
+        source="discogs", exceptions={})] == [(CUE_KIND, 1), (CUE_KIND, 2)]
+    # One removed from the queue stays removed; the other stays.
+    assert [row["track_number"] for row in one_file_rows(
+        {"several_files": flacs}, source="discogs", exceptions={("cue", 0, 1, "image.flac", "5"): "removed"})] == [2]
+
+
+def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    # Side B's sheet was written as part 2; a later match lists Side B first. The sheet is Side B's row, now part 1,
+    # and Side A (part 2) waits for its own: neither is taken for the other's.
+    swapped = file_parts([{**_RUNS[1], "release_position": 6}, _RUNS[0]], _HEADINGS)
+    sheet = {"part": 2, "file_part": 1, "file_name": "Side B.mp3", "track_count": 2}
+    rows = one_file_rows({"several_files": swapped, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == [
+        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 2, "Side A.mp3")]
+    # Removed from the queue at its old place, the row of that file stays removed at its new one; the other file's
+    # row stays.
+    removed = {("split", 0, 2, "Side B.mp3", "2"): "removed"}
+    assert [row["current_value"] for row in one_file_rows({"several_files": swapped}, source="musicbrainz",
+                                                          exceptions=removed)] == ["Side A.mp3"]
+
+
+def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_several_files():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    parts = file_parts(_RUNS, _HEADINGS)
+    # The sheet of a file now among the runs is that file's row; one whose file is not, a row of its own (part 0).
+    for file_part, expected in ((1, [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3")]),
+                                (None, [(SPLIT_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3"),
+                                        (CUE_KIND, 0, "Whole Album.mp3")])):
+        name = "Side A.mp3" if file_part else "Whole Album.mp3"
+        sheet = {"part": 0, "file_part": file_part, "file_name": name, "track_count": 7}
+        rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
+        assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == expected
+
+
+def test_several_files_get_no_rows_unless_every_run_names_tracks_of_the_release():
+    from music_app.services.musicbrainz_one_file import file_parts
+
+    assert file_parts([_RUNS[0], {**_RUNS[1], "count": 3}], _HEADINGS) == []  # Past the release's end.
+    assert file_parts([_RUNS[0], {**_RUNS[1], "release_disc": 2}], _HEADINGS) == []  # No such disc.
+    assert file_parts([_RUNS[0], {**_RUNS[1], "file_name": None}], _HEADINGS) == []  # Its file is gone.
+    assert file_parts([], _HEADINGS) == [] and file_parts(None, _HEADINGS) == []
+    # Lengths that do not reach the second file's last song: its sheet waits; it can still be split.
+    short = file_parts([_RUNS[0], {**_RUNS[1], "duration_seconds": 300}], _HEADINGS)
+    assert [part["fits"] for part in short] == [True, False]
+
+
 class _PlanRepository:
     def __init__(self, path, made=None):
         self.path, self.made = path, made
 
-    def one_file_plan(self, *, library_id, album_key):
+    def one_file_plan(self, *, library_id, album_key, part=0):
         return {"path": self.path, "tracks": TRACKS, "written": None, "format": self.made, "duration_seconds": 6.5}
 
 
@@ -370,9 +444,15 @@ class _Database:
         return self
 
     def __enter__(self):
+        import copy
+
+        self._before = copy.deepcopy((self.steps, self.written))
         return self
 
-    def __exit__(self, *_exc):
+    def __exit__(self, kind, *_exc):
+        # A transaction that raised keeps nothing it wrote, as Postgres rolls it back.
+        if kind is not None:
+            self.steps, self.written = self._before
         return False
 
     def execute(self, sql, params=None):
@@ -388,10 +468,12 @@ class _Database:
             self.written = {**params, "id": 3, "library_id": params["library_id"],
                             "tracks": json.loads(params["tracks"])}
             return _Result({"id": 3})
-        if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
-            return _Result(self.written)
+        # A delete (on its own, or with the undone row) forgets the sheet.
         if "delete from library.musicbrainz_written_cue_sheets" in sql:
             self.written = None
+            return _Result()
+        if "select" in sql and "musicbrainz_written_cue_sheets" in sql:
+            return _Result(self.written)
         return _Result()
 
     def undone(self):
@@ -416,6 +498,11 @@ def _steps(database, **options):
     reconciled = []
     options.setdefault("stored_levels", _measured_six_seconds)
     options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
+    # The file change begun and the album published in the step's transaction (library_file_changes), recorded with
+    # the statements so far.
+    options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
+    options.setdefault("publish_change", lambda connection, library_id, album_key, action, _album_id=None: reconciled.append(
+        {"published": album_key, "action": action, "after": len(connection.statements)}))
     steps = OneFileSteps({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, connect=database,
                          queue_reconcile=lambda path: reconciled.append({"queued": path}), **options)
     return steps, reconciled
@@ -496,6 +583,28 @@ def test_an_existing_cue_sheet_is_kept_and_the_row_says_why(tmp_path):
     assert database.written is None and reconciled == []
 
 
+def test_a_file_of_several_records_its_sheet_under_its_part_and_undo_finds_it_by_its_file(tmp_path):
+    (tmp_path / "Side B.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path, name="Side B.mp3", part=2)) is None
+    assert (tmp_path / "Side B.cue").read_bytes() == database.written["content"]
+    assert database.written["part"] == 2 and database.written["cue_path"] == str(tmp_path / "Side B.cue")
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    # A later match lists Side B first: its row is now part 1, and its Undo names its file.
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3, part=1,
+                          file="Side B.mp3") is None
+    assert not (tmp_path / "Side B.cue").exists() and database.written is None
+    # The sheet of that file is read by its file's name and forgotten, and the row it shows now (track number 1)
+    # marked undone.
+    reads = [params for sql, params in database.statements if "order by (written.part" in sql]
+    forgets = [params for sql, params in database.statements if "delete from library.musicbrainz_written_cue_sheets" in sql]
+    assert (reads[-1]["file"], reads[-1]["part"]) == ("Side B.mp3", 1)
+    assert [(params["album_key"], params["cue_path"]) for params in forgets] == [
+        ("marlow kite|tidewater hours", str(tmp_path / "Side B.cue"))]
+    assert [(row["field"], row["part"], row["current"]) for row in database.undone()] == [("cue", 1, "Side B.mp3")]
+
+
 def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_it_back_byte_for_byte(tmp_path):
     import os
     import stat
@@ -520,7 +629,8 @@ def test_an_approved_replacement_keeps_the_old_sheet_in_postgres_and_undo_puts_i
     assert database.written is None
     assert [row["field"] for row in database.undone()] == [CUE_REPLACE_FIELD]
     # The old sheet is indexed again as it is, not as a removed one.
-    assert reconciled[-2]["source_path"] == sheet and reconciled[-2]["checked"] is False
+    [indexed] = [entry for entry in reconciled[-3:] if "source_path" in entry]
+    assert indexed["source_path"] == sheet and indexed["checked"] is False
 
 
 def test_a_copy_already_there_is_kept_and_the_old_sheet_is_set_aside_under_the_next_free_name(tmp_path):
@@ -597,6 +707,82 @@ def test_recovery_of_a_replacement_a_crash_interrupted_makes_the_old_sheet_activ
     steps.recover(step)
     assert sheet.read_bytes() == b"old" and not inactive.exists()
     assert database.steps[step_id]["state"] == "cancelled"
+
+
+def test_the_sheet_its_record_its_step_and_its_album_publication_commit_together(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database)
+    published = []
+    steps._publish_cue = lambda connection, found: published.append(("indexed", len(connection.statements)))
+    steps._reconcile_cue = lambda **kwargs: reconciled.append(kwargs) or {"read": kwargs["source_path"]}
+    assert steps.write_cue(_plan(tmp_path)) is None
+    statements = [sql for sql, _params in database.statements]
+    lock = next(index for index, sql in enumerate(statements) if "begin_file_change" in sql)
+    record = next(index for index, sql in enumerate(statements) if "insert into library.musicbrainz_written_cue_sheets" in sql)
+    # The file change begun first (both publication locks, the inventory revision): the sheet indexed, then
+    # recorded, its step done, then the album published.
+    assert published == [("indexed", lock + 1)] and lock < record
+    assert reconciled[-1] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet written",
+                              "after": len(database.statements)}
+    assert "update library.musicbrainz_file_steps" in statements[-1]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_failure_after_the_sheet_is_on_disk_and_before_the_commit_leaves_the_old_state(tmp_path, replace):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet, inactive = tmp_path / "Tidewater Hours.cue", tmp_path / "Tidewater Hours.cue.inactive"
+    if replace:
+        sheet.write_bytes(b"old")
+    database = _Database()
+
+    def refuse(connection, library_id, album_key, action, _album_id=None):
+        assert sheet.read_bytes() != b"old"  # The new sheet is on disk, recorded in the open transaction.
+        raise RuntimeError("the publication failed")
+
+    steps, _reconciled = _steps(database, publish_change=refuse)
+    assert steps.write_cue(_plan(tmp_path), replace=replace) == CUE_FAILED
+    # Nothing of the transaction is kept, and the files are as they were.
+    assert database.written is None
+    assert (sheet.read_bytes() == b"old" and not inactive.exists()) if replace else not sheet.exists()
+    assert [step["state"] for step in database.steps.values()] == ["failed"]
+
+
+def test_a_crash_after_the_sheet_is_on_disk_and_before_the_commit_is_settled_by_the_next_run(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    database = _Database()
+
+    def crash(connection, library_id, album_key, action, _album_id=None):
+        raise SystemExit("crash")
+
+    steps, _reconciled = _steps(database, publish_change=crash)
+    with pytest.raises(SystemExit):
+        steps.write_cue(_plan(tmp_path))
+    # The old state: no record, the step still planned, the unrecorded sheet on disk.
+    [step_id] = database.steps
+    assert database.written is None and database.steps[step_id]["state"] == "planned" and sheet.exists()
+    steps.recover({"id": step_id, "kind": "cue", "library_id": 7, "album_key": "k",
+                   "moves": database.steps[step_id]["moves"]})
+    assert not sheet.exists() and database.steps[step_id]["state"] == "cancelled"
+
+
+def test_an_undo_whose_commit_failed_keeps_the_write_recorded_and_undo_again_finishes_it(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    sheet = tmp_path / "Tidewater Hours.cue"
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path)) is None
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    steps._publish_change = lambda *_args: (_ for _ in ()).throw(RuntimeError("the publication failed"))
+    with pytest.raises(RuntimeError):
+        steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3)
+    # Rolled back: the write is still recorded (the fake keeps its statements, not their rows).
+    assert not sheet.exists() and database.written is not None
+    database.statements.clear()
+    steps._publish_change = lambda *_args: None
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+    assert database.written is None and [row["field"] for row in database.undone()] == ["cue"]
 
 
 @pytest.mark.parametrize("copy", ["holds the old sheet", "is gone"])
@@ -745,7 +931,7 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     if replaced:
         (tmp_path / "Tidewater Hours.cue").write_bytes(b"old sheet")
     database = _Database()
-    steps, _reconciled = _steps(database)
+    steps, reconciled = _steps(database)
     steps.write_cue(_plan(tmp_path), replace=replaced)
     database.written.update(album_title="Tidewater Hours", artist_name="Marlow Kite")
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
@@ -761,7 +947,11 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     assert params["log_library_id"] == 7 and params["log_event_id"] == entry["id"]
     # The write's undone mark goes with them: its Log History entry then reads Undone.
     assert "insert into library.musicbrainz_undone_writes" in sql and params["undo_ref"] == "cue_sheet:3"
-    assert len(database.statements) - before == 3, "the read, the forget and the undone row: no statement more"
+    assert len(database.statements) - before == 3, \
+        "the read, then in one transaction the lock and the undone row with its sheet forgotten: no statement more"
+    # The album is published in that transaction, after its undone row.
+    assert reconciled[-2] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet undone",
+                              "after": len(database.statements)}
 
 
 def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):
@@ -1052,7 +1242,7 @@ class _ApprovingRepository:
     def __init__(self, path, setting=None):
         self.path, self.setting, self.decided = path, setting, []
 
-    def one_file_plan(self, *, library_id, album_key):
+    def one_file_plan(self, *, library_id, album_key, part=0):
         return {"path": str(self.path), "tracks": TRACKS, "written": None, "format": self.setting}
 
     def decide(self, **kwargs):

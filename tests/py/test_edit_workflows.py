@@ -1503,18 +1503,24 @@ def test_edit_tags_asks_which_rating_to_keep_before_it_journals_or_writes_anythi
     assert queued == []
 
 
-def test_a_partial_save_carries_no_rating_choice(config):
-    """A missing file keeps its album: the join, and so the choice, is no longer certain."""
-    plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}
+def test_a_partial_save_keeps_only_the_joins_whose_moved_files_were_all_saved(config):
+    """A file not saved keeps its album a track: that join is not made, and carries no choice."""
+    missing = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "gone.mp3").resolve())
+    saved = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "song.mp3").resolve())
+    broken, whole = {"rating": 8, "moved_paths": [saved, missing]}, {"rating": 5, "moved_paths": [saved]}
 
-    _track_path, result, _events, queued = _rating_choice_save(config, lambda: plan, missing_second=True)
-
+    _path, result, _events, queued = _rating_choice_save(
+        config, lambda: {"account_id": 3, "library_id": 1, "joins": [broken, whole]}, missing_second=True)
     assert (result[0] if isinstance(result, tuple) else result).get("unsaved_tracks"), result
-    assert queued and "rating_choice" not in queued[0], "a partial save wrote a choice for a join it may not make"
+    assert queued[0]["rating_choice"]["joins"] == [whole]
+
+    _path, _result, _events, queued = _rating_choice_save(
+        config, lambda: {"account_id": 3, "library_id": 1, "joins": [broken]}, missing_second=True)
+    assert "rating_choice" not in queued[0], "a partial save wrote a choice for a join it does not make"
 
 
 def test_edit_tags_hands_the_checked_choice_to_the_save_task_and_none_when_nothing_was_asked(config):
-    plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}
+    plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8, "moved_paths": ["a"]}]}
 
     track_path, _result, events, queued = _rating_choice_save(config, lambda: plan)
     assert events[:2] == [("checked", [track_path]), ("prepared",)]

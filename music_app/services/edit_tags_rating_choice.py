@@ -96,6 +96,7 @@ class EditTagsRatingChoice:
                 rating = _rating(chosen["rating"])
                 planned.append({
                     "album_keys": keys, "title": join["title"] or copies[0]["album"], "chosen_key": chosen["ref"],
+                    "emptied_keys": list(join["emptied_keys"]), "moved_paths": list(join["moved_paths"]),
                     "rating": rating, "held": _held(held),
                     "held_discs": _held(connection.execute(_DISCS_SQL.replace(" for update", ""), parameters)),
                     "replaced": [{"album": copy["album"], "rating": copy["rating"]} for copy in copies
@@ -135,13 +136,22 @@ def _disc_winners(join, discs) -> list[tuple[str, int, list[dict[str, object]]]]
     return winners
 
 
-def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[bool]:
+def without_unsaved(plan: Mapping[str, object] | None, unsaved_paths) -> dict[str, object] | None:
+    """The plan without the joins a partial save no longer makes: one of its moved files kept its old tags, so
+    its album keeps that track."""
+    unsaved = set(unsaved_paths or ())
+    joins = [join for join in (plan or {}).get("joins", ()) if not unsaved.intersection(join["moved_paths"])]
+    return {**plan, "joins": joins} if joins else None
+
+
+def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[dict[str, object] | None]:
     """In the save's transaction right after its inventory lock, before any track moves or album retires (their
     rows cascade away with the albums): this account's ratings of each join and of its discs are held and compared,
     by row, with those the choice was made on. Unchanged: the chosen rating, and each disc's kept rating
     (``_disc_winners``), are written on every joined album with one "Rating chosen" entry, so the join carries
     them and drops nothing of this account's. Changed: nothing is written, and the join carries ratings as it
-    always has (the destination keeps its own). One flag per join: whether the choice was written."""
+    always has (the destination keeps its own). Per join, what ``confirm_in_transaction`` needs to put it back, or
+    None when nothing was written."""
     written = []
     for join in plan["joins"]:
         base = {"account_id": plan["account_id"], "library_id": plan["library_id"], "album_keys": join["album_keys"]}
@@ -159,5 +169,48 @@ def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[bool]:
                            " select (select count(*) from logged) as logged", {**write, **entry})
         for disc_key, kept, _entries in winners:
             connection.execute(_WRITE_DISC_SQL, {**write, "disc_key": disc_key, "rating": kept})
-        written.append(True)
+        written.append({"discs": discs, "disc_keys": [disc for disc, _kept, _entries in winners],
+                        "log_event_id": entry["log_event_id"]})
     return written
+
+
+_PUT_BACK_SQL = """
+    update app.album_ratings ratings set rating = held.rating, provenance = held.provenance
+    from jsonb_to_recordset(%(rows)s::jsonb) as held(id bigint, rating smallint, provenance text)
+    where ratings.id = held.id
+"""
+_PUT_BACK_DISCS_SQL = _PUT_BACK_SQL.replace("app.album_ratings", "app.album_disc_ratings")
+_ADDED_SQL = """
+    delete from {table} where account_id = %(account_id)s and library_id = %(library_id)s
+      and album_key = any(%(album_keys)s::text[]) and provenance = %(provenance)s and not (id = any(%(held)s::bigint[]))
+"""
+
+
+def confirm_in_transaction(connection, plan: Mapping[str, object], written) -> None:
+    """Last in the save's transaction: a join that did not happen after all (an album it would empty still holds a
+    track, or its moved tracks are not in one album) gets this account's ratings put back as they were held, and
+    its "Rating chosen" entry goes. A rating is never left overwritten for a join that was not made."""
+    from psycopg.types.json import Jsonb
+
+    for join, record in zip(plan["joins"], written):
+        if record is None:
+            continue
+        base = {"account_id": plan["account_id"], "library_id": plan["library_id"]}
+        remaining = connection.execute(
+            "select count(*) as n from library.local_albums where library_id = %(library_id)s"
+            " and album_key = any(%(keys)s::text[])", {**base, "keys": join["emptied_keys"]}).fetchone()["n"]
+        albums = connection.execute(
+            """select count(distinct tracks.album_id) as n from library.local_track_files files
+               join library.local_tracks tracks on tracks.id = files.track_id
+               where tracks.library_id = %(library_id)s and files.private_path = any(%(paths)s::text[])""",
+            {**base, "paths": join["moved_paths"]}).fetchone()["n"]
+        if remaining == 0 and albums == 1:
+            continue
+        restore = {**base, "album_keys": join["album_keys"], "provenance": CHOSEN_PROVENANCE}
+        for table, held, sql in (("app.album_ratings", join["held"], _PUT_BACK_SQL),
+                                 ("app.album_disc_ratings", record["discs"], _PUT_BACK_DISCS_SQL)):
+            connection.execute(sql, {"rows": Jsonb([{"id": row_id, "rating": values[2], "provenance": values[3]}
+                                                    for row_id, values in held.items()])})
+            connection.execute(_ADDED_SQL.format(table=table), {**restore, "held": sorted(held)})
+        connection.execute("delete from ops.log_history_events where library_id = %s and event_id = %s",
+                           (int(plan["library_id"]), record["log_event_id"]))

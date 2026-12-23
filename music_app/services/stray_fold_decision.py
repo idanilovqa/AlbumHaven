@@ -301,6 +301,8 @@ def joined_albums(
             "library_id": library_id,
             # The joined album's title when the save names it anew; otherwise the stored album's own.
             "title": str((albums.get(destination) or {}).get("title") or ""),
+            "emptied_keys": [key_of[album_id] for album_id in sorted(sources)],
+            "moved_paths": sorted(path for album_id in sources for path in by_source[album_id]),
         })
     return joins
 

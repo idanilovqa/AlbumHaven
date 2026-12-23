@@ -712,6 +712,7 @@ class _TagEditIntentFinalizer:
         if rating_choice:
             from music_app.services.scan_cache_persistence import SaveTransactionHook
 
+            self._rating_written: list = []
             self.before_commit = SaveTransactionHook(self._hold_rating_choice, self._before_commit)
 
     @classmethod
@@ -728,9 +729,13 @@ class _TagEditIntentFinalizer:
     def _hold_rating_choice(self, connection) -> None:
         from music_app.services.edit_tags_rating_choice import hold_in_transaction
 
-        hold_in_transaction(connection, self._rating_choice)
+        self._rating_written = hold_in_transaction(connection, self._rating_choice)
 
     def _before_commit(self, connection) -> object:
+        if self._rating_choice:
+            from music_app.services.edit_tags_rating_choice import confirm_in_transaction
+
+            confirm_in_transaction(connection, self._rating_choice, self._rating_written)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(

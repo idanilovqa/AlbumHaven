@@ -141,18 +141,20 @@ def _check(joined, choice=None):
                                changed_fields=set(joined.changes), choice=choice)
 
 
-def _save(joined, plan, *, tags=None):
-    from music_app.services.edit_tags_rating_choice import hold_in_transaction
+def _save(joined, plan, *, tags=None, unsaved=()):
+    """The structural save with the choice, as the save task runs it; ``unsaved`` files keep their old tags."""
+    from music_app.services.edit_tags_rating_choice import confirm_in_transaction, hold_in_transaction
     from music_app.services.scan_cache_persistence import SaveTransactionHook
 
-    previous, updated = _entries(joined.edited, joined.changes)
+    previous, updated = _entries([entry for entry in joined.edited if entry["path"] not in unsaved], joined.changes)
     for entry in (*previous.values(), *updated.values()):
         entry.update(tags or {})
+    written = []
     joined.fixture.adapter.persist_structural_tag_edit(
         changed_paths=set(updated), previous_file_entries=previous, updated_file_entries=updated,
         changed_field_names=set(joined.changes), rebuild_relation_projection=True,
-        before_commit=SaveTransactionHook(lambda connection: hold_in_transaction(connection, plan),
-                                          lambda _connection: None))
+        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
+                                          lambda connection: confirm_in_transaction(connection, plan, written)))
     return _keys_by_path(joined.fixture)[joined.edited[0]["path"]]
 
 
@@ -258,3 +260,82 @@ def test_live_a_tag_rating_on_the_moved_files_never_replaces_the_chosen_one(join
     _save(joined, plan, tags={"album_rating": 3})
 
     assert _ratings(joined) == {joined.kept: (8, CHOSEN_PROVENANCE)}
+
+
+def _joining_two_tracks(fixture):
+    kept = _album(fixture, "One", PLAIN)
+    joining = _album(fixture, "Two", "Loud Winter", titles=(("Fourth Song", 190), ("Fifth Song", 200)))
+    return kept, joining
+
+
+def test_live_a_join_one_of_whose_moved_files_is_not_saved_keeps_both_ratings_and_logs_nothing(
+        watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    kept, joining = _joining_two_tracks(fixture)
+    fixture.seed(*kept, *joining)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    joined = SimpleNamespace(fixture=fixture, edited=joining, changes={"album": PLAIN},
+                             account_id=owner["account_id"], library_id=owner["id"],
+                             kept=keys[kept[0]["path"]], joining=keys[joining[0]["path"]])
+    _rate(joined, {joined.kept: 6, joined.joining: 8})
+    _payload, plan = _choose(joined, joined.joining)
+
+    _save(joined, plan, unsaved={joining[1]["path"]})
+
+    assert _keys_by_path(fixture)[joining[1]["path"]] == joined.joining, "the unsaved file left its album"
+    assert _ratings(joined) == {joined.kept: (6, "file_tag_scan"), joined.joining: (8, "file_tag_scan")}
+    assert _chosen_entries(joined) == []
+
+
+def test_live_of_two_joins_in_one_save_only_the_complete_one_keeps_its_choice(watcher_repair_inventory):
+    from music_app.services.edit_tags_rating_choice import confirm_in_transaction, hold_in_transaction
+    from music_app.services.scan_cache_persistence import SaveTransactionHook
+
+    fixture = watcher_repair_inventory
+    first_kept, first_joining = _album(fixture, "One", PLAIN), _album(fixture, "Two", "Loud Winter",
+                                                                       titles=ONE_TRACK)
+    second_kept = _album(fixture, "Three", "Cold Spring", artist="Other Artist", titles=(("Sixth Song", 180),))
+    second_joining = _album(fixture, "Four", "Warm Field", artist="Other Artist",
+                            titles=(("Seventh Song", 170), ("Eighth Song", 160)))
+    fixture.seed(*first_kept, *first_joining, *second_kept, *second_joining)
+    keys = _keys_by_path(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        owner = connection.execute("select owner_account_id as account_id, id from library.libraries"
+                                   " where name = 'Local Library'").fetchone()
+    joined = SimpleNamespace(fixture=fixture, account_id=owner["account_id"], library_id=owner["id"])
+    k1, j1, k2, j2 = (keys[album[0]["path"]] for album in (first_kept, first_joining, second_kept, second_joining))
+    _rate(joined, {k1: 6, j1: 8, k2: 3, j2: 9})
+    previous = {entry["path"]: dict(entry) for entry in (*first_joining, *second_joining)}
+    updated = {**{entry["path"]: {**entry, "album": PLAIN} for entry in first_joining},
+               **{entry["path"]: {**entry, "album": "Cold Spring"} for entry in second_joining}}
+    rule = _rule(joined)
+
+    def check(choice):
+        return rule.check(account_id=joined.account_id, previous_entries=previous, updated_entries=updated,
+                          changed_fields={"album"}, choice=choice)
+
+    answers = []
+    for _ in range(2):
+        with pytest.raises(RatingChoiceRequired) as raised:
+            check(answers)
+        asked = {copy["album_key"] for copy in raised.value.payload["copies"]}
+        answers.append({"copy_ref": j1 if j1 in asked else j2, "ratings_ref": raised.value.payload["ratings_ref"]})
+    plan = check(answers)
+    assert len(plan["joins"]) == 2
+
+    unsaved = second_joining[1]["path"]
+    saved = {path: entry for path, entry in updated.items() if path != unsaved}
+    written = []
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths=set(saved), previous_file_entries={path: previous[path] for path in saved},
+        updated_file_entries=saved, changed_field_names={"album"}, rebuild_relation_projection=True,
+        before_commit=SaveTransactionHook(lambda connection: written.extend(hold_in_transaction(connection, plan)),
+                                          lambda connection: confirm_in_transaction(connection, plan, written)))
+
+    ratings = _ratings(joined)
+    assert ratings[k1] == (8, CHOSEN_PROVENANCE) and j1 not in ratings
+    assert (ratings[k2], ratings[j2]) == ((3, "file_tag_scan"), (9, "file_tag_scan"))
+    assert len(_chosen_entries(joined)) == 1

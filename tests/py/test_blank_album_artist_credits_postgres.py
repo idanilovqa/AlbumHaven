@@ -1,0 +1,115 @@
+"""An artist edit stores the track artist and album credits a complete build of the same library stores.
+
+A joint credit ("Owner feat. Guest") is split into the track's artist and the album's guest credit by one rule,
+whichever path wrote the rows: the blank-Album edit whose siblings keep the inferred album, the restore of a loose
+track to a named album, and the artist edit of a track on a named album. A later edit that replaces or drops the
+guest leaves no credit behind that the complete build would not write.
+"""
+from __future__ import annotations
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_album_owner_publication_postgres import ready, republish_loaded_snapshot
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+
+_OWNER = "Lamp Owner"
+_GUESTS = {"added": (f"{_OWNER} feat. Wick Guest",),
+           "replaced": (f"{_OWNER} feat. Wick Guest", f"{_OWNER} feat. Ember Guest"),
+           "removed": (f"{_OWNER} feat. Wick Guest", _OWNER)}
+
+
+def _stored(fixture, path):
+    """The edited track's album and artist, and that album's credits."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        track = connection.execute("""
+            select tracks.album_id, albums.title, artist.name as artist
+            from library.local_track_files files
+            join library.local_tracks tracks on tracks.id = files.track_id
+            join library.local_artists artist on artist.id = tracks.artist_id
+            left join library.local_albums albums on albums.id = tracks.album_id
+            where files.private_path = %s
+        """, (path,)).fetchone()
+        assert track is not None and track["album_id"] is not None, track
+        credits = connection.execute("""
+            select artist.name, credit.featured_kind
+            from library.local_album_featured_artists credit
+            join library.local_artists artist on artist.id = credit.artist_id
+            where credit.album_id = %s
+        """, (track["album_id"],)).fetchall()
+    return track["title"], track["artist"], {(row["name"], row["featured_kind"]) for row in credits}
+
+
+def _entries(fixture, folder, album, count):
+    entries = []
+    for number in range(1, count + 1):
+        entry = fixture.entry(f"{_OWNER}/{folder}/{number:02d}.flac", artist=_OWNER, album=album)
+        entry.update(album_artist=_OWNER, track_number=number, title=f"Light {number}")
+        entries.append(entry)
+    return entries
+
+
+def _edit(fixture, previous, updated):
+    changed = {field for field in ("album", "artist", "album_artist") if previous.get(field) != updated.get(field)}
+    return fixture.adapter.persist_structural_tag_edit(
+        changed_paths={previous["path"]}, previous_file_entries={previous["path"]: previous},
+        updated_file_entries={previous["path"]: updated}, changed_field_names=changed,
+        rebuild_relation_projection=True)
+
+
+def _seeded(fixture, edit):
+    if edit == "blank_album_kept":
+        # Its siblings keep the blank track in "Shared Light".
+        entries = _entries(fixture, "Shared Light", "Shared Light", 3)
+        return entries, entries[-1], ""
+    if edit == "loose_track_restored":
+        entries = _entries(fixture, "Loose", "", 1)
+        return entries, entries[0], "Restored Light"
+    entries = _entries(fixture, "Named Light", "Named Light", 3)
+    return entries, entries[-1], "Named Light"
+
+
+@pytest.mark.parametrize("guest", sorted(_GUESTS))
+@pytest.mark.parametrize("edit", ["blank_album_kept", "loose_track_restored", "named_album"])
+def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repair_inventory, edit, guest):
+    fixture = watcher_repair_inventory
+    entries, selected, album = _seeded(fixture, edit)
+    fixture.seed(*entries)
+    ready(fixture)
+
+    previous = selected
+    for artist in _GUESTS[guest]:
+        updated = {**previous, "album": album, "artist": artist}
+        result = _edit(fixture, previous, updated)
+        if "retained_album_membership" in result:
+            assert result["retained_album_membership"] is True, result
+        previous = updated
+    ready(fixture)
+    edited = _stored(fixture, selected["path"])
+
+    republish_loaded_snapshot(fixture)
+    complete = _stored(fixture, selected["path"])
+    # The complete build does split the joint credit: the comparison is about the split, not two empty sets.
+    expected_guest = {"added": "Wick Guest", "replaced": "Ember Guest", "removed": None}[guest]
+    guests = {name for name, kind in complete[2] if kind == "featured_track_artist"}
+    assert guests == ({expected_guest} if expected_guest else set()), complete
+    assert edited == complete
+
+
+def test_live_blank_album_credit_edit_refuses_tracks_the_build_splits_into_two_albums(watcher_repair_inventory):
+    """The stored album keeps its key, so its credits come from one built album; a blank-Album edit that also
+    gives the kept track another album artist is refused, and nothing it would have written is stored."""
+    fixture = watcher_repair_inventory
+    entries, selected, _album = _seeded(fixture, "blank_album_kept")
+    fixture.seed(*entries)
+    ready(fixture)
+    before = _stored(fixture, selected["path"])
+    updated = {**selected, "album": "", "artist": "Ember Guest feat. Wick Guest", "album_artist": "Ember Guest"}
+    try:
+        result = _edit(fixture, selected, updated)
+    except RuntimeError as error:
+        assert "one album" in str(error)
+        assert _stored(fixture, selected["path"]) == before
+    else:
+        # Not kept in the source album: the build's one-album condition never applied.
+        assert result["retained_album_membership"] is False, result

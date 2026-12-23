@@ -31,14 +31,17 @@ function resultKey(config, project, file, title) {
 function finishFunctionalReport({ plan, job, seconds, run, attempt, lanes, memory = null }) {
   const planned = plan.jobs.find((entry) => entry.suite === 'functional' && entry.name === job);
   if (!planned) throw new Error(`the run's plan has no functional job ${job}`);
+  // Every case of the plan by its blob name, so a case that ran in another job keeps its unit and the check names
+  // where it ran.
+  const owned = new Map(plan.jobs.filter((entry) => entry.suite === 'functional').flatMap((entry) => entry.lanes)
+    .flatMap((lane) => lane.invocations.flatMap((invocation) => invocation.cases.map((ownedCase) => [
+      resultKey(invocation.config, invocation.project, ownedCase.test, ownedCase.case),
+      `functional:${invocation.config}|${invocation.project}|${String(ownedCase.test).replaceAll('\\', '/')}|${ownedCase.case}`,
+    ]))));
   const units = new Map();
   const invocationSetups = [];
   const laneCases = [];
   for (const lane of planned.lanes) {
-    const owned = new Map(lane.invocations.flatMap((invocation) => invocation.cases.map((ownedCase) => [
-      resultKey(invocation.config, invocation.project, ownedCase.test, ownedCase.case),
-      `functional:${invocation.config}|${invocation.project}|${String(ownedCase.test).replaceAll('\\', '/')}|${ownedCase.case}`,
-    ])));
     const invocations = lanes[lane.name] || [];
     let tests = 0;
     for (const [index, invocation] of invocations.entries()) {
@@ -79,6 +82,27 @@ function formatSummaryRow(plan, report) {
     + `| ${minutes(report.setups['functional:job'])} | ${megabytes(report.memory?.peakCommittedMb)} | ${megabytes(report.memory?.minAvailableMb)} |\n`;
 }
 
+// A local run's proof (plan-ci.cjs local-verify): each planned case of the lanes it ran (or only the named cases of a
+// focused run) ran exactly once, in its own lane, and nothing else ran. The same check as the gate's (verifyRan).
+function verifyLanes(plan, laneBlobs, { lanes, cases = [] }) {
+  const named = new Set(cases);
+  const planned = plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
+  const jobs = lanes.map((name) => {
+    const lane = planned.find((entry) => entry.name === name);
+    const units = lane.invocations.flatMap((invocation) => invocation.cases
+      .filter((ownedCase) => !named.size || named.has(ownedCase.case))
+      .map((ownedCase) => `functional:${invocation.config}|${invocation.project}|${String(ownedCase.test).replaceAll('\\', '/')}|${ownedCase.case}`));
+    return { id: name, units };
+  });
+  // Each lane as a job of its own, so each lane's report is its own.
+  const byLane = { jobs: planned.map((lane) => ({ suite: 'functional', name: lane.name, lanes: [lane] })) };
+  const reports = jobs.map(({ id }) => ({
+    job: id,
+    units: finishFunctionalReport({ plan: byLane, job: id, seconds: 0, lanes: { [id]: laneBlobs[id] || [] } }).units,
+  }));
+  return require('./plan-ci.cjs').verifyRan({ jobs }, reports);
+}
+
 function argument(args, name) {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -109,4 +133,4 @@ function main(args = process.argv.slice(2), { env = process.env, now = Date.now(
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = { finishFunctionalReport, formatSummaryRow, main };
+module.exports = { finishFunctionalReport, formatSummaryRow, main, verifyLanes };

@@ -20,6 +20,13 @@
 //     (--github-output also gets plan_sha256, the plan file's SHA-256, which every job compares after its download)
 //   node scripts/ci/plan-ci.cjs check --plan <file> --sha256 <hash> --job <name>
 //     (a functional job, before any setup: the plan is the run's and holds this job with the lanes in LANES_JSON)
+//   node scripts/ci/plan-ci.cjs local --out <file> [--suite <suite>]... [--area <area>]... [--case <exact title>]...
+//                                     [--plan <given plan> [--lane <lane>]]
+//     (a local run, scripts/run-functional-e2e-local.ps1: its selection planned from tests/ci/ci-times-fallback.json,
+//      every case without one; or a given plan, such as a red hosted job's, repeated byte for byte. Prints
+//      {plan, sha256, lanes, cases, partial}; partial when --case narrows a given plan's lanes.)
+//   node scripts/ci/plan-ci.cjs local-verify --plan <file> --blobs <dir> --lane <lane>... [--case <exact title>]...
+//     (each planned case of those lanes, or only the named ones, ran exactly once in its lane: <dir>/<lane> holds its blobs)
 //   node scripts/ci/plan-ci.cjs files --job <id> --suite <suite>   (BROWSER_PLAN_JSON: the plan's browser files)
 //   node scripts/ci/plan-ci.cjs reused --plan <file> --reuse <main reuse claim json> --github-output <file>
 //   node scripts/ci/plan-ci.cjs verify --plan <file> --reports <dir> [--reuse <main reuse claim json>]
@@ -340,6 +347,77 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     const summary = argument(rest, '--summary');
     if (summary) fs.appendFileSync(summary, formatSummary(plan), 'utf8');
     return 0;
+  }
+  if (command === 'local') {
+    const all = (name) => rest.flatMap((value, index) => (rest[index - 1] === name ? [value] : []));
+    const out = argument(rest, '--out');
+    const given = argument(rest, '--plan');
+    const cases = all('--case');
+    const seen = new Set();
+    for (const title of cases) {
+      if (seen.has(title)) throw new Error(`Duplicate functional case: ${title}`);
+      seen.add(title);
+    }
+    let lanes;
+    let count;
+    if (given) {
+      if (all('--suite').length || all('--area').length) {
+        throw new Error('a given plan already holds its selection: name a --lane or --case of it, not a --suite or --area');
+      }
+      const planned = readPlanLanes(given, crypto.createHash('sha256').update(fs.readFileSync(given)).digest('hex'));
+      const lane = argument(rest, '--lane');
+      lanes = lane ? planned.filter((entry) => entry.name === lane) : planned;
+      if (lane && !lanes.length) throw new Error(`the plan ${given} has no lane ${lane}; its lanes are ${planned.map((entry) => entry.name).join(', ')}`);
+      const titles = lanes.flatMap((entry) => entry.invocations.flatMap((invocation) => invocation.cases.map((ownedCase) => ownedCase.case)));
+      const foreign = cases.find((title) => !titles.includes(title));
+      if (foreign) throw new Error(`Functional case must match one exact approved title of the plan's lanes: ${foreign}`);
+      count = cases.length || titles.length;
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      if (path.resolve(given) !== path.resolve(out)) fs.copyFileSync(given, out);
+    } else {
+      if (argument(rest, '--lane')) throw new Error('--lane names a lane of a given plan: add --plan <file>');
+      const registry = readRegistry();
+      const titles = new Set(registry.cases.map((ownedCase) => ownedCase.case));
+      const unknown = cases.find((title) => !titles.has(title));
+      if (unknown) throw new Error(`Functional case must match one exact approved title: ${unknown}`);
+      const { FUNCTIONAL_SUITES, functionalCaseAreas } = require('./validate-functional-shards.cjs');
+      const suites = all('--suite');
+      const areas = all('--area');
+      const unknownSuite = suites.find((suite) => !Object.hasOwn(FUNCTIONAL_SUITES, suite));
+      if (unknownSuite) throw new Error(`Unknown functional suite: ${unknownSuite}`);
+      const narrowed = cases.length || suites.length || areas.length;
+      const chosen = registry.cases.filter((ownedCase) => !narrowed || cases.includes(ownedCase.case)
+        || suites.includes(ownedCase.suite) || functionalCaseAreas(ownedCase).some((area) => areas.includes(area)));
+      if (!chosen.length) throw new Error('Focused functional selection did not match any owned case.');
+      const { store } = ciTimes.readStore(null);
+      const plan = planRun({ selection: { functional: chosen.map(functionalUnit) }, store, storeSource: { source: 'fallback' } });
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+      lanes = plan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
+      count = chosen.length;
+    }
+    write(`${JSON.stringify({
+      plan: out,
+      sha256: crypto.createHash('sha256').update(fs.readFileSync(out)).digest('hex'),
+      lanes: lanes.map((lane) => lane.name),
+      cases: count,
+      partial: Boolean(given && cases.length),
+    })}\n`);
+    return 0;
+  }
+  if (command === 'local-verify') {
+    const all = (name) => rest.flatMap((value, index) => (rest[index - 1] === name ? [value] : []));
+    const plan = JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8'));
+    const { readShardBlobs } = require('./playwright-blob-timings.cjs');
+    const lanes = all('--lane');
+    const blobs = Object.fromEntries(lanes.map((lane) => {
+      const dir = path.join(argument(rest, '--blobs'), lane);
+      return [lane, fs.existsSync(dir) ? readShardBlobs(dir) : []];
+    }));
+    const errors = require('./functional-times-report.cjs').verifyLanes(plan, blobs, { lanes, cases: all('--case') });
+    for (const error of errors) process.stderr.write(`[ci-plan] ${error}\n`);
+    if (!errors.length) write(`[ci-plan] every planned case of ${lanes.join(', ')} ran exactly once\n`);
+    return errors.length ? 1 : 0;
   }
   if (command === 'check') {
     const planFile = argument(rest, '--plan');

@@ -66,6 +66,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     project_album_problems_into_problematic_files,
     project_artist_problems_into_problematic_files,
 )
+from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.musicbrainz_correction_display import project_correction_display
 from music_app.routes.musicbrainz_corrections_asgi import (
     project_correction_into_problematic_detail,
@@ -925,7 +926,7 @@ def library_artist_tree(request: Request) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
     except GalleryProjectionPending as pending:
         return _root_tree_pending_response(pending)
-    return JSONResponse(payload)
+    return JSONResponse(attach_artist_labels(_app_config(request), payload))
 
 
 @router.get("/view-data")
@@ -946,6 +947,7 @@ def _view_data_response(request: Request) -> JSONResponse:
         payload = _project_album_payload_for_request(request, payload)
         # Applied MusicBrainz data corrections (D2 S4) on the gallery cards, beside the tag values.
         project_correction_display(_app_config(request), payload)
+        attach_artist_labels(_app_config(request), payload)
         return JSONResponse(
             compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},
         )
@@ -1404,6 +1406,7 @@ async def home_data(request: Request) -> JSONResponse:
 
 def _build_home_data_payload(request: Request, request_started_at: float | None = None) -> dict[str, object]:
     payload = _build_postgres_home_payload(request)
+    attach_artist_labels(_app_config(request), payload)
     # The request log is a Postgres write, so it is written here, off the event loop (freeze guard BI-08).
     if request_started_at is not None:
         _log_view_data_request_from_asgi(request, payload, request_started_at)
@@ -1596,7 +1599,8 @@ def _album_details_response(request: Request, payload: Mapping[str, object]) -> 
     # Owner 2026-12-11: the page opens the albums it opened last from memory, then asks once whether its copy is
     # current. The ETag names this exact answer, built per key from the album's own indexed rows, so another
     # album's change leaves it as it was; a page that already shows it gets a bodiless 304.
-    response = JSONResponse({"ok": True, "album": payload}, headers={"Cache-Control": "private, no-store"})
+    answer = attach_artist_labels(_app_config(request), {"ok": True, "album": payload})
+    response = JSONResponse(answer, headers={"Cache-Control": "private, no-store"})
     etag = f'"{hashlib.sha256(response.body).hexdigest()[:32]}"'
     if etag in _if_none_match_revisions(request):
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "private, no-store"})

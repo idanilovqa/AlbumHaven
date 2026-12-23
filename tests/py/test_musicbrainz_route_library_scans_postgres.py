@@ -578,3 +578,52 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "\n".join(failures)
+
+
+def _split_every_artist(library) -> None:
+    """Every sibling artist is split per album; the first two are named and matched for the labels test."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        params = {"library_id": library.library_id, "mbid": GERMAN, "now": NOW}
+        connection.execute(
+            "insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, area_name, refreshed_at)"
+            " values (%(mbid)s, 'Seimon', 'Seimon', 'Springfield', %(now)s) on conflict (mbid) do update"
+            " set canonical_name = excluded.canonical_name, sort_name = excluded.sort_name,"
+            " area_name = excluded.area_name", params)
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+            " decision_source, evidence_summary) select library_id, id,"
+            " case when name = 'Artist 0000' then %(mbid)s::uuid end,"
+            " case when name = 'Artist 0000' then 'matched' else 'per_album' end, 'automatic', 'scan'"
+            " from library.local_artists where library_id = %(library_id)s and name like 'Artist %%'"
+            " on conflict (library_id, local_artist_id) do update set artist_mbid = excluded.artist_mbid,"
+            " state = excluded.state", params)
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+            " select albums.library_id, albums.album_key, %(mbid)s, 5 from library.local_albums albums"
+            " join library.local_artists artists on artists.id = albums.artist_id"
+            " where albums.library_id = %(library_id)s and artists.name like 'Artist %%' on conflict do nothing", params)
+        connection.execute(
+            "update library.local_artists set name = '星門', artist_key = '星門'"
+            " where library_id = %(library_id)s and name = 'Artist 0000'", params)
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):
+    """The labels every gallery response carries: the same rows are read whatever else the library holds."""
+    from music_app.services.artist_labels import attach_artist_labels
+
+    scanned = {}
+    for album_count in (SMALL, PRODUCTION):
+        library.grow(album_count)
+        _split_every_artist(library)
+        counts = OperationCounts()
+        with counting_postgres(library.monkeypatch, counts):
+            payload = attach_artist_labels(library.app.state.config, {"artists_sidebar": [
+                {"artist": "星門"}, {"artist": "Artist 0001 (Springfield)"}, {"artist": "Selected Artist"}]})
+        assert payload["artist_labels"] == {
+            "names": {"星門": "Seimon"}, "languages": {"星門": "jpn"},
+            "split_artists": {"Artist 0001 (Springfield)": "Springfield"}}
+        scanned[album_count] = counts.scanned_rows
+        print(f"artist labels at {album_count} albums: scanned_rows={counts.scanned_rows} "
+              f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+    assert scanned[PRODUCTION] <= scanned[SMALL]

@@ -398,7 +398,7 @@ test('original-script artists show their romanized name in parentheses and re-re
   const context = loadHelpers();
   const source = [{ artist: '星門', artist_display: '星門', count: 5 }, { artist: 'Avlen', artist_display: 'Avlen', count: 16 }];
   const before = context.buildSidebarStructureSignature(source);
-  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  context.applyArtistLabels({ names: { '星門': 'Seimon' } });
   const html = context.buildSidebarHtml({ surface: { active: 'albums' } }, source, {});
   assert.match(html, /星門 <span class="navigation-tree-label-secondary">\(Seimon\)<\/span>/);
   assert.equal((html.match(/navigation-tree-label-secondary/g) || []).length, 1);
@@ -409,7 +409,7 @@ test('original-script artists show their romanized name in parentheses and re-re
 
 test('the romanized name lookup gives the bare Latin form for hover text (J3)', () => {
   const context = loadHelpers();
-  context.setRomanizedArtistNames({ '星門': 'Seimon' });
+  context.applyArtistLabels({ names: { '星門': 'Seimon' } });
   assert.equal(context.romanizedArtistName('星門'), 'Seimon');
   assert.equal(context.romanizedArtistName('Кипелов'), '');
 });

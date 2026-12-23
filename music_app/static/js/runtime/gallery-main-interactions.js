@@ -1865,8 +1865,6 @@ function initGalleryMain() {
   const recentSearch = document.getElementById('recent-search-popover');
   if (recentSearch) recentSearch.dataset.anchoredSurface = 'search-suggestions';
   updateGalleryMainChrome();
-  // Romanized names and split qualifiers load once here; a changed artist status reloads them.
-  if (typeof refreshRomanizedArtistNames === 'function') void refreshRomanizedArtistNames();
   openSeriesViewFromLocation();
 }
 

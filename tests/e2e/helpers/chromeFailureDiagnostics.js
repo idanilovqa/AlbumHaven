@@ -167,7 +167,7 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
   // A dump no failed test read (a crash after its test passed) is summarized here and goes too.
   try {
     crashSummaryLines();
-    fs.rmSync(chromeDumpFolder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (fs.existsSync(chromeDumpFolder)) fs.rmSync(chromeDumpFolder, { recursive: true, maxRetries: 10, retryDelay: 200 });
   } catch (error) {
     process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${error.code || error.message}\n`);
   }

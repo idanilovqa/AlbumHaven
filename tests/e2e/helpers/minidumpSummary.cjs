@@ -69,7 +69,7 @@ function summarizeAndRemoveDumps(directory) {
         } catch (error) {
           summaries.push({ error: `unreadable: ${error.code || error.message}` });
         } finally {
-          fs.rmSync(file, { force: true });
+          fs.rmSync(file);
         }
       }
     }

@@ -83,6 +83,7 @@ def test_titles_in_full_are_counted_only_where_the_ranks_before_them_tie(monkeyp
     assert not enrichment._preferred(trial(differing, 1, "1950"), trial(agreeing, 0, "1990"), album)
     assert counted == []
 
-    # At equal rank, more titles in full.
+    # At equal rank: more titles in full, then the group first released earliest.
     assert enrichment._preferred(trial(agreeing, 1, "1990"), trial(agreeing, 0, "1950"), album)
+    assert enrichment._preferred(trial(agreeing, 1, "1950"), trial(agreeing, 1, "1990"), album)
     assert not enrichment._preferred(trial(agreeing, 1, "1950"), trial(agreeing, 1, "1950"), album)

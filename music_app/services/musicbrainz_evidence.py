@@ -12,7 +12,7 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from itertools import permutations
 
-from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, works_differ
+from music_app.services.musicbrainz_musical_keys import key_forms, names_a_work, same_work, works_differ
 from music_app.services.suite_titles import album_suites, parse_suite_title, strip_suite, suite_name_in, suite_runs
 from music_app.services.track_transliteration import romaji_reads_as
 
@@ -1019,12 +1019,24 @@ def _single_album_version(local_album: dict[str, object], remote_tracks: list[di
 
 def _another_work_in_place(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """A classical work at a track's place that is another work, its length otherwise too, or more than a
-    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct."""
+    quarter of the works in place other works: one mistagged work whose length fits is a tag to correct. A work
+    the release holds at another place, at its length, is no other work: the files are other discs of it, or
+    carry no disc number. Files sharing a place for want of a disc number have no known place: there only
+    works the release holds nowhere are other works."""
+    unnumbered = [track["track_number"] for track in local_tracks
+                  if track.get("track_number") and not track.get("disc_number")]
+    if len(set(unnumbered)) < len(unnumbered):
+        works = [track.get("title") for track in local_tracks if names_a_work(track.get("title"))]
+        listed_titles = [track.get("title") for track in remote_tracks if names_a_work(track.get("title"))]
+        return bool(listed_titles) and sum(
+            all(works_differ(title, listed) for listed in listed_titles) for title in works) * 4 > len(works)
     ordered = sorted(local_tracks, key=lambda track: (int(track.get("disc_number") or 1),
                                                        int(track.get("track_number") or 0)))
     pairs = [(local, remote) for local, remote in zip(ordered, remote_tracks)
              if names_a_work(local.get("title")) and names_a_work(remote.get("title"))]
-    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))]
+    differing = [(local, remote) for local, remote in pairs if works_differ(local.get("title"), remote.get("title"))
+                 and not any(_every_position_fits([local], [listed]) and same_work(local.get("title"), listed.get("title"))
+                             for listed in remote_tracks)]
     return len(differing) * 4 > len(pairs) or any(not _every_position_fits([local], [remote], share=_TITLED_SHARE)
                                                   for local, remote in differing)
 
@@ -1776,6 +1788,13 @@ def album_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
     signals = set(album.get("signals") or ()) & _EVIDENCE_SIGNALS
     return (_LEVEL_RANK.get(str(album.get("level")), 0), int(certain_tracklist(set(album.get("signals") or ()))),
             len(signals & {"track_list", "durations"}), len(signals))
+
+
+def fit_rank(album: dict[str, object]) -> tuple[int, int, int, int]:
+    """``album_rank`` for choosing between releases that fit: the tag's year, which cannot be trusted, never
+    prefers one."""
+    *certainty, signals = album_rank(album)
+    return (*certainty, signals - ("year" in set(album.get("signals") or ())))
 
 
 def assign_albums(candidates: list[dict[str, object]]) -> None:

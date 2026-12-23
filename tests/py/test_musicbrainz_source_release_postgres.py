@@ -23,9 +23,10 @@ def _source(setup_url, album_id):
 def _decide(connection, album_key, state, release_mbid=None):
     connection.execute(
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, signals, decision_source, matcher_version, observed_at)"
-        " select library_id, album_key, %s, %s, %s, '{}', 'automatic', 12, %s from library.local_albums"
-        " where album_key = %s", (state, GROUP if release_mbid else None, release_mbid, NOW, album_key))
+        " release_mbid, diagnostic, signals, decision_source, matcher_version, observed_at)"
+        " select library_id, album_key, %s, %s, %s, %s, '{}', 'automatic', 12, %s from library.local_albums"
+        " where album_key = %s", (state, GROUP if release_mbid else None, release_mbid,
+                                  "no_title_match" if state == "unresolved" else None, NOW, album_key))
 
 
 def _discogs(connection, album_key):

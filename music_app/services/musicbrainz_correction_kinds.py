@@ -17,7 +17,7 @@ from music_app.services.artist_credits import alternative_names
 from music_app.services.filename_evidence import is_placeholder
 from music_app.services.music_identity_matching import transliterate_cyrillic
 from music_app.services.musicbrainz_album_credit_match import VARIOUS_ARTISTS_MBID
-from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys
+from music_app.services.musicbrainz_evidence import collaboration_participants, mojibake_repair, name_keys, part_numbers
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
@@ -544,12 +544,19 @@ def perfect_match(album: Mapping[str, object], quality: object, pairs) -> bool:
         for _disc, _number, local, remote in pairs)
 
 
+def _one_song(titles: set[str]) -> bool:
+    """Whether the titles at one place are one song's, spelled differently (its copies)."""
+    first, *others = sorted(titles)
+    return all(same_track_title(first, title) and part_numbers(first) == part_numbers(title) for title in others)
+
+
 def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[str, object], Mapping[str, object]]]:
     """Each local track, at its address, with the release track it is compared against: by the stored edition
     pairing (every release decision stores one); by position when an exact order stored none; without one, by
     position only where the titles agree. An ambiguous pairing pairs none. Of two different local tracks at one
     position (a disc tagged without its number, an album's own song numbered again), only the one whose title is
-    the release song's pairs, when exactly one is; their rows name their tracks (``shared_places``). An
+    the release song's pairs, when exactly one is (copies of one song spelled differently all pair); their rows
+    name their tracks (``shared_places``). An
     untagged track is disc 1, or disc 0 beside a tagged disc, as the matcher's pairing addresses it. A pairing
     entry naming the track's file pairs it, at the entry's place (an untagged file's, read from its name)."""
     pairing = album.get("pairing")
@@ -581,7 +588,7 @@ def paired_tracks(album: Mapping[str, object]) -> list[tuple[int, int, Mapping[s
             remote = by_position.get((first_medium + local_medium(disc, disc_tags), number))
             if remote is not None and pairing is None and not same_track_title(local.get("title"), remote.get("title")):
                 remote = None
-        if remote is not None and number and len(titles[(disc, number)]) > 1:
+        if remote is not None and number and len(titles[(disc, number)]) > 1 and not _one_song(titles[(disc, number)]):
             release_song = {title for title in titles[(disc, number)] if same_track_title(title, remote.get("title"))}
             if len(release_song) != 1 or comparable(local.get("title")).casefold() not in release_song:
                 remote = None

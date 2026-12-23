@@ -2396,3 +2396,30 @@ def test_a_folder_count_change_reads_its_folders_files_through_the_physical_pare
         assert "rel-cedar" in _marked_albums(connection), "the count change did not mark the album with a file there"
     assert scans["seq_scans"] == 0, "the count trigger scanned the library's files"
     assert index_scans["scans"] >= 1, "the count trigger did not read through 0088's physical-parent index"
+
+
+def test_a_change_on_an_untagged_copy_shows_on_that_copy_and_undo_clears_that_copy_alone(monkeypatch):
+    # rel-cedar's first song is held twice: disc 1, and an untagged copy whose title differs in its own way.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, 'rel-cedar-copy', 'DON''T WANDER', null, 1,"
+            " '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1'")
+        ids = {row["track_key"]: row["id"] for row in connection.execute(
+            "select track_key, id from library.local_tracks where track_key like 'rel-cedar-%'").fetchall()}
+        # The pairing as the matcher stores it: each file at its own place.
+        connection.execute(
+            "update library.local_album_musicbrainz_releases set track_pairing = %s where album_key = 'rel-cedar'",
+            (json.dumps([{"disc_number": disc, "track_number": number, "release_disc": 1, "release_position": number,
+                          "joined": False, "length_delta_s": None, "local_track_id": ids[key]}
+                         for disc, number, key in ((1, 1, "rel-cedar-1"), (1, 2, "rel-cedar-2"), (0, 1, "rel-cedar-copy"))]),))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    repository.refresh(observed_at=NOW)
+    titles = lambda: {key: shown[0] for key, shown in _shown_on_tracks(setup_url, "rel-cedar-1", "rel-cedar-copy").items()}
+    assert titles() == {"rel-cedar-1": "Don’t Wander", "rel-cedar-copy": "Don’t Wander"}
+
+    copy = {"album_key": "rel-cedar", "field": "title", "disc_number": 0, "track_number": 1,
+            "current_value": "DON'T WANDER", "proposed_value": "Don’t Wander"}
+    assert service.decide_rows(action="undo", section="applied", rows=[copy], actor_account_id=None) == 1
+    assert titles() == {"rel-cedar-1": "Don’t Wander", "rel-cedar-copy": None}

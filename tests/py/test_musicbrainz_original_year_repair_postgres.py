@@ -40,12 +40,12 @@ def _decide(connection, album_key, number, *, group_title, secondary=(), first="
 def _seeded(monkeypatch):
     setup_url, repository, _ids, albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        # Titled "Amber Cedar", matched to a compilation (the old rule took its 1983 year).
+        # Titled "Amber Cedar", matched to a compilation: its own first year stands.
         _decide(connection, "rel-cedar", 1, group_title="Best Of", secondary=["Compilation"])
         # "Harbor Field" matched to a 2-in-1 group.
         _decide(connection, "rel-harbor", 2, group_title="Harbor Field / Elsewhere", first="2008", original=2008)
-        # The library owner's own decision on a compilation is never repaired.
-        _decide(connection, "rel-else", 3, group_title="Hits", secondary=["Compilation"], source="manual")
+        # The library owner's own decision is never repaired, not even on a 2-in-1 group.
+        _decide(connection, "rel-else", 3, group_title="Elsewhere / Hits", source="manual")
         # A plain album group: its year stands.
         _decide(connection, "rel-none", 4, group_title="Nothing", first="1991", original=1991)
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
@@ -91,7 +91,7 @@ def _years(setup_url):
     return decisions, proposals, marked
 
 
-def test_the_repair_clears_compilation_and_two_in_one_years_in_keyed_batches_and_marks_those_albums(monkeypatch):
+def test_the_repair_clears_and_marks_two_in_one_years_in_keyed_batches_and_keeps_a_compilations_year(monkeypatch):
     setup_url, repository, albums = _seeded(monkeypatch)
 
     progress = [repository.repair_original_years(limit=2, observed_at=NOW + timedelta(minutes=step))
@@ -100,11 +100,11 @@ def test_the_repair_clears_compilation_and_two_in_one_years_in_keyed_batches_and
     # Visible progress, one batch at a time, then the completion marker.
     assert [(p["checked"], p["total"], p["completed"]) for p in progress[:2]] == [(2, 3, False), (3, 3, True)]
     assert progress[2] is None
-    assert progress[1]["repaired"] == 2
+    assert progress[1]["repaired"] == 1
     decisions, proposals, marked = _years(setup_url)
-    assert decisions == {"rel-cedar": None, "rel-harbor": None, "rel-else": 1983, "rel-none": 1991}
-    assert proposals == {"rel-else", "rel-none"}
-    assert marked == {albums["cedar"], albums["harbor"]}
+    assert decisions == {"rel-cedar": 1983, "rel-harbor": None, "rel-else": 1983, "rel-none": 1991}
+    assert proposals == {"rel-cedar", "rel-else", "rel-none"}
+    assert marked == {albums["harbor"]}
 
 
 def test_the_repair_runs_once_and_resumes_where_an_interrupted_batch_left_off(monkeypatch):
@@ -185,8 +185,8 @@ def _queued(setup_url):
 def test_an_album_the_owner_kept_against_musicbrainz_is_never_repaired_or_queued(monkeypatch):
     setup_url, repository, _ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
-        # A compilation year the old rule took, and a disc without track evidence, both kept.
-        _decide(connection, "rel-cedar", 1, group_title="Best Of", secondary=["Compilation"])
+        # A 2-in-1 group's year the repair would clear, and a disc without track evidence, both kept.
+        _decide(connection, "rel-cedar", 1, group_title="Amber Cedar / Best Of")
         _release(connection, "rel-harbor", 2, title="Sunset", disc=2, signals=("track_count",))
         for album_key in ("rel-cedar", "rel-harbor"):
             connection.execute(

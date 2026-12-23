@@ -59,7 +59,13 @@ def matchable_tracks(tracks: list[dict[str, object]]) -> list[dict[str, object]]
     """The album's songs as a release lists them. A whole-disc image (``image``: a CUE sheet's
     source or a ".iso" rip) beside its own split tracks, and a pregap hidden track, are left out;
     when they were, untagged tracks whose numbers start again, in file order (``id``), are
-    numbered by disc (one folder of several CUE discs), keeping their tag (``tag_disc_number``)."""
+    numbered by disc (one folder of several CUE discs), keeping their tag (``tag_disc_number``). A CUE
+    sheet's song with no disc number is on its image's disc (``cue_disc``)."""
+    if any(track.get("cue_disc") and not track.get("disc_number") for track in tracks):
+        tracks = sorted((
+            {**track, "disc_number": int(track["cue_disc"]), "tag_disc_number": track.get("disc_number")}
+            if track.get("cue_disc") and not track.get("disc_number") else track for track in tracks),
+            key=lambda track: (int(track.get("disc_number") or 0) or 1000, int(track.get("track_number") or 0)))
     songs = [track for track in tracks
              if not (int(track.get("track_number") or 0) == 0
                      and 0 < float(track.get("duration_seconds") or 0) < _PREGAP_SECONDS)]

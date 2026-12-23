@@ -14,7 +14,7 @@ from pathlib import Path
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
 PINNED_VERSION = 12
-PINNED_FINGERPRINT = "978f18f13d2a905acbbf667d224e33ef25d8e71649da205824124eb40126a328"
+PINNED_FINGERPRINT = "31ba713cbd395e04fc5426f0f35471c0461a6296a9e2934e96c0082ae6282829"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
@@ -65,3 +65,5 @@ def test_every_matcher_version_declares_what_its_sweep_re_checks():
     assert sorted(RELEASE_MATCHER_SCOPES) == list(range(first, RELEASE_MATCHER_VERSION + 1))
     assert set(RELEASE_MATCHER_SCOPES.values()) <= {"all", "uncertain"}
     assert RELEASE_MATCHER_SCOPES[first] == "all"
+    # The edition rules of 12 (closest lengths, then the earliest) reach releases paired in order too.
+    assert RELEASE_MATCHER_SCOPES[12] == "all"

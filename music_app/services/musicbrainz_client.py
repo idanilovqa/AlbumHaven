@@ -769,15 +769,20 @@ class MusicBrainzClient:
 
     def browse_release_discs(self, mbid: object, *, max_pages: int = 3, page_size: int = 100) -> JsonDict:
         """An artist's releases with their discs (title, position, format, track count),
-        so a local album can match one disc of a box set."""
+        so a local album can match one disc of a box set. The largest artists' pages take the mirror longest: one
+        that runs out of time is asked again as half a page, and so are those after it."""
         normalized = _valid_mbid(mbid)
         if not normalized:
             return {"classification": "invalid_request", "releases": []}
         releases: list[JsonDict] = []
-        for page in range(max(1, int(max_pages))):
+        offset, end, limit = 0, max(1, int(max_pages)) * page_size, page_size
+        while offset < end:
             query = urllib.parse.urlencode({"artist": normalized, "inc": "media release-groups", "fmt": "json",
-                                            "limit": page_size, "offset": page * page_size})
+                                            "limit": limit, "offset": offset})
             payload, transport = self.get_json(f"{self.base_url}/release?{query}", self.user_agent)
+            if not isinstance(payload, dict) and transport.get("status") == "timeout" and limit == page_size > 1:
+                limit = page_size // 2
+                continue
             if not isinstance(payload, dict):
                 return {"classification": _transport_classification(transport), "releases": releases,
                         "transport": transport}
@@ -795,7 +800,8 @@ class MusicBrainzClient:
                                "format": _text(medium.get("format")), "track_count": _integer(medium.get("track-count"))}
                               for medium in raw.get("media") or [] if isinstance(medium, dict)],
                 })
-            if (page + 1) * page_size >= _integer(payload.get("release-count")):
+            offset += limit
+            if offset >= _integer(payload.get("release-count")):
                 break
         return {"classification": "complete" if releases else "not_found", "releases": releases}
 

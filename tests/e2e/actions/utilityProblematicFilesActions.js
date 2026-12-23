@@ -721,24 +721,53 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(this.utilityProblematicFilesTab.musicBrainzOpenEnteredArtistButton).toBeEnabled();
   }
 
-  // The new tab must ask for exactly this MusicBrainz address and hold no handle back to the app.
-  // Whether musicbrainz.org answers is outside the app, so the page is not waited on to load.
+  // The link opens exactly one new tab, which asks for exactly this MusicBrainz address and holds no handle to the
+  // app. Whether and when musicbrainz.org answers is outside the app, so nothing here waits for it: Playwright's popup
+  // event and an ordinary click both do. The browser itself names the new tab and whether it can reach its opener.
   async openMusicBrainzPopup(control, expectedUrl) {
     const page = this.utilityProblematicFilesTab.page;
-    const opened = page.waitForEvent('popup');
-    const navigation = page.context().waitForEvent('request', {
-      predicate: (request) => request.isNavigationRequest() && request.url() === expectedUrl,
-      timeout: 60000,
-    });
-    await control.click();
-    const [popup, request] = await Promise.all([opened, navigation]);
-    expect(request.frame()).toBe(popup.mainFrame());
-    // Asked of the browser, not of the tab's page: that site may keep navigating, and a read inside it then never
-    // completes. Playwright's popup.opener() cannot tell: it names the app page for a noopener tab too.
-    const session = await page.context().newCDPSession(popup);
-    const { targetInfo } = await session.send('Target.getTargetInfo');
-    expect(targetInfo.canAccessOpener, 'the new tab holds no handle to the app').toBe(false);
-    await popup.close();
+    const context = page.context();
+    const pageSession = await context.newCDPSession(page);
+    const { targetInfo: app } = await pageSession.send('Target.getTargetInfo');
+    await pageSession.detach();
+    const browserSession = await context.browser().newBrowserCDPSession();
+    const tabs = new Map();
+    const contextEvents = [];
+    const appRequests = new Set();
+    const onTarget = ({ targetInfo }) => {
+      if (targetInfo.openerId !== app.targetId) return;
+      tabs.set(targetInfo.targetId, tabs.get(targetInfo.targetId) !== false && targetInfo.canAccessOpener === false);
+    };
+    const onRequest = (request) => contextEvents.push({ request, answered: false });
+    const onResponse = (response) => contextEvents.push({ request: response.request(), answered: true });
+    const onAppRequest = (request) => appRequests.add(request);
+    // What the new tab asked for. Until the site answers, only the link can have made it ask for anything;
+    // afterwards the site may send its own tab anywhere.
+    const tabRequests = () => {
+      const events = contextEvents.filter(({ request }) => request.isNavigationRequest() && !appRequests.has(request));
+      const firstAnswer = events.findIndex(({ answered }) => answered);
+      return (firstAnswer < 0 ? events : events.slice(0, firstAnswer)).map(({ request }) => request.url());
+    };
+    browserSession.on('Target.targetCreated', onTarget);
+    browserSession.on('Target.targetInfoChanged', onTarget);
+    context.on('request', onRequest);
+    context.on('response', onResponse);
+    page.on('request', onAppRequest);
+    try {
+      await browserSession.send('Target.setDiscoverTargets', { discover: true });
+      await control.click({ noWaitAfter: true });
+      await expect.poll(() => tabs.size > 0 && tabRequests().length > 0, {
+        message: 'the link opens a new tab that asks for a page', timeout: 15000,
+      }).toBe(true);
+      for (const targetId of tabs.keys()) await browserSession.send('Target.closeTarget', { targetId });
+      expect(tabRequests(), 'the new tab asks for this address, once').toEqual([expectedUrl]);
+      expect([...tabs.values()], 'one new tab, with no handle to the app').toEqual([true]);
+    } finally {
+      context.off('request', onRequest);
+      context.off('response', onResponse);
+      page.off('request', onAppRequest);
+      await browserSession.detach();
+    }
   }
 
   async openEnteredMusicBrainzArtist(expectedUrl) {

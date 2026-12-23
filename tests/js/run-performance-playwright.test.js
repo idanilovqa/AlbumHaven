@@ -1460,7 +1460,8 @@ test('the performance job refuses an untrusted ci timing contract before it fetc
   const end = workflow.slice(start + 1).search(/\n  [a-z_0-9]+:\n/);
   const job = workflow.slice(start, start + 1 + end);
   const steps = job.slice(job.indexOf('\n    steps:\n')).split('\n      - name: ').slice(1).map((block) => block.split('\n')[0]);
-  assert.deepEqual(steps.slice(0, 2), ['Checkout pull request', 'Refuse an untrusted ci timing contract']);
+  // Only the git-only trusted base checkout comes between: it reads the checkout before any of its scripts run.
+  assert.deepEqual(steps.slice(0, 3), ['Checkout pull request', 'Checkout trusted fixture downloader', 'Refuse an untrusted ci timing contract']);
   assert.match(job, /- name: Refuse an untrusted ci timing contract\n {8}run: node scripts\/ci\/performance-ci-trust\.cjs\n/);
 });
 

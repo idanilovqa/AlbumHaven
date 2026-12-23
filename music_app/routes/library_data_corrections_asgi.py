@@ -14,6 +14,8 @@ import logging
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from music_app.services.app_logging import log_caught_off_event_loop
+
 _POLL_SECONDS = 60.0
 _LOGGER = logging.getLogger(__name__)
 
@@ -105,8 +107,9 @@ class LibraryDataCorrectionsWriter:
                 await self.write_pending()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                _LOGGER.exception("Library data corrections could not be written.")
+            except Exception as error:
+                await log_caught_off_event_loop(
+                    _LOGGER.exception, "Library data corrections could not be written.", error=error)
 
     async def write_pending(self) -> int:
         """Write every pending album's corrections; the number of albums written."""

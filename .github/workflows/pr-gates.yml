@@ -62,9 +62,48 @@ jobs:
           ref: ${{ github.sha }}
           path: album-haven-app
           persist-credentials: false
+          fetch-depth: 2
+
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      - name: Checkout trusted fixture downloader
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+          # Only this step's second path uses it, to fetch exactly the trusted base commit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
+          # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
+          # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
+          $source = 'the checkout'
+          if ($parent -ne $env:TRUSTED_BASE_SHA) {
+            $source = 'an authenticated fetch'
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            git fetch --quiet --no-tags --depth=1 origin $env:TRUSTED_BASE_SHA
+            $fetched = $LASTEXITCODE
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
+            if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
+          Remove-Item -LiteralPath $archive
+          "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
 
       - name: Refuse an untrusted ci timing contract
         run: node scripts/ci/performance-ci-trust.cjs
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Restore the cached library image
         id: library_image_cache
@@ -84,21 +123,6 @@ jobs:
         with:
           path: ${{ runner.temp }}\performance-library-raw-image
           key: performance-library-raw-image-fixtures-v1.0.30-production-calibration-8A2D3DF55A3944338D0D2948BFF21C873EC27DB21140527DF62E9F8EA42B5D97-migrations-${{ hashFiles('album-haven-app/migrations/postgres/**') }}-loader-${{ hashFiles('album-haven-app/scripts/ci/load-fixture-profile.py', 'album-haven-app/scripts/ci/functional-golden-image.py', 'album-haven-app/scripts/ci/functional_write_guard.py', 'album-haven-app/tests/e2e/support/localPostgresGuard.py', 'album-haven-app/tests/e2e/support/preloadedFixturePaths.py', 'album-haven-app/scripts/ci/bootstrap-windows-postgres.ps1', 'album-haven-app/scripts/postgres/**') }}
-
-      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
-      - name: Checkout trusted fixture downloader
-        if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
-        env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
-        run: |
-          git init --quiet $env:TRUSTED_ROOT
-          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
-          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
-          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
-          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
 
       - name: Fetch immutable performance fixture
         if: ${{ steps.library_image_cache.outputs.cache-hit != 'true' }}
@@ -196,7 +220,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -217,6 +241,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -321,7 +349,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android_instrumentation') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -362,6 +390,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Every Android test belongs to a leg
         run: python3 scripts/ci/android_connected_job.py coverage
@@ -579,7 +611,7 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_js') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -606,6 +638,10 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node scripts/ci/android-release-compatibility.cjs
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -685,7 +721,7 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_components') }}
     runs-on: windows-2025
     timeout-minutes: 30
     # Question 41 (owner-approved): three shards of spec files balanced by measured time
@@ -697,6 +733,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -770,12 +810,16 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_node_windows') }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -878,7 +922,7 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -892,6 +936,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1211,12 +1259,16 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_production_parity') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1243,7 +1295,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_phase7_auth == 'true' || needs.review_scope.outputs.run_phase7_admin == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_phase7_auth == 'true' || needs.review_scope.outputs.run_phase7_admin == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_phase7') }}
     runs-on: windows-2025
     timeout-minutes: 40
     outputs:
@@ -1252,6 +1304,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1425,7 +1481,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_phase7_admin == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_phase7_boundary') }}
     runs-on: windows-2025
     timeout-minutes: 40
     outputs:
@@ -1433,6 +1489,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1541,7 +1601,7 @@ jobs:
       - pr_agent_review
       - codex_review
       - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
     runs-on: windows-2025
     timeout-minutes: 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
@@ -1553,6 +1613,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -1670,7 +1734,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
@@ -1679,27 +1743,52 @@ jobs:
       # runner-exclusive packs run one lane to a job (question 27).
       max-parallel: 33
       matrix:
-        job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_json) }}
+        job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_run_json) }}
     steps:
       - name: Checkout pull request
         uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
-      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
+      # Only that commit's scripts/ci is unpacked, from the checkout's own history, not a second full checkout.
       - name: Checkout trusted fixture downloader
         env:
           TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           TRUSTED_ROOT: ${{ github.workspace }}\.trusted-ci
+          # Only this step's second path uses it, to fetch exactly the trusted base commit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          git init --quiet $env:TRUSTED_ROOT
-          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
-          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
-          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
-          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
+          # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
+          # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
+          # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
+          $source = 'the checkout'
+          if ($parent -ne $env:TRUSTED_BASE_SHA) {
+            $source = 'an authenticated fetch'
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            git fetch --quiet --no-tags --depth=1 origin $env:TRUSTED_BASE_SHA
+            $fetched = $LASTEXITCODE
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
+            if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
+          Remove-Item -LiteralPath $archive
+          "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
+
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Fetch functional fixture
         env:
@@ -1825,7 +1914,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_performance_ci') }}
     runs-on: windows-2025
     defaults:
       run:
@@ -1834,7 +1923,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_json) }}
+        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}
     steps:
       - name: Checkout pull request
         uses: actions/checkout@v5
@@ -1842,26 +1931,51 @@ jobs:
           ref: ${{ github.sha }}
           path: album-haven-app
           persist-credentials: false
+          fetch-depth: 2
+
+      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
+      # Only that commit's scripts/ci is unpacked, from the checkout's own history, not a second full checkout.
+      - name: Checkout trusted fixture downloader
+        env:
+          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
+          # Only this step's second path uses it, to fetch exactly the trusted base commit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout (fetch-depth 2) already holds the trusted base when it is the tested commit's first parent:
+          # the merge ref's base, or main's previous tip for a merge pushed alone. Otherwise (the event's base lags
+          # the merge ref, or a push carried several commits) the step fetches exactly that commit, authenticated:
+          # an anonymous fetch from github.com can answer 403 (run 51074597324). It runs straight after the checkout,
+          # before any script of the tested commit could write refs/replace or .git/config.
+          $parent = git --no-replace-objects rev-parse HEAD^1
+          if ($LASTEXITCODE -ne 0) { throw "Could not read the tested commit's first parent" }
+          $source = 'the checkout'
+          if ($parent -ne $env:TRUSTED_BASE_SHA) {
+            $source = 'an authenticated fetch'
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:GITHUB_TOKEN"))
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            git fetch --quiet --no-tags --depth=1 origin $env:TRUSTED_BASE_SHA
+            $fetched = $LASTEXITCODE
+            Remove-Item Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0
+            if ($fetched -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'trusted-ci.zip'
+          git --no-replace-objects archive --format=zip "--output=$archive" $env:TRUSTED_BASE_SHA -- scripts/ci
+          if ($LASTEXITCODE -ne 0) { throw "Could not read scripts/ci from trusted base commit $env:TRUSTED_BASE_SHA" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:TRUSTED_ROOT
+          Remove-Item -LiteralPath $archive
+          "Trusted base $env:TRUSTED_BASE_SHA (first parent $parent) from $source"
 
       # The ci timing contract runs only on a pull request, a merge-queue group for main or the merged head pushed to main;
       # anything else stops here, before a fixture is fetched or prepared.
       - name: Refuse an untrusted ci timing contract
         run: node scripts/ci/performance-ci-trust.cjs
 
-      # The secret-bearing fixture fetch runs the base commit's downloader, never pull-request code.
-      # A sparse, blob-filtered fetch of that commit materializes only scripts/ci instead of a second full checkout.
-      - name: Checkout trusted fixture downloader
-        env:
-          TRUSTED_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-          TRUSTED_ROOT: ${{ github.workspace }}\album-haven-trusted-ci
-        run: |
-          git init --quiet $env:TRUSTED_ROOT
-          git -C $env:TRUSTED_ROOT remote add origin "${{ github.server_url }}/${{ github.repository }}"
-          git -C $env:TRUSTED_ROOT sparse-checkout set --cone scripts/ci
-          git -C $env:TRUSTED_ROOT fetch --quiet --no-tags --depth=1 --filter=blob:none origin $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not fetch trusted base commit $env:TRUSTED_BASE_SHA" }
-          git -C $env:TRUSTED_ROOT checkout --quiet --detach $env:TRUSTED_BASE_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not check out trusted base commit $env:TRUSTED_BASE_SHA" }
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
 
       - name: Check out pinned artwork-diversity generator
         if: matrix.shard == 'gallery-artwork-diversity'
@@ -2608,6 +2722,12 @@ jobs:
       functional_shards_json: ${{ steps.classify.outputs.functional_shards_json }}
       functional_jobs_json: ${{ steps.classify.outputs.functional_jobs_json }}
       performance_shards_json: ${{ steps.classify.outputs.performance_shards_json }}
+      # Main-run reuse (scripts/ci/main-reuse.cjs): on a push to main, what the pull request's run already proved,
+      # and the functional and performance legs still to run. Elsewhere nothing is reused.
+      reuse_json: ${{ steps.reuse.outputs.reuse_json || 'null' }}
+      reused_jobs_json: ${{ steps.reuse.outputs.reused_jobs_json || '[]' }}
+      functional_jobs_run_json: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.classify.outputs.functional_jobs_json }}
+      performance_shards_run_json: ${{ steps.reuse.outputs.performance_shards_run_json || steps.classify.outputs.performance_shards_json }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
@@ -2686,6 +2806,80 @@ jobs:
           PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: node scripts/ci/classify-pr-review-scope.cjs
+
+      # A merge-candidate run records its selection in an artifact name, so that main can reuse it only when main
+      # selects exactly the same jobs (scripts/ci/main-reuse.cjs).
+      - name: Name the recorded pipeline selection
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.classify.outputs.pipeline_mode == 'full' }}
+        id: selection
+        env:
+          SELECTION_PIPELINE_MODE: ${{ steps.classify.outputs.pipeline_mode }}
+          SELECTION_SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
+          SELECTION_CHANGE_CLASS: ${{ steps.classify.outputs.change_class }}
+          SELECTION_SELECTED_JOBS_JSON: ${{ steps.classify.outputs.selected_jobs_json }}
+          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ steps.classify.outputs.functional_jobs_json }}
+          SELECTION_PERFORMANCE_SHARDS_JSON: ${{ steps.classify.outputs.performance_shards_json }}
+          SELECTION_RUN_FUNCTIONAL: ${{ steps.classify.outputs.run_functional }}
+          SELECTION_RUN_PERFORMANCE: ${{ steps.classify.outputs.run_performance }}
+          SELECTION_RUN_PHASE7_AUTH: ${{ steps.classify.outputs.run_phase7_auth }}
+          SELECTION_RUN_PHASE7_ADMIN: ${{ steps.classify.outputs.run_phase7_admin }}
+          SELECTION_RUN_MOBILE_E2E: ${{ steps.classify.outputs.run_mobile_e2e }}
+          SELECTION_RUN_ANDROID: ${{ steps.classify.outputs.run_android }}
+          SELECTION_RUN_TEST_JS: ${{ steps.classify.outputs.run_test_js }}
+          SELECTION_RUN_COMPONENTS: ${{ steps.classify.outputs.run_components }}
+          SELECTION_RUN_NODE_WINDOWS: ${{ steps.classify.outputs.run_node_windows }}
+          SELECTION_RUN_PYTHON: ${{ steps.classify.outputs.run_python }}
+          SELECTION_RUN_PRODUCTION_PARITY: ${{ steps.classify.outputs.run_production_parity }}
+          SELECTION_FOCUSED_STAGE: ${{ steps.classify.outputs.focused_stage }}
+          SELECTION_FOCUSED_RUN_CASES_JSON: ${{ steps.classify.outputs.focused_run_cases_json }}
+          SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
+        run: |
+          node scripts/ci/main-reuse.cjs selection-artifact
+          echo "Merge-candidate selection of run $GITHUB_RUN_ID" > "$RUNNER_TEMP/pipeline-selection.txt"
+
+      - name: Record the pipeline selection
+        if: ${{ steps.selection.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.selection.outputs.name }}
+          path: ${{ runner.temp }}/pipeline-selection.txt
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      # A push to main whose tree a merge-candidate run of its pull request already tested runs only what that run
+      # did not prove. Any doubt or API error runs everything; CI_MAIN_REUSE=off or a "CI-Full-Run: true" trailer
+      # forces the complete run.
+      - name: Decide main-run reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.classify.outputs.pipeline_mode == 'full' }}
+        id: reuse
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          CI_MAIN_REUSE: ${{ vars.CI_MAIN_REUSE }}
+          SELECTION_PIPELINE_MODE: ${{ steps.classify.outputs.pipeline_mode }}
+          SELECTION_SKIP_TESTS: ${{ steps.classify.outputs.skip_tests }}
+          SELECTION_CHANGE_CLASS: ${{ steps.classify.outputs.change_class }}
+          SELECTION_SELECTED_JOBS_JSON: ${{ steps.classify.outputs.selected_jobs_json }}
+          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ steps.classify.outputs.functional_jobs_json }}
+          SELECTION_PERFORMANCE_SHARDS_JSON: ${{ steps.classify.outputs.performance_shards_json }}
+          SELECTION_RUN_FUNCTIONAL: ${{ steps.classify.outputs.run_functional }}
+          SELECTION_RUN_PERFORMANCE: ${{ steps.classify.outputs.run_performance }}
+          SELECTION_RUN_PHASE7_AUTH: ${{ steps.classify.outputs.run_phase7_auth }}
+          SELECTION_RUN_PHASE7_ADMIN: ${{ steps.classify.outputs.run_phase7_admin }}
+          SELECTION_RUN_MOBILE_E2E: ${{ steps.classify.outputs.run_mobile_e2e }}
+          SELECTION_RUN_ANDROID: ${{ steps.classify.outputs.run_android }}
+          SELECTION_RUN_TEST_JS: ${{ steps.classify.outputs.run_test_js }}
+          SELECTION_RUN_COMPONENTS: ${{ steps.classify.outputs.run_components }}
+          SELECTION_RUN_NODE_WINDOWS: ${{ steps.classify.outputs.run_node_windows }}
+          SELECTION_RUN_PYTHON: ${{ steps.classify.outputs.run_python }}
+          SELECTION_RUN_PRODUCTION_PARITY: ${{ steps.classify.outputs.run_production_parity }}
+          SELECTION_FOCUSED_STAGE: ${{ steps.classify.outputs.focused_stage }}
+          SELECTION_FOCUSED_RUN_CASES_JSON: ${{ steps.classify.outputs.focused_run_cases_json }}
+          SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
+        run: node scripts/ci/main-reuse.cjs decide
 
       - name: Record owner-requested review waiver
         if: ${{ github.event_name == 'pull_request' && steps.classify.outputs.skip_reviews == 'true' }}
@@ -3387,6 +3581,10 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
+      - name: Sample this machine's CPU speed
+        run: node scripts/ci/cpu-sample.cjs
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -3480,9 +3678,12 @@ jobs:
         with:
           ref: ${{ (github.event_name == 'push' || github.event_name == 'merge_group') && github.sha || format('refs/pull/{0}/merge', github.event.pull_request.number) }}
           persist-credentials: false
+          # Verify main-run reuse checks that main's previous tip is inside the reused run's head. (A string: a bare 0
+          # is falsy in an expression.)
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Set up Node.js for Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -3498,10 +3699,19 @@ jobs:
           pattern: foundation-versions-python-windows-*
           path: ${{ runner.temp }}/python-shards
 
+      - name: Download Python contract evidence from the reused run
+        if: ${{ github.event_name == 'push' && contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: foundation-versions-python-windows-*
+          path: ${{ runner.temp }}/python-shards
+          run-id: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
+          github-token: ${{ github.token }}
+
       # Every Python bounded-interaction contract must have measured its own
       # registered entry in one of the Python shards.
       - name: Verify bounded interaction Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
@@ -3510,6 +3720,36 @@ jobs:
           done > "$evidence"
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
+
+      # The gate's own check of scope's reuse claim: the named run must still prove every job and leg main skipped.
+      - name: Verify main-run reuse
+        if: ${{ github.event_name == 'push' && needs.review_scope.outputs.reuse_json != 'null' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.before }}
+          REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
+          SELECTION_PIPELINE_MODE: ${{ needs.review_scope.outputs.pipeline_mode }}
+          SELECTION_SKIP_TESTS: ${{ needs.review_scope.outputs.skip_tests }}
+          SELECTION_CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
+          SELECTION_SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
+          SELECTION_FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
+          SELECTION_PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
+          SELECTION_RUN_FUNCTIONAL: ${{ needs.review_scope.outputs.run_functional }}
+          SELECTION_RUN_PERFORMANCE: ${{ needs.review_scope.outputs.run_performance }}
+          SELECTION_RUN_PHASE7_AUTH: ${{ needs.review_scope.outputs.run_phase7_auth }}
+          SELECTION_RUN_PHASE7_ADMIN: ${{ needs.review_scope.outputs.run_phase7_admin }}
+          SELECTION_RUN_MOBILE_E2E: ${{ needs.review_scope.outputs.run_mobile_e2e }}
+          SELECTION_RUN_ANDROID: ${{ needs.review_scope.outputs.run_android }}
+          SELECTION_RUN_TEST_JS: ${{ needs.review_scope.outputs.run_test_js }}
+          SELECTION_RUN_COMPONENTS: ${{ needs.review_scope.outputs.run_components }}
+          SELECTION_RUN_NODE_WINDOWS: ${{ needs.review_scope.outputs.run_node_windows }}
+          SELECTION_RUN_PYTHON: ${{ needs.review_scope.outputs.run_python }}
+          SELECTION_RUN_PRODUCTION_PARITY: ${{ needs.review_scope.outputs.run_production_parity }}
+          SELECTION_FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
+          SELECTION_FOCUSED_RUN_CASES_JSON: ${{ needs.review_scope.outputs.focused_run_cases_json }}
+          SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ needs.review_scope.outputs.focused_performance_targets_json }}
+        run: |
+          HEAD_TREE="$(git rev-parse 'HEAD^{tree}')" node scripts/ci/main-reuse.cjs verify | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Validate trusted cloud conclusion
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
@@ -3533,7 +3773,8 @@ jobs:
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
-          FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_json }}
+          FUNCTIONAL_JOBS_JSON: ${{ needs.review_scope.outputs.functional_jobs_run_json }}
+          REUSE_JSON: ${{ needs.review_scope.outputs.reuse_json }}
           REVIEW_SCOPE_RESULT: ${{ needs.review_scope.result }}
           REVIEW_PREREQUISITES_RESULT: ${{ needs.review_prerequisites.result }}
           REVIEW_MODE: ${{ needs.review_scope.outputs.mode }}
@@ -3544,6 +3785,8 @@ jobs:
         run: |
           $input = @{
             mode = "trusted"
+            event = $env:GITHUB_EVENT_NAME
+            reuseJson = $env:REUSE_JSON
             isDraft = $env:IS_DRAFT | ConvertFrom-Json
             pipelineMode = $env:PIPELINE_MODE
             reviewMode = $env:REVIEW_MODE

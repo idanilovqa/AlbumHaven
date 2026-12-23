@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.log_history import HistoryScope, history_scope_for_request
 
 import asyncio
@@ -872,8 +873,9 @@ async def _update_cover_listing_after_write(request: Request, album_root, track_
         if removed is not None:
             await run_in_threadpool(inventory.remove_path, removed)
         await run_in_threadpool(inventory.invalidate_paths, set(track_paths))
-    except Exception:
-        LOGGER.exception("Could not refresh local artwork inventory after a committed cover write.")
+    except Exception as error:
+        await log_caught_off_event_loop(
+            LOGGER.exception, "Could not refresh local artwork inventory after a committed cover write.", error=error)
 
 
 def _album_id(album: Mapping[str, object]) -> int | None:
@@ -1929,8 +1931,10 @@ async def albums_selected_covers_save(request: Request, album_ref: str) -> JSONR
                 record_local_cover_provenance, config,
                 library_id=request.state.current_actor.current_library_id, provenance=downloads.provenance,
             )
-        except Exception:
-            logging.getLogger(__name__).exception("Could not record the provider of a downloaded cover.")
+        except Exception as error:
+            await log_caught_off_event_loop(
+                logging.getLogger(__name__).exception, "Could not record the provider of a downloaded cover.",
+                error=error)
     # Which lookup and provider each saved cover came from, including downloaded online covers.
     provenance = {
         item["selection_id"]: (
@@ -3058,8 +3062,8 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
             for field in ("url", "thumbnail_url")
         }
 
-    def save_failed() -> JSONResponse:
-        _app_logger(request).exception("Second artbox save failed")
+    async def save_failed(error: Exception) -> JSONResponse:
+        await log_caught_off_event_loop(_app_logger(request).exception, "Second artbox save failed", error=error)
         return _json_response(({"ok": False, "error": "Selected art could not be saved."}, 500))
 
     resolved_sources = iter(resolved_local)
@@ -3083,8 +3087,8 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
             chosen_images = await run_in_threadpool(_read_chosen_images, config, local_paths)
         except FileNotFoundError:
             return _chosen_image_changed_response()
-        except Exception:
-            return save_failed()
+        except Exception as error:
+            return await save_failed(error)
     actor = getattr(request.state, "current_actor", None)
     repository = AlbumAdditionalArtworkRepository(config)
     selection = {
@@ -3108,8 +3112,8 @@ async def utilities_cover_lookup_additional_artwork(request: Request) -> JSONRes
         return _chosen_image_changed_response(exc)
     except ValueError as exc:
         return _json_response(({"ok": False, "error": str(exc)}, 400))
-    except Exception:
-        return save_failed()
+    except Exception as error:
+        return await save_failed(error)
     return JSONResponse({"ok": True, "album_id": album_id, "additional_artworks": artworks})
 
 
@@ -3284,9 +3288,10 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
     if inventory_worker is not None:
         try:
             await run_in_threadpool(inventory_worker.invalidate_paths, written_paths)
-        except Exception:
-            logger.exception(
-                "Local cover inventory invalidation failed after pasted cover save committed"
+        except Exception as error:
+            await log_caught_off_event_loop(
+                logger.exception, "Local cover inventory invalidation failed after pasted cover save committed",
+                error=error,
             )
             schedule_retry = getattr(
                 inventory_worker,
@@ -3296,9 +3301,9 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
             if callable(schedule_retry):
                 try:
                     await run_in_threadpool(schedule_retry, written_paths)
-                except Exception:
-                    logger.exception(
-                        "Failed to schedule local cover inventory invalidation retry"
+                except Exception as error:
+                    await log_caught_off_event_loop(
+                        logger.exception, "Failed to schedule local cover inventory invalidation retry", error=error,
                     )
     task_id = str(payload.get("task_id") or "").strip()
     try:
@@ -3321,8 +3326,9 @@ async def utilities_cover_lookup_pasted_image_save(request: Request) -> JSONResp
                 album_context.track_paths,
                 config=config,
             )
-    except Exception:
-        logger.exception("Failed to reconcile pasted cover with lookup notifications")
+    except Exception as error:
+        await log_caught_off_event_loop(
+            logger.exception, "Failed to reconcile pasted cover with lookup notifications", error=error)
         actioned_tasks = []
     return JSONResponse(
         {

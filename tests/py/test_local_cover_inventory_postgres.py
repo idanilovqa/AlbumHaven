@@ -261,14 +261,23 @@ def test_local_inventory_context_revisions_leases_and_confirmed_empty(monkeypatc
         assert pending["retry_in"] is None
         assert 0 < repository.next_pending(root_key(root))["retry_in"] <= 300
         assert repository.publish(root, pending["revision"], [])
-        assert repository.get(root) == {
+        published = repository.get(root)
+        version = published.pop("version")
+        assert version.isdigit()
+        assert published == {
             "candidates": [], "error": None, "available": True, "complete": True, "unsigned": False}
 
+        # The version names one publish: an invalidation, or a publish of a superseded revision, keeps it.
         repository.invalidate_paths([str(root / "new-cover.png")])
         assert repository.root_for_tracks(paths) == Path(root_key(root))
         assert repository.get(root) == {"candidates": [], "error": None, "available": True, "complete": False,
-                                         "unsigned": False}
+                                         "unsigned": False, "version": version}
         assert repository.publish(root, pending["revision"], []) is False
+        assert repository.get(root)["version"] == version
+        reread = repository.next_pending(root_key(root))
+        assert reread["retry_in"] is None
+        assert repository.publish(root, reread["revision"], [])
+        assert repository.get(root)["version"] != version
         repository.invalidate_paths(paths, context_changed=True)
         assert repository.root_for_tracks(paths) is None
     finally:

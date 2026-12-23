@@ -2187,7 +2187,8 @@ def artistless_decisions(context: dict[str, object], outcome: dict[str, object])
     """An album with no local artist (a compilation, an "A / B" split), searched by its album
     artist's name: a decision stands only on its track list, or every length in place, and on more than one
     song. A split's release must credit every side, on the album or on its songs, or the duo as one artist;
-    a side credited nowhere needs the titles, count, lengths and year all to agree. Anything less stays
+    a side credited nowhere needs the titles, count and lengths all to agree, and the year or every song in
+    title and length (``_every_song_fits``). Anything less stays
     unresolved, never a guess."""
     local_name = str(context.get("local_name") or "")
     sides = [] if names_no_artist(local_name) else collaboration_participants(local_name)
@@ -2204,14 +2205,25 @@ def artistless_decisions(context: dict[str, object], outcome: dict[str, object])
             if not signals & {"track_list", "lengths_proven"} or len(album.get("tracks") or ()) < 2:
                 result = _unresolved(album, "title_only")
             elif len(sides) > 1 and not (result.get("state") == "release" and (
-                    _sides_credited(local_name, sides, release, signals)
+                    _sides_credited(local_name, sides, release, signals, every_song=_every_song_fits(album, result))
                     or any(same_collaboration(local_name, part.get("artist_name")) for part in credit))):
                 result = _unresolved(album, "artist_differs")
         decided.append(result)
     return {**outcome, "albums": decided}
 
 
-def _sides_credited(local_name: str, sides: list[str], release: dict[str, object], signals: set[str]) -> bool:
+def _every_song_fits(album: dict[str, object], result: dict[str, object]) -> bool:
+    """Three songs or more, each paired in the release's order with its own track, within 3 s of its length."""
+    edition = result.get("edition") or {}
+    pairing = edition.get("track_pairing") or []
+    return edition.get("match_quality") == "order_exact" and len(album.get("tracks") or ()) == len(pairing) >= 3 \
+        and not edition.get("unpaired_release_positions") and all(
+            entry.get("length_delta_s") is not None and abs(entry["length_delta_s"]) <= 3 and not entry.get("joined")
+            for entry in pairing)
+
+
+def _sides_credited(local_name: str, sides: list[str], release: dict[str, object], signals: set[str],
+                    *, every_song: bool = False) -> bool:
     """Whether the release credits the sides of a split, on the album or on its songs. A credited artist whose
     whole name is in the album artist's ("Mira y Tomas") covers the sides that name was split into."""
     credits = [release.get("artist_credit") or [], *(
@@ -2221,7 +2233,7 @@ def _sides_credited(local_name: str, sides: list[str], release: dict[str, object
     held = [name for part in entries for name in map(fold, part) if name and f" {name} " in whole]
     named = [credit_names_artist(side, list(entries.values())) or any(f" {fold(side)} " in f" {name} " for name in held)
              for side in sides]
-    return all(named) or any(named) and _CERTAIN_SIGNALS | {"durations", "year"} <= signals
+    return all(named) or any(named) and _CERTAIN_SIGNALS | {"durations"} <= signals and ("year" in signals or every_song)
 
 
 def names_no_artist(local_name: object) -> bool:

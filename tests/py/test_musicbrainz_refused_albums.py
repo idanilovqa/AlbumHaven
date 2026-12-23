@@ -370,3 +370,35 @@ def test_a_second_copy_with_a_song_ripped_or_spelled_differently_is_paired_once_
     # Half of the lengths differ: another edition, not a copy.
     longer = [(number, {"duration_seconds": 400.0}) for number in (1, 2, 3)]
     assert paired(*longer) == ([], [[900150 + number for number in range(1, 7)]])
+
+
+def test_a_side_credited_nowhere_needs_every_song_in_title_and_length_where_the_year_differs():
+    songs = [("Copper Tide", 200), ("Willow Stair", 240), ("Slow Ember", 305)]
+
+    def state(delta=0.0, signals=("durations", "track_count", "track_list"), name="Mira Solane / Tomas Verrin"):
+        pairing = [{"local_track_id": 900101 + number, "release_disc": 1, "release_position": number + 1,
+                    "length_delta_s": delta, "joined": False} for number in range(3)]
+        outcome = {"releases": {"r": {"artist_credit": [{"name": "Mira Solane", "artist_name": "Mira Solane"}], "media": []}},
+                   "albums": [{"local_album_id": 900001, "state": "release", "release_mbid": "r", "signals": list(signals),
+                               "edition": {"match_quality": "order_exact", "track_pairing": pairing,
+                                           "unpaired_release_positions": []}}]}
+        context = {"local_name": name, "albums": [{"id": 900001, "title": "Tide", "tracks": _files(songs)}]}
+        return artistless_decisions(context, outcome)["albums"][0]["state"]
+
+    assert state() == "release"
+    assert state(delta=5.0) == "unresolved", "one length off: the year has to agree"
+    assert state(delta=5.0, signals=("durations", "track_count", "track_list", "year")) == "release"
+    assert state(name="Ilse Marrow / Tomas Verrin") == "unresolved", "no side credited"
+
+
+def test_titles_said_twice_pair_at_their_places_when_another_transfer_shifts_the_lengths():
+    listed = [("Glass Harbour", 278), ("North Lantern Road", 181), ("Slow Ember", 257), ("Glass Harbour", 285),
+              ("North Lantern Road", 181), ("Slow Ember", 257)]
+    longer = [287, 187, 269, 293, 187, 268]
+    release = {"media": [{"position": 1, "tracks": _listed(listed)}]}
+    paired = pair_tracks(_files([(title, length) for (title, _), length in zip(listed, longer)]), release)
+    assert paired["quality"] == "order_exact"
+    assert [entry["release_position"] for entry in paired["pairing"]] == [1, 2, 3, 4, 5, 6]
+    # A length far off its place is another song under that name.
+    far = pair_tracks(_files([(title, length) for (title, _), length in zip(listed, [287, 187, 700, 293, 187, 268])]), release)
+    assert len(far["pairing"]) < 6

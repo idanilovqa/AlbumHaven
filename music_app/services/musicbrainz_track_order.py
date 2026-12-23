@@ -320,6 +320,14 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     for index, other in _in_order_pairs(left, free, {(index, other) for index in left for other in free
                                                      if leftover_fits(index, other)}):
         pairs[index] = other
+    # Every title the release's at its own place, some said twice ("Glass Harbour" at 2 and 8) and another
+    # transfer's lengths: the places say which is which, where the lengths would leave songs over.
+    over = [index for index in range(len(local_tracks)) if index not in pairs]
+    if over and len(local_tracks) == len(remote) and all(len(titled[index]) > 1 for index in over) and not splits and all(
+            index in titled[index] and gap(index, index) <= max(
+                _TITLED_OFF_SECONDS, _TITLED_OFF_SHARE * float(remote[index].get("length") or 0) / 1000)
+            for index in range(len(local_tracks))):
+        pairs, misnamed = {index: index for index in range(len(local_tracks))}, set()
     taken = set(pairs.values()) | covered
     # Order is judged by the release positions the files pair with, in the files' own order: a
     # gap (a release track no file holds), an extra file or one disc of a larger release is no

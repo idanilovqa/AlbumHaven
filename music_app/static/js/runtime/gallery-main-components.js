@@ -493,8 +493,8 @@ function buildGalleryBarHtml(config = {}) {
 
 // The Series view's Gallery Bar (approved 2 and 4B). One series: its name and i, then
 // "Album series • N albums" under it; a phone keeps the band header's "• N albums" and no
-// subheader. All series: "Series" with its totals, like the artist gallery.
-// One series' edit icon, on the name line after its i, opens the Series or Featured In
+// subheader. A series with no albums here is "Series" with its totals.
+// The series' edit icon, on the name line after its i, opens the Series or Featured In
 // menu, for whoever may change a series' type.
 function resolveSeriesGalleryBarContent({ series = null, seriesCount = 0, albumCount = 0, mobile = false, canEditKind = false } = {}) {
   if (!series) {

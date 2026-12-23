@@ -58,6 +58,28 @@ def test_an_mp3_in_one_file_gets_one_split_waiting(monkeypatch):
     assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
 
 
+def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_its_plain_name(monkeypatch):
+    """A track row left behind by files moved away long ago (its only file stale, of the same name) is not one of
+    the album's files: the album is still one file, its row shows the plain name, and its plan is the live file's."""
+    setup_url, repository, _library_id = _one_file_album(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
+            " duration_seconds, metadata) select library_id, album_id, artist_id, 'rel-cedar-left', 'Harbor Gate',"
+            " 1, 600, '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1'")
+        connection.execute(
+            "insert into library.local_track_files (track_id, library_root_id, private_path, scan_cache_stale)"
+            " select tracks.id, files.library_root_id, '/fixture-library/Old Copy/Amber Cedar.mp3', true"
+            " from library.local_tracks tracks, library.local_track_files files"
+            " join library.local_tracks live on live.id = files.track_id and live.track_key = 'rel-cedar-1'"
+            " where tracks.track_key = 'rel-cedar-left'")
+    repository.refresh(observed_at=NOW)
+
+    assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+    assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=0)["path"] == \
+        "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"
+
+
 def test_the_split_plan_carries_the_librarys_convert_rare_lossless_formats_choice(monkeypatch):
     setup_url, repository, library_id = _one_file_album(monkeypatch)
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] is None, "nothing stored: FLAC"

@@ -123,7 +123,13 @@ _PROGRESS_LOCK = threading.Lock()
 
 
 def progress(config: Mapping[str, object]) -> str | None:
-    """The running passes' last progress line in this process, for /status; None when none runs here."""
+    """The running passes' last progress line, for /status; None when none runs. In worker mode it is the live
+    job's (one read of the live-kind index): a queued job reads as starting."""
+    from music_app.worker import job_store, web_runs_background
+
+    if not web_runs_background(config):
+        job = job_store(config).live_job(JOB_KIND)
+        return None if job is None else str((job.get("progress") or {}).get("line") or "Starting")
     with _PROGRESS_LOCK:
         return _PROGRESS.get(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""))
 
@@ -181,6 +187,8 @@ class GroupingPasses:
             report: Callable[[str], None] | None = None) -> bool:
         identity = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         stop_requested = self._stop.is_set if stopped is None else (lambda: self._stop.is_set() or stopped())
+        with _PROGRESS_LOCK:
+            _PROGRESS[identity] = "Starting"
 
         def reported(line: str) -> None:
             with _PROGRESS_LOCK:

@@ -4555,18 +4555,24 @@ _SEMANTIC_IDENTITY_CONFLICTS_SQL = """
     select incoming.album_key, existing.album_key as existing_album_key
     from incoming
     join bootstrap_context on true
-    join library.local_artists as artists
-      on artists.library_id = bootstrap_context.library_id
-     and artists.artist_key = incoming.artist_key
-    join library.local_albums as existing
-      on existing.library_id = bootstrap_context.library_id
-     and existing.artist_id = artists.id
-     and lower(btrim(existing.title)) = lower(btrim(incoming.title))
-     and existing.release_year is not distinct from incoming.release_year
-     and lower(btrim(coalesce(existing.metadata ->> 'edition', '')))
-         = lower(btrim(coalesce(incoming.edition, '')))
-     and existing.semantic_identity_discriminator = ''
-     and existing.album_key <> incoming.album_key
+    -- Keyed per incoming album (offset 0): without statistics the planner read every album of the library.
+    cross join lateral (
+      select artists.id from library.local_artists as artists
+      where artists.library_id = bootstrap_context.library_id
+        and artists.artist_key = incoming.artist_key offset 0
+    ) as artists
+    cross join lateral (
+      select albums.album_key from library.local_albums as albums
+      where albums.library_id = bootstrap_context.library_id
+        and albums.artist_id = artists.id
+        and nullif(btrim(albums.title), '') is not null
+        and lower(btrim(albums.title)) = lower(btrim(incoming.title))
+        and albums.release_year is not distinct from incoming.release_year
+        and lower(btrim(coalesce(albums.metadata ->> 'edition', '')))
+            = lower(btrim(coalesce(incoming.edition, '')))
+        and albums.semantic_identity_discriminator = ''
+        and albums.album_key <> incoming.album_key offset 0
+    ) as existing
     where nullif(btrim(incoming.title), '') is not null
 """
 

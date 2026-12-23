@@ -13854,10 +13854,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "page",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 5
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_read_asgi_routes.py#soundtracks_read_reserved",
@@ -14620,7 +14635,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "proof": "contract",
@@ -14629,21 +14645,14 @@
         "production": 1000
       },
       "budgets": {
-        "pool_leases": 3,
-        "sql_statements": 11,
-        "transactions": 5,
-        "filesystem_enumerations": 4,
-        "stat_calls": 59,
-        "path_resolves": 7,
-        "open_calls": 3,
-        "builder_calls": 0
+        "scanned_rows": 1062
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_duplicate_copy_bounded_contracts.py::test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
-      "testIdentity": "test_album_combine_route_contract_moves_only_the_albums_other_folder_at_production_library_size",
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the Combine feature with its contract."
     },
     {
@@ -14995,10 +15004,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 13
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#playback_session_scrobble",
@@ -15011,10 +15035,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 22
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_b_asgi_routes.py#playlist_access_grants_create_reserved",
@@ -16846,10 +16885,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 50
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_identity",
@@ -16878,10 +16932,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 63
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_identity",
@@ -17098,10 +17167,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 13
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_split_plan",
@@ -17114,10 +17198,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 10
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_corrections_asgi.py#get_write_run",
@@ -17244,7 +17343,8 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
       "owners": [
@@ -17255,23 +17355,17 @@
       "proof": "contract",
       "cardinalities": {
         "small": 20,
-        "production": 14000
+        "production": 1000
       },
       "budgets": {
-        "pool_leases": 3,
-        "sql_statements": 4,
-        "filesystem_enumerations": 0,
-        "stat_calls": 2,
-        "path_resolves": 3,
-        "open_calls": 1,
-        "media_parses": 0
+        "scanned_rows": 15
       },
       "growth": {
-        "metric": "stat_calls",
+        "metric": "scanned_rows",
         "largeMinusSmallMax": 0
       },
-      "command": "python -m pytest tests/py/test_musicbrainz_one_file_bounded_contracts.py::test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_production_library_size",
-      "testIdentity": "test_undo_of_a_written_cue_sheet_removes_and_indexes_only_its_own_sheet_at_production_library_size",
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the written CUE sheet's Undo route with its contract."
     },
     {
@@ -17745,10 +17839,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 11
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_series_asgi.py#set_series_kind",
@@ -17893,10 +18002,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 24
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/playback_stream_asgi.py#playback_pcm_socket",

@@ -41,7 +41,7 @@ const { PERFORMANCE_PROFILES } = require('./resolve-ci-shard.cjs');
 const { targetVariants } = require('../run-performance-playwright.cjs');
 const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readPlanLanes, readRegistry } = require('./plan-functional-suite.cjs');
-const { chooseFunctionalTarget, predictRun } = require('./plan-run-model.cjs');
+const { MODEL: RUN_MODEL, chooseFunctionalTarget, predictRun } = require('./plan-run-model.cjs');
 const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
@@ -74,11 +74,8 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   planned.run = {
     functionalTargetSeconds: target?.targetSeconds ?? null,
     candidates: target?.candidates ?? [],
-    medianMinutes: Math.round(predicted.medianMinutes * 100) / 100,
-    p90Minutes: Math.round(predicted.p90Minutes * 100) / 100,
-    slowestFunctionalP90Minutes: Math.round(predicted.slowestFunctionalP90Minutes * 100) / 100,
-    testsEndMedianMinutes: Math.round(predicted.testsEndMedianMinutes * 100) / 100,
-    testsEndP90Minutes: Math.round(predicted.testsEndP90Minutes * 100) / 100,
+    ...Object.fromEntries(Object.entries(predicted).filter(([key]) => key.endsWith('Minutes'))
+      .map(([key, value]) => [key, Math.round(value * 100) / 100])),
     waves: predicted.waves,
   };
   return planned;
@@ -339,7 +336,7 @@ function formatSummary(plan) {
       `- whole run: median ${run.medianMinutes} min, p90 ${run.p90Minutes} min; slowest functional job p90 ${run.slowestFunctionalP90Minutes} min`);
     if (run.candidates.length) {
       lines.push(`- functional target ${run.functionalTargetSeconds / 60} min: the shortest whole-run p90 of the targets whose `
-        + 'slowest functional job stays within 17.5 min at p90', '',
+        + `slowest functional job stays within ${RUN_MODEL.slowestFunctionalP90Seconds / 60} min at p90`, '',
       '| functional target min | jobs | median min | p90 min | slowest functional p90 min |', '|---|---|---|---|---|');
       for (const candidate of run.candidates) {
         const mark = candidate.targetSeconds === run.functionalTargetSeconds ? ' (chosen)' : '';

@@ -35,8 +35,7 @@ from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
 from music_app.services.musicbrainz_one_file import (
     CUE_FIELD, CUE_REPLACE_FIELD, CUE_STEP, HIDDEN_TRACK, SPLIT_STEP, cue_path_for, digest, file_name, first_song_starts,
-    part_names,
-    render_release_cue, part_format, plan_starts, split_format)
+    part_format, part_names, plan_starts, render_release_cue, split_format)
 
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
@@ -331,9 +330,10 @@ class OneFileSteps:
                     _set_aside(cue_path, inactive)
                 create_external_cue(Path(cue_path), payload)
             except (CueExternalWriteConflict, OSError) as error:
-                if previous is not None:
-                    _make_active_again(cue_path, inactive)
-                return self._failed(step, str(error) if isinstance(error, CueExternalWriteConflict) else CUE_FAILED)
+                reason = str(error) if isinstance(error, CueExternalWriteConflict) else CUE_FAILED
+                if previous is not None and not _old_sheet_active(cue_path, inactive):
+                    return reason  # The old sheet is still set aside: the step stays open, and recovery puts it back.
+                return self._failed(step, reason)
             try:
                 self._reconcile_cue(root_path=Path(str(plan["root_path"])), root_id=str(plan["root_id"]),
                                     source_path=Path(cue_path),
@@ -342,8 +342,8 @@ class OneFileSteps:
                 # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written.
                 with contextlib.suppress(CueExternalWriteConflict, OSError):
                     remove_external_cue(Path(cue_path), expected_source=payload)
-                    if previous is not None:
-                        _make_active_again(cue_path, inactive)
+                if previous is not None and not _old_sheet_active(cue_path, inactive):
+                    return CUE_FAILED  # As above: left open for recovery.
                 return self._failed(step, CUE_FAILED)
         with self._connect(self._database_url) as connection:
             found = connection.execute(_RECORD_CUE_SQL, {
@@ -393,14 +393,14 @@ class OneFileSteps:
             try:
                 if written.get("expected") is None:
                     pass
-                elif previous is None or not os.path.lexists(cue_path):
+                elif previous is None:
                     remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
                 else:
-                    # The replacement goes, and the old sheet is active again byte for byte: its inactive copy while
-                    # it holds those bytes, else the bytes kept for Undo (a copy edited by hand stays as it is).
-                    remove_external_cue(Path(cue_path), expected_source=bytes(written["expected"]))
-                    if not (inactive and _same_bytes(inactive, previous) and _make_active_again(cue_path, inactive)):
-                        create_external_cue(Path(cue_path), previous)
+                    # The old sheet takes the replacement's place in one step, byte for byte: its inactive copy while
+                    # it holds those bytes, else the bytes kept for Undo (a copy edited by hand stays as it is). A
+                    # failed swap leaves the replacement, so Undo can be tried again.
+                    _put_old_sheet_back(cue_path, inactive if inactive and _same_bytes(inactive, previous) else None,
+                                        expected=bytes(written["expected"]), previous=previous)
             except CueExternalWriteConflict as error:
                 return str(error)
             except OSError:
@@ -715,6 +715,31 @@ def _make_active_again(cue_path: str, inactive: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def _old_sheet_active(cue_path: str, inactive: str) -> bool:
+    """Whether the sheet a failed replacement set aside is active again (or was never set aside)."""
+    return not os.path.lexists(inactive) or _make_active_again(cue_path, inactive)
+
+
+def _put_old_sheet_back(cue_path: str, copy: str | None, *, expected: bytes, previous: bytes) -> None:
+    """The replacement at ``cue_path``, while it holds ``expected`` (CueExternalWriteConflict otherwise), swapped in one
+    step for the old sheet: its unchanged inactive ``copy`` renamed over it, else ``previous`` written over it. With
+    the replacement already gone the old sheet is put back all the same."""
+    if not os.path.lexists(cue_path):
+        if copy is None or not _make_active_again(cue_path, copy):
+            create_external_cue(Path(cue_path), previous)
+        return
+    if copy is None:
+        replace_external_cue(Path(cue_path), expected_source=expected, replacement=previous)
+        return
+    try:
+        current = Path(cue_path).read_bytes()
+    except OSError as error:
+        raise CueExternalWriteConflict("The CUE sheet could not be read.") from error
+    if current != expected:
+        raise CueExternalWriteConflict("The CUE sheet was changed since it was written, so it was kept.")
+    os.replace(copy, cue_path)
 
 
 def _same_bytes(path: str, content: bytes) -> bool:

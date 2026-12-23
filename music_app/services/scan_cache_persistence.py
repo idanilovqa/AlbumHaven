@@ -1391,7 +1391,7 @@ class PostgresScanCacheAdapter:
             from music_app.services import library_file_changes
 
             # A file step's handed-off paths (0468): skipped, or its proven step applied whole.
-            handed = library_file_changes.handed_off(connection, file_cache)
+            handed = library_file_changes.handed_off(connection, file_cache, config=self._config)
             expected_inventory_mutation_revision = library_file_changes.apply_ready(
                 connection, handed, expected_inventory_mutation_revision, config=self._config)
             if handed.skip:
@@ -3755,7 +3755,7 @@ class PostgresScanCacheAdapter:
             # A file step's handed-off paths (0468) are not this scan's: skipped, unless its proven step is
             # applied whole under the lock below (its files then stay in, as the rows the apply wrote).
             scanned_file_cache = file_cache
-            handed = library_file_changes.handed_off(connection, scanned_file_cache)
+            handed = library_file_changes.handed_off(connection, scanned_file_cache, config=self._config)
             snapshot_file_cache = file_cache = {
                 path: entry for path, entry in scanned_file_cache.items() if path not in handed.skip}
             albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
@@ -3766,7 +3766,7 @@ class PostgresScanCacheAdapter:
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
             _ensure_bootstrap_context(connection)
-            handed_now = library_file_changes.handed_off(connection, scanned_file_cache)
+            handed_now = library_file_changes.handed_off(connection, scanned_file_cache, config=self._config)
             if not handed_now.same(handed):
                 # A step handed off, applied or released its files since the first read: build from what holds
                 # under the lock, as for newer covers below.

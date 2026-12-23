@@ -135,8 +135,8 @@ def test_live_a_scan_whose_step_applied_itself_between_its_reads_builds_from_the
     first_read = changes.handed_off
     reads = []
 
-    def step_applies_after_the_first_read(connection, entries):
-        handed = first_read(connection, entries)
+    def step_applies_after_the_first_read(connection, entries, **options):
+        handed = first_read(connection, entries, **options)
         reads.append(handed)
         if len(reads) == 1:
             # The step's own apply commits while the scan builds its rows, before the scan takes the lock.
@@ -283,7 +283,11 @@ def test_live_a_proven_step_waits_while_its_original_is_playing(watcher_repair_i
     fixture.adapter._config = keyed  # The scan's config carries the playback key, as the app's does.
     _scan(fixture, *flac, *opus)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert [name for _id, name in _tracks(connection)] == ["01.flac", "02.flac"], "it waits for the song"
+        assert [name for _id, name in _tracks(connection)] == ["01.flac", "02.flac"], (
+            "it waits for the song: no track for the new files, the originals kept")
+        assert connection.execute("select count(*) as count from library.local_track_files where private_path = any(%s)"
+                                  " and scan_cache_stale is false", ([entry["path"] for entry in flac],)
+                                  ).fetchone()["count"] == 2, "the originals are not marked missing"
         assert _handoffs(connection) == [("new", "opus"), ("new", "opus")]
         # The song stopped: the claim's lease ran out.
         connection.execute("update app.playback_claims set expires_at = now() - interval '1 second'")

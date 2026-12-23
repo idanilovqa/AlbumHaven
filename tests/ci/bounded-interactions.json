@@ -11420,6 +11420,28 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/utility-log-history-ui.js#assessHistoryUndo",
+      "action": "A selected Log History entry's Undo, assessed once per write (kept by its undo_ref), a refused write again on each selection",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#assessHistoryUndo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-log-history-ui.js#getUtilityLogHistoryController",
       "action": "fetch requests installed by getUtilityLogHistoryController",
       "entrypoints": [
@@ -11475,6 +11497,28 @@
       "requestOwnership": {
         "allowed": [
           "/library/relations/retry"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/utility-log-history-ui.js#undoHistoryWrite",
+      "action": "Undo of the selected entry's write: one request per answer, at most three when values change between asks",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#undoHistoryWrite:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
         ],
         "forbidden": []
       }
@@ -17839,6 +17883,38 @@
         "BI-08"
       ],
       "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/audio_conversion.py#_execute.<locals>.drain",
+      "action": "One thread per conversion FFmpeg run reads its error messages beside its audio, keeping the first five lines",
+      "entrypoints": [
+        "py:music_app/services/audio_conversion.py#_execute.<locals>.drain:background:thread"
+      ],
+      "owners": [
+        "music_app/services/audio_conversion.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/audio_conversion.py#_execute.<locals>.end",
+      "action": "One timer per conversion FFmpeg run ends it at its time limit",
+      "entrypoints": [
+        "py:music_app/services/audio_conversion.py#_execute.<locals>.end:background:thread"
+      ],
+      "owners": [
+        "music_app/services/audio_conversion.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {

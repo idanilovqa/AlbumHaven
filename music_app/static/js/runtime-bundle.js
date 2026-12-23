@@ -33853,12 +33853,97 @@ async function retryRelationCatchUp() {
   }
 }
 
+// Undo of an Edits Queue write from its entry. Each write is assessed once, on select, and kept by its undo_ref. The
+// undo then asks first only when something changed since; refused, its reason stays beside the disabled Undo. Undo is
+// hollow and small, the height of the Undone badge it becomes.
+function historyUndoStates(owner = state.utility) {
+  if (!owner.historyUndo) owner.historyUndo = {};
+  return owner.historyUndo;
+}
+
+async function assessHistoryUndo(item) {
+  const owner = state.utility, ref = item?.undo_ref;
+  const known = ref ? historyUndoStates(owner)[ref] : null;
+  // A ready or undone write is assessed once; a refused one again each time it is selected (its reason can go away),
+  // shown as refused until the answer comes.
+  if (!ref || (known && (known.state !== 'refused' || known.checking))) return;
+  if (known) known.checking = true;
+  else historyUndoStates(owner)[ref] = { state: 'assessing' };
+  let shown;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    // No Undo for an account that may not read it (403) or a write with none (null).
+    shown = response.ok ? (await response.json()) || { state: 'none' } : response.status === 403 ? { state: 'none' } : null;
+  } catch { shown = null; }
+  if (state.utility !== owner) return;
+  if (shown) historyUndoStates(owner)[ref] = shown;
+  else if (known) delete known.checking;
+  else delete historyUndoStates(owner)[ref];
+  renderUtilityLogHistory();
+}
+
+function buildHistoryUndo(item) {
+  const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
+  // Nothing until the write is assessed, and nothing for a write with no Undo.
+  if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>`;
+  const refused = shown.state === 'refused';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label: 'Undo', ariaLabel: 'Undo this write',
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
+}
+
+// One question listing each change made since the write (a field changed again, a file moved again or gone, a sheet
+// edited); Undo goes ahead only on its answer.
+function askHistoryUndo(ref, questions) {
+  return showAppFormDialog({ title: ref.startsWith('tags:') ? 'Put back these tags?' : 'Undo this write?',
+    contentHtml: `<div class="confirm-modal-text">${questions.map(question => `<p>${escapeHtml(question.message)}</p>`).join('')}</div>`,
+    submitLabel: 'Undo', buttonSize: 'small' });
+}
+
+async function undoHistoryWrite() {
+  const owner = state.utility, value = getUtilityLogHistoryController().getState();
+  const ref = value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+  const undo = historyUndoStates(owner);
+  let shown = ref ? undo[ref] : null;
+  if (shown?.state !== 'ready') return;
+  // An answer given to values that changed since is asked again, with what they are now.
+  for (let asked = 0; asked < 3; asked += 1) {
+    if (shown.questions?.length && !(await askHistoryUndo(ref, shown.questions))) { renderUtilityLogHistory(); return; }
+    if (state.utility !== owner) return;
+    undo[ref] = { ...shown, state: 'undoing' };
+    renderUtilityLogHistory();
+    let response, payload = {};
+    try {
+      response = await fetch('/api/musicbrainz/corrections/history/undo', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ undo_ref: ref, ...(shown.questions?.length ? { confirm: shown.token } : {}) }) });
+      payload = await response.json().catch(() => ({}));
+    } catch { response = null; }
+    if (state.utility !== owner) return;
+    if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
+    if (response?.ok && payload.undone) {
+      undo[ref] = { state: 'undone' };
+      renderUtilityLogHistory();
+      // The undo's own entry joins the list, and the queue shows the changes it put back.
+      refreshEditsQueueAfterChange();
+      return getUtilityLogHistoryController().refreshNavigation();
+    }
+    if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
+    else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
+    renderUtilityLogHistory();
+    return;
+  }
+  undo[ref] = shown;
+  renderUtilityLogHistory();
+}
+
 function buildUtilityLogHistoryConsole(value) {
   const selected = value.items.find(item => String(item.id) === value.selectedEventId);
   const title = selected ? escapeHtml(selected.action || 'Log entry') : value.temporaryRowId ? 'Logs for selected period' : 'Recent activity';
   return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
+    ${buildHistoryUndo(selected)}
     ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
     ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
     ${buildConsoleLog(value.items)}</div>`;
@@ -33914,6 +33999,8 @@ async function selectUtilityLogHistoryEvent(id) {
   if (id === controller.getState().temporaryRowId) return controller.selectPeriod();
   if (id === controller.getState().selectedEventId) return;
   await controller.selectEvent(id);
+  const value = controller.getState();
+  void assessHistoryUndo(value.items.find(item => String(item.id) === value.selectedEventId));
 }
 
 // Saved through the Android app where it can (android-bridge-client.js), else by a download anchor.
@@ -33994,6 +34081,7 @@ async function handleUtilityLogHistoryAction(action) {
   if (action === 'clear') { controller.clear(); const id = controller.getState().selectedEventId; return id ? controller.selectEvent(id) : controller.refresh(); }
   if (action === 'export-current') return downloadUtilityLogHistory();
   if (action === 'retry-relation-catch-up') return retryRelationCatchUp();
+  if (action === 'undo-write') return undoHistoryWrite();
 }
 
 // END js/runtime/utility-log-history-ui.js
@@ -41371,6 +41459,7 @@ function normalizeLibrarySettingsPayload(raw) {
   normalized.move_policy.preferred_main_write_root = String(movePolicy.preferred_main_write_root || '').trim();
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
   normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
+  normalized.rare_lossless_format = source.rare_lossless_format === 'mp3' ? 'mp3' : 'flac';
   return normalized;
 }
 
@@ -41515,11 +41604,17 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format]')) { event.preventDefault(); return true; }
   const correctionMode = event.target.closest('[data-library-metadata-corrections]');
   if (correctionMode) {
     if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
     getLibrarySettingsDraft().metadata_corrections = correctionMode.getAttribute('data-library-metadata-corrections');
+    return true;
+  }
+  const rareFormat = event.target.closest('[data-library-rare-lossless-format]');
+  if (rareFormat) {
+    if (rareFormat.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
+    getLibrarySettingsDraft().rare_lossless_format = rareFormat.getAttribute('data-library-rare-lossless-format');
     return true;
   }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
@@ -41791,6 +41886,26 @@ function buildLibraryDataCorrectionsSection(draft) {
   </section>`;
 }
 
+const LIBRARY_RARE_LOSSLESS_FORMATS = [
+  { value: 'flac', label: 'FLAC' },
+  { value: 'mp3', label: 'MP3 (quality loss)' },
+];
+
+// The format a split writes a disc image's songs in (musicbrainz_one_file_steps); FLAC and MP3 files are never converted.
+function buildLibraryRareLosslessFormatSection(draft) {
+  const actions = ensureLibrarySettingsState().allowedActions || {};
+  const disabled = librarySettingsReadOnlyClient() || actions['library.settings.manage'] !== true;
+  const options = LIBRARY_RARE_LOSSLESS_FORMATS.map(format => `<label class="appearance-option ui-radio-option">
+      <input type="radio" name="library-rare-lossless-format" value="${format.value}" data-library-rare-lossless-format="${format.value}"
+        ${draft.rare_lossless_format === format.value ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${format.label}</span>
+    </label>`).join('');
+  return `<section class="library-settings-section" aria-labelledby="library-rare-lossless-format-heading">
+    ${buildUtilitySectionHeading('Convert rare lossless formats to', 'library-rare-lossless-format-heading')}
+    <p class="library-settings-section-description">Used when you approve converting or splitting .wv, .iso.wv, .ape, .tta, .dsf or .mdf files. FLAC, WAV, MP3, M4A, OGG and Opus files are never converted.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-rare-lossless-format-heading">${options}</div>
+  </section>`;
+}
+
 // A root that is another root's folder under another path (a mapped drive and its share, a link) is neither
 // scanned nor watched until one of the two is removed (design 2026-12-08, section 6).
 function buildHeldLibraryRootAlerts(librarySettingsState) {
@@ -41838,6 +41953,7 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
+      ${buildLibraryRareLosslessFormatSection(draft)}
     </div>
   `;
 }
@@ -42313,6 +42429,9 @@ function mountAlertsAppearanceEditor(detail) {
     let spacerGeometry = '';
     let footerText = '';
     const mountedRows = new Map();
+    // An item may render lines attached under its row (an Edits Queue row's "Move to" line): they mount, move and
+    // unmount with it.
+    const attachedLines = new Map();
     // A status line after the last row (more results loading), kept after the trailing spacer.
     const footer = list.ownerDocument.createElement('div');
     footer.className = 'utility-empty-state compact';
@@ -42388,7 +42507,9 @@ function mountAlertsAppearanceEditor(detail) {
       for (const [key, row] of mountedRows) {
         if (keys.has(key)) continue;
         row.remove();
+        attachedLines.get(key)?.forEach((line) => line.remove());
         mountedRows.delete(key);
+        attachedLines.delete(key);
       }
       let previous = before;
       for (const item of visibleItems) {
@@ -42398,11 +42519,16 @@ function mountAlertsAppearanceEditor(detail) {
           const template = list.ownerDocument.createElement('template');
           template.innerHTML = renderRow(item, key === selectedKey);
           row = template.content.firstElementChild;
+          const lines = [];
+          for (let line = row?.nextElementSibling; line; line = line.nextElementSibling) lines.push(line);
           mountedRows.set(key, row);
+          if (lines.length) attachedLines.set(key, lines);
           onRowMounted?.(row, item, key === selectedKey);
         }
-        if (previous.nextElementSibling !== row) list.insertBefore(row, previous.nextElementSibling);
-        previous = row;
+        for (const node of [row, ...(attachedLines.get(key) || [])]) {
+          if (previous.nextElementSibling !== node) list.insertBefore(node, previous.nextElementSibling);
+          previous = node;
+        }
       }
       if (scrollsItself) {
         if (horizontal) list.scrollLeft = offset;
@@ -58470,7 +58596,7 @@ const MUSICBRAINZ_DATA_CORRECTION_LABEL = 'Data Correction Needed';
 // section it belongs to (`section`), which its decisions name.
 const EDITS_QUEUE_SECTIONS = ['review', 'applied'];
 const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writeCount: 0,
-  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, failed: false,
+  selected: new Set(), selection: null, settings: null, lookups: null, queueStartsAt: null, loading: null, outdated: false, failed: false,
   busy: false, collapsed: new Set(), lists: new Map(), pageReads: new Map(), target: null, finding: null, found: null };
 
 // Albums listed only for a correction show only under the "Data Correction
@@ -59225,7 +59351,10 @@ function mountEditsQueueList(key) {
     onNearEnd: () => {
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > window.innerHeight) return;
-      const kinds = key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key];
+      // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
+      // ahead from the same place would take that read's place.
+      const kinds = (key === 'flat' ? (editsQueue.kinds || []).map((entry) => entry.kind) : [key])
+        .filter((kind) => !editsQueue.target?.kinds.includes(kind));
       kinds.forEach((kind) => { void loadEditsQueueKindMore(kind); });
     },
   });
@@ -59329,10 +59458,32 @@ async function loadUtilityEditsQueue(force = false) {
   }, () => { editsQueue.lookups = []; });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {
     editsQueue.loading = null;
+    if (editsQueue.outdated) {
+      // A change made while this read was on its way (refreshEditsQueueAfterChange): read again, at once when the
+      // queue is shown, else when it is next opened.
+      editsQueue.outdated = false;
+      if (state.utility.activeTab === 'edits-queue') {
+        void loadUtilityEditsQueue(true);
+        return;
+      }
+      editsQueue.kinds = null;
+    }
     if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
     if (editsQueue.target) editsQueue.finding = findEditsQueueTarget();
   });
   return editsQueue.loading;
+}
+
+// A change made outside the queue (an undo from Log History): read again at once when the queue is shown, else when it
+// is next opened. A read already on its way may have started before the change: it is outdated when it ends.
+function refreshEditsQueueAfterChange() {
+  if (editsQueue.loading) {
+    editsQueue.outdated = true;
+    return editsQueue.loading;
+  }
+  if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(true);
+  editsQueue.kinds = null;
+  return null;
 }
 
 function applyEditsQueueCounts(payload) {
@@ -59726,7 +59877,8 @@ function editsQueueWithWholeOrders(rows) {
     && orders.has(row.album_key) && !ids.has(row.id))];
 }
 
-async function decideEditsQueueRows(action, picked = null) {
+// `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
+async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
   const rows = picked && editsQueueWithWholeOrders(picked);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
@@ -59741,7 +59893,8 @@ async function decideEditsQueueRows(action, picked = null) {
     const own = rows.filter((row) => row.section === section);
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
       bodies.push({ section, rows: own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))) });
+        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]]))),
+        ...(splitFormat ? { split_format: splitFormat } : {}) });
     }
   });
   if (!bodies.length) {
@@ -59790,6 +59943,16 @@ async function decideEditsQueueRows(action, picked = null) {
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or
 // on an approved split Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+// How a split makes its new files, as its dialog says: an MP3 cut as it is, or a converted file in the library's
+// "Convert rare lossless formats to" choice.
+const EDITS_QUEUE_SPLIT_FORMATS = {
+  copy: 'without re-encoding',
+  flac: 'as FLAC files, without quality loss',
+  // DSD has no PCM form to keep exactly: its FLAC parts are 24-bit PCM.
+  dsd: 'as 24-bit FLAC files',
+  mp3: 'as MP3 files (320 kbps), with some quality loss',
+};
+
 async function confirmEditsQueueSplit(row) {
   let plan;
   try {
@@ -59812,12 +59975,15 @@ async function confirmEditsQueueSplit(row) {
     ? `${plan.file_name} stays as it is. A CUE sheet written beside it plays it as the release's ${plan.parts.length} `
       + 'tracks, each with its track\'s title.'
     : `${plan.file_name} is cut into the release's ${plan.parts.length} tracks `
-      + `${plan.reencoded ? 'as WavPack files, re-encoded losslessly' : 'without re-encoding'}. Each new file `
+      + `${EDITS_QUEUE_SPLIT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+        || EDITS_QUEUE_SPLIT_FORMATS.copy}. Each new file `
       + 'gets its track\'s tags. The original file is removed only after every new file is written and checked.';
   const decided = await showAppFormDialog({ title: `Split into ${plan.parts.length} ${plan.cue ? 'tracks' : 'files'}?`,
     submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
     description, contentHtml: table });
-  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members);
+  // An approval keeps the format this dialog named (a converted file's FLAC or MP3), not whatever the setting is later.
+  if (decided) await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members,
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
 }
 
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.

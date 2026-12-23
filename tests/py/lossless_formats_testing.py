@@ -1,6 +1,7 @@
 """Tiny WavPack (.wv), TTA (.tta), OGG Vorbis, Opus and AAC (.m4a) tracks made at test time with FFmpeg:
 synthetic tones, no private media. FFmpeg writes neither Monkey's Audio (.ape) nor DSF (.dsf): those are
-synthetic headers (`write_header_track`), which is all a scan reads of them.
+synthetic headers (`write_header_track`), which is all a scan reads of them. Nor does it write DSD WavPack: that
+stream is laid out by hand (`write_dsd_wavpack`) and decoded by FFmpeg.
 
 FFmpeg tags WavPack and TTA with APEv2, as the owner's test album was tagged (owner decision 2026-12-11)."""
 
@@ -17,15 +18,15 @@ ENCODERS = {".wv": "wavpack", ".tta": "tta", ".ogg": "libvorbis", ".opus": "libo
 
 
 def write_tagged_track(path: Path, *, seconds: int, tags: dict[str, str], frequency: int = 440,
-                       encoder: str | None = None) -> Path:
+                       encoder: str | None = None, sample_rate: int = 44100, encoder_args: tuple[str, ...] = ()) -> Path:
     ffmpeg = resolve_ffmpeg_executable()
     assert ffmpeg, "the WavPack and TTA tests need ffmpeg"
     path.parent.mkdir(parents=True, exist_ok=True)
     metadata = [argument for key, value in tags.items() for argument in ("-metadata", f"{key}={value}")]
     subprocess.run(
         [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
-         "-i", f"sine=frequency={frequency}:duration={seconds}:sample_rate=44100", "-ac", "2",
-         "-c:a", encoder or ENCODERS[path.suffix], *metadata, str(path)],
+         "-i", f"sine=frequency={frequency}:duration={seconds}:sample_rate={sample_rate}", "-ac", "2",
+         "-c:a", encoder or ENCODERS[path.suffix], *encoder_args, *metadata, str(path)],
         check=True, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     return path
@@ -121,6 +122,60 @@ def wrap_in_iso_image(stream: Path, image: Path) -> Path:
     head[32768:32774] = b"\x01CD001"
     image.write_bytes(bytes(head) + stream.read_bytes())
     return image
+
+# A WavPack DSD stream (DSD64: 2,822,400 bits/s per channel, stereo), laid out as the WavPack format stores DSD
+# uncompressed: per block a sample rate sub-block (the byte rate, bits / 8) and a DSD sub-block (rate shift 0, mode 0,
+# then the channels' bytes interleaved, most significant bit first). Synthetic: a 1102.5 Hz tone through a second-order
+# sigma-delta modulator, one period (2,560 bits) of its settled output repeated, so it is made in well under a second.
+DSD_TONE_HZ = 1102.5
+_DSD_BYTE_RATE = 352800
+
+
+def _dsd_tone_period() -> bytes:
+    import math
+
+    rate, period = _DSD_BYTE_RATE * 8, 2560
+    first = second = 0.0
+    out = 1.0
+    bits = bytearray(period // 8)
+    for index in range(period * 40):
+        sample = 0.5 * math.sin(2 * math.pi * DSD_TONE_HZ * index / rate)
+        first += sample - out
+        second += first - out
+        out = 1.0 if second >= 0 else -1.0
+        if index >= period * 39 and out > 0:
+            bit = index - period * 39
+            bits[bit >> 3] |= 0x80 >> (bit & 7)
+    return bytes(bits)
+
+
+def _wavpack_sub_block(ident: int, data: bytes) -> bytes:
+    words = (len(data) + 1) // 2
+    flags = (0x40 if len(data) & 1 else 0) | (0x80 if words > 255 else 0)
+    size = words.to_bytes(3, "little") if words > 255 else bytes([words])
+    return bytes([ident | flags]) + size + data + (b"\0" if len(data) & 1 else b"")
+
+
+def write_dsd_wavpack(path: Path, *, seconds: int) -> Path:
+    period = _dsd_tone_period()
+    total = _DSD_BYTE_RATE * seconds
+    channel = (period * (total // len(period) + 1))[:total]
+    blocks = bytearray()
+    for start in range(0, total, _DSD_BYTE_RATE // 8):
+        chunk = channel[start:start + _DSD_BYTE_RATE // 8]
+        interleaved = bytes(byte for pair in zip(chunk, chunk) for byte in pair)
+        crc = 0xFFFFFFFF
+        for byte in interleaved:
+            crc = (crc * 3 + byte) & 0xFFFFFFFF
+        body = (_wavpack_sub_block(0x27, _DSD_BYTE_RATE.to_bytes(3, "little"))
+                + _wavpack_sub_block(0x0E, bytes([0, 0]) + interleaved))
+        # DSD, a sample rate of its own (rate index 15), and each block its stereo pair's first and last.
+        flags = 0x80000000 | (0xF << 23) | 0x800 | 0x1000
+        blocks += b"wvpk" + struct.pack("<IHBBIIIII", 24 + len(body), 0x410, 0, 0, total, start, len(chunk), flags, crc)
+        blocks += body
+    path.write_bytes(bytes(blocks))
+    return path
+
 
 def decodes_cleanly(path: Path) -> float:
     """The seconds of audio FFmpeg decodes from `path`, read as playback names it; fails on any decode error."""

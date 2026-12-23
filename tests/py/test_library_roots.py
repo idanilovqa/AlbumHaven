@@ -640,8 +640,19 @@ def test_library_data_corrections_default_to_display_only_and_reject_unknown_mod
     with pytest.raises(ValueError, match="Library Data Corrections"):
         library_roots.normalize_persisted_library_root_settings({**payload, "metadata_corrections": "always"})
 
-@pytest.mark.parametrize("mode", ["display_only", "write_tags"])
-def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(mode, tmp_path, monkeypatch):
+
+def test_rare_lossless_formats_convert_to_flac_by_default_or_mp3_and_nothing_else():
+    payload = {"main_library_roots": [{"id": "main-1", "path": "/music/main"}]}
+    normalize = library_roots.normalize_persisted_library_root_settings
+    assert library_roots.empty_library_root_settings()["rare_lossless_format"] == "flac"
+    assert normalize(payload)["rare_lossless_format"] == "flac"
+    assert normalize({**payload, "rare_lossless_format": "mp3"})["rare_lossless_format"] == "mp3"
+    with pytest.raises(ValueError, match="Convert rare lossless formats to"):
+        normalize({**payload, "rare_lossless_format": "wavpack"})
+
+@pytest.mark.parametrize(("key", "mode"), [("metadata_corrections", "display_only"), ("metadata_corrections", "write_tags"),
+                                         ("rare_lossless_format", "flac"), ("rare_lossless_format", "mp3")])
+def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(key, mode, tmp_path, monkeypatch):
     # Stored snapshots carry this hash; switching the mode must not invalidate them.
     roots = {"version": 1, "main_library_roots": [{"id": "main", "path": str(tmp_path), "layout_mode": "artist"}],
              "hoarding_library_roots": [], "new_arrivals_roots": [], "move_policy": {}}
@@ -662,7 +673,7 @@ def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(
     }
     stored["settings"] = roots
     without_setting = library_roots.library_root_cache_identity(config)
-    stored["settings"] = {**roots, "metadata_corrections": mode}
+    stored["settings"] = {**roots, key: mode}
 
     assert library_roots.library_root_cache_identity(config) == without_setting
     # A slot on an older build still hashes the setting and publishes that form;

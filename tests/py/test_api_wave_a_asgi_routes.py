@@ -727,7 +727,7 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
     root_path = str(Path(app.config["MUSIC_DIR"]).resolve())
     main_root = {"id": "main-1", "path": root_path, "layout_mode": "artist"}
     save_library_root_settings(
-        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags"},
+        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags", "rare_lossless_format": "mp3"},
         library_id=owner["library_id"], media_host_library_id=owner["library_id"],
     )
     refresh_calls = []
@@ -736,7 +736,8 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
         lambda _state, _config, _logger, **kwargs: refresh_calls.append(kwargs),
     )
 
-    # A client that does not send the corrections mode (an older build, or a save of the roots only).
+    # A client that sends neither the corrections mode nor the rare lossless format (an older build, or a save of the
+    # roots only).
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/library-settings", json_body={"settings": {"main_library_roots": [main_root]}},
     )
@@ -744,23 +745,27 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
 
     payload = _decode_json(body)
     assert (status, payload["ok"]) == (200, True)
-    assert payload["settings"]["metadata_corrections"] == "write_tags"
+    assert (payload["settings"]["metadata_corrections"], payload["settings"]["rare_lossless_format"]) == ("write_tags", "mp3")
     assert _decode_json(get_body)["settings"]["metadata_corrections"] == "write_tags"
+    assert _decode_json(get_body)["settings"]["rare_lossless_format"] == "mp3"
     with ledger["connect"]() as connection:
         persisted = connection.execute(
             "select settings_payload from library.library_root_settings where library_id=%s", (owner["library_id"],),
         ).fetchone()
     assert persisted["settings_payload"]["metadata_corrections"] == "write_tags"
+    assert persisted["settings_payload"]["rare_lossless_format"] == "mp3"
     # The roots are the ones already scanned, so the save starts no scan.
     assert (payload["refresh_started"], payload["refresh_queued"]) == (False, False)
     assert refresh_calls == []
 
     status, _headers, body = _run_asgi_request(
         asgi_app, "POST", "/library-settings",
-        json_body={"settings": {"main_library_roots": [main_root], "metadata_corrections": "display_only"}},
+        json_body={"settings": {"main_library_roots": [main_root], "metadata_corrections": "display_only",
+                                "rare_lossless_format": "flac"}},
     )
     payload = _decode_json(body)
     assert payload["settings"]["metadata_corrections"] == "display_only", "an explicit choice is still saved"
+    assert payload["settings"]["rare_lossless_format"] == "flac", "an explicit choice is still saved"
     assert payload["refresh_started"] is False and refresh_calls == [], "a mode change reads no file again"
 
 

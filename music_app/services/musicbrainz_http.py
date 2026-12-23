@@ -22,6 +22,8 @@ _MIN_REQUEST_INTERVAL_SECONDS = 1.05
 _MAX_ATTEMPTS = 3
 _SUCCESS_CACHE_TTL_SECONDS = 60 * 60 * 6
 _MISS_CACHE_TTL_SECONDS = 60 * 15
+# Parsed answers average over 100 KB: only this many are kept, the latest used.
+_MAX_CACHED_URLS = 256
 _BLOCK_COOLDOWN_SECONDS = 60 * 15
 _MIRROR_DOWN_SECONDS = 60 * 5
 
@@ -53,6 +55,7 @@ def _get_cached_value(url: str, accept: str) -> object | None:
         if not updated_at or now - updated_at > ttl:
             _URL_CACHE.pop(cache_key, None)
             return None
+        _URL_CACHE[cache_key] = _URL_CACHE.pop(cache_key)  # the latest used, dropped last
         payload = entry.get("payload")
         if ok and isinstance(payload, dict):
             return dict(payload)
@@ -62,11 +65,14 @@ def _get_cached_value(url: str, accept: str) -> object | None:
 def _set_cached_value(url: str, accept: str, payload: dict | None) -> None:
     cache_key = _cache_key(url, accept)
     with _CACHE_LOCK:
+        _URL_CACHE.pop(cache_key, None)
         _URL_CACHE[cache_key] = {
             "updated_at": time.time(),
             "ok": isinstance(payload, dict),
             "payload": dict(payload) if isinstance(payload, dict) else None,
         }
+        while len(_URL_CACHE) > _MAX_CACHED_URLS:
+            del _URL_CACHE[next(iter(_URL_CACHE))]
 
 
 def _set_block(reason: str, *, cooldown_seconds: float = _BLOCK_COOLDOWN_SECONDS) -> None:

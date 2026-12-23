@@ -444,3 +444,17 @@ def test_a_skipped_mirror_is_an_outage_to_retry_not_an_invalid_answer():
         "provider_unavailable")
     assert _transport_classification({"status": "mirror_unavailable"}, discovered_by_search=True) == (
         "provider_unavailable")
+
+
+def test_the_answers_kept_are_a_fixed_number_the_latest_used_ones(monkeypatch):
+    """A run over a whole library asks tens of thousands of addresses once each: only the latest are kept."""
+    monkeypatch.setattr(musicbrainz_http, "_URL_CACHE", {})
+    monkeypatch.setattr(musicbrainz_http, "_MAX_CACHED_URLS", 3)
+    for number in range(3):
+        musicbrainz_http._set_cached_value(f"http://127.0.0.1/{number}", "json", {"number": number})
+    assert musicbrainz_http._get_cached_value("http://127.0.0.1/0", "json") == {"number": 0}  # used again: the latest now
+    for number in range(3, 5):
+        musicbrainz_http._set_cached_value(f"http://127.0.0.1/{number}", "json", {"number": number})
+    assert [musicbrainz_http._get_cached_value(f"http://127.0.0.1/{number}", "json") for number in range(5)] \
+        == [{"number": 0}, None, None, {"number": 3}, {"number": 4}]
+    assert len(musicbrainz_http._URL_CACHE) == 3

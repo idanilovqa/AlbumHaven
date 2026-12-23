@@ -1054,9 +1054,13 @@ def _loose_fit(trial: dict[str, object], album: dict[str, object]) -> bool:
 def _preference(trial: dict[str, object], album: dict[str, object]) -> tuple:
     """``fit_rank`` with a regular release holding the album's songs (not an incomplete copy of it) before
     another version as certain (matcher 12): an album folder holding its songs and their instrumentals is the
-    regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release."""
-    rank = fit_rank(trial)
-    return (*rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:])
+    regular release, the instrumentals a bonus part; a folder of the instrumentals alone is their release.
+    First, a release sure by its tracks or by every length in place under the album's title, before one that
+    only shares titles."""
+    rank, signals = fit_rank(trial), trial["signals"]
+    sure = _CERTAIN_SIGNALS <= signals or bool(signals & _EDITION_IN_ORDER) \
+        or (trial["title"] == "exact" and {"lengths_proven", "track_count"} <= signals)
+    return (sure, *rank[:2], "incomplete" not in trial["signals"] and not _alternate(trial, album), *rank[2:])
 
 
 def _preferred(trial: dict[str, object], other: dict[str, object], album: dict[str, object]) -> bool:
@@ -1490,7 +1494,8 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
         current, tried = {**evidence, "title": title, "group": group, "release_id": None,
                           "remote": {"first_release_date": group.get("first_release_date")}}, []
         compared.append(current)
-    if best is not None and not _CERTAIN_SIGNALS <= best["signals"]:
+    if best is not None and not (best["level"] and _CERTAIN_SIGNALS <= best["signals"]):
+        # Also an album found by its tracks alone whose closest release has its titles but other lengths.
         # Every edition of the group, then of each other same-titled group ("X" and "X: Original
         # Motion Picture Soundtrack"), until one is certain in the album's year: a later cast or a
         # revival holding the same songs gives way to the album's own (the best certain one).

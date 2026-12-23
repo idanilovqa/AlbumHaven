@@ -334,7 +334,8 @@ def fold_copies(album: dict[str, object]) -> dict[str, object]:
              and title_agreement(album.get("title"), track.get("title")) == "exact"]
     others = [track for track in tracks if track is not whole[0]] if len(whole) == 1 else tracks
     album_seconds = sum({place(track): seconds(track) for track in reversed(others)}.values())
-    set_aside = whole if len(whole) == 1 and album_seconds and abs(
+    # Beside one song alone, a file of its length is the other song (a long song and its instrumental).
+    set_aside = whole if len(whole) == 1 and len({place(track) for track in others}) > 1 and abs(
         seconds(whole[0]) - album_seconds) <= _WHOLE_ALBUM_AGREEMENT * album_seconds else []
     kept, copies = {}, []
     for track in others if set_aside else tracks:
@@ -2136,9 +2137,9 @@ def _other_artists_release(album: dict[str, object], others: list[tuple[dict[str
 
 def artistless_decisions(context: dict[str, object], outcome: dict[str, object]) -> dict[str, object]:
     """An album with no local artist (a compilation, an "A / B" split), searched by its album
-    artist's name: a decision stands only on its track list and on more than one song, and a
-    split's release must credit every side, or the duo as one artist. Anything less stays
-    unresolved, never a guess."""
+    artist's name: a decision stands only on its track list, or every length in place, and on more than one
+    song. A split's release must credit every side, or the duo as one artist; one side is enough when the
+    lengths agree as well. Anything less stays unresolved, never a guess."""
     local_name = str(context.get("local_name") or "")
     sides = collaboration_participants(local_name)
     albums = {album.get("id"): album for album in context.get("albums") or []}
@@ -2149,10 +2150,11 @@ def artistless_decisions(context: dict[str, object], outcome: dict[str, object])
                                                                "title": result.get("local_title")}
         if result.get("state") != "unresolved":
             credit = (releases.get(result.get("release_mbid") or "") or {}).get("artist_credit") or []
-            if "track_list" not in (result.get("signals") or ()) or len(album.get("tracks") or ()) < 2:
+            signals = set(result.get("signals") or ())
+            if not signals & {"track_list", "lengths_proven"} or len(album.get("tracks") or ()) < 2:
                 result = _unresolved(album, "title_only")
             elif len(sides) > 1 and not (result.get("state") == "release" and (
-                    all(credit_names_artist(side, credit) for side in sides)
+                    (any if "durations" in signals else all)(credit_names_artist(side, credit) for side in sides)
                     or any(same_collaboration(local_name, part.get("artist_name")) for part in credit))):
                 result = _unresolved(album, "artist_differs")
         decided.append(result)

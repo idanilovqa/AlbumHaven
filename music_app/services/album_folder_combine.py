@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 import logging
 import os
 from pathlib import Path
@@ -380,8 +381,9 @@ class AlbumFolderCombineService:
                  root_for_path: Callable[[str], str | None], relocate: Callable[..., None],
                  track_ids: Callable[[list[str]], Mapping[str, int]], read_edition=None,
                  reservation_acquirer=None, append_history: Callable[[dict], object] | None = None, ratings=None,
-                 roots: Sequence[Mapping[str, object]] = ()):
+                 roots: Sequence[Mapping[str, object]] = (), queue_drain: Callable[[], object] | None = None):
         self._config = config
+        self._queue_drain = queue_drain
         # The configured library roots ({path, category}), naming the folders a rating choice lists.
         self._roots = tuple(roots)
         self._ratings = ratings
@@ -399,9 +401,9 @@ class AlbumFolderCombineService:
     def _move_and_publish(self, library_id: int, album_key: str, plan: list[tuple[str, str]],
                           kept_folder: str, album: str, *,
                           nothing_moved: Callable[[], None] | None = None) -> Mapping[str, object]:
-        """The planned moves as one recorded relocation under the caller's reservation, then the moved files'
-        reread tags and covers published (the relocation repointed their rows and released the publication lock,
-        so this never repoints them again). ``nothing_moved`` runs when the relocation stopped with every file
+        """The planned moves as one recorded relocation under the caller's reservation, then the whole Combine's one
+        publication: the moved files' reread tags and covers (the relocation only repointed their rows). The
+        journal drain is queued once after it, and also when it failed: the drain then publishes the moved rows. ``nothing_moved`` runs when the relocation stopped with every file
         back in its place, and only then."""
         track_ids = self._track_ids([source for source, _destination in plan])
         try:
@@ -419,8 +421,12 @@ class AlbumFolderCombineService:
                 self._append_history(combine_moves_history_entry(album, plan, kept_folder))
             except Exception:
                 pass  # The files moved; a history write never undoes that.
-        return self._publish(root_id=self._root_for_path(kept_folder),
-                             active_file_entries=self._refresh_entries(dict(plan)), moves=())
+        try:
+            return self._publish(root_id=self._root_for_path(kept_folder),
+                                 active_file_entries=self._refresh_entries(dict(plan)), moves=())
+        finally:
+            if self._queue_drain is not None:
+                self._queue_drain()
 
     def _putting_back(self, library_id: int, account_id: int | None, applied) -> Callable[[], None]:
         """What runs when the relocation stopped with every file back in its place: the rating choice goes too.
@@ -565,6 +571,7 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
     request's ``history_scope``."""
     from music_app.services.cache import persist_moved_album_inventory_for_config
     from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.library_roots import get_library_roots, root_definition_for_path
     from music_app.services.move_executor import _refresh_cache_after_move
@@ -614,7 +621,8 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
         refresh_entries=refresh_entries,
         root_for_path=root_for_path,
         roots=roots,
-        relocate=FileStepsPostgres(config, roots=roots).relocate_many,
+        relocate=partial(FileStepsPostgres(config, roots=roots).relocate_many, publish=False),
+        queue_drain=lambda: queue_journaled_relation_drain(config),
         track_ids=track_ids,
         read_edition=read_edition,
         append_history=lambda entry: append_log_history(config, entry, scope=history_scope),

@@ -213,8 +213,46 @@ def test_dsd64_becomes_24_bit_176_4_khz_flac_at_its_own_pitch_and_level(tmp_path
     frequency, rms = _tone(_pcm(result.parts[1].temp_path, "s32le"), 176400)
     assert abs(frequency - 1000) < 15
     # No volume change: FFmpeg's own DSD decode, resampled to half its rate, keeps the tone's level.
-    _f, decoded = _tone(_pcm(source, "s32le", "-af", "aresample=176400:resampler=soxr"), 176400)
+    _f, decoded = _tone(_pcm(source, "s32le", "-af", "aresample=176400"), 176400)
     assert abs(20 * math.log10(rms / decoded)) < 0.1
+
+
+def _bundled_ffmpeg() -> str | None:
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+@pytest.mark.skipif(not _bundled_ffmpeg(), reason="the bundled FFmpeg (imageio-ffmpeg) is not installed")
+def test_dsd_becomes_flac_with_the_bundled_ffmpeg_which_has_no_soxr(tmp_path):
+    # The app's own FFmpeg is an "essentials" build: the soxr resampler is not in it.
+    source = _dsf(tmp_path / "Saltwind.dsf", seconds=0.4, frequency=1000, amplitude=0.5)
+
+    result = convert_album(_plan(tmp_path, [source], [(0, 0, 15), (0, 15, None)], cover=None),
+                           ffmpeg_executable=_bundled_ffmpeg())
+
+    assert result.ok, result.reason
+    frequency, _rms = _tone(_pcm(result.parts[1].temp_path, "s32le"), 176400)
+    assert abs(frequency - 1000) < 15
+
+
+def test_a_refused_run_logs_ffmpegs_own_line_without_the_files_path(tmp_path, monkeypatch, caplog):
+    source = _encode(tmp_path / "Saltwind.wv", seconds=1)
+    real_output = audio_conversion._output
+    monkeypatch.setattr(audio_conversion, "_output", lambda plan, audio: (
+        lambda found: (found[0], found[1], ["aresample=44100:resampler=nonexistent"], found[3]))(
+            real_output(plan, audio)))
+
+    with caplog.at_level("WARNING", logger=audio_conversion.__name__):
+        result = convert_album(_plan(tmp_path, [source], [(0, 0, None)]), ffmpeg_executable=FFMPEG)
+
+    assert result.code == "not_read"
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert "resampl" in logged.lower()
+    assert str(tmp_path) not in logged and "Saltwind" not in logged
 
 
 def test_floating_point_audio_is_refused_with_a_readable_reason_and_nothing_is_written(tmp_path):

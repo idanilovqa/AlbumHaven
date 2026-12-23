@@ -302,7 +302,9 @@ def test_a_replacement_records_its_inactive_copy_and_both_undos_read_exactly_tha
             "previous": previous, "inactive_path": f"{folder}/Amber Cedar.cue.2.inactive",
             "tracks": json.dumps([])}).fetchone()
         active = connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, {"album_key": "rel-cedar"}).fetchone()
-        logged = connection.execute(musicbrainz_history_undo._CUE_SHEET_SQL, {"ids": [written["id"]]}).fetchone()
+        # As Log History's load() reads it: by the entry's ids and its undo_ref.
+        logged = connection.execute(musicbrainz_history_undo._CUE_SHEET_SQL, {
+            "ids": [written["id"]], "undo_ref": f"cue_sheet:{written['id']}"}).fetchone()
     assert active["inactive_path"] == logged["inactive_path"] == f"{folder}/Amber Cedar.cue.2.inactive"
     assert bytes(active["previous"]) == previous
     with isolatedPostgres._connect(setup_url) as connection, pytest.raises(Exception, match="inactive_path"):

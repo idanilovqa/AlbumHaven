@@ -7,6 +7,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { waitForDisplayedImageDecode } from '../actions/coverLookupActions.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { holdRecordedPreviews, previewTheMoveWaitsOn, releaseTheMove, waitForRecordedAlbumPreviews } from '../helpers/generatedPreviewMoveHold.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import {
   defineTimingBudget,
@@ -267,33 +268,58 @@ test(
         const conflictTarget = path.join(customRoot, 'v1', conflictRelative);
         fs.mkdirSync(path.dirname(conflictTarget), { recursive: true });
         fs.writeFileSync(conflictTarget, fs.readFileSync(path.join(albumCacheRoot, conflictSource)));
-        const started = await selectStorage(page, { mode: 'custom', root: customRoot });
-        expect(['queued', 'running']).toContain(started.operation_state);
         // Owner (11-09, UI-8): once the move has recorded its list, a preview that changes on disk (regenerated
         // with the inventory recorder off, as on sandbox3) has a stale checksum, and one may disappear. The stale
         // one still moves and is re-checked; the missing one is left to be regenerated. Neither fails the move.
-        await waitForStorageState(
-          page,
-          (state) => state.operation_state === 'running' && Number(state.completed_count) > 0,
-          'the preview move should be under way',
-        );
-        const notYetMoved = Object.keys(await hashTree(albumCacheRoot))
-          .filter((relative) => relative.startsWith('cover_variants/') && !relative.includes('f'.repeat(40)))
-          .sort();
-        expect(notYetMoved.length).toBeGreaterThanOrEqual(3);
-        const [regeneratedRelative, staleRelative, missingRelative] = notYetMoved.slice(-3);
+        // The move outruns a test that only watches it (run 51282626774), so the test pauses it: it holds the
+        // inventory rows of the album's recorded previews, and their files are away while the move searches album
+        // folders for previews, so it records none of them again. The move stages its list, then waits on the first
+        // held preview it reaches, which it found missing; nothing else of the album has moved.
+        // Every generated preview, once its row is written; the pre-feature one has none until the move finds it.
+        const recorded = await waitForRecordedAlbumPreviews(Object.keys(initialHashes).filter((relative) => (
+          relative.startsWith('cover_variants/') && relative !== conflictRelative && !relative.includes('f'.repeat(40)))));
+        expect(recorded.length).toBeGreaterThanOrEqual(150);
         // A real preview of another size stands in for the regenerated one: a valid image with a new checksum.
-        const regenerated = fs.readFileSync(path.join(albumCacheRoot, regeneratedRelative));
-        fs.writeFileSync(path.join(albumCacheRoot, staleRelative), regenerated);
-        fs.rmSync(path.join(albumCacheRoot, missingRelative));
-        initialHashes[staleRelative] = createHash('sha256').update(regenerated).digest('hex');
-        delete initialHashes[missingRelative];
-        // Owner (11-09): a preview written into the album folder after the move passed it (never recorded) is moved
-        // by the move's cleanup, which then removes the emptied .album-haven folder.
+        const regenerated = fs.readFileSync(path.join(albumCacheRoot, recorded[0]));
+        const setAside = path.join(tempRoot, 'generated-preview-storage-held');
+        // The move removes album cache folders it empties, the ones these previews left included.
+        const putBack = (relatives) => {
+          for (const relative of relatives) {
+            fs.mkdirSync(path.dirname(path.join(albumCacheRoot, relative)), { recursive: true });
+            fs.renameSync(path.join(setAside, relative), path.join(albumCacheRoot, relative));
+          }
+        };
+        let away = [];
         const lateRelative = `cover_variants/ee/${'e'.repeat(40)}.webp`;
-        fs.mkdirSync(path.join(albumCacheRoot, 'cover_variants', 'ee'), { recursive: true });
-        fs.writeFileSync(path.join(albumCacheRoot, lateRelative), regenerated);
-        initialHashes[lateRelative] = createHash('sha256').update(regenerated).digest('hex');
+        if (fs.existsSync(setAside)) fs.rmSync(setAside, { recursive: true });
+        const hold = await holdRecordedPreviews(recorded);
+        try {
+          for (const relative of recorded) {
+            fs.mkdirSync(path.dirname(path.join(setAside, relative)), { recursive: true });
+            fs.renameSync(path.join(albumCacheRoot, relative), path.join(setAside, relative));
+            away.push(relative);
+          }
+          const started = await selectStorage(page, { mode: 'custom', root: customRoot });
+          expect(['queued', 'running']).toContain(started.operation_state);
+          const missingRelative = await previewTheMoveWaitsOn();
+          expect(recorded).toContain(missingRelative);
+          putBack(away.filter((relative) => relative !== missingRelative));
+          away = [missingRelative];
+          const staleRelative = recorded.filter((relative) => relative !== missingRelative).at(-1);
+          fs.writeFileSync(path.join(albumCacheRoot, staleRelative), regenerated);
+          initialHashes[staleRelative] = createHash('sha256').update(regenerated).digest('hex');
+          delete initialHashes[missingRelative];
+          // Owner (11-09): a preview written into the album folder after the move passed it (never recorded) is
+          // moved by the move's cleanup, which then removes the emptied .album-haven folder.
+          fs.mkdirSync(path.join(albumCacheRoot, 'cover_variants', 'ee'), { recursive: true });
+          fs.writeFileSync(path.join(albumCacheRoot, lateRelative), regenerated);
+          initialHashes[lateRelative] = createHash('sha256').update(regenerated).digest('hex');
+          await releaseTheMove(hold, missingRelative);
+        } finally {
+          await hold.dispose();
+          // A failure before the move reached the held previews puts the album's previews back as they were.
+          if (away.length > 1) putBack(away);
+        }
 
         await galleryActions.goto('/?surface=albums');
         await galleryActions.waitForGalleryReady();

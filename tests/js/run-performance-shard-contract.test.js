@@ -29,6 +29,11 @@ const SHARD_PLANNER_STUBS = `
 $sharedAppBatchPlanner = 'planner'
 function Invoke-TestPlanner { & node scripts/performance-shared-app-batch.cjs @args }
 `;
+// The worker account's preferences live in Postgres; these runs have none, and nothing changes them.
+const WORKER_PREFERENCE_STUBS = `
+function Get-WorkerPreferences { return '' }
+function Restore-WorkerPreferences { return @() }
+`;
 
 test('performance shard passes each optional argument to node as one whole argument', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
@@ -70,6 +75,7 @@ $failedTargets = [System.Collections.Generic.List[string]]::new()
 $targetIndex = 0
 $databaseMutatingTargets = $selfRestoringTargets = @()
 ${SHARD_PLANNER_STUBS}
+${WORKER_PREFERENCE_STUBS}
 ${shardFunctionSource(source, 'Get-SharedAppUnits')}
 $stateRoot = $foundationRoot = $profileSessionRoot = [IO.Path]::GetTempPath()
 $verifiedBaseFixtureRoot = [IO.Path]::GetTempPath()
@@ -247,6 +253,7 @@ $targetNames = @(${targetNames.map((name) => `'${name}'`).join(', ')})
 $failedTargets = [System.Collections.Generic.List[string]]::new()
 ${targetLists}
 ${SHARD_PLANNER_STUBS}
+${WORKER_PREFERENCE_STUBS}
 ${shardFunctionSource(source, 'Get-SharedAppUnits')}
 $failingMembers = @(${failingMembers.map((name) => `'${name}'`).join(', ')})
 $grepArgument = @(${grep ? `'--grep=${grep}'` : ''})
@@ -633,4 +640,80 @@ test('the time report names the image case the job really used, set where each p
   assert.match(body('Build-PerformanceImage'), /--mode=restore-library-image', '--kind=raw'[\s\S]*\$script:imageCase = 'raw'/);
   assert.doesNotMatch(source, /imageCase = if \(\$LibraryImage\)/);
   assert.match(source, /imageCase = \$script:imageCase/);
+});
+
+test('each target starts from the worker account preferences the one before it found, and a target that changes them is named', () => {
+  // Run 51232546184: artist-tree-scroll-navigation's Covers cases left web_desktop at covers, and the next
+  // target in the job (search-during-scan) waited for an artist section the Covers view never draws.
+  const source = fs.readFileSync(runnerPath, 'utf8').replace(/\r\n/g, '\n');
+  assert.match(source, /\$workerPreferenceTables = @\('app\.user_client_layout_preferences', 'app\.user_appearance_preferences'\)/);
+  // The shared reset of the functional suite, which writes back only what differs, by primary key.
+  assert.match(source, /tests\\e2e\\support\\worker_account_reset\.py/);
+  const loop = source.slice(source.indexOf('foreach ($target in $targetNames) {\n        $targetIndex += 1'));
+  const capture = loop.indexOf('$preferencesBefore = Get-WorkerPreferences');
+  const run = loop.indexOf('& $nodePath $performanceRunner');
+  const portsClear = loop.indexOf('Wait-TargetPortsClear $targetPort');
+  const restore = loop.indexOf("Restore-WorkerPreferences ($unitTargets -join '+') $preferencesBefore");
+  const verdict = loop.indexOf('$memberFailed = $targetFailure -or $targetPortFailure');
+  // Captured before the target's app starts; restored once per target, after its app stopped and before its verdict.
+  assert.ok(capture > 0 && capture < run, 'capture before the target runs');
+  assert.ok(portsClear < restore && restore < verdict, 'restore after the app stopped, before the verdict');
+  assert.equal(loop.split('Restore-WorkerPreferences').length - 1, 1, 'one restore per target, none per case');
+  // A target that changed them is named; a restore that does not put them back fails the target and stops the job.
+  const body = source.slice(source.indexOf('function Restore-WorkerPreferences'), source.indexOf('\n}\n', source.indexOf('function Restore-WorkerPreferences')));
+  assert.match(body, /Write-ShardProgress "target \$Target left the worker account's preferences changed/);
+  assert.match(body, /if \(\(Get-WorkerPreferences\) -cne \$Before\) \{\n\s+throw/);
+  assert.match(loop, /\$targetPortFailure = "worker account preferences: /);
+  assert.match(source, /\$guardsWorkerPreferences = \$FixtureProfile -ne 'scan-library'/);
+});
+
+test('the preference restore puts back what a target changed, names it, and fails when the rows stay changed', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8').replace(/\r\n/g, '\n');
+  const block = source.slice(source.indexOf('$workerPreferenceTables = '), source.indexOf('Set-Location $RepositoryRoot'));
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'worker-preferences-'));
+  const state = path.join(root, 'rows.json');
+  // The reset's CLI: capture prints the rows; restore reads a capture on stdin, writes it back and prints counts.
+  // "stuck" makes a restore that changes nothing, as a row the restore cannot put back would.
+  const fake = path.join(root, 'reset.cjs');
+  fs.writeFileSync(fake, `const fs = require('node:fs');
+const state = ${JSON.stringify(state)};
+if (process.argv.includes('--mode=capture')) process.stdout.write(fs.readFileSync(state, 'utf8') + '\\n');
+else {
+  const capture = fs.readFileSync(0, 'utf8').trim();
+  if (!fs.existsSync(state + '.stuck')) fs.writeFileSync(state, capture);
+  process.stdout.write(JSON.stringify({ 'app.user_client_layout_preferences': { deleted: 0, inserted: 0, updated: 1 },
+    'app.user_appearance_preferences': { deleted: 0, inserted: 0, updated: 0 } }) + '\\n');
+}`);
+  const powerShell = process.platform === 'win32'
+    ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : 'pwsh';
+  const run = (stuck) => {
+    fs.writeFileSync(state, '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "cards"}}}');
+    if (stuck) fs.writeFileSync(`${state}.stuck`, ''); else fs.rmSync(`${state}.stuck`, { force: true });
+    return spawnSync(powerShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$ErrorActionPreference = 'Stop'
+$RepositoryRoot = 'unused'
+$FixtureProfile = 'synthetic-production-library'
+$PythonPath = '${process.execPath.replace(/'/g, "''")}'
+function Write-ShardProgress([string]$Message) { Write-Output "PROGRESS: $Message" }
+${block}
+$workerAccountReset = '${fake.replace(/'/g, "''")}'
+$before = Get-WorkerPreferences
+Set-Content -LiteralPath '${state.replace(/'/g, "''")}' -Value '{"rows": {"web_desktop": {"defaultGalleryDisplayMode": "covers"}}}' -NoNewline
+$changed = @(Restore-WorkerPreferences 'artist-tree-scroll-navigation#back-and-scroll' $before)
+Write-Output "CHANGED: $($changed -join ',')"
+if ((Get-WorkerPreferences) -cne $before) { throw 'not restored' }
+Write-Output "UNCHANGED: $(@(Restore-WorkerPreferences 'search-during-scan' $before).Count)"
+`], { encoding: 'utf8', windowsHide: true });
+  };
+  const restored = run(false);
+  assert.equal(restored.status, 0, restored.stderr || restored.stdout);
+  assert.match(restored.stdout, /PROGRESS: target artist-tree-scroll-navigation#back-and-scroll left the worker account's preferences changed \(app\.user_client_layout_preferences\); restored them/);
+  assert.match(restored.stdout, /PROGRESS: worker account preferences after artist-tree-scroll-navigation#back-and-scroll: .*"covers"/);
+  assert.match(restored.stdout, /UNCHANGED: 0/);
+  assert.equal((restored.stdout.match(/left the worker account's preferences changed/g) || []).length, 1, 'an unchanged target is not named');
+  const stuck = run(true);
+  assert.notEqual(stuck.status, 0);
+  // PowerShell wraps the error at the console width.
+  assert.match(`${stuck.stderr}${stuck.stdout}`.replace(/\s+/g, ' '), /target artist-tree-scroll-navigation#back-and-scroll left the worker account's preferences changed and the restore did not put them back/);
 });

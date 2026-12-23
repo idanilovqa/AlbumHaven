@@ -23,6 +23,20 @@ test('functional shard resolver gives each planned lane its own port block and a
   assert.throws(() => resolveFunctionalShard('unknown'), /Unknown functional shard/);
 });
 
+test('main\'s older gate script still lists a focused run\'s seed profiles from PERFORMANCE_SHARDS', () => {
+  // main's scripts/run-regression-gate.ps1 line 102, exactly as heavy-gates runs it from .trusted-ci.
+  const mainExpression = 'const s=require(process.argv[1]).PERFORMANCE_SHARDS;const o={};for(const c of Object.values(s))'
+    + 'for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))';
+  const result = require('node:child_process').spawnSync(process.execPath, ['-e', mainExpression, resolverPath], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const { PERFORMANCE_PROFILES } = require(resolverPath);
+  const expected = Object.fromEntries(Object.values(PERFORMANCE_PROFILES)
+    .flatMap((profile) => profile.targets.map((target) => [target, profile.fixtureDownloadProfile || profile.fixtureProfile])));
+  // Every target, its seed profile, and the run order main sorts focused targets by.
+  assert.deepEqual(JSON.parse(result.stdout), expected);
+  assert.deepEqual(Object.keys(JSON.parse(result.stdout)), Object.keys(expected));
+});
+
 test('a performance job takes its profile and targets from the run\'s plan', () => {
   const { resolvePerformanceShard } = require(resolverPath);
   const plan = {

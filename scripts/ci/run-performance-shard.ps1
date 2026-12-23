@@ -447,6 +447,46 @@ function Restore-PerformanceDatabase {
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$key"))
 }
 
+# The worker account's preference rows (view, folds, sources, appearance) outlive the app: a target that
+# changes them leaves the next target in the same job a different starting view. Each target starts from
+# the rows the one before it found, and a target that left a change is named. The later cases of one
+# target still run in the state its earlier cases leave: only the target's end restores.
+$workerPreferenceTables = @('app.user_client_layout_preferences', 'app.user_appearance_preferences')
+$workerAccountReset = Join-Path $RepositoryRoot 'tests\e2e\support\worker_account_reset.py'
+function Invoke-WorkerAccountReset([string[]]$Arguments, [string]$InputText = $null) {
+    $previous = $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL
+    $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $env:DATABASE_MIGRATOR_URL
+    try {
+        $output = if ($null -ne $InputText) { $InputText | & $PythonPath $workerAccountReset @Arguments } else { & $PythonPath $workerAccountReset @Arguments }
+        if ($LASTEXITCODE -ne 0) { throw "The worker account's preference $($Arguments[0]) failed; the message above says why." }
+        return [string]($output -join "`n")
+    } finally {
+        $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $previous
+    }
+}
+# scan-library truncates the accounts with its whole database as each target starts (scanPerformanceApp.py
+# _reset_scan_performance_database_sql), so no row outlives its target there.
+$guardsWorkerPreferences = $FixtureProfile -ne 'scan-library'
+function Get-WorkerPreferences {
+    if (-not $guardsWorkerPreferences) { return '' }
+    Invoke-WorkerAccountReset (@('--mode=capture') + @($workerPreferenceTables | ForEach-Object { "--table=$_" }))
+}
+# Restores the captured rows after the target's app stopped; returns the tables the target changed.
+function Restore-WorkerPreferences([string]$Target, [string]$Before) {
+    $after = Get-WorkerPreferences
+    if ($after -ceq $Before) { return @() }
+    $counts = Invoke-WorkerAccountReset @('--mode=restore') $Before | ConvertFrom-Json
+    $changed = @($counts.PSObject.Properties | Where-Object {
+        $_.Value.deleted -or $_.Value.inserted -or $_.Value.updated } | ForEach-Object { $_.Name })
+    Write-ShardProgress "target $Target left the worker account's preferences changed ($($changed -join ', ')); restored them for the next target"
+    # The rows it left: the starting state a later piece of a cut target needs (layout and appearance only).
+    Write-ShardProgress "worker account preferences after ${Target}: $after"
+    if ((Get-WorkerPreferences) -cne $Before) {
+        throw "target $Target left the worker account's preferences changed and the restore did not put them back"
+    }
+    return $changed
+}
+
 Set-Location $RepositoryRoot
 if ($DatabaseSuffixBase.Length -gt 39) { throw 'Database suffix is too long for the performance shard.' }
 $statePath = Join-Path $stateRoot "$ShardName.state.json"
@@ -525,6 +565,7 @@ try {
             }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
+        $preferencesBefore = Get-WorkerPreferences
         if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
         $targetClock = [Diagnostics.Stopwatch]::StartNew()
@@ -570,6 +611,13 @@ try {
                 } catch {
                     $targetPortFailure = "target port audit: $($_.Exception.Message)"
                     $targetPortCleanupFailed = $true
+                }
+            }
+            if (-not $processCleanupFailed -and -not $targetPortFailure) {
+                try {
+                    [void](Restore-WorkerPreferences ($unitTargets -join '+') $preferencesBefore)
+                } catch {
+                    $targetPortFailure = "worker account preferences: $($_.Exception.Message)"
                 }
             }
             foreach ($unitTarget in $unitTargets) {

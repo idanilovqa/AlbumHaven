@@ -175,9 +175,15 @@ function runCli(args = process.argv.slice(2), write = (text) => process.stdout.w
 
 if (require.main === module) runCli();
 
+// Only for main's older copy of scripts/run-regression-gate.ps1, which heavy-gates runs from main to list a
+// focused run's fixture profiles and which reads PERFORMANCE_SHARDS from the tested ref: the old shape, one
+// entry per profile with its targets in run order. Remove it in the release after the one that adds this.
+const PERFORMANCE_SHARDS = PERFORMANCE_PROFILES;
+
 module.exports = {
   MAXIMUM_FUNCTIONAL_LANE,
   PERFORMANCE_PROFILES,
+  PERFORMANCE_SHARDS,
   functionalPortBases,
   performanceShardProfile,
   resolveFunctionalShard,

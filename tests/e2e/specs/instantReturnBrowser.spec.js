@@ -69,7 +69,7 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
     await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
-    // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+    // The device itself has no network: the line says Offline, never Server unavailable.
     await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
     await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
     await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
@@ -111,7 +111,9 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
     await expect(scanControl).toBeHidden();
     await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
-    await relay.serverUnreachable();
+    // The tunnel breaks the connections open to its stopped server: a keep-alive connection from before the
+    // outage must not carry the account check to it (run 51340192502: answered 200 through one, 12 of 12).
+    await relay.gateway(530);
     await context.setOffline(false);
     await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();

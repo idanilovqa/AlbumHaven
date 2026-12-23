@@ -1134,14 +1134,51 @@ def test_an_album_a_keyed_save_filed_under_the_main_artist_returns_to_its_own_at
     assert _patch_collaboration_albums(fixture, resolved=False) == complete
 
 
-def test_a_scan_files_a_collaboration_album_where_the_complete_build_does(collaboration_inventory, monkeypatch):
-    """A scan that finds the album with the "Owner feat. Guest" track changed publishes it through the keyed
-    journal drain it queues, and the list is what a complete build of the same library lists."""
-    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+def _capture_save_publication(monkeypatch):
+    """What the save's own relation publication returned, and how many full publications ran meanwhile."""
+    from music_app.services import scoped_relation_projection as scoped
 
+    published = {"results": [], "full": 0}
+    keyed, full = scoped.publish_affected_relation_projection_or_defer, gallery.finish_full_relation_publication
+
+    def capture(connection, **options):
+        published["results"].append(keyed(connection, **options))
+        return published["results"][-1]
+
+    def counted(*args, **kwargs):
+        published["full"] += 1
+        return full(*args, **kwargs)
+
+    monkeypatch.setattr(scoped, "publish_affected_relation_projection_or_defer", capture)
+    monkeypatch.setattr(gallery, "finish_full_relation_publication", counted)
+    return published
+
+
+def _assert_published_keyed(fixture, published, path):
+    """The save published its album itself, keyed: not deferred, no full publication, and none of it journaled."""
+    assert published["full"] == 0, published
+    [result] = published["results"]
+    assert not result.get("relation_publication_deferred"), result
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("""
+            select albums.id, albums.album_key from library.local_albums albums
+            join library.local_tracks tracks on tracks.album_id = albums.id
+            join library.local_track_files files on files.track_id = tracks.id
+            where files.private_path = %s""", (path,)).fetchone()
+        journaled = connection.execute(
+            "select count(*) as n from library.local_relation_dirty_albums where album_id = %s",
+            (album["id"],)).fetchone()["n"]
+    assert album["album_key"] in result["affected_relation_album_keys"], (album, result)
+    assert journaled == 0, f"the save left its album journaled: {album}"
+
+
+def test_a_scan_files_a_collaboration_album_where_the_complete_build_does(collaboration_inventory, monkeypatch):
+    """A scan that finds the album with the "Owner feat. Guest" track changed publishes it itself, keyed, and the
+    list is what a complete build of the same library lists."""
     fixture = collaboration_inventory
-    # The drain runs below on this thread, not queued behind the scan's save.
+    # No queued owner publishes it behind the save's back.
     monkeypatch.setattr(gallery, "_queue", lambda *_a, **_k: None)
+    published = _capture_save_publication(monkeypatch)
     # A new track by a new artist is a change the album's relations see (they keep one location per folder, so
     # another track by its own artist is not), so the scan journals it.
     added = fixture.entry("Owner/Second/six.flac", album="Second", artist="Newcomer")
@@ -1149,9 +1186,7 @@ def test_a_scan_files_a_collaboration_album_where_the_complete_build_does(collab
     # As a quick scan publishes a changed folder: its entries, by key.
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={item["path"]: item for item in (*fixture.second_solo, fixture.second, added)})
-    drained = drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
-    assert drained.get("updated") and not drained.get("gallery_rebuild_required"), (
-        f"the scan's album is published by the keyed drain: {drained}")
+    _assert_published_keyed(fixture, published, added["path"])
     keyed = _root_artist_names(fixture)
 
     fixture.seed(*entries)
@@ -1167,8 +1202,8 @@ def _root_artist_names(fixture):
 
 def test_a_scan_that_splits_a_credit_stored_whole_lists_what_a_complete_build_lists(collaboration_inventory, monkeypatch):
     """The album's "Owner feat. Guest" track as an older reader stored it, whole: the next scan splits it without a
-    read (reader 10) and its keyed drain lists the artists a complete build of the repaired library lists."""
-    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+    read (reader 10) and publishes it itself, keyed, listing the artists a complete build of the repaired library
+    lists."""
     from music_app.services.metadata import upgrade_stored_file_entry
 
     fixture = collaboration_inventory
@@ -1177,11 +1212,11 @@ def test_a_scan_that_splits_a_credit_stored_whole_lists_what_a_complete_build_li
     assert repaired["artists"] == ["Owner", "Guest"] and repaired["artist"] == "Owner feat. Guest"
     entries = (fixture.first, *fixture.second_solo, repaired, *fixture.third)
     monkeypatch.setattr(gallery, "_queue", lambda *_a, **_k: None)
+    published = _capture_save_publication(monkeypatch)
     # As a quick scan publishes the folder whose stored credit the upgrade changed: its entries, by key.
     fixture.adapter.persist_targeted_inventory_mutation(
         root_id="repair-main", active_file_entries={item["path"]: item for item in (*fixture.second_solo, repaired)})
-    drained = drain_journaled_relations(fixture.config, connect=isolatedPostgres._connect)
-    assert drained.get("updated") and not drained.get("gallery_rebuild_required"), drained
+    _assert_published_keyed(fixture, published, repaired["path"])
     keyed = _root_artist_names(fixture)
 
     fixture.seed(*entries)

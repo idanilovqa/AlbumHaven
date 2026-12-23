@@ -2,24 +2,24 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { jobSource: readJob, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
-const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+const workflow = readPrGates();
 const bootstrap = fs.readFileSync(
   path.join(root, 'scripts', 'ci', 'bootstrap-windows-postgres.ps1'),
   'utf8',
 );
 
-function jobSource(jobName, nextJobName) {
-  const start = workflow.indexOf(`  ${jobName}:`);
-  const end = workflow.indexOf(`\n  ${nextJobName}:`, start);
-  assert.notEqual(start, -1, `${jobName} job must exist`);
-  assert.notEqual(end, -1, `${nextJobName} job must follow ${jobName}`);
-  return workflow.slice(start, end);
+// The job alone, as GitHub runs it (scripts/ci/workflow-source.cjs): its copy for wave two is the same job.
+function jobSource(jobName) {
+  const job = readJob(workflow, jobName);
+  assert.ok(job, `${jobName} job must exist`);
+  return job;
 }
 
 test('Python CI provisions and tears down an exact disposable PostgreSQL 17 database', () => {
-  const job = jobSource('test_python', 'e2e_production_parity');
+  const job = jobSource('test_python');
   assert.match(job, /runs-on:\s*windows-2025/);
   assert.match(job, /needs:\s*[\s\S]*?- review_scope[\s\S]*?- review_prerequisites[\s\S]*?- pr_agent_review[\s\S]*?- codex_review/);
   assert.match(job, /if:\s*\$\{\{[^\r\n]*!cancelled\(\) && needs\.review_prerequisites\.result == 'success'[^\r\n]*run_python == 'true'[^\r\n]*github\.event\.pull_request\.head\.repo\.full_name == github\.repository[^\r\n]*\}\}/);
@@ -92,7 +92,7 @@ test('schema-only bootstrap skips only fixture loading and preserves migrations 
 });
 
 test('Python CI copies the pristine contract database from the migrated one instead of migrating it again', () => {
-  const job = jobSource('test_python', 'e2e_production_parity');
+  const job = jobSource('test_python');
   const pristine = job.slice(job.indexOf('- name: Provision pristine PostgreSQL'), job.indexOf('- name: Write Python foundation version manifest'));
   assert.ok(job.indexOf('-DatabaseSuffix "py_${{') < job.indexOf('- name: Provision pristine PostgreSQL'));
   assert.match(pristine, /-TemplateDatabaseSuffix\s+"py_\$\{\{\s*github\.run_id\s*\}\}_\$\{\{\s*github\.run_attempt\s*\}\}"/);

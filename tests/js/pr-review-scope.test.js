@@ -4,6 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
 // A complete run selects every target of every profile; the planner (scripts/ci/plan-ci.cjs) makes the jobs.
 const ALL_PERFORMANCE = Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets]));
@@ -642,6 +643,22 @@ test('a change to the performance library image job runs the performance job it 
   assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
 });
 
+// A copy (tests/ci/ci-waves.json) runs its original's tests: a change to its needs, condition or list selects the original.
+test('a change to a split job\'s copy selects the job it copies', () => {
+  const pipeline = [
+    'name: PR Gates', 'on:', '  pull_request:', 'jobs:', //                                   1-4
+    '  review_scope:', '    run: node scripts/ci/classify-pr-review-scope.cjs', //           5-6
+    '  test_js:', '    run: npm run test:js:all', //                                         7-8
+    '  e2e_performance_ci:', '    steps: &performance-steps', '      - run: ./scripts/ci/shard-only.ps1', // 9-11
+    '  e2e_performance_ci_wave3:', '    needs:', '      - start_wave_three', '    steps: *performance-steps', // 12-15
+  ].join('\n');
+  const files = { ...REPO, 'scripts/ci/shard-only.ps1': '' };
+  const copyRepo = { files: Object.keys(files), read: (file) => files[file] ?? '', npmScripts: repo.npmScripts };
+  const select = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: pipeline, repo: copyRepo });
+  assert.deepEqual(select(['.github/workflows/pr-gates.yml'], '@@ -14 +14 @@\n'), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
+});
+
 test('each change class maps to the approved job set', () => {
   const docs = (file) => isDocumentationPath(file);
   for (const [paths, changeClass] of [
@@ -759,7 +776,7 @@ test('the merge-candidate tier follows the event, draft state and ci:merge-candi
 });
 
 test('merge-queue groups run PR Gates in a group per queue ref, and heavy gates stay out of the queue', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const triggers = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\npermissions:'));
   assert.match(triggers, /\n {2}merge_group:\n {4}types:\n {6}- checks_requested\n/);
   const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
@@ -780,7 +797,7 @@ test('only CI-control labels restart the pipeline', () => {
     assert.equal(isCiControlLabel(label), false, label);
   }
   // The workflow's own expression names exactly these labels, so an ignored event never reaches the classifier.
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   const ignored = "(github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')";
   const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
   assert.ok(concurrency.includes(ignored), 'ignored label events join no cancelling group');

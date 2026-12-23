@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const times = require('../../scripts/ci/ci-times.cjs');
 const planCi = require('../../scripts/ci/plan-ci.cjs');
@@ -127,7 +128,7 @@ test('the gate reads each job\'s latest attempt: a failed job rerun once ran its
 test('a cancelled run saves no times, every tier merges only what it ran, and only main stores its plan', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const start = workflow.indexOf('\n  ci_times:\n');
   const job = workflow.slice(start, workflow.indexOf('\n  ci_ownership:\n'));
   assert.ok(start > 0);
@@ -147,7 +148,7 @@ test('a cancelled run saves no times, every tier merges only what it ran, and on
 test('the times are saved under the path and key prefix both restores use, or no store would ever be found', () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const workflow = fs.readFileSync(path.resolve(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const steps = (pattern) => [...workflow.matchAll(new RegExp(`uses: actions/cache/${pattern}@v4\\n\\s+with:\\n\\s+path: ([^\\n]+)\\n\\s+key: (ci-times-v1-[^\\n]+)`, 'g'))];
   const restores = steps('restore');
   const saves = steps('save');

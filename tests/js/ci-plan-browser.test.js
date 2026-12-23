@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -108,7 +109,7 @@ test('a selected suite without spec files plans no job and says so', () => {
 // On Windows npm and npx hand their arguments to cmd.exe, which stops at 8,191 characters; a planned job's file list
 // outgrows that as the suites grow. Node's own command line takes about 32,000.
 test('every planned browser job calls Playwright\'s CLI with node, never passing its files through npm or npx', () => {
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const jobBody = (name) => {
     const start = workflow.indexOf(`\n  ${name}:\n`);
     assert.ok(start > 0, name);

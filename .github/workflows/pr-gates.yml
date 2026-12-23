@@ -343,31 +343,28 @@ jobs:
 
   # Named for its first emulator: android-promote and its tests look the job up by this name.
   test_android_instrumentation:
-    name: Android Instrumentation (${{ matrix.title }})
+    name: &instrumentation-name Android Instrumentation (${{ matrix.leg.title }})
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android_instrumentation') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_instrumentation_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android_instrumentation') }}
+    runs-on: &instrumentation-runs-on ubuntu-latest
+    timeout-minutes: &instrumentation-timeout-minutes 15
+    permissions: &instrumentation-permissions
       contents: read
     # One leg per emulator job in tests/ci/android-connected-jobs.json (owner-approved, questions 52
     # and 53). Each leg selects its tests by a filter annotation (CiJobs.kt) and fails when a test it
     # selects has no result in a flavor (scripts/ci/android_connected_job.py).
     strategy:
-      fail-fast: false
+      fail-fast: &instrumentation-fail-fast false
+      # The plan's legs for this wave (tests/ci/ci-waves.json), each a leg of tests/ci/android-connected-jobs.json; an
+      # empty list skips the job, and the placeholder only keeps the matrix from being empty, which GitHub refuses.
       matrix:
-        include:
-          - { job: api29-playback, title: API 29 playback, api: 29 }
-          - { job: api29-network-downloads, title: API 29 network and downloads, api: 29 }
-          - { job: api36-shell-update, title: API 36 shell and update, api: 36 }
-          - { job: api36-battery, title: API 36 battery, api: 36 }
-          - { job: api36-real-server, title: API 36 real server, api: 36 }
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_instrumentation_wave1_json != '[]' && needs.review_scope.outputs.test_android_instrumentation_wave1_json || '["none"]') }}
     # The real server the real-server leg's cases play from, with a synthetic library.
-    services:
+    services: &instrumentation-services
       postgres:
         image: postgres:17
         env:
@@ -376,14 +373,14 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
+    env: &instrumentation-env
       ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL: postgresql://album_haven_migrator@127.0.0.1:5432/album_haven_fake_e2e
       ALBUM_HAVEN_FAKE_E2E_DATABASE_URL: postgresql://album_haven_app@127.0.0.1:5432/album_haven_fake_e2e
-      REAL_SERVER_LEG: ${{ matrix.job == 'api36-real-server' }}
+      REAL_SERVER_LEG: ${{ matrix.leg.job == 'api36-real-server' }}
       # The update cases run first on this leg's fresh emulator, so they never lean on state another
       # case left behind (run 50984342845: after the battery cases, the page never got updates.state).
-      UPDATE_LEG: ${{ matrix.job == 'api36-shell-update' }}
-    steps:
+      UPDATE_LEG: ${{ matrix.leg.job == 'api36-shell-update' }}
+    steps: &instrumentation-steps
       # The head commit android-promote builds, as in test_android.
       - name: Checkout the pull request head
         uses: actions/checkout@v5
@@ -435,7 +432,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: The leg's cases on an API 29 emulator
-        if: ${{ matrix.api == 29 }}
+        if: ${{ matrix.leg.api == 29 }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -446,7 +443,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             bash ../../scripts/ci/android-emulator-heap.sh 512m
-            python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}"
+            python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.leg.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.leg.job }}"
 
       # The in-app update replaces this debug build with the same build at a higher version code.
       - name: Build the in-app update's installed and offered APKs
@@ -470,7 +467,7 @@ jobs:
       # The API 29 image's WebView predates the bridge, so the cases that need the page run on API 36.
       # The shell leg first runs the in-app update with Android's real package replacement.
       - name: The leg's cases on an API 36 emulator
-        if: ${{ matrix.api == 36 && env.REAL_SERVER_LEG != 'true' }}
+        if: ${{ matrix.leg.api == 36 && env.REAL_SERVER_LEG != 'true' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
@@ -484,7 +481,7 @@ jobs:
           # A slow software-rendered System UI must not cover the app with "isn't responding".
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.job }}" || status=$?; exit "$status"
+            status=0; if [ "$UPDATE_LEG" = true ]; then python3 ../../scripts/ci/android-update-e2e.py --serial emulator-5554 --old "$RUNNER_TEMP/update-e2e/installed.apk" --new "$RUNNER_TEMP/update-e2e/offered.apk" || status=1; fi; python3 ../../scripts/ci/android_connected_job.py run --job ${{ matrix.leg.job }} --reports "$RUNNER_TEMP/reports/${{ matrix.leg.job }}" || status=$?; exit "$status"
         env:
           # A failed update case keeps its full logs and job state here.
           UPDATE_E2E_REPORTS: ${{ runner.temp }}/reports/api-36-update
@@ -572,7 +569,7 @@ jobs:
           working-directory: apps/android-shell
           script: |
             adb shell settings put global hide_error_dialogs 1
-            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
+            status=0; bash ../../scripts/ci/android-real-server-e2e.sh 18765 "$RUNNER_TEMP/reports/api-36-real-server" "$RUNNER_TEMP/test-server-tls/ca.pem" || status=$?; python3 ../../scripts/ci/android_connected_job.py verify --job ${{ matrix.leg.job }} --results "app=$RUNNER_TEMP/reports/api-36-real-server" && exit "$status"
         env:
           PLAYWRIGHT_BROWSER: chrome
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.handover_chrome.outputs.chrome-path }}
@@ -595,13 +592,36 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-instrumentation-reports-${{ matrix.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-instrumentation-reports-${{ matrix.leg.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/reports/
             ${{ runner.temp }}/real-server.log
             apps/android-shell/app/build/reports/androidTests/
           if-no-files-found: ignore
           retention-days: 14
+
+  # A copy of test_android_instrumentation for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and
+  # matrix list is an alias of the original's, and validate-foundation-gates.cjs proves it. The plan puts each leg in
+  # exactly one of them.
+  test_android_instrumentation_wave2:
+    name: *instrumentation-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_instrumentation_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android_instrumentation') }}
+    runs-on: *instrumentation-runs-on
+    timeout-minutes: *instrumentation-timeout-minutes
+    permissions: *instrumentation-permissions
+    services: *instrumentation-services
+    env: *instrumentation-env
+    steps: *instrumentation-steps
+    strategy:
+      fail-fast: *instrumentation-fail-fast
+      matrix:
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_instrumentation_wave2_json != '[]' && needs.review_scope.outputs.test_android_instrumentation_wave2_json || '["none"]') }}
 
   test_js:
     name: JavaScript Tests (Portable)
@@ -610,8 +630,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_js') }}
+      - start_wave_three
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_three.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_test_js == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_js') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -720,8 +740,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_components') }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_components == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_components') }}
     runs-on: windows-2025
     timeout-minutes: 30
     # The CI plan's component jobs, each with its spec files (scripts/ci/plan-browser-suites.cjs, from measured
@@ -827,8 +846,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_node_windows') }}
+      - start_wave_three
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_three.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_node_windows == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_node_windows') }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -1276,8 +1295,8 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_production_parity') }}
+      - start_wave_three
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_three.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_production_parity == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_production_parity') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1671,8 +1690,7 @@ jobs:
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
     runs-on: windows-2025
     timeout-minutes: 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
@@ -2033,23 +2051,25 @@ jobs:
           retention-days: 7
 
   e2e_performance_ci:
-    name: "E2E Performance: ${{ matrix.shard }}"
+    name: &performance-name "E2E Performance: ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_performance_ci') }}
-    runs-on: windows-2025
-    defaults:
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_performance_ci_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_performance_ci') }}
+    runs-on: &performance-runs-on windows-2025
+    defaults: &performance-defaults
       run:
         working-directory: ${{ github.workspace }}\album-haven-app
     # Unthrottled: every performance job the plan has takes a runner at once.
     strategy:
-      fail-fast: false
+      fail-fast: &performance-fail-fast false
+      # The plan's units for this wave (tests/ci/ci-waves.json); an empty list skips the job, and the placeholder only
+      # keeps the matrix from being empty, which GitHub refuses even for a skipped job.
       matrix:
-        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}
-    steps:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_performance_ci_wave1_json != '[]' && needs.review_scope.outputs.e2e_performance_ci_wave1_json || '["none"]') }}
+    steps: &performance-steps
       - name: Checkout pull request
         uses: actions/checkout@v5
         with:
@@ -2830,6 +2850,25 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # A copy of e2e_performance_ci for wave three (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an
+  # alias of the original's, and validate-foundation-gates.cjs proves it. The plan puts each unit in exactly one of them.
+  e2e_performance_ci_wave3:
+    name: *performance-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_three
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_three.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_performance == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_performance_ci_wave3_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_performance_ci') }}
+    runs-on: *performance-runs-on
+    defaults: *performance-defaults
+    steps: *performance-steps
+    strategy:
+      fail-fast: *performance-fail-fast
+      matrix:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_performance_ci_wave3_json != '[]' && needs.review_scope.outputs.e2e_performance_ci_wave3_json || '["none"]') }}
+
   review_scope:
     name: PR Review Scope
     if: ${{ !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')) }}
@@ -2875,6 +2914,12 @@ jobs:
       reused_jobs_json: ${{ steps.reuse.outputs.reused_jobs_json || '[]' }}
       functional_jobs_run_json: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.plan.outputs.functional_jobs_json || '[]' }}
       performance_shards_run_json: ${{ steps.reuse.outputs.performance_shards_run_json || steps.plan.outputs.performance_shards_json || '[]' }}
+      # Each split definition's matrix list, original and copy (tests/ci/ci-waves.json): the plan decides them
+      # (plan-ci.cjs wave-lists). An empty list skips its definition, and the gate accepts that only for an empty list.
+      e2e_performance_ci_wave1_json: ${{ steps.wave_lists.outputs.e2e_performance_ci_wave1_json || '[]' }}
+      e2e_performance_ci_wave3_json: ${{ steps.wave_lists.outputs.e2e_performance_ci_wave3_json || '[]' }}
+      test_android_instrumentation_wave1_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave1_json || '[]' }}
+      test_android_instrumentation_wave2_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave2_json || '[]' }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
@@ -3113,6 +3158,21 @@ jobs:
           SELECTION_FOCUSED_RUN_CASES_JSON: ${{ steps.classify.outputs.focused_run_cases_json }}
           SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
         run: node scripts/ci/main-reuse.cjs decide
+
+      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance list kept to the shards this
+      # run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every unit runs in its
+      # original's wave.
+      - name: Split the plan's units over the waves
+        id: wave_lists
+        env:
+          PERFORMANCE_RUN_JSON: ${{ steps.reuse.outputs.performance_shards_run_json || steps.plan.outputs.performance_shards_json || '[]' }}
+          CI_WAVE_COPIES: ${{ vars.CI_WAVE_COPIES }}
+        run: >-
+          node scripts/ci/plan-ci.cjs wave-lists
+          --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
+          --performance-run "$PERFORMANCE_RUN_JSON"
+          --copies "$CI_WAVE_COPIES"
+          --github-output "$GITHUB_OUTPUT"
 
       - name: Record owner-requested review waiver
         if: ${{ github.event_name == 'pull_request' && steps.classify.outputs.skip_reviews == 'true' }}
@@ -3718,6 +3778,7 @@ jobs:
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
+      - e2e_performance_ci_wave3
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'focused-e2e' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -3749,10 +3810,16 @@ jobs:
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
+          PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
+          # The performance job's and its copy's lists (tests/ci/ci-waves.json): the gate joins the two by them.
+          WAVE_LISTS_JSON: >-
+            {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
+            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }}}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
         run: |
           $input = @{
             selectedFamilies = @($env:SELECTED_FAMILIES_JSON | ConvertFrom-Json)
+            waveLists = $env:WAVE_LISTS_JSON | ConvertFrom-Json
             jobResults = @{
               review_scope = $env:REVIEW_SCOPE_RESULT
               review_prerequisites = $env:REVIEW_PREREQUISITES_RESULT
@@ -3768,6 +3835,7 @@ jobs:
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
+              e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
             }
           }
           $inputPath = Join-Path "${{ runner.temp }}" "focused-e2e-gate-input.json"
@@ -3777,8 +3845,8 @@ jobs:
 
   # Start order (P9 CI follow-up): GitHub has no job priority, and jobs created together start in no set order
   # (run 50980247423 started the functional matrix last). The account runs 40 jobs at once, so the long jobs
-  # must take the first slots. The jobs listed in WAVE_TWO of validate-foundation-gates.cjs need this job, so
-  # GitHub creates them, and queues them behind the long jobs, about a minute later.
+  # must take the first slots. The jobs of wave two in tests/ci/ci-waves.json need this job, so GitHub creates
+  # them, and queues them behind the long jobs, about a minute later.
   start_wave_two:
     name: Start Wave Two
     needs:
@@ -3790,6 +3858,21 @@ jobs:
     permissions: {}
     steps:
       - name: Let the long jobs queue first
+        run: sleep 45
+
+  # Wave three (tests/ci/ci-waves.json): the shortest jobs, created when this job ends, about a minute after wave two.
+  start_wave_three:
+    name: Start Wave Three
+    needs:
+      - review_scope
+      - review_prerequisites
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Let wave two queue first
         run: sleep 45
 
   # The CI planner's time store (scripts/ci/ci-times.cjs): each run merges the units its jobs ran into the times it
@@ -3804,6 +3887,7 @@ jobs:
       - review_scope
       - e2e_functional
       - e2e_performance_ci
+      - e2e_performance_ci_wave3
       - test_components
       - e2e_mobile
       - e2e_phase7
@@ -3811,6 +3895,7 @@ jobs:
       - e2e_performance_library_image
       - test_android
       - test_android_instrumentation
+      - test_android_instrumentation_wave2
       - test_js
       - test_node_windows
       - test_python
@@ -3914,8 +3999,8 @@ jobs:
     needs:
       - review_scope
       - review_prerequisites
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_functional == 'true' || needs.review_scope.outputs.run_performance == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - start_wave_three
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_three.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && (needs.review_scope.outputs.run_functional == 'true' || needs.review_scope.outputs.run_performance == 'true') && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
@@ -3958,11 +4043,14 @@ jobs:
       - e2e_mobile
       - e2e_functional
       - e2e_performance_ci
+      - e2e_performance_ci_wave3
       - e2e_performance_library_image
       - ci_ownership
       - start_wave_two
+      - start_wave_three
       - test_android
       - test_android_instrumentation
+      - test_android_instrumentation_wave2
       - review_scope
       - review_prerequisites
       - pr_agent_review
@@ -3995,9 +4083,14 @@ jobs:
         run: |
           node -e '
             const needs = JSON.parse(process.env.GATE_INPUT);
+            const waves = require("./scripts/ci/ci-waves.cjs");
             const input = {
               mode: "fork", pipelineMode: process.env.PIPELINE_MODE, reviewMode: process.env.REVIEW_MODE,
               changeClass: process.env.CHANGE_CLASS, selectedJobs: JSON.parse(process.env.SELECTED_JOBS_JSON || "null"),
+              // Each split definition's list (tests/ci/ci-waves.json) and the shards the run ran, as review_scope gave them.
+              waveLists: Object.fromEntries(Object.keys(waves.WAVES.split).flatMap(waves.definitionsOf)
+                .map((definition) => [definition, JSON.parse(needs.review_scope.outputs[waves.listOutput(definition)] || "null")])),
+              performanceRunShards: JSON.parse(needs.review_scope.outputs.performance_shards_run_json || "[]"),
               jobResults: {
                 ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
                 // e2e_phase7 runs the auth suite and admin shard 1, e2e_phase7_boundary admin shard 2.
@@ -4147,7 +4240,17 @@ jobs:
           PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
           CI_OWNERSHIP_RESULT: ${{ needs.ci_ownership.result }}
           START_WAVE_TWO_RESULT: ${{ needs.start_wave_two.result }}
+          START_WAVE_THREE_RESULT: ${{ needs.start_wave_three.result }}
           PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
+          PERFORMANCE_SHARDS_RUN_JSON: ${{ needs.review_scope.outputs.performance_shards_run_json }}
+          # Each split definition's list (tests/ci/ci-waves.json): the gate holds every definition to its own list.
+          WAVE_LISTS_JSON: >-
+            {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
+            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }},
+            "test_android_instrumentation": ${{ needs.review_scope.outputs.test_android_instrumentation_wave1_json || 'null' }},
+            "test_android_instrumentation_wave2": ${{ needs.review_scope.outputs.test_android_instrumentation_wave2_json || 'null' }}}
+          ANDROID_INSTRUMENTATION_WAVE2_RESULT: ${{ needs.test_android_instrumentation_wave2.result }}
+          PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
@@ -4175,6 +4278,8 @@ jobs:
             functionalJobs = @($env:FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             plannedFunctionalJobs = @($env:PLANNED_FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
+            performanceRunShards = @($env:PERFORMANCE_SHARDS_RUN_JSON | ConvertFrom-Json)
+            waveLists = $env:WAVE_LISTS_JSON | ConvertFrom-Json
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT
@@ -4186,11 +4291,14 @@ jobs:
               e2e_mobile = $env:MOBILE_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
+              e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
               e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
               ci_ownership = $env:CI_OWNERSHIP_RESULT
               start_wave_two = $env:START_WAVE_TWO_RESULT
+              start_wave_three = $env:START_WAVE_THREE_RESULT
               test_android = $env:ANDROID_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
+              test_android_instrumentation_wave2 = $env:ANDROID_INSTRUMENTATION_WAVE2_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT
               review_prerequisites = $env:REVIEW_PREREQUISITES_RESULT
               pr_agent_review = $env:PR_AGENT_RESULT

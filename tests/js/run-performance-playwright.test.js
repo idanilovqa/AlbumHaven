@@ -4,6 +4,7 @@ const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 const performanceRunner = require('../../scripts/run-performance-playwright.cjs');
 const { listRegisteredCases } = require('../../scripts/ci/performance-quarantine.cjs');
 const { _private } = performanceRunner;
@@ -1454,7 +1455,7 @@ test('the performance job refuses an untrusted ci timing contract before it fetc
   assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/314/merge' }).status, 0);
   assert.equal(run({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'merge_group', GITHUB_REF: 'refs/heads/gh-readonly-queue/main/pr-314-0123456789abcdef0123456789abcdef01234567' }).status, 0);
 
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8')
+  const workflow = readPrGates()
     .replaceAll('\r\n', '\n');
   const start = workflow.indexOf('\n  e2e_performance_ci:\n');
   const end = workflow.slice(start + 1).search(/\n  [a-z_0-9]+:\n/);

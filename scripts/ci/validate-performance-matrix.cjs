@@ -6,6 +6,8 @@ const { validatePerformanceChangeImpact } = require('./performance-change-impact
 const { quarantineProblems } = require('./performance-quarantine.cjs');
 const { pipelineTriggerErrors } = require('./pipeline-change-class.cjs');
 const sharedAppBatch = require('../performance-shared-app-batch.cjs');
+const ciWaves = require('./ci-waves.cjs');
+const { jobSource } = require('./workflow-source.cjs');
 
 const EXPECTED_TARGET_COUNT = 34;
 const EXPECTED_CASE_COUNT = 72;
@@ -54,19 +56,25 @@ function caseKey(value) {
     .map((part) => String(part || '').trim()).join('\0');
 }
 
+// The job as GitHub runs it: its anchors and its copy's aliases expanded (workflow-source.cjs), CRLF read as LF.
 function performanceJobSource(workflow) {
-  const start = workflow.indexOf('  e2e_performance_ci:');
-  // The job ends where the next top-level job begins; a Windows checkout ends its lines with CRLF.
-  const next = start === -1 ? -1 : workflow.slice(start + 1).search(/\n {2}[a-z0-9_]+:\r?\n/);
-  const end = next === -1 ? -1 : start + 1 + next;
-  if (start === -1 || end === -1) throw new Error('pr-gates.yml must contain a bounded e2e_performance_ci job');
-  return workflow.slice(start, end);
+  const job = jobSource(workflow, 'e2e_performance_ci');
+  if (!job) throw new Error('pr-gates.yml must contain a bounded e2e_performance_ci job');
+  return job;
 }
 
 function parseStaticPerformanceMatrixRaw(workflow) {
   const job = performanceJobSource(workflow);
-  if (!/shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/.test(job)) {
-    throw new Error('performance matrix must use the classified checked-in shard names');
+  // The performance job and its copy (tests/ci/ci-waves.json) each run their own list of the plan's shards, and the
+  // lists are made from the classified checked-in shard names this run still runs (plan-ci.cjs wave-lists).
+  for (const definition of ciWaves.definitionsOf('e2e_performance_ci')) {
+    if (!jobSource(workflow, definition).includes(`\n${ciWaves.matrixLine(definition, 'shard')}\n`)) {
+      throw new Error(`performance matrix of ${definition} must use its list of the classified checked-in shard names`);
+    }
+  }
+  if (!/--performance-run "\$PERFORMANCE_RUN_JSON"/.test(jobSource(workflow, 'review_scope'))
+    || !/PERFORMANCE_RUN_JSON: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.plan\.outputs\.performance_shards_json \|\| '\[\]' \}\}/.test(jobSource(workflow, 'review_scope'))) {
+    throw new Error('performance matrix lists must be made from the classified checked-in shard names this run runs');
   }
   if (!/resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/.test(job)) {
     throw new Error('performance matrix must resolve each selected shard through the checked-in registry');

@@ -42,6 +42,7 @@ const { targetVariants } = require('../run-performance-playwright.cjs');
 const { BROWSER_CONSTRAINTS, browserSpecFiles, groupOf, planBrowser } = require('./plan-browser-suites.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readPlanLanes, readRegistry } = require('./plan-functional-suite.cjs');
 const { MODEL: RUN_MODEL, chooseFunctionalTarget, predictRun } = require('./plan-run-model.cjs');
+const ciWaves = require('./ci-waves.cjs');
 const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
@@ -77,6 +78,8 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
     ...Object.fromEntries(Object.entries(predicted).filter(([key]) => key.endsWith('Minutes'))
       .map(([key, value]) => [key, Math.round(value * 100) / 100])),
     waves: predicted.waves,
+    // Each split definition's units, original and copy (tests/ci/ci-waves.json): the planner alone decides them.
+    lists: predicted.lists,
   };
   return planned;
 }
@@ -113,6 +116,27 @@ function planRun({ selection, store, storeSource, run = {} }) {
     // The whole-run model's choice and prediction (plan-run-model.cjs), written before the run starts.
     run: planned.run,
   };
+}
+
+// The matrix list of each split definition and its copy, as review_scope outputs (<original>_wave<n>_json): the plan's
+// lists, a performance list kept to the shards this run still runs (main reuses the others), an instrumentation leg
+// as the matrix takes it. A plan without lists (one taken over from before the waves, or no plan) runs every unit in
+// the original's wave, and so does a run with the copies turned off (the repository variable CI_WAVE_COPIES=off), which
+// goes back to one definition a job without a release.
+function waveListOutputs(plan, { performanceRun, copies = '' }) {
+  if (!['', 'off'].includes(copies)) throw new Error(`CI_WAVE_COPIES must be empty or off, not ${copies}`);
+  const lists = copies === 'off' ? null : plan?.run?.lists;
+  const outputs = {};
+  for (const [original, { copy, unitsFrom }] of Object.entries(ciWaves.WAVES.split)) {
+    const units = ciWaves.unitsOf(original);
+    const all = units ? units.map(ciWaves.unitName) : performanceRun;
+    for (const definition of [original, copy]) {
+      const planned = lists ? lists[definition] || [] : (definition === original ? all : []);
+      const kept = unitsFrom ? planned.filter((unit) => performanceRun.includes(unit)) : planned;
+      outputs[ciWaves.listOutput(definition)] = JSON.stringify(units ? kept.map((name) => units.find((unit) => unit.job === name)) : kept);
+    }
+  }
+  return outputs;
 }
 
 function shortestFunctionalJob(plan) {
@@ -332,7 +356,8 @@ function formatSummary(plan) {
   if (plan.run) {
     const { run } = plan;
     lines.push('', '### The whole run, predicted before it starts (plan-run-model.cjs)', '',
-      `- waves by length: ${run.waves.map((wave) => wave.length).join(' / ')} jobs`,
+      `- waves (tests/ci/ci-waves.json): ${run.waves.map((wave) => wave.length).join(' / ')} jobs; `
+        + Object.entries(run.lists || {}).map(([definition, units]) => `${definition} ${units.length}`).join(', '),
       `- whole run: median ${run.medianMinutes} min, p90 ${run.p90Minutes} min; slowest functional job p90 ${run.slowestFunctionalP90Minutes} min`);
     if (run.candidates.length) {
       lines.push(`- functional target ${run.functionalTargetSeconds / 60} min: the shortest whole-run p90 of the targets whose `
@@ -405,6 +430,16 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     }
     const summary = argument(rest, '--summary');
     if (summary) fs.appendFileSync(summary, formatSummary(plan), 'utf8');
+    return 0;
+  }
+  if (command === 'wave-lists') {
+    // --plan may be missing (no plan this run); --performance-run is review_scope's performance_shards_run_json.
+    const planFile = argument(rest, '--plan');
+    const plan = planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : null;
+    const copies = argument(rest, '--copies') || '';
+    const outputs = waveListOutputs(plan, { performanceRun: JSON.parse(argument(rest, '--performance-run') || '[]'), copies });
+    if (copies === 'off') process.stdout.write('::notice::CI_WAVE_COPIES=off: every split job runs all its units in its original\'s wave\n');
+    fs.appendFileSync(argument(rest, '--github-output'), Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8');
     return 0;
   }
   if (command === 'shortest-functional-job') {
@@ -536,6 +571,7 @@ module.exports = {
   planRun,
   reusedJobIds,
   shortestFunctionalJob,
+  waveListOutputs,
   functionalCoverageErrors,
   verifyRan,
 };

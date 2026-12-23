@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-functional-shards.cjs');
@@ -186,7 +187,7 @@ function errorText(errors) {
 }
 
 function functionalJobSource() {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   const start = workflow.indexOf('  e2e_functional:');
   const end = workflow.indexOf('\n  e2e_performance_ci:', start);
   assert.notEqual(start, -1, 'pr-gates.yml must define e2e_functional');
@@ -2660,12 +2661,13 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
 });
 
 test('every trusted fixture downloader reads the base from its checkout and fetches only a lagging base, authenticated', () => {
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
-  assert.equal(steps.length, 3);
+  // Three jobs, and the performance job's copy for wave three, which runs its steps (tests/ci/ci-waves.json).
+  assert.equal(steps.length, 4);
   // A step's body ends before the comment lines that introduce the next step.
   const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
-  assert.equal(new Set(bodies).size, 1, 'the three trusted downloaders must stay identical');
+  assert.equal(new Set(bodies).size, 1, 'the trusted downloaders must stay identical');
   const [body] = bodies;
   // Run 51074597324: an anonymous fetch from github.com answered 403. The first parent needs no network.
   assert.doesNotMatch(body, /git init|sparse-checkout|--filter=blob:none/);
@@ -2680,7 +2682,7 @@ test('every trusted fixture downloader reads the base from its checkout and fetc
     assert.match(step, /GITHUB_TOKEN: \$\{\{ github\.token \}\}\n/);
     assert.doesNotMatch(step, /secrets\./);
   }
-  for (const job of ['e2e_performance_library_image', 'e2e_performance_ci', 'e2e_functional']) {
+  for (const job of ['e2e_performance_library_image', 'e2e_performance_ci', 'e2e_performance_ci_wave3', 'e2e_functional']) {
     const start = workflow.indexOf(`\n  ${job}:\n`);
     const checkout = workflow.slice(start).match(/uses: actions\/checkout@v5\n\s+with:\n[\s\S]*?(?=\n\s+- name:)/)[0];
     assert.match(checkout, /^\s+fetch-depth: 2$/m, `${job} must check out the trusted base as the first parent`);

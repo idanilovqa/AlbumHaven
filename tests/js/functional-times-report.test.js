@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const { finishFunctionalReport } = require('../../scripts/ci/functional-times-report.cjs');
 
@@ -85,7 +86,7 @@ test('the functional job samples its memory while its lanes run and writes the p
   assert.match(jobScript, /\(\$os\.TotalVirtualMemorySize - \$os\.FreeVirtualMemory\) \/ 1024/, 'committed: the commit limit less the free commit');
   assert.match(jobScript, /\$os\.FreePhysicalMemory \/ 1024/, 'available: free physical memory');
   assert.match(jobScript, /functional-job-memory\.json/);
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.match(workflow, /functional-times-report\.cjs --plan [^\n]*`\r?\n\s+--started-at [^\n]*`\r?\n\s+--memory "\$env:RUNNER_TEMP\\functional-job-memory\.json" --summary \$env:GITHUB_STEP_SUMMARY\r?\n/);
 });
 

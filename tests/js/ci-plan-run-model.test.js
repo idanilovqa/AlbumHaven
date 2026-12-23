@@ -2,8 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const model = require('../../scripts/ci/plan-run-model.cjs');
+const ciWaves = require('../../scripts/ci/ci-waves.cjs');
 
 // A functional suite of 18,000 s of work at a target: as many jobs as it takes, each predicted at the target.
 function planAt(targetSeconds, { source = 'store', work = 18000 } = {}) {
@@ -20,15 +22,92 @@ test('the model is deterministic: the same plan gives the same prediction', () =
   assert.deepEqual(model.predictRun(planAt(780)), model.predictRun(planAt(780)));
 });
 
-test('wave one holds the longest jobs on every unreserved slot; the later waves hold the rest by length', () => {
-  const jobs = model.runJobs(planAt(780));
-  const waves = model.wavesOf(jobs, 5);
-  assert.equal(waves[0].length, model.MODEL.slots - model.MODEL.reservedSlots);
-  assert.equal(waves[1].length, 5);
+// The waves of tests/ci/ci-waves.json: every definition in its own wave; a split one's units, longest first, in wave one
+// while it has a free slot, the rest in its copy's wave.
+function withPerformance(plan, count = 8) {
+  return {
+    ...plan,
+    jobs: [...plan.jobs, ...Array.from({ length: count }, (_, index) => ({
+      id: `performance:p${index + 1}`, suite: 'performance', shard: `p${index + 1}`, predicted: { usual: 900 - index * 60 },
+    }))],
+  };
+}
+
+test('each job starts in its definition\'s wave; a split job fills wave one longest first, then its copy\'s wave', () => {
+  const jobs = model.runJobs(withPerformance(planAt(780)));
+  const waves = model.wavesOf(jobs);
   assert.equal(waves.flat().length, jobs.length);
-  const shortestFirst = Math.min(...waves[0].map((job) => job.minutes));
-  assert.ok([...waves[1], ...waves[2]].every((job) => job.minutes <= shortestFirst));
-  assert.ok(waves[2].every((job) => job.minutes <= Math.min(...waves[1].map((entry) => entry.minutes))));
+  for (const [index, wave] of waves.entries()) {
+    for (const job of wave) {
+      const own = ciWaves.WAVES.split[job.definition];
+      const expected = own ? [own.wave, own.copyWave] : [ciWaves.DEFINITION_WAVES[job.definition]];
+      assert.ok(expected.includes(index + 1), `${job.id} in wave ${index + 1}`);
+      if (own) assert.equal(job.runsIn, index + 1 === own.wave ? job.definition : own.copy, job.id);
+    }
+  }
+  // 24 functional, two Android build and one image job leave nine of wave one's 36 slots to the 13 split units.
+  assert.equal(waves[0].length, model.FIRST_WAVE);
+  const split = (wave) => wave.filter((job) => ciWaves.WAVES.split[job.definition]);
+  assert.equal(split(waves[0]).length, model.FIRST_WAVE - 27);
+  const shortestFirst = Math.min(...split(waves[0]).map((job) => job.minutes));
+  assert.ok([...split(waves[1]), ...split(waves[2])].every((job) => job.minutes <= shortestFirst));
+  // Each unit is in exactly one list of its job, an instrumentation leg in the order of android-connected-jobs.json.
+  const lists = model.splitLists(waves);
+  assert.deepEqual([...lists.e2e_performance_ci, ...lists.e2e_performance_ci_wave3].sort(), jobs.filter((job) => job.suite === 'performance').map((job) => job.unit).sort());
+  const legs = ciWaves.unitsOf('test_android_instrumentation').map((leg) => leg.job);
+  const instrumentation = [...lists.test_android_instrumentation, ...lists.test_android_instrumentation_wave2];
+  assert.deepEqual([...instrumentation].sort(), [...legs].sort());
+  for (const definition of ciWaves.definitionsOf('test_android_instrumentation')) {
+    assert.deepEqual(lists[definition], legs.filter((leg) => lists[definition].includes(leg)));
+  }
+  // With room for all of them, every split unit runs in wave one and the copies have nothing.
+  const roomy = model.splitLists(model.wavesOf(model.runJobs(withPerformance(planAt(1800), 2))));
+  assert.deepEqual([roomy.e2e_performance_ci_wave3, roomy.test_android_instrumentation_wave2], [[], []]);
+});
+
+// The review_scope outputs of the lists (plan-ci.cjs wave-lists): the plan decides them, the performance list keeps only
+// the shards the run still runs, an instrumentation leg goes as the matrix takes it, and without the plan's lists every
+// unit runs in its original's wave.
+test('the wave lists the jobs read come from the plan alone, and an empty one stays an empty list', () => {
+  const { waveListOutputs } = require('../../scripts/ci/plan-ci.cjs');
+  const legs = ciWaves.unitsOf('test_android_instrumentation');
+  const plan = { run: { lists: {
+    e2e_performance_ci: ['p1', 'p2'], e2e_performance_ci_wave3: ['p3'],
+    test_android_instrumentation: [legs[1].job], test_android_instrumentation_wave2: legs.filter((_, index) => index !== 1).map((leg) => leg.job),
+  } } };
+  const outputs = waveListOutputs(plan, { performanceRun: ['p1', 'p3'] });
+  assert.deepEqual(Object.fromEntries(Object.entries(outputs).map(([key, value]) => [key, JSON.parse(value)])), {
+    e2e_performance_ci_wave1_json: ['p1'], e2e_performance_ci_wave3_json: ['p3'],
+    test_android_instrumentation_wave1_json: [legs[1]], test_android_instrumentation_wave2_json: legs.filter((_, index) => index !== 1),
+  });
+  assert.equal(waveListOutputs(plan, { performanceRun: ['p1', 'p2'] }).e2e_performance_ci_wave3_json, '[]');
+  // Without the plan's lists, or with the copies turned off (CI_WAVE_COPIES=off), the originals run everything.
+  const off = waveListOutputs(plan, { performanceRun: ['p1', 'p2', 'p3'], copies: 'off' });
+  assert.deepEqual([off.e2e_performance_ci_wave1_json, off.e2e_performance_ci_wave3_json, off.test_android_instrumentation_wave2_json],
+    ['["p1","p2","p3"]', '[]', '[]']);
+  assert.throws(() => waveListOutputs(plan, { performanceRun: [], copies: 'no' }), /CI_WAVE_COPIES must be empty or off, not no/);
+  for (const without of [null, { jobs: [] }]) {
+    assert.deepEqual(waveListOutputs(without, { performanceRun: ['p1'] }), {
+      e2e_performance_ci_wave1_json: '["p1"]', e2e_performance_ci_wave3_json: '[]',
+      test_android_instrumentation_wave1_json: JSON.stringify(legs), test_android_instrumentation_wave2_json: '[]',
+    });
+  }
+});
+
+test('review_scope writes the lists even when the run made no plan', () => {
+  const { execFileSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wave-lists-'));
+  const output = path.join(folder, 'github-output');
+  execFileSync(process.execPath, [path.join(__dirname, '..', '..', 'scripts', 'ci', 'plan-ci.cjs'), 'wave-lists',
+    '--plan', path.join(folder, 'missing.json'), '--performance-run', '["scan-library"]', '--github-output', output]);
+  const lines = fs.readFileSync(output, 'utf8').trim().split('\n');
+  const split = Object.keys(ciWaves.WAVES.split).flatMap(ciWaves.definitionsOf);
+  assert.deepEqual(lines.map((line) => line.split('=')[0]).sort(), split.map(ciWaves.listOutput).sort());
+  assert.ok(lines.includes('e2e_performance_ci_wave1_json=["scan-library"]') && lines.includes('e2e_performance_ci_wave3_json=[]'));
+  fs.rmSync(folder, { recursive: true, force: true });
 });
 
 test('a fallback plan is set to the reference machine by the fallback level; a store plan is not', () => {
@@ -65,6 +144,7 @@ test('a run\'s plan records the chosen target, every candidate, the waves and th
   const { run } = plan;
   assert.ok(run.candidates.some((candidate) => candidate.targetSeconds === run.functionalTargetSeconds));
   assert.equal(run.waves.length, model.WAVES);
+  assert.deepEqual(Object.keys(run.lists).sort(), Object.keys(ciWaves.DEFINITION_WAVES).filter((definition) => ciWaves.WAVES.split[ciWaves.originalOf(definition)]).sort());
   const planned = plan.jobs.map((job) => job.id);
   assert.ok(planned.every((id) => run.waves.flat().includes(id)), 'every planned job is in a wave');
   assert.ok(run.medianMinutes > 0 && run.p90Minutes >= run.medianMinutes);
@@ -104,7 +184,7 @@ test('the plan\'s shortest functional job measures one migrated-cluster restore 
   assert.match(measure, /\} catch \{\n        \$result\.error = \$_\.Exception\.GetType\(\)\.Name\n        Write-Host "::warning::/);
   assert.match(measure, /'-SkipFixtureLoad'/);
   for (const step of ['basebackup', 'provision', 'archive', 'extract', 'restoredStart', 'ledger']) assert.match(measure, new RegExp(`& \\$timed '${step}'`));
-  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.match(workflow, /\$shortest = node scripts\/ci\/plan-ci\.cjs shortest-functional-job --plan /);
   assert.match(workflow, /-MeasureRestore:\(\$shortest -ceq '\$\{\{ matrix\.job\.name \}\}'\)/);
 });

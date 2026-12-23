@@ -8,17 +8,21 @@
 //     were measured on a mix of machines), times the factor of a machine drawn from the measured shares, times a drawn
 //     residual (what the plan and the machine do not explain);
 //   - a job outside the plan (Python, Android, the JavaScript jobs, the checks) takes one of its measured times;
-//   - the jobs start in waves by length: wave one holds the longest planned jobs on every slot but the reserved ones,
-//     where the wave start jobs run; wave k is created when start k ends; within a wave GitHub starts jobs in no set
-//     order, so each draw shuffles it.
+//   - the jobs start in the waves of tests/ci/ci-waves.json: each definition in its own wave, a split definition's
+//     units, longest first, in wave one while it has a free slot (every slot but the reserved ones, where the start
+//     jobs run), the rest in its copy's wave; wave k is created when start k ends; within a wave GitHub starts jobs
+//     in no set order, so each draw shuffles it.
 const fs = require('node:fs');
 const path = require('node:path');
 
 const ciTimes = require('./ci-times.cjs');
+const ciWaves = require('./ci-waves.cjs');
 
 const MODEL_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-run-model.json');
 const MODEL = JSON.parse(fs.readFileSync(MODEL_PATH, 'utf8'));
 const WAVES = 3;
+const { slots: SLOTS, reservedSlots: RESERVED } = ciWaves.WAVES;
+const FIRST_WAVE = SLOTS - RESERVED;
 
 function generator(seed) {
   let state = seed >>> 0;
@@ -36,24 +40,58 @@ function percentile(sorted, share) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))];
 }
 
+// A planned job's workflow definition and the unit its matrix list names.
+function plannedDefinition(job) {
+  if (job.suite === 'functional') return { definition: 'e2e_functional', unit: job.name };
+  if (job.suite === 'performance') return { definition: 'e2e_performance_ci', unit: job.shard };
+  if (job.group === 'components') return { definition: 'test_components', unit: job.shard };
+  if (job.group === 'mobile') return { definition: 'e2e_mobile', unit: job.shard };
+  if (job.group === 'phase7') return { definition: job.shard === 'boundary' ? 'e2e_phase7_boundary' : 'e2e_phase7', unit: job.shard };
+  throw new Error(`the run model has no workflow definition for ${job.id}`);
+}
+
 // Every job of a run: the plan's (predicted minutes on the reference machine) and the measured ones outside it.
 function runJobs(plan, model = MODEL) {
   const level = plan.times?.source === 'fallback' ? model.fallbackLevel : 1;
   const planned = plan.jobs.map((job) => ({
-    id: job.id, suite: job.suite, planned: true,
+    id: job.id, suite: job.suite, planned: true, ...plannedDefinition(job),
     minutes: level * (job.predicted.usual ?? job.predicted.prepared) / 60,
   }));
-  const unplanned = Object.entries(model.unplannedJobs).map(([id, samples]) => ({
-    id, suite: 'unplanned', planned: false, samples, minutes: ciTimes.median(samples),
+  const unplanned = Object.entries(model.unplannedJobs).map(([id, { definition, unit = null, minutes }]) => ({
+    id, suite: 'unplanned', planned: false, definition, unit, samples: minutes, minutes: ciTimes.median(minutes),
   }));
   return [...planned, ...unplanned];
 }
 
-// The waves by length: wave one the longest jobs on every unreserved slot, wave two the next `second`, wave three the rest.
-function wavesOf(jobs, second, model = MODEL) {
-  const ranked = [...jobs].sort((left, right) => right.minutes - left.minutes || left.id.localeCompare(right.id));
-  const first = model.slots - model.reservedSlots;
-  return [ranked.slice(0, first), ranked.slice(first, first + second), ranked.slice(first + second)];
+// The jobs in their waves (see the header).
+function wavesOf(jobs) {
+  const waves = [[], [], []];
+  const split = jobs.filter((job) => ciWaves.WAVES.split[job.definition]);
+  for (const job of jobs.filter((entry) => !ciWaves.WAVES.split[entry.definition])) {
+    const wave = ciWaves.WAVES.fixed[job.definition];
+    if (!wave) throw new Error(`tests/ci/ci-waves.json gives ${job.definition} no wave`);
+    waves[wave - 1].push(job);
+  }
+  for (const job of [...split].sort((left, right) => right.minutes - left.minutes || left.id.localeCompare(right.id))) {
+    // An original starts in wave one (ci-waves.cjs checks it).
+    const { copy, copyWave } = ciWaves.WAVES.split[job.definition];
+    const first = waves[0].length < FIRST_WAVE;
+    waves[first ? 0 : copyWave - 1].push({ ...job, runsIn: first ? job.definition : copy });
+  }
+  return waves;
+}
+
+// Each split definition's matrix list, original and copy: the units the waves put in it, in the definition's own order.
+function splitLists(waves) {
+  const lists = {};
+  for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+    const order = ciWaves.unitsOf(original)?.map(ciWaves.unitName);
+    for (const definition of [original, copy]) {
+      const own = waves.flat().filter((job) => job.runsIn === definition).map((job) => job.unit);
+      lists[definition] = order ? order.filter((unit) => own.includes(unit)) : own;
+    }
+  }
+  return lists;
 }
 
 // factorById: a planned job's machine factor when it is known (a finished run's own machines), else drawn.
@@ -76,8 +114,7 @@ function simulate(waves, random, model = MODEL, factorById = {}) {
     return drawn;
   });
   const created = batches.map((_, index) => prelude + model.waveStartMinutes * index);
-  const unreserved = model.slots - model.reservedSlots;
-  const free = [...Array(unreserved).fill(prelude), ...Array(model.reservedSlots).fill(created[created.length - 1])];
+  const free = [...Array(FIRST_WAVE).fill(prelude), ...Array(RESERVED).fill(created[created.length - 1])];
   let end = 0;
   let slowestFunctional = 0;
   batches.forEach((batch, index) => {
@@ -106,22 +143,15 @@ function summarize(waves, { draws = MODEL.draws, seed = MODEL.seed, model = MODE
   };
 }
 
-// The plan's waves and what the model predicts for it: wave two's size, searched in steps of two, is the one with the
-// shortest p90 on a quarter of the draws; the prediction is then made on all of them.
+// The plan's waves and what the model predicts for it.
 function predictRun(plan, model = MODEL) {
   const jobs = runJobs(plan, model);
-  const rest = Math.max(0, jobs.length - (model.slots - model.reservedSlots));
-  let best = null;
-  for (let second = 0; second <= rest; second += 2) {
-    const waves = wavesOf(jobs, second, model);
-    const predicted = summarize(waves, { draws: Math.ceil(model.draws / 4), model });
-    if (!best || predicted.p90Minutes < best.predicted.p90Minutes) best = { second, waves, predicted };
-  }
-  const predicted = summarize(best.waves, { model });
+  const waves = wavesOf(jobs);
   return {
-    ...predicted,
+    ...summarize(waves, { model }),
     jobs: jobs.length,
-    waves: best.waves.map((wave) => wave.map((job) => job.id)),
+    waves: waves.map((wave) => wave.map((job) => job.id)),
+    lists: splitLists(waves),
   };
 }
 
@@ -188,4 +218,7 @@ function formatRunAgainstModel(plan, jobLines, reports) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { MODEL, formatRunAgainstModel, MODEL_PATH, WAVES, chooseFunctionalTarget, generator, predictRun, replayWithMachines, runJobs, summarize, wavesOf };
+module.exports = {
+  FIRST_WAVE, MODEL, MODEL_PATH, WAVES, chooseFunctionalTarget, formatRunAgainstModel, generator, predictRun, replayWithMachines,
+  runJobs, splitLists, summarize, wavesOf,
+};

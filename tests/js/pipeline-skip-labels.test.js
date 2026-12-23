@@ -4,6 +4,8 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
 const { applyPipelineSkips } = require('../../scripts/ci/classify-pr-review-scope.cjs');
 const { ANDROID_JOBS, REQUIRED_JOBS, validateCloudVerificationGate } = require('../../scripts/ci/validate-cloud-verification-gate.cjs');
 // The run's planned functional jobs (scripts/ci/plan-ci.cjs functional_jobs_json names).
@@ -41,8 +43,16 @@ test('review waiver permits complete tests but skipped tests never authorize rel
   jobResults.e2e_performance_library_image = 'success';
   jobResults.ci_ownership = 'success';
   jobResults.start_wave_two = 'success';
+  jobResults.start_wave_three = 'success';
+  // Every unit of the split jobs (tests/ci/ci-waves.json) in the original's wave; the copies have none and are skipped.
+  jobResults.e2e_performance_ci_wave3 = jobResults.test_android_instrumentation_wave2 = 'skipped';
   const selectedJobs = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
-  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, plannedFunctionalJobs: FUNCTIONAL_JOBS, performanceShards: ['synthetic-production-library-1', ...Object.keys(PERFORMANCE_PROFILES).filter((profile) => profile !== 'synthetic-production-library')], jobResults };
+  const performanceShards = ['synthetic-production-library-1', ...Object.keys(PERFORMANCE_PROFILES).filter((profile) => profile !== 'synthetic-production-library')];
+  const waveLists = {
+    e2e_performance_ci: performanceShards, e2e_performance_ci_wave3: [],
+    test_android_instrumentation: unitsOf('test_android_instrumentation'), test_android_instrumentation_wave2: [],
+  };
+  const input = { mode: 'trusted', pipelineMode: 'full', reviewMode: 'none', isDraft: false, changeClass: 'full', selectedJobs, functionalJobs: FUNCTIONAL_JOBS, plannedFunctionalJobs: FUNCTIONAL_JOBS, performanceShards, performanceRunShards: performanceShards, waveLists, jobResults };
   assert.equal(validateCloudVerificationGate(input).conclusion, 'success');
   for (const name of [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'))) {
     assert.equal(validateCloudVerificationGate({ ...input, jobResults: { ...jobResults, [name]: 'skipped' } }).conclusion, 'failure');
@@ -53,7 +63,7 @@ test('review waiver permits complete tests but skipped tests never authorize rel
 });
 
 test('workflow honors test skips without publishing a false reviewed baseline', () => {
-  const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   const suites = [...REQUIRED_JOBS, ...ANDROID_JOBS].filter(name => name.startsWith('test_') || name.startsWith('e2e_'));
   for (const name of new Set(suites.map(workflowJobOf))) {
     const start = workflow.indexOf(`  ${name}:`);

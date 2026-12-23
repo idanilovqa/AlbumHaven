@@ -1,0 +1,40 @@
+{
+  "purpose": "The one place that says how pr-gates.yml's test jobs start (scripts/ci/ci-waves.cjs reads it for the planner, the model and every validator). GitHub has no job priority and the account runs 40 jobs at once, so the jobs start in three waves by length: wave one at once, wave two when start_wave_two ends, wave three when start_wave_three ends. A definition without a copy sits in one wave. A split definition runs in its own wave and in its copy's: the copy is the same job (pr-gates.yml anchors every other key on the original, validate-foundation-gates.cjs checks it) but for its id, needs, if and matrix list, and the planner alone decides which of its units each runs (plan-run-model.cjs).",
+  "decidedBy": "Orchestrator, 2026-12-22: waves by job with as few copies as possible. On a full selection at target 14 the run model (plan-run-model.cjs) gives a whole-run p90 of 23.3 min with performance copied into wave three and Android instrumentation into wave two, against 23.4 with every job free; one copy at best 23.9 with the library image moved to wave three, 24.2 with it in wave one; no copies 25.5 (scratchpad copysearch.cjs).",
+  "slots": 38,
+  "reservedSlots": 2,
+  "startJobs": {
+    "2": "start_wave_two",
+    "3": "start_wave_three"
+  },
+  "fixed": {
+    "e2e_functional": 1,
+    "e2e_mobile": 1,
+    "test_components": 1,
+    "test_android": 1,
+    "e2e_phase7": 1,
+    "e2e_phase7_boundary": 1,
+    "e2e_performance_library_image": 1,
+    "test_python": 2,
+    "test_js": 3,
+    "test_node_windows": 3,
+    "ci_ownership": 3,
+    "e2e_production_parity": 3
+  },
+  "split": {
+    "e2e_performance_ci": {
+      "wave": 1,
+      "copy": "e2e_performance_ci_wave3",
+      "copyWave": 3,
+      "unitsFrom": "performanceRunShards"
+    },
+    "test_android_instrumentation": {
+      "wave": 1,
+      "copy": "test_android_instrumentation_wave2",
+      "copyWave": 2,
+      "unitsFile": "tests/ci/android-connected-jobs.json"
+    }
+  },
+  "libraryImageNote": "e2e_performance_library_image stays in wave one, as before: on a cache miss (any app change misses) it builds the image for later runs, which is long, and in wave three it would end the run late.",
+  "unitsNote": "A split definition's units: the legs of a file (unitsFile: each job of tests/ci/android-connected-jobs.json as {job, title, api}), or named by the gate input that holds them this run (unitsFrom: the performance shards the run still runs after main-run reuse)."
+}

@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const ciTimes = require('../../scripts/ci/ci-times.cjs');
 const { FUNCTIONAL_LIMITS, functionalUnit, planFunctional, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
@@ -305,7 +306,7 @@ test('on a full run the gate compares the functional cases that ran with the tes
 });
 
 test('the gate\'s exactly-once step also checks the functional cases against the registry or the selection', () => {
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   const step = workflow.slice(workflow.indexOf('- name: Check each planned unit ran exactly once')).split(/\r?\n\s+- name: /)[0];
   assert.match(step, /FOCUSED_RUN_CASES_JSON: \$\{\{ needs\.review_scope\.outputs\.focused_run_cases_json \}\}/);
   assert.match(step, /\$\{\{ needs\.review_scope\.outputs\.run_functional == 'true' && format\('--functional-mode \{0\}', needs\.review_scope\.outputs\.pipeline_mode\) \|\| '' \}\}/);

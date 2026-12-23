@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const ciWaves = require('../../scripts/ci/ci-waves.cjs');
+const { jobSource: readJob, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
@@ -10,7 +12,7 @@ const performanceTimesPath = path.join(repoRoot, 'tests', 'ci', 'performance-tim
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-performance-matrix.cjs');
 const shardRunnerPath = path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
-const workflow = fs.readFileSync(workflowPath, 'utf8');
+const workflow = readPrGates();
 const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
 const performanceTimes = JSON.parse(fs.readFileSync(performanceTimesPath, 'utf8'));
 const testDataMatrix = JSON.parse(fs.readFileSync(testDataMatrixPath, 'utf8'));
@@ -106,13 +108,14 @@ test('Cover Lookup and exact title searches are isolated production synthetic-la
   }
 });
 
+// The job alone, as GitHub runs it (scripts/ci/workflow-source.cjs); its copy for wave three is the same job.
 function performanceJobSource(source = workflow) {
-  const start = source.indexOf('  e2e_performance_ci:');
-  const end = source.indexOf('\n  review_scope:', start);
-  assert.notEqual(start, -1, 'pr-gates.yml must define e2e_performance_ci');
-  assert.notEqual(end, -1, 'e2e_performance_ci must remain independently bounded');
-  return source.slice(start, end);
+  const job = readJob(source, 'e2e_performance_ci');
+  assert.ok(job, 'pr-gates.yml must define e2e_performance_ci');
+  return job;
 }
+// The performance job's and its copy's matrix lines (tests/ci/ci-waves.json): each reads its own list of the plan.
+const [MATRIX, COPY_MATRIX] = ciWaves.definitionsOf('e2e_performance_ci').map((definition) => ciWaves.matrixLine(definition, 'shard'));
 
 function stepContaining(job, marker) {
   const blocks = job.split(/\n\s{6}- name:/).slice(1);
@@ -167,7 +170,8 @@ test('workflow has six fixture profiles owning all 34 targets once, and each job
   assert.equal(owned.length, 34);
   assert.equal(new Set(owned).size, 34);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
-  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/);
+  assert.ok(job.includes(`\n${MATRIX}\n`));
+  assert.ok(readJob(workflow, 'e2e_performance_ci_wave3').includes(`\n${COPY_MATRIX}\n`));
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
   // The plan already holds only the selected targets, an intermediate or focused run's included.
   assert.match(job, /PERFORMANCE_PLAN_JSON:\s*\$\{\{\s*needs\.review_scope\.outputs\.performance_plan_json\s*\}\}/);
@@ -196,16 +200,16 @@ test('validator accepts selectable shards and rejects routing and case drift', (
   );
   assert.match(validator.validateWorkflowContract(missingResolver, contract, runnerModule, testDataMatrix).join('\n'), /resolve.*checked-in registry/i);
 
-  const unclassifiedMatrix = workflow.replace(
-    '${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
-    '[synthetic-large-library]',
-  );
+  const unclassifiedMatrix = workflow.replace(MATRIX, '        shard: [synthetic-large-library]');
   assert.match(validator.validateWorkflowContract(unclassifiedMatrix, contract, runnerModule, testDataMatrix).join('\n'), /classified checked-in shard names/i);
+  // The copy reading the original's list would run its shards twice; lists made from anything but the run's shards.
+  const copyReadsOriginal = workflow.replace(COPY_MATRIX, MATRIX);
+  assert.match(validator.validateWorkflowContract(copyReadsOriginal, contract, runnerModule, testDataMatrix).join('\n'), /e2e_performance_ci_wave3 must use its list/);
+  const listsFromElsewhere = workflow.replace(/PERFORMANCE_RUN_JSON: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| /, 'PERFORMANCE_RUN_JSON: ${{ ');
+  assert.notEqual(listsFromElsewhere, workflow);
+  assert.match(validator.validateWorkflowContract(listsFromElsewhere, contract, runnerModule, testDataMatrix).join('\n'), /lists must be made from the classified checked-in shard names this run runs/);
 
-  const throttled = workflow.replace(
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}\n      max-parallel: 4',
-  );
+  const throttled = workflow.replace(MATRIX, `${MATRIX}\n      max-parallel: 4`);
   assert.notEqual(throttled, workflow);
   assert.match(validator.validateWorkflowContract(throttled, contract, runnerModule, testDataMatrix).join('\n'), /throttled by max-parallel/);
 

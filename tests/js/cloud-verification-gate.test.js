@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { jobSource, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(root, '.github', 'workflows', 'pr-gates.yml');
@@ -13,6 +14,30 @@ const PLANNED_PERFORMANCE_SHARDS = require(path.join(root, 'scripts', 'ci', 'pac
 const LIBRARY_IMAGE_JOB = 'e2e_performance_library_image';
 const OWNERSHIP_JOB = 'ci_ownership';
 const START_WAVE_JOB = 'start_wave_two';
+const START_WAVE_THREE_JOB = 'start_wave_three';
+const ciWaves = require(path.join(root, 'scripts', 'ci', 'ci-waves.cjs'));
+// The split definitions (tests/ci/ci-waves.json) as a plan may split them: performance over both its waves, every
+// instrumentation leg in the original's wave and none in its copy's.
+const LEGS = ciWaves.unitsOf('test_android_instrumentation');
+const half = Math.ceil(PLANNED_PERFORMANCE_SHARDS.length / 2);
+const WAVE_LISTS = {
+  e2e_performance_ci: PLANNED_PERFORMANCE_SHARDS.slice(0, half),
+  e2e_performance_ci_wave3: PLANNED_PERFORMANCE_SHARDS.slice(half),
+  test_android_instrumentation: LEGS,
+  test_android_instrumentation_wave2: [],
+};
+// A copy's result as its original's when its list has units, else skipped.
+function withCopies(jobResults) {
+  for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+    jobResults[copy] = WAVE_LISTS[copy].length ? jobResults[original] : 'skipped';
+  }
+  // Each start job succeeds when a job of its wave or a later one ran.
+  for (const [wave, start] of Object.entries(ciWaves.WAVES.startJobs)) {
+    jobResults[start] = Object.entries(ciWaves.DEFINITION_WAVES)
+      .some(([definition, own]) => own >= Number(wave) && jobResults[definition] === 'success') ? 'success' : 'skipped';
+  }
+  return jobResults;
+}
 
 const REQUIRED_JOBS = [
   'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity',
@@ -40,8 +65,8 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
   for (const job of ANDROID_JOBS) jobResults[job] = 'skipped';
   jobResults[LIBRARY_IMAGE_JOB] = trusted ? 'success' : 'skipped';
   jobResults[OWNERSHIP_JOB] = trusted ? 'success' : 'skipped';
-  // test_js runs in every full run, fork included, so the wave job always succeeds here.
-  jobResults[START_WAVE_JOB] = 'success';
+  // test_js runs in every full run, fork included, so the wave jobs always succeed here.
+  withCopies(jobResults);
   return {
     mode,
     pipelineMode: 'full',
@@ -51,6 +76,8 @@ function validInput(mode = 'trusted', reviewMode = 'full') {
     functionalJobs: PLANNED_FUNCTIONAL_JOBS,
     plannedFunctionalJobs: PLANNED_FUNCTIONAL_JOBS,
     performanceShards: PLANNED_PERFORMANCE_SHARDS,
+    performanceRunShards: PLANNED_PERFORMANCE_SHARDS,
+    waveLists: structuredClone(WAVE_LISTS),
     jobResults,
   };
 }
@@ -67,7 +94,7 @@ test('a trusted full run passes only when its functional matrix was every functi
     const result = validateCloudVerificationGate({ ...validInput(), plannedFunctionalJobs, functionalJobs: [] });
     assert.deepEqual(result.errors, ['e2e_functional was selected, but the run\'s plan has no functional job']);
   }
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   const gate = workflow.slice(workflow.indexOf('- name: Validate trusted cloud conclusion'));
   assert.match(gate, /\n {10}FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_run_json \}\}/);
   assert.match(gate, /\n {10}PLANNED_FUNCTIONAL_JOBS_JSON: \$\{\{ needs\.review_scope\.outputs\.functional_jobs_json \}\}/);
@@ -76,7 +103,7 @@ test('a trusted full run passes only when its functional matrix was every functi
 });
 
 test('workflow defines the cancellable Cloud Verification Gate for pull-request, merge-queue and merged-head runs', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   assert.deepEqual(pipelineTriggerErrors(workflow), []);
   assert.match(workflow, /cloud_verification_gate:\s*\r?\n\s+name: \$\{\{ \([^\n]*\) && 'Ignored label event' \|\| 'Cloud Verification Gate' \}\}/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
@@ -105,7 +132,7 @@ test('workflow defines the cancellable Cloud Verification Gate for pull-request,
 });
 
 test('workflow holds every test family behind successful review prerequisites', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   assert.match(workflow, /review_scope:\s*\r?\n\s+name: PR Review Scope/);
   assert.match(workflow, /node scripts\/ci\/classify-pr-review-scope\.cjs/);
   assert.match(workflow, /mode: \$\{\{ steps\.classify\.outputs\.mode \}\}/);
@@ -156,7 +183,7 @@ test('workflow holds every test family behind successful review prerequisites', 
 });
 
 test('Phase 7 focused exact runs grep requested FTC cases and related runs expand to the suite', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   const jobBlock = (name) => {
     const start = workflow.indexOf(`  ${name}:`);
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
@@ -286,7 +313,7 @@ test('review prerequisites reject unavailable scope and malformed applicability 
 });
 
 test('workflow review prerequisite uses explicit PR context and final gates require its result', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   const gate = workflow.slice(workflow.indexOf('  review_prerequisites:'), workflow.indexOf('  focused_e2e_gate:'));
   assert.match(gate, /if: \$\{\{ !cancelled\(\) && needs\.review_scope\.result != 'skipped' \}\}/);
   assert.match(gate, /--review-prerequisites/);
@@ -340,8 +367,7 @@ function classInput(changeClass, selectedJobs, mode = 'trusted') {
   }
   input.jobResults[LIBRARY_IMAGE_JOB] = input.jobResults.e2e_performance_ci;
   input.jobResults[OWNERSHIP_JOB] = [input.jobResults.e2e_functional, input.jobResults.e2e_performance_ci].includes('success') ? 'success' : 'skipped';
-  const { WAVE_TWO_JOBS } = require(validatorPath);
-  input.jobResults[START_WAVE_JOB] = WAVE_TWO_JOBS.some((job) => input.jobResults[job] === 'success') ? 'success' : 'skipped';
+  withCopies(input.jobResults);
   return { ...input, changeClass, selectedJobs };
 }
 
@@ -387,27 +413,86 @@ test('the one ownership check must succeed whenever functional or performance ra
   assert.ok(validateCloudVerificationGate(withOwnership(validInput('fork'), 'success')).errors.includes(`${OWNERSHIP_JOB} must be skipped`));
 });
 
-test('the start wave job blocks under its own name when it did not succeed, and must not run alone', () => {
-  const { validateCloudVerificationGate, WAVE_TWO_JOBS } = require(validatorPath);
-  const withWave = (input, result) => ({ ...input, jobResults: { ...input.jobResults, [START_WAVE_JOB]: result } });
-  // Its jobs were skipped because it failed or was cancelled: the gate names the wave job, not only them.
-  const waveFailed = (input, result) => {
-    const failed = withWave(input, result);
-    for (const job of WAVE_TWO_JOBS) failed.jobResults[job] = 'skipped';
-    return failed;
-  };
-  for (const mode of ['trusted', 'fork']) {
-    for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
-      const { conclusion, errors } = validateCloudVerificationGate(waveFailed(validInput(mode), result));
-      assert.equal(conclusion, 'failure');
-      assert.ok(errors.includes(`${START_WAVE_JOB} must be success`), `${mode} ${result}: ${errors}`);
+test('each start wave job blocks under its own name when it did not succeed, and must not run alone', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  assert.deepEqual(Object.values(ciWaves.WAVES.startJobs), [START_WAVE_JOB, START_WAVE_THREE_JOB]);
+  const withWave = (input, start, result) => ({ ...input, jobResults: { ...input.jobResults, [start]: result } });
+  for (const [wave, start] of Object.entries(ciWaves.WAVES.startJobs)) {
+    // Its jobs, and those of the later waves, were skipped because it failed or was cancelled: the gate names it.
+    const waveFailed = (input, result) => {
+      const failed = withWave(input, start, result);
+      for (const [definition, own] of Object.entries(ciWaves.DEFINITION_WAVES)) if (own >= Number(wave)) failed.jobResults[definition] = 'skipped';
+      return failed;
+    };
+    for (const mode of ['trusted', 'fork']) {
+      for (const result of [undefined, 'skipped', 'cancelled', 'failure']) {
+        const { conclusion, errors } = validateCloudVerificationGate(waveFailed(validInput(mode), result));
+        assert.equal(conclusion, 'failure');
+        assert.ok(errors.includes(`${start} must be success`), `${mode} ${start} ${result}: ${errors}`);
+      }
     }
   }
-  // A class whose selection has no wave-two job skips the wave job, and a run of it then fails.
+  // A class whose selection has no job after wave one skips the start jobs, and a run of either then fails.
   const docsOnly = classInput('docs-only', []);
-  assert.equal(docsOnly.jobResults[START_WAVE_JOB], 'skipped');
   assert.equal(validateCloudVerificationGate(docsOnly).conclusion, 'success');
-  assert.deepEqual(validateCloudVerificationGate(withWave(docsOnly, 'success')).errors, [`${START_WAVE_JOB} must be skipped`]);
+  for (const start of [START_WAVE_JOB, START_WAVE_THREE_JOB]) {
+    assert.equal(docsOnly.jobResults[start], 'skipped');
+    assert.deepEqual(validateCloudVerificationGate(withWave(docsOnly, start, 'success')).errors, [`${start} must be skipped`]);
+  }
+});
+
+// Seeded defects of a split definition (tests/ci/ci-waves.json): each unit in exactly one list, counted over the original
+// and its copy together; a definition with units must succeed and one without must be skipped.
+test('a split job passes only when each unit is in one list and each definition ran exactly its list', () => {
+  const { validateCloudVerificationGate } = require(validatorPath);
+  // The Android jobs run, so both split jobs have their units.
+  const errors = (change) => {
+    const input = validInput();
+    input.selectedJobs = [...input.selectedJobs, ...ANDROID_JOBS];
+    for (const job of ANDROID_JOBS) input.jobResults[job] = 'success';
+    change(input);
+    return validateCloudVerificationGate(input).errors;
+  };
+  const [first, second] = WAVE_LISTS.e2e_performance_ci;
+  const [leg] = LEGS;
+  assert.deepEqual(errors(() => {}), []);
+  // An empty list skips its definition, and the gate accepts the skip; a list split over both runs both.
+  assert.deepEqual(errors((input) => {
+    input.waveLists.test_android_instrumentation = LEGS.slice(0, 2);
+    input.waveLists.test_android_instrumentation_wave2 = LEGS.slice(2);
+    input.jobResults.test_android_instrumentation_wave2 = 'success';
+  }), []);
+  // A copy with planned units that was skipped, cancelled, failed or is missing is red under its own name.
+  for (const result of ['skipped', 'cancelled', 'failure', undefined]) {
+    assert.ok(errors((input) => { input.jobResults.e2e_performance_ci_wave3 = result; })
+      .includes(`e2e_performance_ci_wave3 must be success: its list has ${WAVE_LISTS.e2e_performance_ci_wave3.length} units`), String(result));
+  }
+  // A definition that ran without planned units, or was skipped with them, is red.
+  assert.ok(errors((input) => { input.jobResults.test_android_instrumentation_wave2 = 'success'; })
+    .includes('test_android_instrumentation_wave2 must be skipped: its list has 0 units'));
+  assert.ok(errors((input) => { input.waveLists.test_android_instrumentation_wave2 = LEGS; input.waveLists.test_android_instrumentation = []; })
+    .includes(`test_android_instrumentation_wave2 must be success: its list has ${LEGS.length} units`));
+  // A unit in both lists, in neither, or one the run does not run.
+  assert.ok(errors((input) => { input.waveLists.e2e_performance_ci_wave3.push(first); })
+    .includes(`e2e_performance_ci's lists must hold ${first} exactly once, not 2 times`));
+  assert.ok(errors((input) => { input.waveLists.e2e_performance_ci = input.waveLists.e2e_performance_ci.filter((shard) => shard !== second); })
+    .includes(`e2e_performance_ci's lists must hold ${second} exactly once, not 0 times`));
+  assert.ok(errors((input) => { input.performanceRunShards = input.performanceRunShards.filter((shard) => shard !== first); })
+    .includes(`e2e_performance_ci's lists name ${first}, which this run does not run`));
+  assert.ok(errors((input) => { input.waveLists.test_android_instrumentation = LEGS.slice(1); })
+    .includes(`test_android_instrumentation's lists must hold ${leg.job} exactly once, not 0 times`));
+  assert.ok(errors((input) => { input.waveLists.test_android_instrumentation_wave2 = [{ job: 'api30-new', title: 'API 30 new', api: 30 }]; input.jobResults.test_android_instrumentation_wave2 = 'success'; })
+    .includes("test_android_instrumentation's lists name api30-new, which this run does not run"));
+  // Lists the gate was not handed are red.
+  assert.deepEqual(errors((input) => { delete input.waveLists.test_android_instrumentation_wave2; }).slice(0, 1),
+    ['waveLists must give test_android_instrumentation_wave2 its list']);
+  assert.ok(errors((input) => { delete input.performanceRunShards; }).includes('performanceRunShards must be an array'));
+  // A whole job main reused is skipped in both definitions, whatever its lists hold.
+  const reused = { ...validInput('trusted', 'none'), event: 'push', reuseJson: JSON.stringify({ runId: 7, runAttempt: 1, jobs: ['e2e_performance_ci'], functionalLegs: [], performanceLegs: [] }) };
+  reused.jobResults = { ...reused.jobResults, e2e_performance_ci: 'skipped', e2e_performance_ci_wave3: 'skipped' };
+  assert.deepEqual(validateCloudVerificationGate(reused).errors, []);
+  reused.jobResults.e2e_performance_ci_wave3 = 'success';
+  assert.ok(validateCloudVerificationGate(reused).errors.includes(`e2e_performance_ci_wave3 must be skipped: its list has ${WAVE_LISTS.e2e_performance_ci_wave3.length} units`));
 });
 
 test('the gate accepts skipped test jobs only where the recorded change class skips them', () => {
@@ -445,14 +530,18 @@ test('the gate accepts skipped test jobs only where the recorded change class sk
 });
 
 test('workflow runs the Android jobs behind reviews only for Android changes and gates on them', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = readPrGates();
   assert.match(workflow, /run_android: \$\{\{ steps\.classify\.outputs\.run_android \}\}/);
-  for (const job of ANDROID_JOBS) {
+  // The instrumentation job's copy for wave two (tests/ci/ci-waves.json) waits for its start job and runs its own list.
+  for (const job of [...ANDROID_JOBS, ...ciWaves.definitionsOf('test_android_instrumentation').slice(1)]) {
     const start = workflow.indexOf(`  ${job}:`);
     const nextJob = workflow.slice(start + 3).match(/^  [a-z0-9_]+:\s*$/m);
     const block = workflow.slice(start, start + 3 + nextJob.index);
     assert.match(block, /^      - review_prerequisites\r?$/m);
-    assert.match(block, /if: \$\{\{ !cancelled\(\) && needs\.review_prerequisites\.result == 'success' && needs\.review_scope\.result == 'success' && needs\.review_scope\.outputs\.skip_tests != 'true' && needs\.review_scope\.outputs\.run_android == 'true' && !contains\(fromJSON\(needs\.review_scope\.outputs\.reused_jobs_json \|\| '\[\]'\), '(test_android|test_android_instrumentation)'\) \}\}/);
+    const wave = ciWaves.DEFINITION_WAVES[job];
+    const startCondition = wave === 1 ? '' : `needs\\.${ciWaves.startJobOf(wave)}\\.result == 'success' && `;
+    const listCondition = ciWaves.WAVES.split[ciWaves.originalOf(job)] ? ` && ${ciWaves.listCondition(job).replace(/[.[\]]/g, '\\$&')}` : '';
+    assert.match(block, new RegExp(`if: \\$\\{\\{ !cancelled\\(\\) && needs\\.review_prerequisites\\.result == 'success' && ${startCondition}needs\\.review_scope\\.result == 'success' && needs\\.review_scope\\.outputs\\.skip_tests != 'true' && needs\\.review_scope\\.outputs\\.run_android == 'true'${listCondition} && !contains\\(fromJSON\\(needs\\.review_scope\\.outputs\\.reused_jobs_json \\|\\| '\\[\\]'\\), '${ciWaves.originalOf(job)}'\\) \\}\\}`), job);
     assert.doesNotMatch(block, /secrets\./);
     // android-promote builds the head commit, so the Android jobs verify exactly it, not the merge.
     assert.match(block, /uses: actions\/checkout@v5\r?\n {8}with:\r?\n {10}ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}\r?\n/);
@@ -476,27 +565,29 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
   assert.match(unit, /fail-fast: false/);
   assert.match(unit, /if: \$\{\{ matrix\.leg == 'build' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest\r?\n/);
   assert.match(unit, /if: \$\{\{ matrix\.leg == 'sandbox-unit-tests' \}\}\r?\n {8}working-directory: apps\/android-shell\r?\n {8}run: \.\/gradlew --no-daemon --console=plain testSandboxDebugUnitTest\r?\n/);
-  const instrumentation = workflow.slice(workflow.indexOf('  test_android_instrumentation:'), workflow.indexOf('  test_js:'));
-  // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them.
+  const instrumentation = jobSource(workflow, 'test_android_instrumentation');
+  // One leg per job of tests/ci/android-connected-jobs.json, named as android-promote requires them: the plan splits
+  // the file's legs over the job and its copy for wave two (tests/ci/ci-waves.json), each once (the gate's lists check).
   const legs = JSON.parse(fs.readFileSync(path.join(root, 'tests', 'ci', 'android-connected-jobs.json'), 'utf8')).jobs;
-  const matrix = [...instrumentation.matchAll(/^ {10}- \{ job: ([\w-]+), title: ([^,]+), api: (\d+) \}\r?$/gm)]
-    .map(([, id, title, api]) => ({ id, title, api: Number(api) }));
-  assert.deepEqual(matrix, legs.map(({ id, title, api }) => ({ id, title, api })));
+  assert.deepEqual(ciWaves.unitsOf('test_android_instrumentation'), legs.map(({ id, title, api }) => ({ job: id, title, api })));
+  for (const definition of ciWaves.definitionsOf('test_android_instrumentation')) {
+    assert.ok(jobSource(workflow, definition).includes(`\n${ciWaves.matrixLine(definition, 'leg')}\n`), definition);
+  }
   const { INSTRUMENTATION_JOB_SETS } = require(path.join(root, 'scripts', 'ci', 'android-promotion.cjs'));
   assert.deepEqual(legs.map(({ title }) => `Android Instrumentation (${title})`), [...INSTRUMENTATION_JOB_SETS[0]]);
-  assert.match(instrumentation, /name: Android Instrumentation \(\$\{\{ matrix\.title \}\}\)/);
+  assert.match(instrumentation, /name: Android Instrumentation \(\$\{\{ matrix\.leg\.title \}\}\)/);
   assert.match(instrumentation, /fail-fast: false/);
   assert.match(instrumentation, /timeout-minutes: 15\r?\n/);
   // A comma-separated class list ran only its first entry (Q50): legs select by annotation, and the
   // guard fails a leg whose selected tests did not all report a result.
   assert.doesNotMatch(instrumentation, /testInstrumentationRunnerArguments\.class=/);
   assert.match(instrumentation, /python3 scripts\/ci\/android_connected_job\.py coverage\r?\n/);
-  assert.equal(instrumentation.match(/android_connected_job\.py run --job \$\{\{ matrix\.job \}\} --reports "\$RUNNER_TEMP\/reports\/\$\{\{ matrix\.job \}\}"/g).length, 2);
-  assert.match(instrumentation, /android-real-server-e2e\.sh [^\n]+\|\| status=\$\?; python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify --job \$\{\{ matrix\.job \}\} --results "app=\$RUNNER_TEMP\/reports\/api-36-real-server" && exit "\$status"\r?\n/);
-  assert.match(instrumentation, /name: android-instrumentation-reports-\$\{\{ matrix\.job \}\}-/);
+  assert.equal(instrumentation.match(/android_connected_job\.py run --job \$\{\{ matrix\.leg\.job \}\} --reports "\$RUNNER_TEMP\/reports\/\$\{\{ matrix\.leg\.job \}\}"/g).length, 2);
+  assert.match(instrumentation, /android-real-server-e2e\.sh [^\n]+\|\| status=\$\?; python3 \.\.\/\.\.\/scripts\/ci\/android_connected_job\.py verify --job \$\{\{ matrix\.leg\.job \}\} --results "app=\$RUNNER_TEMP\/reports\/api-36-real-server" && exit "\$status"\r?\n/);
+  assert.match(instrumentation, /name: android-instrumentation-reports-\$\{\{ matrix\.leg\.job \}\}-/);
   assert.match(instrumentation, /\$\{\{ runner\.temp \}\}\/reports\/\r?\n/);
   const gate = workflow.slice(workflow.indexOf('  cloud_verification_gate:'));
-  for (const job of ANDROID_JOBS) assert.match(gate, new RegExp(`^      - ${job}\\r?$`, 'm'));
+  for (const job of [...ANDROID_JOBS, ...ciWaves.copies()]) assert.match(gate, new RegExp(`^      - ${job}\\r?$`, 'm'));
   assert.match(gate, /changeClass = \$env:CHANGE_CLASS/);
   assert.match(gate, /selectedJobs = @\(\$env:SELECTED_JOBS_JSON \| ConvertFrom-Json\)/);
   assert.match(gate, /test_android = \$env:ANDROID_RESULT/);
@@ -508,7 +599,7 @@ test('workflow runs the Android jobs behind reviews only for Android changes and
 // as it failed every complete run before 0.12.209 although the job itself had passed.
 test('the workflow hands every result the validator requires to it, so a green run gives a green gate', () => {
   const { validateCloudVerificationGate } = require(validatorPath);
-  const workflow = fs.readFileSync(workflowPath, 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const gate = workflow.slice(workflow.indexOf('\n  cloud_verification_gate:\n'));
   const needs = [...gate.match(/\n    needs:\n((?:      - \w+\n)+)/)[1].matchAll(/- (\w+)/g)].map(([, job]) => job);
   const step = gate.slice(gate.indexOf('- name: Validate trusted cloud conclusion\n')).split('\n      - name: ', 1)[0];
@@ -519,8 +610,15 @@ test('the workflow hands every result the validator requires to it, so a green r
   for (const [, key, value] of handedOver) {
     const jobs = [...value.matchAll(/\$env:(\w+)/g)].map(([, variable]) => jobOfVariable.get(variable));
     assert.ok(jobs.length > 0 && jobs.every((job) => needs.includes(job)), `${key} must come from a job the gate needs`);
-    jobResults[key] = REVIEW_JOBS.includes(key) ? 'skipped' : 'success';
+    jobResults[key] = REVIEW_JOBS.includes(key) || WAVE_LISTS[key]?.length === 0 ? 'skipped' : 'success';
   }
+  // Each split definition's list and the run's performance shards reach the gate from review_scope.
+  for (const definition of Object.keys(WAVE_LISTS)) {
+    assert.match(step, new RegExp(`"${definition}": \\$\\{\\{ needs\\.review_scope\\.outputs\\.${ciWaves.listOutput(definition)} \\|\\| 'null' \\}\\}`));
+  }
+  assert.match(step, /waveLists = \$env:WAVE_LISTS_JSON \| ConvertFrom-Json/);
+  assert.match(step, /PERFORMANCE_SHARDS_RUN_JSON: \$\{\{ needs\.review_scope\.outputs\.performance_shards_run_json \}\}/);
+  assert.match(step, /performanceRunShards = @\(\$env:PERFORMANCE_SHARDS_RUN_JSON \| ConvertFrom-Json\)/);
   const input = {
     ...validInput('trusted', 'none'),
     selectedJobs: [...validInput().selectedJobs, ...ANDROID_JOBS],

@@ -12,6 +12,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 
+const { unitsOf } = require('./ci-waves.cjs');
+
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SELECTION_ARTIFACT_PREFIX = 'pipeline-selection-';
@@ -25,8 +27,13 @@ const SELECTION_FIELDS = Object.freeze([
   'focused_stage', 'focused_run_cases_json', 'focused_performance_targets_json',
 ]);
 
+// The instrumentation legs' names, from the one list of them (tests/ci/ci-waves.json unitsOf): the job and its copy
+// for wave two carry the same names, and the copy whose list is empty, skipped with a placeholder leg, carries none.
+const INSTRUMENTATION_NAMES = new Set(unitsOf('test_android_instrumentation').map(({ title }) => `Android Instrumentation (${title})`));
+
 // Workflow jobs main may reuse, each with the names its jobs carry. Matrix jobs are reused whole, except the
-// functional and performance matrices, which scope can cut to the legs that still have to run.
+// functional and performance matrices, which scope can cut to the legs that still have to run. A split job
+// (tests/ci/ci-waves.json) is reused by its jobs' names, whichever of its definitions ran them.
 const REUSABLE_JOBS = Object.freeze({
   test_js: (name) => name === 'JavaScript Tests (Portable)',
   test_node_windows: (name) => name === 'JavaScript Tests (Windows Contract)',
@@ -37,7 +44,7 @@ const REUSABLE_JOBS = Object.freeze({
   e2e_phase7_boundary: (name) => name === 'E2E: Phase 7 Admin Capability Boundary',
   e2e_mobile: (name) => /^E2E: Phone Layout and Feedback: shard \d+$/.test(name),
   test_android: (name) => /^Android (?!Instrumentation )/.test(name),
-  test_android_instrumentation: (name) => /^Android Instrumentation \(.+\)$/.test(name),
+  test_android_instrumentation: (name) => INSTRUMENTATION_NAMES.has(name),
 });
 const LEG_JOBS = Object.freeze({
   e2e_functional: { legName: (leg) => `E2E: ${leg}`, selectionKey: 'functionalLegs' },

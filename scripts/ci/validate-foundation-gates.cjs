@@ -9,30 +9,12 @@ const MINIMUM_PYTEST_MODULES = 147;
 const COMPONENT_CONFIG = 'playwright.component.config.js';
 const TEST_DATA_MATRIX = 'tests/ci/test-data-matrix.json';
 
-// A job's source, found by its name: from its key to the next job key at the same indentation. Jobs may be
-// reordered, so no rule may depend on which job follows another.
-function jobSource(workflow, jobName) {
-  const text = workflow.replace(/\r\n/g, '\n');
-  const header = new RegExp(`^  ${jobName}:\\n`, 'm').exec(text);
-  if (!header) return '';
-  const rest = text.slice(header.index + header[0].length);
-  const next = /^  [A-Za-z0-9_-]+:\n/m.exec(rest);
-  return text.slice(header.index, header.index + header[0].length + (next ? next.index : rest.length));
-}
-
-// Start order (P9 CI follow-up): GitHub has no job priority, so the short jobs wait for start_wave_two and are
-// created about a minute after the long ones, which take the first of the account's 40 slots.
-// The gate requires start_wave_two whenever one of them runs (validate-cloud-verification-gate.cjs).
-const { WAVE_TWO_JOBS: WAVE_TWO } = require('./validate-cloud-verification-gate.cjs');
-const WAVE_ONE = Object.freeze([
-  'e2e_functional', 'e2e_performance_ci', 'e2e_performance_library_image', 'e2e_phase7', 'e2e_phase7_boundary',
-  'test_android', 'test_android_instrumentation',
-]);
-
-function needsOf(source) {
-  const block = /^    needs:\n((?:      - [A-Za-z0-9_-]+\n)+)/m.exec(source);
-  return block ? [...block[1].matchAll(/- ([A-Za-z0-9_-]+)/g)].map((match) => match[1]) : [];
-}
+// Jobs are found by name, aliases expanded (workflow-source.cjs). Jobs may be reordered, so no rule may depend on
+// which job follows another.
+const { jobSource, keysOf, needsOf } = require('./workflow-source.cjs');
+// Start order: GitHub has no job priority, so the jobs start in the waves of tests/ci/ci-waves.json, each wave created
+// when its start job ends. The gate requires each start job whenever a job of its wave or a later one runs.
+const ciWaves = require('./ci-waves.cjs');
 
 // The run's one ownership check (ci_ownership): both contracts list their tests once, on the platform the jobs run
 // on, and in no other job.
@@ -53,7 +35,7 @@ function ownershipErrors(workflow) {
     const runs = workflow.split(command).length - 1;
     if (!job.includes(`run: ${command}\n`) || runs !== 1) errors.push(`only ci_ownership runs ${command}, once`);
   }
-  if (/\n  [A-Za-z0-9_-]+:\n(?:    .*\n|\n)*?      - ci_ownership\n/.test(workflow.replace(/\r\n/g, '\n').replace(jobSource(workflow, 'cloud_verification_gate'), ''))) {
+  if (/\n  [A-Za-z0-9_-]+:\n(?:    .*\n|\n)*?      - ci_ownership\n/.test(workflow.replace(/\r\n/g, '\n').replace(jobSource(workflow, 'cloud_verification_gate', { raw: true }), ''))) {
     errors.push('no job but the Cloud Verification Gate may wait for ci_ownership');
   }
   return errors;
@@ -61,24 +43,85 @@ function ownershipErrors(workflow) {
 
 function startOrderErrors(workflow) {
   const errors = [];
-  const wave = jobSource(workflow, 'start_wave_two');
-  if (!wave) return ['foundation workflow must keep the start_wave_two job that orders the short jobs after the long ones'];
-  if (needsOf(wave).join(',') !== 'review_scope,review_prerequisites') {
-    errors.push('start_wave_two must need only review_scope and review_prerequisites');
-  }
-  if (!/runs-on: ubuntu-latest/.test(wave) || !/run: sleep \d+\n/.test(wave)) {
-    errors.push('start_wave_two must only wait, on ubuntu-latest');
-  }
-  for (const job of WAVE_TWO) {
-    const source = jobSource(workflow, job);
-    if (!needsOf(source).includes('start_wave_two')
-        || !source.includes("needs.start_wave_two.result == 'success'")) {
-      errors.push(`${job} must start in wave two: it needs start_wave_two and runs only after it succeeded`);
+  const starts = Object.keys(ciWaves.WAVES.startJobs).map(Number).sort((left, right) => left - right).map(ciWaves.startJobOf);
+  starts.forEach((start, index) => {
+    const source = jobSource(workflow, start);
+    if (!source) {
+      errors.push(`foundation workflow must keep the ${start} job that orders the waves of tests/ci/ci-waves.json`);
+      return;
+    }
+    const needs = ['review_scope', 'review_prerequisites', ...starts.slice(index - 1, index)];
+    if (needsOf(source).join(',') !== needs.join(',')) errors.push(`${start} must need only ${needs.join(', ')}`);
+    if (!/runs-on: ubuntu-latest/.test(source) || !/run: sleep \d+\n/.test(source)) errors.push(`${start} must only wait, on ubuntu-latest`);
+  });
+  for (const [definition, wave] of Object.entries(ciWaves.DEFINITION_WAVES)) {
+    const source = jobSource(workflow, definition);
+    if (!source) {
+      errors.push(`tests/ci/ci-waves.json names ${definition}, which pr-gates.yml does not define`);
+      continue;
+    }
+    const own = ciWaves.startJobOf(wave);
+    // A start job it needs, and one its condition reads: both must be its own wave's alone.
+    const needed = starts.filter((start) => needsOf(source).includes(start));
+    const read = starts.filter((start) => source.includes(`needs.${start}.result`));
+    const waits = [...new Set([...needed, ...read])];
+    if (own ? needed.join(',') !== own || read.join(',') !== own || !source.includes(`needs.${own}.result == 'success'`) : waits.length) {
+      errors.push(own ? `${definition} must start in wave ${wave}: it needs ${own} alone and runs only after it succeeded`
+        : `${definition} starts in wave one and must not wait for ${waits.join(', ')}`);
     }
   }
-  for (const job of WAVE_ONE) {
-    if (needsOf(jobSource(workflow, job)).includes('start_wave_two')) {
-      errors.push(`${job} is a long job and must not wait for start_wave_two`);
+  // Every test job has its wave: a job that runs with the tests (skip_tests) and is not a start job.
+  const jobs = [...jobNames(workflow)].filter((job) => !starts.includes(job)
+    && /^    if: .*needs\.review_scope\.outputs\.skip_tests != 'true'/m.test(jobSource(workflow, job)));
+  for (const job of jobs) {
+    if (!Object.hasOwn(ciWaves.DEFINITION_WAVES, job)) errors.push(`${job} runs with the tests but has no wave in tests/ci/ci-waves.json`);
+  }
+  return errors;
+}
+
+function jobNames(workflow) {
+  const text = workflow.replace(/\r\n/g, '\n');
+  const jobs = text.slice(text.search(/^jobs:\n/m));
+  return new Set([...jobs.matchAll(/^  ([A-Za-z0-9_-]+):\n/gm)].map((match) => match[1]));
+}
+
+// A split definition and its copy (tests/ci/ci-waves.json) are one source: every key but the id, needs, if and the
+// matrix list is the same (and in the copy an alias of the original's anchor), the condition differs only by the start
+// job and the list it reads, and each reads its own list with the empty-list guard.
+const SPLIT_DIFFERS = Object.freeze(['needs', 'if', 'strategy']);
+
+function splitDefinitionErrors(workflow) {
+  const errors = [];
+  for (const [original, { copy }] of Object.entries(ciWaves.WAVES.split)) {
+    const sources = { [original]: jobSource(workflow, original), [copy]: jobSource(workflow, copy) };
+    if (!sources[original] || !sources[copy]) {
+      errors.push(`pr-gates.yml must define ${original} and its copy ${copy}`);
+      continue;
+    }
+    const [own, copied] = [original, copy].map((definition) => keysOf(sources[definition], 4));
+    const raw = keysOf(jobSource(workflow, copy, { raw: true }), 4);
+    for (const key of new Set([...Object.keys(own), ...Object.keys(copied)])) {
+      if (SPLIT_DIFFERS.includes(key)) continue;
+      if (own[key] !== copied[key]) errors.push(`${copy} must keep ${original}'s ${key}`);
+      else if (!/^    [A-Za-z0-9_-]+: \*[A-Za-z0-9_-]+$/.test(raw[key] || '')) errors.push(`${copy}'s ${key} must be an alias of ${original}'s`);
+    }
+    const [ownStrategy, copiedStrategy] = [own, copied].map((keys) => keysOf(`  strategy:\n${(keys.strategy || '').split('\n').slice(1).join('\n')}`, 6));
+    for (const key of new Set([...Object.keys(ownStrategy), ...Object.keys(copiedStrategy)])) {
+      if (key !== 'matrix' && ownStrategy[key] !== copiedStrategy[key]) errors.push(`${copy} must keep ${original}'s strategy ${key}`);
+    }
+    const bare = (definition, keys) => Object.values(ciWaves.WAVES.startJobs)
+      .reduce((condition, start) => condition.replaceAll(`needs.${start}.result == 'success' && `, ''),
+        (keys.if || '').replace(ciWaves.listCondition(definition), 'LIST'));
+    if (bare(original, own) !== bare(copy, copied)) errors.push(`${copy}'s condition must be ${original}'s but for its start job and its list`);
+    const ownNeeds = (definition) => needsOf(sources[definition]).filter((need) => !Object.values(ciWaves.WAVES.startJobs).includes(need));
+    if (ownNeeds(original).join(',') !== ownNeeds(copy).join(',')) errors.push(`${copy} must need what ${original} needs but for its start job`);
+    for (const definition of [original, copy]) {
+      const matrix = /^      matrix:\n(        [A-Za-z0-9_-]+: .*)\n/m.exec(sources[definition])?.[1] || '';
+      const key = /^ +([A-Za-z0-9_-]+):/.exec(matrix)?.[1] || '';
+      if (matrix !== ciWaves.matrixLine(definition, key)) errors.push(`${definition}'s matrix must read only its own list, ${ciWaves.listOutput(definition)}`);
+      if (!(/^    if: .*$/m.exec(sources[definition])?.[0] || '').includes(` && ${ciWaves.listCondition(definition)} `)) {
+        errors.push(`${definition} must be skipped when its list is empty`);
+      }
     }
   }
   return errors;
@@ -157,7 +200,8 @@ function requirePatterns(source, patterns, label, errors) {
 }
 
 function validateWorkflowContract(workflow) {
-  const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...ownershipErrors(workflow)];
+  const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...splitDefinitionErrors(workflow),
+    ...ownershipErrors(workflow)];
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [
@@ -398,6 +442,7 @@ function parsePytestJunit(xml) {
 }
 
 module.exports = {
+  splitDefinitionErrors,
   discoverComponentCases,
   parsePlaywrightList,
   parsePytestCollectionOutput,

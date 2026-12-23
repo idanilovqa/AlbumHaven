@@ -487,6 +487,28 @@ def test_an_mp3_is_cut_into_its_tracks_tagged_and_only_then_its_original_removed
     assert [step["state"] for step in database.steps.values()] == ["done"]
 
 
+def test_an_mp3_cut_into_its_tracks_keeps_its_embedded_cover_on_every_part(one_file_album):
+    import io
+
+    from mutagen.id3 import APIC, ID3
+    from PIL import Image
+
+    made_cover = io.BytesIO()
+    Image.new("RGB", (16, 16), (200, 120, 40)).save(made_cover, "JPEG")
+    source = one_file_album / "Tidewater Hours.mp3"
+    tags = ID3(source)
+    tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="", data=made_cover.getvalue()))
+    tags.save(source)
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+    assert steps.split(_plan(one_file_album)) is None
+    parts = sorted(one_file_album.glob("*.mp3"))
+    assert len(parts) == 3
+    for part in parts:
+        assert [bytes(frame.data) for frame in ID3(part).getall("APIC")] == [made_cover.getvalue()]
+
+
 def test_a_part_of_the_wrong_length_stops_the_split_and_keeps_the_original(one_file_album):
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
@@ -725,14 +747,21 @@ def test_a_pcm_wavpack_disc_image_splits_into_flac_files_that_joined_are_its_eve
 
 
 @pytest.mark.parametrize("made", ["flac", "mp3"])
-def test_a_converted_disc_images_parts_carry_its_genres_and_cover_and_nothing_writes_to_them_after(disc_image_album,
-                                                                                                 made):
+def test_a_converted_disc_images_parts_carry_its_album_tags_and_cover_and_nothing_writes_to_them_after(disc_image_album,
+                                                                                                    made):
     from mutagen import File as MutagenFile
     from mutagen.apev2 import APEv2, APEValue, BINARY
 
     image = disc_image_album / "Tidewater Hours.iso.wv"
     tags = APEv2()
     tags["Genre"] = "Ambient\0Field Recording"
+    # Album-wide tags under the names a WavPack file stores them, and tags that belong to one track or the release.
+    for key, value in {"Label": "Tidal Records\0Shore Sound", "CATALOG": "TR-014", "Barcode": "0123456789012",
+                       "Comment": "Recorded at the harbor", "Composer": "Ines Varga", "Copyright": "2014 Tidal Records",
+                       "Album Artist Sort": "Kite, Marlow", "Media": "CD", "DISCOGS_RELEASE_ID": "4471",
+                       "ISRC": "XX0000000001", "Lyrics": "la la", "REPLAYGAIN_ALBUM_GAIN": "-6.0 dB",
+                       "Title": "Whole Disc", "MUSICBRAINZ_ALBUMID": "not-this-one"}.items():
+        tags[key] = value
     import io
 
     from PIL import Image
@@ -756,6 +785,14 @@ def test_a_converted_disc_images_parts_carry_its_genres_and_cover_and_nothing_wr
         assert easy["genre"] == ["Ambient", "Field Recording"], "every value of the album's genre"
         assert easy["discnumber"] == [f"{track['disc_number']}/2"] and easy["title"] == [track["title"]]
         assert easy["musicbrainz_albumid"] == [RELEASE] and easy["albumartist"] == ["Marlow Kite"]
+        assert easy["organization"] == ["Tidal Records", "Shore Sound"] and easy["catalognumber"] == ["TR-014"]
+        assert (easy["barcode"], easy["composer"], easy["copyright"]) == (
+            ["0123456789012"], ["Ines Varga"], ["2014 Tidal Records"])
+        assert (easy["albumartistsort"], easy["media"]) == (["Kite, Marlow"], ["CD"])
+        assert "isrc" not in easy and "lyrics" not in easy and not any(key.startswith("replaygain") for key in easy)
+        if made == "flac":
+            # Vorbis comments hold any name: the custom tag and the comment go along.
+            assert easy["comment"] == ["Recorded at the harbor"] and easy["discogs_release_id"] == ["4471"]
         full = MutagenFile(part)
         pictures = full.pictures if made == "flac" else full.tags.getall("APIC")
         assert [bytes(picture.data) for picture in pictures] == [cover], "the original's cover on every part"

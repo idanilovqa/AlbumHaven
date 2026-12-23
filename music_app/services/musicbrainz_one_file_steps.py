@@ -100,6 +100,27 @@ def cut_mp3(ffmpeg: str, source: str, target: str, start: float, end: float | No
     the nearest frame, never encoded again. A converted file's parts come from ``audio_conversion.convert_album``."""
     _cut(ffmpeg, source, target, ["-ss", f"{start:.3f}", *(["-to", f"{end:.3f}"] if end is not None else []),
                                   "-c", "copy", "-f", "mp3"])
+    _copy_pictures(source, target)
+
+
+def _copy_pictures(source: str, target: str) -> None:
+    """The MP3's embedded pictures (its cover) on its cut part too: FFmpeg keeps them only on a part from its start."""
+    from mutagen.id3 import ID3, ID3NoHeaderError
+
+    try:
+        pictures = ID3(source).getall("APIC")
+    except ID3NoHeaderError:
+        return
+    if not pictures:
+        return
+    try:
+        tags = ID3(target)
+    except ID3NoHeaderError:
+        tags = ID3()
+    tags.delall("APIC")
+    for picture in pictures:
+        tags.add(picture)
+    tags.save(target)
 
 
 # The converter's code for a source that is no longer the approved file (``ConversionResult.code``).
@@ -127,13 +148,25 @@ _APP_TAG_NAMES = {"title": "title", "artist": "artist", "album": "album", "album
                   "tracknumber": "track_number", "date": "year", "genre": "genre",
                   "musicbrainz_albumid": "musicbrainz_release_id",
                   "musicbrainz_releasegroupid": "musicbrainz_release_group_id"}
-# The original's tags that hold for the whole album and go to every part. Track-level tags (comments, lyrics, sort
-# names, ReplayGain) describe the one file and stay with it.
-_ALBUM_TAGS = ("genre",)
+# The original's tags that hold for the whole album and go to every part, by mutagen's easy name, with the other
+# names a file may store them under. Any other tag goes along under its own name too, unless it belongs to one track
+# or is wrong after the split (``_NOT_CARRIED``), or the release sets it (``part_tags``).
+_ALBUM_TAG_NAMES = {"genre": ("genre",), "organization": ("organization", "label", "publisher"),
+                    "catalognumber": ("catalognumber", "catalog", "catalog #"), "barcode": ("barcode", "upc", "ean"),
+                    "comment": ("comment", "description"), "composer": ("composer",), "copyright": ("copyright",),
+                    "albumartistsort": ("albumartistsort", "album artist sort"), "compilation": ("compilation",),
+                    "media": ("media",)}
+_NOT_CARRIED = frozenset({
+    "title", "track", "tracknumber", "totaltracks", "tracktotal", "disc", "discnumber", "totaldiscs", "disctotal",
+    "isrc", "lyrics", "unsyncedlyrics", "cuesheet", "encoder", "encodedby", "encoded by", "encodersettings",
+    "length", "titlesort", "artistsort", "album", "artist", "albumartist", "album artist", "date", "year",
+    "originaldate", "originalyear", "cover art (front)", "cover art (back)"})
+_NOT_CARRIED_PREFIXES = ("replaygain_", "musicbrainz_", "musicbrainz ", "itunes")
 
 
 def album_tags(source: str) -> dict[str, list[str]]:
-    """The original file's album-wide tags (``_ALBUM_TAGS``), every value, read once; none when unreadable."""
+    """The original file's tags that hold for the whole album, every value, read once: the named album tags under
+    their easy names and any other text tag under its own name (lower case); none when unreadable."""
     try:
         from mutagen import File as MutagenFile
 
@@ -143,13 +176,19 @@ def album_tags(source: str) -> dict[str, list[str]]:
     tags = getattr(audio, "tags", None)
     if tags is None:
         return {}
+    aliases = {alias: name for name, names in _ALBUM_TAG_NAMES.items() for alias in names}
     found: dict[str, list[str]] = {}
-    for key in _ALBUM_TAGS:
-        stored = next((tags[name] for name in tags.keys() if name.casefold() == key), None)
+    for stored in list(tags.keys()):
+        key = str(stored).casefold()
+        if key in _NOT_CARRIED or key.startswith(_NOT_CARRIED_PREFIXES):
+            continue
+        value = tags[stored]
+        if getattr(value, "kind", 0) != 0:
+            continue  # An APEv2 binary or external item (a picture): the cover goes by ``embedded_cover``.
         # A list (ID3, Vorbis), or an APEv2 text value, which iterates over its values.
-        values = [str(value) for value in ([stored] if isinstance(stored, str) else stored or [])]
-        if values := [value for value in values if value.strip()]:
-            found[key] = values
+        values = [str(item) for item in ([value] if isinstance(value, str) else value or [])]
+        if values := [item for item in values if item.strip()]:
+            found.setdefault(aliases.get(key, key), []).extend(values)
     return found
 
 
@@ -169,7 +208,8 @@ def part_tags(plan: Mapping[str, object], track: Mapping[str, object], discs: se
 
 
 def embedded_cover(source: str) -> bytes | None:
-    """The picture embedded in the original (a WavPack image's APEv2 front cover), for every part."""
+    """The picture embedded in the original (a WavPack image's APEv2 front cover), for every converted part. An MP3's
+    cut parts keep its pictures (``cut_mp3``)."""
     from music_app.services.apev2_tag_file import apev2_front_cover
 
     try:
@@ -481,6 +521,11 @@ class OneFileSteps:
         name = file_name(source)
         discs = {int(track["disc_number"]) for track in tracks}
         carried = album_tags(source)
+        if made == "mp3":
+            # An MP3 holds only the tags EasyID3 names; any other falls away rather than refuse the album.
+            from mutagen.easyid3 import EasyID3
+
+            carried = {key: values for key, values in carried.items() if key in EasyID3.valid_keys}
         if how == "copy":
             for part, track in zip(parts, tracks):
                 try:

@@ -21,7 +21,7 @@ async function renderTree(page, { tree, split }) {
     await page.addScriptTag({ path: path.join(staticRoot, file) });
   }
   await page.evaluate(({ tree, split }) => {
-    setSplitArtistQualifiers(split);
+    applyArtistLabels({ split_artists: split });
     document.getElementById('sidebar').innerHTML = buildSidebarHtml({ surface: 'albums' }, tree, {});
   }, { tree, split });
 }

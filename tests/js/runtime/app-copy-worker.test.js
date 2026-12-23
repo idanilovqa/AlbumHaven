@@ -2629,6 +2629,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
     initial_view: {
       ...galleryPage(['311', '3 Crows'], { end: 8 }),
       surface: { active: 'albums' },
+      artist_labels: { names: { '夜明け': 'Yoake' } },
     },
   };
   const html = `<!doctype html><html><head><meta name="album-haven-app-copy" content="network" data-account="acct-a"></head><body>
@@ -2648,6 +2649,7 @@ test('IAR-W21: the gallery\'s first block, kept with the app page, opens its art
   const payload = await json(await handle(resource('/view-data?surface=albums&artist=3%20Crows&payload_tier=gallery_summary')));
   assert.equal(payload.selected_artist, '3 Crows');
   assert.deepEqual(artistsOf(payload), ['3 Crows']);
+  assert.deepEqual(payload.artist_labels, { names: { '夜明け': 'Yoake' } }, 'the kept copy shows the artist labels too');
 });
 
 test('IAR-W25: a slow request that fails after the server was found reachable still falls back to the kept data', async () => {

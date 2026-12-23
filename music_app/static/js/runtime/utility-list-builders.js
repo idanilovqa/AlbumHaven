@@ -1072,6 +1072,7 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
     if (response.ok && payload?.ok && payload.album) {
       // A track that changed meanwhile opens nothing rather than the previous album.
       if (String(state.player.current?.path || '') !== path) return false;
+      if (typeof applyArtistLabels === 'function') applyArtistLabels(payload.artist_labels);
       openTrackModal(payload.album, modalOptions);
       return true;
     }

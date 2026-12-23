@@ -37,7 +37,7 @@ function isMusicBrainzCorrectionRowShown(item, selectedFilters = state.utility.s
 // A reloaded list (a new summary request) reads page 1 again and replaces them when it answers.
 const MUSICBRAINZ_CORRECTION_PAGE_SIZE = 100;
 const MUSICBRAINZ_CORRECTION_PAGE_AHEAD = 20;
-const musicBrainzCorrectionPages = { items: [], nextOffset: 0, loading: null, token: 0, failed: null, shown: null };
+const musicBrainzCorrectionPages = { items: [], nextOffset: 0, nextAfter: '', loading: null, token: 0, failed: null, shown: null };
 
 function syncMusicBrainzCorrectionRows() {
   const pages = musicBrainzCorrectionPages;
@@ -78,7 +78,9 @@ function loadNextMusicBrainzCorrectionPage() {
   }
   const offset = pages.nextOffset;
   const token = pages.token;
-  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}`,
+  // The next page is read by key, after this one's last album.
+  const after = offset && pages.nextAfter ? `&after=${encodeURIComponent(pages.nextAfter)}` : '';
+  pages.loading = fetch(`/api/musicbrainz/corrections/albums?offset=${offset}&limit=${MUSICBRAINZ_CORRECTION_PAGE_SIZE}${after}`,
     { headers: { Accept: 'application/json' } })
     .then(async (response) => {
       const payload = await response.json().catch(() => ({}));
@@ -86,6 +88,7 @@ function loadNextMusicBrainzCorrectionPage() {
       pages.failed = null;
       pages.items = offset === 0 ? payload.items : [...pages.items, ...payload.items];
       pages.nextOffset = payload.next_offset ?? null;
+      pages.nextAfter = payload.next_after || '';
       return true;
     })
     .catch(() => {
@@ -840,6 +843,19 @@ const readEditsQueueJson = (url) => fetch(url, { headers: { Accept: 'application
   return payload;
 });
 
+// The queued look ups, a page at a time until the last.
+async function readEditsQueueLookups() {
+  const first = await readEditsQueueJson('/api/musicbrainz/lookups');
+  const queued = Array.isArray(first.queued) ? [...first.queued] : [];
+  let next = first.queued_next;
+  while (next) {
+    const page = await readEditsQueueJson(`/api/musicbrainz/lookups?after=${encodeURIComponent(next)}`);
+    queued.push(...(page.queued || []));
+    next = page.queued_next;
+  }
+  return { ...first, queued };
+}
+
 // The page's address: both sections at once; collapsed kinds' first pages wait until they are opened.
 function editsQueueSectionUrl(collapsedKinds) {
   const collapsed = collapsedKinds.length ? `&collapsed=${encodeURIComponent([...collapsedKinds].sort().join(','))}` : '';
@@ -865,8 +881,8 @@ async function loadUtilityEditsQueue(force = false) {
     Object.assign(editsQueue, { failed: true, sections: {}, kinds: [], pages: {}, writeCount: 0 });
     applyEditsQueueUnsavedKind();
   });
-  const lookups = readEditsQueueJson('/api/musicbrainz/lookups').then((payload) => {
-    editsQueue.lookups = Array.isArray(payload.queued) ? payload.queued : [];
+  const lookups = readEditsQueueLookups().then((payload) => {
+    editsQueue.lookups = payload.queued;
     editsQueue.queueStartsAt = payload.queue_starts_at || null;
   }, () => { editsQueue.lookups = []; });
   editsQueue.loading = Promise.all([corrections, lookups]).finally(() => {

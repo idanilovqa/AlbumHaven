@@ -111905,5 +111905,155 @@
       "a-compact-alert-with-progress-is-as-wide"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › a write is undone from its entry: hollow small Undo, then Undone at the same height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-a-write-is"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-changed-since-the"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › refused: Undo is disabled with the exact reason beside it, within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-refused-undo-is"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › refused at the click: the reason replaces the enabled Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-refused-at-the"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › already undone shows Undone; an account that may not read it sees no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-already-undone-shows"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › a write is undone from its entry: hollow small Undo, then Undone at the same height",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-a-write"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-changed-since"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › refused: Undo is disabled with the exact reason beside it, within the screen",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-refused-undo"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › refused at the click: the reason replaces the enabled Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-refused-at"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › already undone shows Undone; an account that may not read it sees no Undo",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-already-undone"
+    ],
+    "ownerApproval": "approved"
   }
 ]

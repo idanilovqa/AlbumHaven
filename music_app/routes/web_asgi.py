@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 
 from music_app.routes.appearance_asgi import load_appearance_context
+from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -891,6 +892,7 @@ def _build_bootstrap_payload(
         all_artists_active=str(query_args.get("all_artists", "")).strip().casefold()
         in {"1", "true", "yes", "on"},
     )
+    attach_artist_labels(config, initial_view)
     bootstrap_payload = {
         "initial_view": initial_view,
         "bootstrap": {

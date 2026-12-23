@@ -417,7 +417,7 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
             if "insert into library.cue_programs" in normalized:
                 return FakeCursor([{"id": 6}])
             if "insert into library.cue_media_sources" in normalized:
-                return FakeCursor([{"id": 20, "private_path": params["private_path"]}])
+                return FakeCursor([{"id": 20, "private_path": params["private_path"], "disc_number": 2}])
             if "insert into library.local_tracks" in normalized:
                 return FakeCursor([{
                     "id": 10 if params["track_key"] == track_rows[0]["track_key"] else 11,
@@ -454,6 +454,9 @@ def test_persist_cue_program_revision_replaces_segments_in_one_commit(monkeypatc
     track_params = [params for sql, params in connection.executed
                     if "insert into library.local_tracks" in _normalized_sql(sql)]
     assert {params["artist_id"] for params in track_params} == {44}
+    # Each track is on the disc of the image it plays, a stored one included.
+    assert [params["disc_number"] for params in track_params] == [2, 2]
+    assert "disc_number = excluded.disc_number" in track_insert
     segment_params = [params for sql, params in connection.executed
                       if "insert into library.cue_track_segments" in _normalized_sql(sql)]
     assert all(isinstance(json.loads(params["provenance"]), dict) for params in segment_params),         "cue_track_segments.provenance must be a JSON object (migration 0181)"
@@ -3283,12 +3286,28 @@ def test_set_based_track_upsert_skips_unchanged_conflict_rows():
     ) in sql
 
 
+def test_every_track_write_passes_an_images_disc_to_its_sheets_tracks():
+    from music_app.services import scan_cache_persistence as persistence
+
+    for sql, source in (
+        (persistence._upsert_local_track_sql(), "upserted_tracks"),
+        (persistence._finalize_detached_album_restore_sql(), "updated_tracks"),
+        (persistence._persist_targeted_inventory_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(), "updated_tracks"),
+        (persistence._persist_structural_album_tag_edit_sql(updates_release_year=True), "updated_tracks"),
+    ):
+        assert persistence._cue_tracks_follow_image_disc_cte(source) in sql
+
+
 def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     from music_app.services import scan_cache_persistence
 
     sql = _normalized_sql(scan_cache_persistence._upsert_local_track_sql())
 
-    assert "returning library.local_tracks.id, library.local_tracks.album_id )" in sql
+    assert (
+        "returning library.local_tracks.id, library.local_tracks.album_id, "
+        "library.local_tracks.library_id, library.local_tracks.disc_number )"
+    ) in sql
     assert (
         "select distinct previous_track.album_id as vacated_album_id, "
         "upserted_tracks.album_id as successor_album_id from upserted_tracks "

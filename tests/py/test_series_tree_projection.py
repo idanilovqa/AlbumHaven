@@ -8,6 +8,12 @@ CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://series-tree.invalid/db",
           series_tree_projection.ENABLED_KEY: "1"}
 
 
+def test_the_evaluation_reads_the_named_albums_tracks_with_the_gallerys_eligibility_rule():
+    from music_app.services.library_browse_postgres import _eligible_album_tracks_cte_sql
+
+    assert _eligible_album_tracks_cte_sql(candidate_albums_only=True) in series_tree_projection._evaluate_sql()
+
+
 def test_worker_mode_queues_one_keyed_job_on_the_projections_lane(monkeypatch):
     import music_app.worker as worker
 

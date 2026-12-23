@@ -31,7 +31,7 @@ from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
 from music_app.services import library_file_changes
 from music_app.services.library_file_changes import FileChange, FileChangeConflict, apply_file_change, begin_file_change
-from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
@@ -586,11 +586,9 @@ class OneFileSteps:
         found = self.song_starts(plan, tracks, measure_with=ffmpeg)
         lead_in = found.refusal
         # Cut where the published sheet's songs start, each part playing the one track whose segment starts there.
-        with self._connect(self._database_url) as connection:
-            segments = [_mapping(row) for row in connection.execute(
-                _SEGMENT_TRACKS_SQL, {"library_id": library_id, "path": source}).fetchall()]
+        segments = self._segments(library_id, source)
         frames = [int(segment["start_frame"]) for segment in segments]
-        matched = bool(found.starts) and len(segments) == len(tracks) and len(set(frames)) == len(frames)
+        matched = bool(found.starts) and _one_track_per_song(segments, tracks)
         starts = frames if matched else found.starts
         made = part_format(how, plan.get("format"))
         names = part_names(tracks, f".{made}")
@@ -665,6 +663,20 @@ class OneFileSteps:
         self._apply_split(step, {**move, "library_id": library_id, "album_key": album_key})
         return None
 
+    def sheet_needed(self, plan: Mapping[str, object]) -> str | None:
+        """What the album's file needs before it is split at its sheet's songs: None when its published sheet has one
+        track per song, "replace" when a sheet beside it does not (a broken sheet, or another file's), else "write"."""
+        source = str(plan["path"])
+        tracks = list((plan.get("written") or {}).get("tracks") or plan.get("tracks") or ())
+        if _one_track_per_song(self._segments(int(plan["library_id"]), source), tracks):
+            return None
+        return "replace" if os.path.lexists(cue_path_for(source)) else "write"
+
+    def _segments(self, library_id: int, source: str) -> list[Mapping[str, object]]:
+        with self._connect(self._database_url) as connection:
+            return [_mapping(row) for row in connection.execute(
+                _SEGMENT_TRACKS_SQL, {"library_id": int(library_id), "path": source}).fetchall()]
+
     def _apply_split(self, step: int, move: Mapping[str, object]) -> None:
         """The proven parts published in one transaction (each its track, the original's row gone), then the original
         to the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
@@ -680,13 +692,19 @@ class OneFileSteps:
                 return
         try:
             self._original_removed(move["removal"])
+        except FileStepFailed as refused:
+            # Never deleted: refused by the Recycle Bin (a network drive, too large), it stays where it is.
+            self._finish_split(step, move, kept=str(refused))
+            return
         except Exception as error:  # The parts play already; recovery takes the original out again.
             _logger.warning("The original of a split file stayed in its folder: %s.", type(error).__name__)
             return
         self._finish_split(step, move)
 
-    def _finish_split(self, step: int, move: Mapping[str, object]) -> None:
-        """The original out: the app's sheet for it goes too, the original's paths are read again, the step done."""
+    def _finish_split(self, step: int, move: Mapping[str, object], *, kept: str | None = None) -> None:
+        """The original out: the app's sheet for it goes too, the original's paths are read again, the step done.
+        ``kept``: why the original stayed on disk; the split is complete, and its path stays handed off, so no scan
+        brings it back as an album of its own while it is there."""
         library_id, album_key = int(move["library_id"]), str(move["album_key"])
         cue = move.get("cue")
         if cue:
@@ -698,7 +716,12 @@ class OneFileSteps:
             if cue:
                 connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                      "cue_path": str(cue["path"])})
-            self._file_changes.release_originals(connection, library_id, step)
+            if kept is None:
+                self._file_changes.release_originals(connection, library_id, step)
+            else:
+                append_many(connection, library_id, [{
+                    "action": "Original kept", "event_type": "file_change", "source": "library", "level": "warning",
+                    "message": f"{kept} It stays in its folder, out of the library."}])
             finish_step(connection, step, "done")
         if cue:
             self._queue(str(cue["path"]))
@@ -928,6 +951,12 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config, begun=True)
+
+
+def _one_track_per_song(segments: list[Mapping[str, object]], tracks: list[Mapping[str, object]]) -> bool:
+    """The published sheet has a track for each song and no two at one start."""
+    frames = [int(segment["start_frame"]) for segment in segments]
+    return bool(tracks) and len(segments) == len(tracks) and len(set(frames)) == len(frames)
 
 
 def _resolve_ffmpeg() -> str | None:

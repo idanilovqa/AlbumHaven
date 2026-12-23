@@ -181,6 +181,7 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
     writer = _writer(monkeypatch, repository)
     monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded: recorded.append(4))
+    monkeypatch.setattr(writer, "_sheet_before_split", lambda album, album_key, rows, recorded: (None, None))
     _run(writer, actor_account_id=7, total_rows=1)
     [(recorded, _album, entry)] = logged
     assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)

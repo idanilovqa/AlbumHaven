@@ -1851,7 +1851,10 @@ def test_an_original_the_recycle_bin_refuses_stays_on_disk_the_split_is_complete
     assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused"]
     assert (one_file_album / "Tidewater Hours.mp3").exists() and len(list(one_file_album.glob("0*.mp3"))) == 3
     assert [step["state"] for step in database.steps.values()] == ["done"]
-    assert any(refusal in json.dumps(params, default=str) for _sql, params in database.statements)
+    [entry] = [payload.obj for _sql, params in database.statements if isinstance(params, dict)
+               for payload in params.get("payloads") or ()]
+    assert (entry["action"], entry["message"]) == (
+        "Original kept", f"{refusal} It stays in its folder, out of the library.")
 
 
 def test_an_original_without_a_recycle_bin_goes_to_its_roots_trash_folder_never_deleted(one_file_album, monkeypatch):

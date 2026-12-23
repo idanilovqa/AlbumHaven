@@ -319,3 +319,21 @@ test('a disabled row cannot be opened and the empty answer is a compact status (
   // Owner 2026-11-22: 'In the tree "no match found" should be center-aligned'.
   assert.match(css, /\.navigation-tree-empty \{[^}]*text-align: center;/);
 });
+
+test('a wide item carries a path cut at its start after an uncut lead, a prominent rating and a full tooltip', () => {
+  const tree = harness();
+  const html = tree.renderItem({ variant: 'wide', action: true, key: 'a', label: 'Amber Coast', subtitle: 'Lena Sample',
+    detail: 'Main Library\\Amber Coast (Disc 2)', detailLead: '7 tracks', rating: 7, artworkHtml: '<span class="album-artbox"></span>' });
+  assert.match(html, /navigation-tree-item--detailed/);
+  assert.match(html, /<span class="navigation-tree-detail__lead">7 tracks<\/span>/);
+  assert.match(html, /<span class="navigation-tree-detail__path" dir="rtl"><bdi dir="ltr">Main Library\\Amber Coast \(Disc 2\)<\/bdi><\/span>/);
+  assert.match(html, /aria-label="Rated 7 out of 10"[^>]*><span class="navigation-tree-rating__star" aria-hidden="true">&#9733;<\/span>7\/10<\/span>/);
+  assert.match(html, /title="Amber Coast\nLena Sample\n7 tracks · Main Library\\Amber Coast \(Disc 2\)"/);
+  assert.match(html, /<span class="navigation-tree-artwork"><span class="album-artbox"><\/span><\/span>/);
+});
+
+test('a wide item without a path or rating renders as before', () => {
+  const tree = harness();
+  const html = tree.renderItem({ variant: 'wide', action: true, key: 'a', label: 'Amber Coast', subtitle: 'Lena Sample', rating: 11 });
+  assert.doesNotMatch(html, /navigation-tree-item--detailed|navigation-tree-detail|navigation-tree-rating|title=/);
+});

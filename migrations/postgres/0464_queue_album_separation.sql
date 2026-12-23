@@ -196,7 +196,7 @@ begin
                             n.metadata ->> 'remote_cover_url', n.metadata ->> 'selected_local_cover_source_path');
     perform library.queue_album_separation_families(library_ids, album_keys, true);
   elsif tg_table_name = 'local_album_additional_artworks' then
-    -- Additional artwork, which decides whether a family with parts may join.
+    -- Additional artwork, which decides whether a family with parts may join: no album is read while none has parts.
     if tg_op = 'INSERT' then
       select array_agg(album_id) into album_ids from new_rows;
     elsif tg_op = 'DELETE' then
@@ -209,7 +209,8 @@ begin
       where (o.source_kind, o.cover_path, o.remote_url) is distinct from (n.source_kind, n.cover_path, n.remote_url);
     end if;
     select array_agg(albums.library_id), array_agg(albums.album_key) into library_ids, album_keys
-    from library.local_albums albums where albums.id = any(album_ids);
+    from library.local_albums albums
+    where albums.id = any(album_ids) and exists (select 1 from library.album_separation_parts);
     perform library.queue_album_separation_families(library_ids, album_keys, true);
   else
     if tg_op = 'INSERT' then

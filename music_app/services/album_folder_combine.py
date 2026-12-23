@@ -10,8 +10,9 @@ the moved files back.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+import logging
 import os
 from pathlib import Path
 import re
@@ -378,8 +379,12 @@ class AlbumFolderCombineService:
                  publish: Callable[..., Mapping[str, object]], refresh_entries: Callable[[dict[str, str]], dict],
                  root_for_path: Callable[[str], str | None], relocate: Callable[..., None],
                  track_ids: Callable[[list[str]], Mapping[str, int]], read_edition=None,
-                 reservation_acquirer=None, append_history: Callable[[dict], object] | None = None):
+                 reservation_acquirer=None, append_history: Callable[[dict], object] | None = None, ratings=None,
+                 roots: Sequence[Mapping[str, object]] = ()):
         self._config = config
+        # The configured library roots ({path, category}), naming the folders a rating choice lists.
+        self._roots = tuple(roots)
+        self._ratings = ratings
         self._append_history = append_history
         self._load_detail = load_detail
         self._references = references
@@ -392,16 +397,20 @@ class AlbumFolderCombineService:
         self._read_edition = read_edition
 
     def _move_and_publish(self, library_id: int, album_key: str, plan: list[tuple[str, str]],
-                          kept_folder: str, album: str) -> Mapping[str, object]:
+                          kept_folder: str, album: str, *,
+                          nothing_moved: Callable[[], None] | None = None) -> Mapping[str, object]:
         """The planned moves as one recorded relocation under the caller's reservation, then the moved files'
         reread tags and covers published (the relocation repointed their rows and released the publication lock,
-        so this never repoints them again)."""
+        so this never repoints them again). ``nothing_moved`` runs when the relocation stopped with every file
+        back in its place, and only then."""
         track_ids = self._track_ids([source for source, _destination in plan])
         try:
             self._relocate(library_id=library_id, album_key=album_key, reserved=True, moves=[
                 {"source": source, "target": destination, "track_id": track_ids.get(source)}
                 for source, destination in plan])
         except FileStepFailed as error:
+            if nothing_moved is not None:
+                nothing_moved()
             reason = str(error)
             raise AlbumCombineConflict(
                 reason if "nothing was moved" in reason.casefold() else f"{reason} Nothing was moved.") from error
@@ -413,6 +422,19 @@ class AlbumFolderCombineService:
         return self._publish(root_id=self._root_for_path(kept_folder),
                              active_file_entries=self._refresh_entries(dict(plan)), moves=())
 
+    def _putting_back(self, library_id: int, account_id: int | None, applied) -> Callable[[], None]:
+        """What runs when the relocation stopped with every file back in its place: the rating choice goes too.
+        Moved files (a failed publish, a crash) keep it, so the join that follows still carries the chosen
+        rating."""
+        def put_back():
+            if applied is not None:
+                try:
+                    self._ratings.put_back(library_id=library_id, account_id=account_id, applied=applied)
+                except Exception:
+                    # The move's own error is the one the user reads.
+                    logging.getLogger(__name__).exception("Combine moved nothing; its rating choice stayed")
+        return put_back
+
     def _sources(self, library_id: int, album_key: str, keep_ref: object) -> tuple[list, int]:
         detail = self._load_detail(album_key) or {}
         sources = [source for source in detail.get("folder_sources") or () if isinstance(source, Mapping)]
@@ -423,7 +445,8 @@ class AlbumFolderCombineService:
             _changed()
         return sources, keep
 
-    def combine(self, *, library_id: int, album_key: str, keep_ref: object) -> dict[str, object]:
+    def combine(self, *, library_id: int, album_key: str, keep_ref: object, account_id: int | None = None,
+                rating_choice: object = None) -> dict[str, object]:
         sources, keep = self._sources(library_id, album_key, keep_ref)
         paths = {str(track["path"]) for source in sources for track in source["tracks"]}
         reservation = self._reserve(structural_tag_edit_resource_keys(album_key, paths))
@@ -436,8 +459,17 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_combine(sources, keep)
+            # The folders share the album's rating: the rating to keep, before anything moves, as for an edition.
+            from music_app.services.rating_choice import copies_of_one_album
+
+            copies = copies_of_one_album(sources, self._roots)
+            applied = None if self._ratings is None or account_id is None else self._ratings.apply_to_copies(
+                library_id=library_id, account_id=account_id, album_key=album_key,
+                title=str(next(iter(copies), {}).get("album") or ""), copies=copies, choice=rating_choice,
+                source="combine")
             result = self._move_and_publish(library_id, album_key, plan, str(sources[keep]["folder_path"]),
-                                            _name(sources[keep]["folder_path"]))
+                                            _name(sources[keep]["folder_path"]),
+                                            nothing_moved=self._putting_back(library_id, account_id, applied))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
             return {"moved": len(plan), "kept_folders": kept_folders, "publication": dict(result or {})}
         finally:
@@ -460,7 +492,8 @@ class AlbumFolderCombineService:
         return edition, members, positions, keep
 
     def combine_edition(self, *, library_id: int, album_key: str, keep_ref: object,
-                        preview: bool = False) -> dict[str, object]:
+                        preview: bool = False, account_id: int | None = None,
+                        rating_choice: object = None) -> dict[str, object]:
         """The albums of one edition as one album in the kept folder. ``preview`` answers the plan the confirm
         dialog lists and moves nothing. Otherwise, under the reservation and on a fresh read, every other folder's
         files move into the kept folder as one recorded relocation and their reread entries are published; the
@@ -482,9 +515,17 @@ class AlbumFolderCombineService:
             if any(next(folder.glob("*.cue"), None) is not None for folder in others):
                 raise AlbumCombineConflict("A folder holds a CUE sheet; combine it by hand. Nothing was moved.")
             plan = plan_edition_combine(members, keep, edition, positions)
+            # The rating to keep, before anything moves (RatingChoiceRequired refuses with nothing changed); its
+            # Log History entry commits with it. The files' rating tags stay as they are; a tag write would join
+            # plan.tag_writes here.
+            title = str(edition.get("title") or "")
+            applied = None if self._ratings is None or account_id is None else self._ratings.apply(
+                library_id=library_id, account_id=account_id, album_key=album_key, title=title,
+                albums=_rated_albums(members, self._roots), choice=rating_choice)
+
             if plan.moves:
-                self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]),
-                                       str(edition.get("title") or ""))
+                self._move_and_publish(library_id, album_key, plan.moves, str(members[keep]["folder_path"]), title,
+                                       nothing_moved=self._putting_back(library_id, account_id, applied))
             kept_folders = [str(folder) for folder in others if not remove_if_empty(folder, folder.parent)]
         finally:
             reservation.release()
@@ -502,6 +543,21 @@ class AlbumFolderCombineService:
         return {"moved": len(plan.moves), "kept_folders": kept_folders, "tag_updates": tag_updates}
 
 
+def _rated_albums(members: list[Mapping[str, object]],
+                  roots: Sequence[Mapping[str, object]] = ()) -> list[dict[str, object]]:
+    """The edition's albums as the rating choice lists them, in the order Combine lists their folders: each
+    album once, with its first folder's line (``library_folder_line``, never its disk path) and all its tracks."""
+    from music_app.services.library_roots import library_folder_line
+
+    albums: dict[str, dict[str, object]] = {}
+    for member in members:
+        album = albums.setdefault(str(member["album_key"]), {
+            "album_key": str(member["album_key"]), "album": str(member.get("album_title") or ""),
+            "folder": library_folder_line(member.get("folder_path"), roots), "tracks": 0})
+        album["tracks"] += len(member.get("tracks") or ())
+    return list(albums.values())
+
+
 def album_combine_service(config, auth_policy_config, history_scope=None) -> AlbumFolderCombineService:
     """The service as the route runs it: the album's Problematic Files detail read by key, the copy reference
     signer, the Edits Queue's recorded relocation, the moved files' track ids read by path, the moved-file
@@ -515,6 +571,7 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
     from music_app.services.log_history import append_log_history
     from music_app.services.musicbrainz_file_steps import FileStepsPostgres
     from music_app.services.postgres_connections import leased_connection
+    from music_app.services.rating_choice import AlbumRatingChoice
 
     roots = get_library_roots(config)
 
@@ -556,8 +613,10 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
         publish=lambda **values: persist_moved_album_inventory_for_config(config, **values),
         refresh_entries=refresh_entries,
         root_for_path=root_for_path,
+        roots=roots,
         relocate=FileStepsPostgres(config, roots=roots).relocate_many,
         track_ids=track_ids,
         read_edition=read_edition,
         append_history=lambda entry: append_log_history(config, entry, scope=history_scope),
+        ratings=AlbumRatingChoice({**config, **auth_policy_config}),
     )

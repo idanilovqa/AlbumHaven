@@ -1199,6 +1199,8 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
   let failedRefusalText = '';
+  // A save that joins albums rated differently asks which rating to keep; Cancel saves nothing.
+  let ratingChoiceCancelled = false;
   // No server verdict (connection lost, server restarted): the save may have landed.
   let saveOutcomeUnknown = false;
   // Owner (2026-11-17): the save's own id lets the server recognise it if it is sent again.
@@ -1215,12 +1217,16 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
   }
-  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once.
-  const responsePromise = fetch('/utilities/edit-tags', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestPayload),
-  }).catch((error) => {
+  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once. A choice of
+  // rating goes with the save from then on, so a save resent from the Edit Queue keeps it.
+  const responsePromise = sendWithRatingChoice((extra) => {
+    if (extra.rating_choice) requestPayload.rating_choice = extra.rating_choice;
+    return fetch('/utilities/edit-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestPayload),
+    });
+  }, { album, multiple: true }).catch((error) => {
     saveOutcomeUnknown = true;
     throw error;
   });
@@ -1233,8 +1239,12 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   );
   saveFolds?.follow();
   try {
-    const response = await responsePromise;
-    const data = await response.json().catch(() => ({}));
+    const answered = await responsePromise;
+    if (!answered) {
+      ratingChoiceCancelled = true;
+      throw new Error('The rating to keep was not chosen, so the tags were not saved.');
+    }
+    const { response, payload: data } = answered;
     if (!response.ok || !data.ok) {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
@@ -1539,7 +1549,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       updateOpenTrackModalAfterTagEdit(album, restoredAlbums);
       renderView(renderOptions);
     }
-    showRepairAlert(
+    if (!ratingChoiceCancelled) showRepairAlert(
       failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.

@@ -20,6 +20,7 @@ from music_app.services.folder_file_counts import (
     backfill_progress,
 )
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.rating_choice import copies_of_one_album
 
 
 class DuplicateCopyPreviewConflict(ValueError):
@@ -36,6 +37,10 @@ class PreparedDuplicateCopyPreview:
     # The deleted copy's music files no remaining copy holds, and the remaining copy's folder they would go to.
     extra_paths: tuple[str, ...] = ()
     extra_target: Path | None = None
+    # The listed copies as the rating choice compares them (``rated_copies``).
+    rated_copies: tuple[dict[str, object], ...] = ()
+    # The deleted copy among them.
+    deleted_copy_ref: str = ""
 
 
 def _conflict():
@@ -60,7 +65,7 @@ def _folder_conflict(private_path: str):
 
 _FILE_COLUMNS = (
     "id", "track_id", "library_root_id", "private_path", "modified_at", "file_size_bytes", "last_seen_at",
-    "scan_cache_stale", "source", "root_path", "is_active", "configured_root_id",
+    "scan_cache_stale", "source", "root_path", "is_active", "configured_root_id", "root_kind",
 )
 _YEAR_KEY = re.compile(r"::year::(\d{4})$")
 # The copies the Problematic Files detail lists for an album are its stored duplicate result (migration 0268),
@@ -105,7 +110,7 @@ _LISTED_COPY_FILES_SQL = """
            folder_files.folder_counted, folder_files.folder_audio_file_count, folder_files.folder_other_file_count,
            files.id, files.track_id, files.library_root_id, files.private_path, files.modified_at,
            files.file_size_bytes, files.last_seen_at, files.scan_cache_stale, files.source,
-           files.root_path, files.is_active, files.configured_root_id
+           files.root_path, files.is_active, files.configured_root_id, files.root_kind
     from listed
     left join copy_folder_files folder_files
       on folder_files.listed_album_key = listed.listed_album_key and folder_files.source_index = listed.source_index
@@ -113,7 +118,8 @@ _LISTED_COPY_FILES_SQL = """
       select files.id, files.track_id, files.library_root_id, files.private_path,
              files.modified_at, files.file_size_bytes, files.last_seen_at, files.scan_cache_stale,
              files.metadata #>> '{scan_cache,source}' as source,
-             roots.root_path, roots.is_active, roots.metadata ->> 'root_id' as configured_root_id
+             roots.root_path, roots.is_active, roots.metadata ->> 'root_id' as configured_root_id,
+             roots.root_kind
       from library.local_track_files files
       join library.local_tracks tracks on tracks.id = files.track_id
       join library.library_roots roots on roots.id = files.library_root_id
@@ -129,7 +135,7 @@ _COPY_FILES_SQL = """
            files.scan_cache_stale,
            files.metadata #>> '{scan_cache,source}' as source,
            roots.root_path, roots.is_active,
-           roots.metadata ->> 'root_id' as configured_root_id
+           roots.metadata ->> 'root_id' as configured_root_id, roots.root_kind
     from library.local_track_files files
     join library.local_tracks tracks on tracks.id = files.track_id
     join library.library_roots roots on roots.id = files.library_root_id
@@ -487,6 +493,11 @@ class DuplicateCopyPreviewService:
             configured_root_id=str(selected[0]["configured_root_id"]),
             extra_paths=extra_paths,
             extra_target=extra_target,
+            deleted_copy_ref=f"copy-{matches[0]}",
+            # The copies' roots as their files' rows name them: no other read.
+            rated_copies=copies_of_one_album(sources, [
+                {"path": root_path, "category": kind}
+                for root_path, kind in {(row["root_path"], row.get("root_kind")) for row in rows}]),
         )
 
     def preview(self, *, library_id: int, album_key: str, copy_ref: str) -> dict[str, object]:

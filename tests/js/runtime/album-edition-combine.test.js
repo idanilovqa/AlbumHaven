@@ -75,6 +75,7 @@ function loadCombine(responses) {
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { refreshes.push(['problematic', ...args]); };

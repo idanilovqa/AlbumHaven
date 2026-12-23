@@ -1006,7 +1006,8 @@ async function performDuplicateCopyRemoval(album, copy) {
     if (removedEntry?.selected) state.utility.selectedProblematicKey = '';
     state.utility.duplicateCopyRemovalPending = { albumKey };
     if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
-    const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
+    // Copies rated differently ask which rating to keep first; Cancel there deletes nothing.
+    const sent = await sendWithRatingChoice(extra => fetch('/utilities/problematic-files/duplicate-copy-remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -1015,9 +1016,11 @@ async function performDuplicateCopyRemoval(album, copy) {
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
         ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
+        ...extra,
       }),
-    });
-    const payload = await response.json().catch(() => ({}));
+    }), { album });
+    if (!sent) throw Object.assign(new Error(''), { ratingChoiceCancelled: true });
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) {
       throw new Error(payload.error || 'Unable to delete the duplicate copy.');
     }
@@ -1033,8 +1036,10 @@ async function performDuplicateCopyRemoval(album, copy) {
     void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
     return true;
   } catch (error) {
-    console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
-    showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    if (!error?.ratingChoiceCancelled) {
+      console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
+      showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    }
     if (state.utility.duplicateCopyRemovalPending) {
       // Nothing changed on the server: the entry returns to its place from memory, selected again unless
       // another entry was opened meanwhile, with its loaded detail. No list or detail request is sent.
@@ -1138,8 +1143,16 @@ async function performAlbumFolderCombine(album, keptFolder) {
   state.utility.albumCombinePending = { albumKey };
   if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
   try {
-    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true });
-    const payload = await response.json().catch(() => ({}));
+    // Folders or albums rated differently ask which rating to keep first; Cancel there moves nothing.
+    const sent = await sendWithRatingChoice(
+      extra => postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true, ...extra }),
+      { album });
+    if (!sent) {
+      state.utility.albumCombinePending = null;
+      if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+      return false;
+    }
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
     state.utility.albumCombine = null;
     // The files moved; an edition's tags are written next, one album after another, and followed to their end.

@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -815,3 +816,30 @@ def test_album_open_directories_load_root_settings_once_per_album(tmp_path, monk
 
     assert directories == [album_dir.resolve()]
     assert len(loads) == 1
+
+
+import re  # noqa: E402
+
+# The folder line a dialog shows: the root's name and the path below it, never the disk path.
+
+def test_a_folder_reads_as_its_roots_name_and_the_path_below_it():
+    from music_app.services.library_roots import library_folder_line
+
+    roots = [{"path": "C:\\Library", "category": "main_library_roots"},
+             {"path": "E:\\Incoming", "category": "new_arrivals"}]
+    kept = library_folder_line("C:\\Library\\Lena Sample\\Amber Coast", roots)
+    other = library_folder_line("E:\\Incoming\\Amber Coast", roots)
+    assert (kept, other) == ("Main Library\\Lena Sample\\Amber Coast", "New Arrivals\\Amber Coast"), (
+        "two copies with the same folder name read the same")
+    assert not any(re.search(r"[A-Za-z]:|^[\\/]", line) for line in (kept, other)), "a disk path reached the line"
+
+
+def test_the_longest_root_holding_the_folder_names_it_and_a_folder_outside_every_root_its_own_name():
+    from music_app.services.library_roots import library_folder_line
+
+    roots = [{"path": "/srv/music", "category": "main_library_roots"},
+             {"path": "/srv/music/hoard", "category": "hoarding_library_roots"}]
+    assert library_folder_line("/srv/music/hoard/Band/Album", roots) == "Hoard/Band/Album"
+    assert library_folder_line("/mnt/elsewhere/Album", roots) == "Album"
+    assert library_folder_line("/srv/music", roots) == "music"
+    assert library_folder_line("", roots) == ""

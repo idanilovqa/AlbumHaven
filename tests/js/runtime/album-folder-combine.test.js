@@ -109,6 +109,7 @@ function loadCombine(responses) {
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { refreshes.push(['problematic', ...args]); };
@@ -136,6 +137,35 @@ test('a refused Combine names why, keeps the choice, and refreshes nothing', asy
   assert.deepEqual(run.refreshes, []);
   assert.deepEqual(JSON.parse(JSON.stringify(run.c.state.utility.albumCombine)), { albumKey: 'band::album', keepRef: 'dcr1.kept' });
   assert.equal(run.c.state.utility.albumCombinePending, null);
+});
+
+// The folders' files carry different ratings: the server asks which to keep, and Combine goes again with it.
+const ratingRefusal = { ok: false, status: 409, json: async () => ({ ok: false, error: 'rating_choice_required',
+  ratings_ref: 'rc1.1.r', message: 'These copies have different ratings. Choose the rating to keep.',
+  copies: [{ ref: 'copy-0', rating: 8, album: 'Album', folder: 'Album <A>', tracks: 2 },
+    { ref: 'copy-1', rating: 6, album: 'Album', folder: 'Album (rest)', tracks: 1 }] }) };
+
+test('folders rated differently ask which rating to keep, then Combine goes again with the choice', async () => {
+  const run = loadCombine([ratingRefusal, { ok: true, json: async () => ({ ok: true, moved: 1, kept_folder_count: 0 }) }]);
+  run.c.buildUtilityAlbumArtbox = () => '';
+  run.c.chooseRatingToKeep = async payload => ({ copy_ref: payload.copies[1].ref, ratings_ref: payload.ratings_ref });
+  const input = album();
+  assert.equal(await run.c.performAlbumFolderCombine(input, input.folder_review[0]), true);
+  assert.deepEqual(run.requests.map(([, options]) => JSON.parse(options.body).rating_choice), [
+    undefined, { copy_ref: 'copy-1', ratings_ref: 'rc1.1.r' }]);
+  assert.deepEqual(run.toasts.at(-1).slice(0, 2), ['Album folders combined.', 'success']);
+});
+
+test('Cancel in the rating choice moves nothing, shows no error and keeps the Combine choice', async () => {
+  const run = loadCombine([ratingRefusal]);
+  run.c.chooseRatingToKeep = async () => null;
+  const input = album();
+  assert.equal(await run.c.performAlbumFolderCombine(input, input.folder_review[0]), false);
+  assert.equal(run.requests.length, 1);
+  assert.deepEqual(run.toasts, []);
+  assert.deepEqual(run.refreshes, []);
+  assert.equal(run.c.state.utility.albumCombinePending, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(run.c.state.utility.albumCombine)), { albumKey: 'band::album', keepRef: 'dcr1.kept' });
 });
 
 test('both Combine action rows keep the shared 20px gap from the table below them', () => {

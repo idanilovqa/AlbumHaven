@@ -45633,6 +45633,78 @@ function reorderTagEditorTracksByPath(tracks, draggedPath, beforePath = null) {
 
 // END js/runtime/tag-editor-reorder.js
 
+// BEGIN js/runtime/rating-choice-dialog.js
+
+// The rating to keep when Delete folder or Combine makes differently rated copies of an album one. The server
+// answers such a request "rating_choice_required" with the copies and a ref, before it changes anything; the user
+// picks a copy and the same request goes again with that choice. Cancel sends nothing.
+
+// The choice dialog: each copy a wide NavigationTree item (its cover, album, artist, its folder after a lead that
+// is never cut, and its rating). Resolves to {copy_ref, ratings_ref}, or null when the user cancels.
+function chooseRatingToKeep(payload, { album = null } = {}) {
+  const copies = Array.isArray(payload?.copies) ? payload.copies : [];
+  const ratingsRef = String(payload?.ratings_ref || '');
+  if (!copies.length || !ratingsRef || typeof window.NavigationTree?.renderItem !== 'function') return Promise.resolve(null);
+  // Copies and folders of one album share its cover. An edition's albums each carry their own (cover_ref), and
+  // one without a cover shows the missing-cover box.
+  const shared = album ? buildUtilityAlbumArtbox(album, { label: `Cover of ${album.name || ''}` }) : '';
+  const artworkFor = copy => {
+    if (!Object.prototype.hasOwnProperty.call(copy, 'cover_ref')) return shared;
+    const label = `Cover of ${copy.album || ''}`;
+    return copy.cover_ref
+      ? buildUtilityAlbumArtbox({ name: copy.album, cover_ref: copy.cover_ref }, { label })
+      : buildAlbumArtboxHtml({ state: 'missing', label });
+  };
+  const items = copies.map((copy, index) => {
+    const tracks = Number(copy.tracks || 0);
+    return window.NavigationTree.renderItem({
+      variant: 'wide', action: true, key: String(index), label: String(copy.album || ''),
+      subtitle: String(copy.artist || ''), detail: String(copy.folder || ''),
+      detailLead: tracks ? `${tracks} ${tracks === 1 ? 'track' : 'tracks'}` : '',
+      rating: copy.rating ?? null, artworkHtml: artworkFor(copy),
+      attributes: { 'data-rating-choice': String(index) },
+    });
+  }).join('');
+  let chosen = null;
+  return showAppFormDialog({
+    title: 'Choose which rating to keep',
+    contentHtml: `<p class="confirm-modal-text">${escapeHtml(String(payload.message || 'These copies have different ratings. Choose the rating to keep.'))}</p><nav class="navigation-tree navigation-tree--choice" aria-label="Ratings">${items}</nav>`,
+    submitLabel: 'Keep rating',
+    submitEnabled: false,
+    onMount: (content, dialog) => {
+      window.NavigationTree.fitPaths?.(content.querySelector('.navigation-tree--choice'));
+      content.addEventListener('click', event => {
+        const item = event.target.closest?.('[data-rating-choice]');
+        if (!item) return;
+        event.preventDefault();
+        content.querySelectorAll('[data-rating-choice]').forEach(node => window.NavigationTree.setItemSelected(node, node === item));
+        chosen = copies[Number(item.getAttribute('data-rating-choice'))] || null;
+        dialog?.setSubmitEnabled(Boolean(chosen));
+      });
+    },
+    onSubmit: () => (chosen ? { copy_ref: String(chosen.ref || ''), ratings_ref: ratingsRef } : null),
+  }).then(result => (result && typeof result === 'object' && result.copy_ref ? result : null));
+}
+
+// Sends ``send(extra)`` and, while the server asks which rating to keep, asks and sends it again with the
+// choice; the server asks again when the ratings changed meanwhile. Resolves to {response, payload}, or null
+// when the user cancelled (nothing was changed).
+async function sendWithRatingChoice(send, options = {}) {
+  // `multiple`: one action may join several albums, each asked in turn; every answer goes with the next send.
+  const choices = [];
+  for (;;) {
+    const choice = options.multiple ? choices.slice() : choices[choices.length - 1];
+    const response = await send(choices.length ? { rating_choice: choice } : {});
+    const payload = await response.json().catch(() => ({}));
+    if (response.status !== 409 || payload?.error !== 'rating_choice_required') return { response, payload };
+    const answer = await chooseRatingToKeep(payload, options);
+    if (!answer) return null;
+    choices.push(answer);
+  }
+}
+
+// END js/runtime/rating-choice-dialog.js
+
 // BEGIN js/runtime/utility-loaders-and-cover-lookup.js
 
 // How often an open Problematic Files tab asks again while its index fills.
@@ -46643,7 +46715,8 @@ async function performDuplicateCopyRemoval(album, copy) {
     if (removedEntry?.selected) state.utility.selectedProblematicKey = '';
     state.utility.duplicateCopyRemovalPending = { albumKey };
     if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
-    const response = await fetch('/utilities/problematic-files/duplicate-copy-remove', {
+    // Copies rated differently ask which rating to keep first; Cancel there deletes nothing.
+    const sent = await sendWithRatingChoice(extra => fetch('/utilities/problematic-files/duplicate-copy-remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -46652,9 +46725,11 @@ async function performDuplicateCopyRemoval(album, copy) {
         confirmation_ref: String(preview.confirmation_ref || ''),
         confirmed: true,
         ...(extraFiles.length ? { copy_extra_files: copyExtraFiles } : {}),
+        ...extra,
       }),
-    });
-    const payload = await response.json().catch(() => ({}));
+    }), { album });
+    if (!sent) throw Object.assign(new Error(''), { ratingChoiceCancelled: true });
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) {
       throw new Error(payload.error || 'Unable to delete the duplicate copy.');
     }
@@ -46670,8 +46745,10 @@ async function performDuplicateCopyRemoval(album, copy) {
     void Promise.resolve(fetchAndRender(buildApiUrl(state.view), true)).catch(() => {});
     return true;
   } catch (error) {
-    console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
-    showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    if (!error?.ratingChoiceCancelled) {
+      console.error('[AlbumHaven][Utilities] Failed to delete duplicate copy.', error);
+      showToast(error.message || 'Unable to delete the duplicate copy.', 'error', 4000);
+    }
     if (state.utility.duplicateCopyRemovalPending) {
       // Nothing changed on the server: the entry returns to its place from memory, selected again unless
       // another entry was opened meanwhile, with its loaded detail. No list or detail request is sent.
@@ -46775,8 +46852,16 @@ async function performAlbumFolderCombine(album, keptFolder) {
   state.utility.albumCombinePending = { albumKey };
   if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
   try {
-    const response = await postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true });
-    const payload = await response.json().catch(() => ({}));
+    // Folders or albums rated differently ask which rating to keep first; Cancel there moves nothing.
+    const sent = await sendWithRatingChoice(
+      extra => postAlbumCombine({ album_key: albumKey, keep_ref: keepRef, ...(edition ? { edition: true } : {}), confirmed: true, ...extra }),
+      { album });
+    if (!sent) {
+      state.utility.albumCombinePending = null;
+      if (typeof renderUtilityModalContent === 'function') renderUtilityModalContent();
+      return false;
+    }
+    const { response, payload } = sent;
     if (!response.ok || !payload.ok) throw new Error(payload.error || 'Unable to combine the album folders.');
     state.utility.albumCombine = null;
     // The files moved; an edition's tags are written next, one album after another, and followed to their end.
@@ -57648,7 +57733,10 @@ const pendingTagEdits = (() => {
     if (result.code === 'duplicate_request') return 'waiting';
     if (typeof result.ok !== 'boolean') throw new Error(`Save answered ${resent.status}`);
     if (!resent.ok || !result.ok) {
-      entry.last_error = String(result.error || 'The server refused this save.');
+      // A resend has no page to ask which rating to keep: nothing was written, and saving again asks.
+      entry.last_error = result.error === 'rating_choice_required'
+        ? 'These albums have different ratings, so nothing was saved. Edit the tags again to choose the rating to keep.'
+        : String(result.error || 'The server refused this save.');
       return 'failed';
     }
     // A save without a file write keeps no journal entry, so its accepted answer is final.
@@ -62074,6 +62162,8 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   let failedFileCount = 0;
   let failedSaveKeptNewTags = false;
   let failedRefusalText = '';
+  // A save that joins albums rated differently asks which rating to keep; Cancel saves nothing.
+  let ratingChoiceCancelled = false;
   // No server verdict (connection lost, server restarted): the save may have landed.
   let saveOutcomeUnknown = false;
   // Owner (2026-11-17): the save's own id lets the server recognise it if it is sent again.
@@ -62090,12 +62180,16 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   if (typeof rememberLocallyEditedAlbum === 'function') {
     [album, ...reconciledOptimisticAlbums].forEach(rememberLocallyEditedAlbum);
   }
-  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once.
-  const responsePromise = fetch('/utilities/edit-tags', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(requestPayload),
-  }).catch((error) => {
+  // The save is sent before the optimistic Gallery is drawn, so the server starts on it at once. A choice of
+  // rating goes with the save from then on, so a save resent from the Edit Queue keeps it.
+  const responsePromise = sendWithRatingChoice((extra) => {
+    if (extra.rating_choice) requestPayload.rating_choice = extra.rating_choice;
+    return fetch('/utilities/edit-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestPayload),
+    });
+  }, { album, multiple: true }).catch((error) => {
     saveOutcomeUnknown = true;
     throw error;
   });
@@ -62108,8 +62202,12 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
   );
   saveFolds?.follow();
   try {
-    const response = await responsePromise;
-    const data = await response.json().catch(() => ({}));
+    const answered = await responsePromise;
+    if (!answered) {
+      ratingChoiceCancelled = true;
+      throw new Error('The rating to keep was not chosen, so the tags were not saved.');
+    }
+    const { response, payload: data } = answered;
     if (!response.ok || !data.ok) {
       saveFolds?.fail();
       saveOutcomeUnknown = typeof data.ok !== 'boolean';
@@ -62414,7 +62512,7 @@ async function confirmManualTagEdit(musicbrainzChoice = '') {
       updateOpenTrackModalAfterTagEdit(album, restoredAlbums);
       renderView(renderOptions);
     }
-    showRepairAlert(
+    if (!ratingChoiceCancelled) showRepairAlert(
       failedSaveKeptNewTags
         ? 'Tags were not saved, and some files could not be put back. Those files keep the new tags; the Gallery shows them after the next library scan.'
         // Owner (2026-11-22), their words: a file that can't be written. The path and error stay in View details.

@@ -446,6 +446,7 @@ test('authorized Delete previews, confirms exact whole folder, removes, and refr
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { refreshes.push(['problematic', ...args]); c.state.utility.problematicFiles = []; };
@@ -502,6 +503,7 @@ function loadExtraFilesRemoval(answer) {
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   return { c, requests, forms, confirmations };
@@ -551,6 +553,7 @@ test('the Delete dialog never says "0 other files" for a folder that holds only 
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   await c.performDuplicateCopyRemoval({ key: 'album:key' }, { copy_number: 2, copy_ref: 'dcr1.7.copy' });
@@ -569,6 +572,7 @@ test('the Delete dialog names a folder its one-time count has not reached withou
     } }) }) };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
 
@@ -596,6 +600,7 @@ test('a failed duplicate removal restores the list, selection and loaded detail 
     } };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async (...args) => { reloads.push(['problematic', ...args]); };
@@ -629,6 +634,46 @@ test('a failed duplicate removal restores the list, selection and loaded detail 
   assert.deepEqual(toasts.at(-1).slice(0, 2), ['Folder is in use.', 'error']);
 });
 
+test('copies rated differently ask which rating to keep: the choice goes with the delete, Cancel deletes nothing', async () => {
+  for (const cancel of [false, true]) {
+    const toasts = [];
+    const bodies = [];
+    const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
+      showToast: (...args) => { toasts.push(args); }, showAppConfirmDialog: async () => true, renderUtilityModalContent: () => {},
+      fetch: async (url, options) => {
+        if (/preview/.test(url)) return { ok: true, json: async () => ({ ok: true, preview: { confirmation_ref: 'c' } }) };
+        bodies.push(JSON.parse(options.body));
+        return bodies.length === 1
+          ? { ok: false, status: 409, json: async () => ({ ok: false, error: 'rating_choice_required', ratings_ref: 'rc1.1.d',
+            copies: [{ ref: 'copy-0', rating: 8 }, { ref: 'copy-1', rating: 6 }] }) }
+          : { ok: true, json: async () => ({ ok: true, result: {} }) };
+      } };
+    c.window = c;
+    vm.createContext(c);
+    vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
+    vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
+      { filename: 'utility-loaders-and-cover-lookup.js' });
+    c.loadProblematicFiles = async () => {};
+    c.buildUtilityAlbumArtbox = () => '';
+    c.chooseRatingToKeep = async payload => (cancel ? null : { copy_ref: 'copy-0', ratings_ref: payload.ratings_ref });
+    const entry = { key: 'album:key', detail_loaded: true };
+    c.state.utility.problematicFiles = [entry];
+    c.state.utility.selectedProblematicKey = 'album:key';
+
+    assert.equal(await c.performDuplicateCopyRemoval(entry, { copy_ref: 'r' }), !cancel);
+    assert.deepEqual(bodies.map(body => body.rating_choice), cancel
+      ? [undefined] : [undefined, { copy_ref: 'copy-0', ratings_ref: 'rc1.1.d' }]);
+    if (cancel) {
+      assert.deepEqual(toasts, [], 'Cancel is no failure');
+      assert.equal(c.state.utility.problematicFiles[0], entry, 'the entry is back with its loaded detail');
+      assert.equal(c.state.utility.selectedProblematicKey, 'album:key');
+      assert.equal(c.state.utility.duplicateCopyRemovalPending, null);
+    } else {
+      assert.deepEqual(toasts.at(-1).slice(0, 2), ['Duplicate copy deleted.', 'success']);
+    }
+  }
+});
+
 test('a failed duplicate removal keeps an entry the owner selected meanwhile and the list it browsed', async () => {
   const c = { console, URL, state: { view: {}, utility: {} }, buildApiUrl: () => '/view-data', fetchAndRender: async () => {},
     showToast: () => {}, showAppConfirmDialog: async () => true };
@@ -641,6 +686,7 @@ test('a failed duplicate removal keeps an entry the owner selected meanwhile and
   };
   c.window = c;
   vm.createContext(c);
+  vm.runInContext(fs.readFileSync(path.join(runtime, 'rating-choice-dialog.js'), 'utf8'), c);
   vm.runInContext(fs.readFileSync(path.join(runtime, 'utility-loaders-and-cover-lookup.js'), 'utf8'), c,
     { filename: 'utility-loaders-and-cover-lookup.js' });
   c.loadProblematicFiles = async () => { throw new Error('no reload expected'); };

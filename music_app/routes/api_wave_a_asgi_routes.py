@@ -79,6 +79,7 @@ from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
 from music_app.services.album_folder_combine import AlbumCombineConflict, album_combine_service
 from music_app.services.move_source_postgres import load_move_source_album
+from music_app.services.rating_choice import RatingChoiceRequired
 from music_app.services.duplicate_copy_removal import (
     DuplicateCopyRemovalCleanupPending,
     DuplicateCopyRemovalConflict,
@@ -696,14 +697,23 @@ class _TagEditIntentFinalizer:
     never lists them even when the save's own narrowing write failed. Without an intent the commit and failure
     steps do nothing, and there is no step that completes it on its own."""
 
-    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str]) -> None:
+    def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str],
+                 rating_choice: object = None) -> None:
         self._config = config
+        self._rating_choice = rating_choice
         self._intent_id = intent_id
         self._exception_updates = exception_updates
         self._narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
         self._repository = PostgresTagEditIntentRepository(config) if intent_id else None
         self.complete = self._complete if self._repository is not None else None
         self.catch_up = _verified_save_catch_up(config, intent_id)
+        # Marked for a future tag write: a rating choice stays in the app, the files' rating tags as they are.
+        self.before_commit = self._before_commit
+        if rating_choice:
+            from music_app.services.scan_cache_persistence import SaveTransactionHook
+
+            self._rating_written: list = []
+            self.before_commit = SaveTransactionHook(self._hold_rating_choice, self._before_commit)
 
     @classmethod
     def from_save_options(cls, config, options: dict) -> "_TagEditIntentFinalizer":
@@ -713,9 +723,19 @@ class _TagEditIntentFinalizer:
             intent_id if isinstance(config, Mapping) else "",
             dict(options.pop("exception_updates", {}) or {}),
             list(options.pop("tag_edit_unsaved_paths", ()) or ()),
+            options.pop("rating_choice", None),
         )
 
-    def before_commit(self, connection) -> object:
+    def _hold_rating_choice(self, connection) -> None:
+        from music_app.services.edit_tags_rating_choice import hold_in_transaction
+
+        self._rating_written = hold_in_transaction(connection, self._rating_choice)
+
+    def _before_commit(self, connection) -> object:
+        if self._rating_choice:
+            from music_app.services.edit_tags_rating_choice import confirm_in_transaction
+
+            confirm_in_transaction(connection, self._rating_choice, self._rating_written)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(
@@ -734,6 +754,31 @@ class _TagEditIntentFinalizer:
             )
         else:
             self._repository.mark_recovery_failed(self._intent_id, error, **self._narrowing)
+
+
+def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice: object):
+    """The rating question of a save that joins albums: read once, by the edited files, right before the save
+    writes anything (edit_tags_rating_choice)."""
+    def check(updates):
+        from music_app.services.edit_tags_rating_choice import EditTagsRatingChoice
+        from music_app.services.library_roots import get_library_roots
+        from music_app.services.stray_fold_decision import save_entries
+
+        from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
+
+        # A save that moves no track to another album joins nothing: it reads nothing.
+        if not any(set(values) - _TARGETED_INVENTORY_EDIT_FIELDS for values in updates.values()
+                   if isinstance(values, Mapping)):
+            return None
+        entries = save_entries(config, {str(path): values for path, values in updates.items()})
+        if entries is None or not entries[2] - _TARGETED_INVENTORY_EDIT_FIELDS:
+            return None
+        previous, updated, changed_fields = entries
+        return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
+            account_id=account_id, previous_entries=previous, updated_entries=updated,
+            changed_fields=changed_fields, choice=choice)
+
+    return check
 
 
 def _verified_save_catch_up(config, tag_edit_intent_id: str):
@@ -2066,6 +2111,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         return _json_response(_invalid_payload_response("Invalid duplicate-copy removal request"))
     # Yes to "Copy the extra file to the remaining folder?": the copy's own songs move to the kept copy.
     values["copy_extra_files"] = payload.get("copy_extra_files", False)
+    # The rating to keep when the copies' ratings differ ({copy_ref, ratings_ref}); checked by the removal.
+    values["rating_choice"] = payload.get("rating_choice")
+    values["account_id"] = request.state.current_actor.account_id
     try:
         removal = DuplicateCopyRemovalService({
             **_app_config(request),
@@ -2078,6 +2126,9 @@ async def utilities_remove_duplicate_copy(request: Request) -> JSONResponse:
         )
     except DuplicateCopyRemovalConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The copies' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     except DuplicateCopyRemovalCleanupPending as exc:
         return JSONResponse(
             {"ok": True, "cleanup_pending": True, "message": str(exc)},
@@ -2124,15 +2175,19 @@ async def utilities_combine_album_folders(request: Request) -> JSONResponse:
     if edition:
         return await _combine_edition_response(request, config, library_id, album_key, keep_ref,
                                                preview=payload.get("confirmed") is not True,
-                                               history_scope=history_scope)
+                                               history_scope=history_scope,
+                                               rating_choice=payload.get("rating_choice"))
     try:
         # Built in the worker thread too: it reads the library roots.
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref,
+                account_id=request.state.current_actor.account_id, rating_choice=payload.get("rating_choice")),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers={"Cache-Control": "private, no-store"})
     await run_in_threadpool(
         log_app_event, config, _asgi_logger(request), "Album folders combined", level="info",
         album_key=album_key, moved_file_count=int(result.get("moved") or 0),
@@ -2145,7 +2200,8 @@ _TAGS_STILL_WRITING = "Another Combine is still writing its tags. Try again when
 
 
 async def _combine_edition_response(request: Request, config, library_id: int, album_key: str, keep_ref: str, *,
-                                    preview: bool, history_scope: HistoryScope | None) -> JSONResponse:
+                                    preview: bool, history_scope: HistoryScope | None,
+                                    rating_choice: object = None) -> JSONResponse:
     """The edition's Combine: the preview, or the moves, then the Edits Queue writer's task saving each album's
     tags with Edit Tags, one after another; the client follows that job. When a save fails the files stay moved,
     the edition's label stays on, and Combine again writes the tags that are left."""
@@ -2161,10 +2217,14 @@ async def _combine_edition_response(request: Request, config, library_id: int, a
     try:
         result = await run_in_threadpool(
             lambda: album_combine_service(config, request.app.state.auth_policy_config, history_scope).combine_edition(
-                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview),
+                library_id=library_id, album_key=album_key, keep_ref=keep_ref, preview=preview,
+                account_id=request.state.current_actor.account_id, rating_choice=rating_choice),
         )
     except AlbumCombineConflict as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except RatingChoiceRequired as exc:
+        # The albums' ratings differ: the client asks which to keep and sends the choice with the same request.
+        return JSONResponse({"ok": False, **exc.payload}, status_code=409, headers=headers)
     if preview:
         return JSONResponse({"ok": True, "preview": result}, headers=headers)
     job = writer.start_tag_job(actor_account_id=request.state.current_actor.account_id, library_id=library_id,
@@ -2694,6 +2754,10 @@ async def _run_edit_tags_payload(
             return verified
 
         handler_options["validate_proposals"] = validate_proposals
+    account_id = getattr(getattr(request.state, "current_actor", None), "account_id", None)
+    if account_id is not None:
+        handler_options["check_rating_choice"] = _edit_tags_rating_check(
+            config, request.app.state.auth_policy_config, int(account_id), payload.get("rating_choice"))
     handler_options["reservation_wait_ms"] = reservation_wait_ms
     handler_options["request_phases_ms"] = request_phases_ms
     result = await _run_edit_tags_handler_with_reservation(

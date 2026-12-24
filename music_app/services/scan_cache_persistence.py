@@ -8612,7 +8612,9 @@ def _persist_blank_album_tag_edit_sql() -> str:
                     where key = any(array['artist', 'artists', 'album_artist'])),
               last_seen_at = now()
           from selected_track_files
-          where library.local_tracks.id = selected_track_files.track_id
+          -- Its rows are named by id first: joined to the selection alone, the planner read every track.
+          where library.local_tracks.id = any((select array_agg(track_id) from selected_track_files)::bigint[])
+            and library.local_tracks.id = selected_track_files.track_id
             and (select source_album_count from selection_scope) <= 1
             and (select resolved_path_count from selection_scope) =
                 (select input_path_count from selection_scope)
@@ -8637,7 +8639,9 @@ def _persist_blank_album_tag_edit_sql() -> str:
               ),
               last_seen_at = now()
           from selected_track_files
-          where library.local_track_files.id = selected_track_files.track_file_id
+          where library.local_track_files.id = any(
+              (select array_agg(track_file_id) from selected_track_files)::bigint[])
+            and library.local_track_files.id = selected_track_files.track_file_id
             and (select count(*) from updated_tracks) =
                 (select resolved_track_count from selection_scope)
           returning library.local_track_files.id

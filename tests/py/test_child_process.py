@@ -16,7 +16,7 @@ import pytest
 from music_app.services import child_process
 from music_app.services.child_process import start_child_process
 from music_app.services.ffmpeg_runtime import hidden_subprocess_creation_flags
-from tests.py.selector_loop_testing import children, on_selector_loop  # noqa: F401
+from tests.py.selector_loop_testing import child_threads_left, children, on_selector_loop  # noqa: F401
 
 
 MEBIBYTE = 1024 * 1024
@@ -28,17 +28,28 @@ def python_child(code: str) -> tuple[str, ...]:
 
 @pytest.fixture(autouse=True)
 def no_pipe_thread_outlives_its_child(children):
+    before = set(threading.enumerate())
     yield
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        alive = [
-            thread for thread in threading.enumerate()
-            if thread.name in ("child-process-wait", "child-process-pipe")
-        ]
-        if not alive:
-            return
-        time.sleep(0.02)
-    pytest.fail(f"child process threads outlived their child: {alive}")
+    alive = child_threads_left(before, 10)
+    if alive:
+        pytest.fail(f"child process threads outlived their child: {alive}")
+
+
+def test_the_thread_check_names_a_leak_of_its_own_test_and_not_an_earlier_ones():
+    async def start_sleeper():
+        return await start_child_process(*python_child("time.sleep(60)"))
+
+    earlier = on_selector_loop(start_sleeper())
+    before = set(threading.enumerate())
+    own = on_selector_loop(start_sleeper())
+    try:
+        left = child_threads_left(before, 0.2)
+        assert left and all(thread not in before for thread in left)
+        assert {thread.name for thread in left} == {"child-process-wait", "child-process-pipe"}
+    finally:
+        own.kill()
+        earlier.kill()
+    assert child_threads_left(before, 10) == []
 
 
 def test_output_diagnostics_and_exit_code_arrive_intact():

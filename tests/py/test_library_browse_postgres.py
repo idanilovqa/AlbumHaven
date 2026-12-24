@@ -9237,7 +9237,7 @@ def test_postgres_cover_variant_queue_uses_preview_and_full_card_sizes(monkeypat
     _queue_display_cover_variants_for_groups(
         {
             "DATA_DIR": r"C:\AlbumHavenData",
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [
             {
@@ -9282,7 +9282,7 @@ def test_postgres_cover_variant_queue_records_revisioned_policy_previews(monkeyp
             "_GENERATED_PREVIEW_STORAGE_POLICY": PreviewStoragePolicy(
                 PreviewStorageSnapshot(mode="album_folders")
             ),
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [{"albums": [{"cover_path": str(source), "cover_revision": "a" * 64}]}],
     )
@@ -12399,9 +12399,12 @@ def test_problematic_files_summary_sql_prefilters_a_safe_superset_without_changi
     assert "active_candidate_ids as" in summary_sql
     assert "duplicate_track_ids as" not in summary_sql
     assert "duplicate_candidate_ids as" not in summary_sql
-    assert "select distinct file_year, file_album_identity, source_directory" in summary_sql
-    assert "having count(*) > 1" in summary_sql
-    assert "identity_candidates.file_year = candidate.file_year" in summary_sql
+    # A duplicate is an identity (year and album identity, neither null) in more than one source directory,
+    # counted in one pass per row (window partitions, no join of the rows to their own groups).
+    assert "where file_album_identity is not null and file_year is not null" in summary_sql
+    assert "window identity as (partition by file_year, file_album_identity)" in summary_sql
+    assert "dense_rank() over (identity order by source_directory)" in summary_sql
+    assert "where directories > 1" in summary_sql
     assert "select album_id from duplicate_album_ids" in summary_sql
     assert "candidate_album_ids as" in summary_sql
     assert "active_file_refs as" not in summary_sql
@@ -13870,8 +13873,9 @@ def test_problematic_candidate_sql_conservatively_overincludes_only_strong_encod
     assert "position('??'" in candidate_sql
     assert "in ('', 'unknown', 'unknown artist', 'unknown album', 'none', 'null')" in candidate_sql
     assert "library.local_track_files.scan_file_entry_is_object is true" in summary_sql
-    assert "select distinct file_year, file_album_identity, source_directory" in candidate_sql
-    assert "identity_candidates.file_year = candidate.file_year" in candidate_sql
+    assert "where file_album_identity is not null and file_year is not null" in candidate_sql
+    assert "window identity as (partition by file_year, file_album_identity)" in candidate_sql
+    assert "where directories > 1" in candidate_sql
     assert "relational_file_candidate_ids" not in candidate_sql
     assert "duplicate_track_ids" not in candidate_sql
     assert "duplicate_candidate_ids as" not in candidate_sql

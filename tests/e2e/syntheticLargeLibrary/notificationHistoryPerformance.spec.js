@@ -38,7 +38,7 @@ const COVER_LOOKUP_PHASE_BUDGETS = Object.freeze(Object.fromEntries([
 const COVER_LOOKUP_TARGET = COVER_LOOKUP_TEST_TARGETS.performanceInteractions;
 const TREE_SELECTION_ARTIST = 'Cosmic Cathedral';
 const MAX_MOUNTED_NOTIFICATION_CARDS = 60;
-// The deadline of a wait inside a measurement (Playwright's ordinary expect timeout). It only ends a wait that will
+// The deadline of every wait in this file that used a budget's ceiling (Playwright's ordinary expect timeout). It only ends a wait that will
 // never finish: the measured value is judged by its budget, so a slow one reports HARD FAIL with its number.
 const MEASURED_WAIT_TIMEOUT_MS = 10_000;
 const INTERACTION_LONG_TASK_BUDGET = defineTimingBudget({ targetMaximum: 0, graceMs: 200 });
@@ -303,7 +303,7 @@ test.describe(`${CASE_ID} large notification history`, () => {
         await coverLookupActions.openDrawer();
         await coverLookupActions.waitForDrawerOpen();
         await coverLookupActions.waitForTaskVisible(COVER_LOOKUP_TARGET.album, {
-          timeout: DRAWER_BUDGET.hardCeiling,
+          timeout: MEASURED_WAIT_TIMEOUT_MS,
         });
         await coverLookupActions.expectTaskIdentity(
           COVER_LOOKUP_TARGET.album,

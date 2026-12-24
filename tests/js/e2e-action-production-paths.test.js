@@ -27,10 +27,10 @@ test('notification history performance data preserves unowned tasks and uses the
 test('notification history performance waits inside a measurement do not end at the budget ceiling', () => {
   const spec = read('tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js');
   const ceilingWaits = spec.split(/\r?\n/u).filter((line) => /_BUDGET\.hardCeiling/u.test(line)).map((line) => line.trim());
-  // The one left bounds an unmeasured step: finding the task before the measured open.
-  assert.deepEqual(ceilingWaits, ['timeout: DRAWER_BUDGET.hardCeiling,']);
+  // A budget's ceiling follows the recorded values, so no wait may take its deadline from one, measured or not.
+  assert.deepEqual(ceilingWaits, []);
   assert.match(spec, /const MEASURED_WAIT_TIMEOUT_MS = 10_000;/u);
-  assert.equal(spec.split('MEASURED_WAIT_TIMEOUT_MS').length - 1, 10);
+  assert.equal(spec.split('MEASURED_WAIT_TIMEOUT_MS').length - 1, 11);
   for (const budget of ['DRAWER_BUDGET', 'PAGE_BUDGET', 'COVER_LOOKUP_BUDGET', 'GALLERY_SCROLL_BUDGET']) {
     assert.match(spec, new RegExp(`expectTimingBudget\\(expect, [A-Za-z.]+, ${budget}\\);`, 'u'), `${budget} judges its measured value`);
   }

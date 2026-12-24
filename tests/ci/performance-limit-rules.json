@@ -26,5 +26,8 @@
   "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
    "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
   }
- }
+ },
+ "workList": [
+  "search-browse.searchAutoSelectionMs, search-browse.searchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are judged in their specs but not written as report rows, so no run records them and they keep the budgets of the local contract. Write them as rows, record five runs, then judge them by this rule."
+ ]
 }

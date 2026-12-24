@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.214 - 2026-12-24
+
+- No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: a scan's Full Rescan and cover-retry options travel with its job. Cover runs (Fetch Covers, the automatic batch after a scan or a library change, and Cancel) work in the worker on its own copy of the library; the server shows their progress and reloads covers from the worker's announcements. The server keeps no in-memory copy of the library; the status album count comes from the stored count.
+- Background worker: the MusicBrainz attention backfill, the MusicBrainz artist sync and the cover source identity pass run in the worker.
+
 ## 0.12.213 - 2026-12-24
 
 - Edit Tags: a save finds its tracks, folder files, artists and relation rows by key and updates them by id, so its work no longer depends on how recently the database refreshed its statistics. An edit that changes the artist stores the split artist and its credits as a complete build does, also when the Album tag is blank. An edit of a track that has no current file row is refused and names the track.

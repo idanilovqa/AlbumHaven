@@ -77507,6 +77507,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: with a long kind's end and the kinds below it on screen, a page arriving and a kind closing or opening never move the rows above",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-rows-above-stay"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair",
     "profile": null,
     "setupScope": "suite",

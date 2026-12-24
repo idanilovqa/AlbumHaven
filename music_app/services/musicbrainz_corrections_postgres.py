@@ -78,8 +78,10 @@ DECISIONS = frozenset({"undone", "approved"})
 # their rows name their tracks; a track paired by its file takes the pairing's place, and files of one merged
 # release track are named as its parts (0440); 11, a title the files or a matched Discogs release hold richer than
 # MusicBrainz is kept or proposed, a suite keeps its name and index, a track another artist recorded takes that
-# artist, and an artist's other name on its release is no rename (0455; 0456 marks every compared album once).
-COMPARE_RULES_VERSION = 11
+# artist, and an artist's other name on its release is no rename (0455; 0456 marks every compared album once); 12, an
+# album's title, year and album artist are corrected together by the match's stored certainty, and a title keeps its
+# own wording where the source's would end inside its bracket (0489 marks every compared album once).
+COMPARE_RULES_VERSION = 12
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (

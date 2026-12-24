@@ -195,7 +195,8 @@ async def sync_artists(request: Request):
     progress = _sync_progress(await _call_service(request, "request_artist_sync", reason="library_menu_sync"))
     worker = getattr(request.app.state, "musicbrainz_artist_sync", None)
     if worker is not None:
-        worker.wake()
+        # In worker mode the wake-up is one queued row, so it leaves the event loop.
+        await run_in_threadpool(worker.wake)
     return JSONResponse(progress, status_code=202)
 
 

@@ -14,6 +14,9 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 _IDLE_WAIT_SECONDS = 60.0
+# Worker mode: web's "a sync was requested" wake-up for the worker's hosted sync (one keyed upsert).
+WAKE_JOB_KIND = "musicbrainz.artist_sync.wake"
+_HOSTED: "MusicBrainzArtistSync | None" = None
 
 
 class MusicBrainzArtistSync:
@@ -67,3 +70,34 @@ class MusicBrainzArtistSync:
         if progress is not None and progress.get("completed"):
             self._logger.info("MusicBrainz artist sync queued %s artists.", progress.get("enqueued_count"))
         return progress
+
+
+class ArtistSyncWake:
+    """Web's handle on the sync the worker hosts (worker mode): `wake()` queues the wake-up, which a waiting
+    one absorbs. A wake-up that is lost only delays the sync to the worker's next idle check."""
+
+    def __init__(self, config) -> None:
+        self._config = config
+
+    def wake(self) -> None:
+        from music_app.worker import enqueue
+
+        enqueue(self._config, WAKE_JOB_KIND, dedupe_key="all", max_attempts=1)
+
+    def stop(self) -> None:
+        return None
+
+
+def hosted_artist_sync(runner) -> MusicBrainzArtistSync:
+    """The worker's hosted sync (integrations lane)."""
+    global _HOSTED
+    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+
+    _HOSTED = MusicBrainzArtistSync(MusicBrainzEnrichmentPostgresRepository(runner.config), logger=runner.logger)
+    return _HOSTED
+
+
+def run_wake_job(_context) -> None:
+    """Worker mode: web recorded a sync request; this process's sync runs it now."""
+    if _HOSTED is not None:
+        _HOSTED.wake()

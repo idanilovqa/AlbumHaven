@@ -20115,6 +20115,22 @@
       "rollback": "Live Postgres, migration 0369: one batch takes the oldest waiting sync row, the next 500 artist ids, and enqueues the eligible ones among them, probing album presence per artist by index; reads grow with the batch, not the library. Reverting runs the whole-library enqueue inside the sync request."
     },
     {
+      "id": "py:services/musicbrainz_artist_sync.py#run_wake_job",
+      "action": "A MusicBrainz sync web recorded wakes the worker process's artist sync (worker mode); constant work",
+      "entrypoints": [
+        "py:music_app/services/musicbrainz_artist_sync.py#run_wake_job:worker:job:job musicbrainz.artist_sync.wake"
+      ],
+      "owners": [
+        "music_app/services/musicbrainz_artist_sync.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/musicbrainz_enrichment.py#MusicBrainzEnrichmentScheduler.schedule",
       "action": "Run scheduler MusicBrainzEnrichmentScheduler.schedule",
       "entrypoints": [

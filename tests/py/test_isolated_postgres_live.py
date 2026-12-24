@@ -3032,7 +3032,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     gallery, *relation_entries = table_rows.values()
     assert all(rows <= 3 * gallery[0] * most for rows, most in zip(gallery, albums_an_artist)), gallery
     for read in relation_entries:
-        assert max(read) <= 6 * read[0], read
+        assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {

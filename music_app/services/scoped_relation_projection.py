@@ -995,12 +995,16 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
     table = _entry_table(compatibility)
-    # Each lookup has found its row, so the delete takes it by row address. Joined to the table on the entry
-    # key, the delete read every entry of the library whenever the planner took the table for nearly empty.
-    connection.execute(f"""delete from {table} where library_id=%(library_id)s and ctid = any(array(
-          {_holding_sql('ctid', table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
+    # Each found key is matched as a one-value list, which only a primary-key lookup per found entry can
+    # serve: as plain equalities under a library test, the delete hashed every entry of the library whenever
+    # the planner took the table for nearly empty. A concurrently changed entry is still rechecked by key.
+    columns = 'library_id,section,entry_key'
+    connection.execute(f"""delete from {table} entry using (
+          {_holding_sql(columns, table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
           union
-          {_holding_sql('ctid', table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')}))""",
+          {_holding_sql(columns, table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')}) doomed
+        where entry.library_id=any(array[doomed.library_id]) and entry.section=any(array[doomed.section])
+          and entry.entry_key=any(array[doomed.entry_key])""",
         {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))

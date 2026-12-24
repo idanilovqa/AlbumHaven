@@ -247,19 +247,13 @@ private class AndroidUpdatePorts(private val context: Context, private val polic
         remove(id)
     }
 
-    override fun inspect(done: (DownloadInspection) -> Unit) {
+    override fun inspect(manifest: UpdateManifest, done: (DownloadInspection) -> Unit) {
         io.execute {
-            val downloaded = File(downloadDir, APK_NAME)
             val target = verifiedApk
             val (size, sha256) = try {
-                target.parentFile?.mkdirs()
-                downloaded.inputStream().use { input ->
-                    target.outputStream().use { output -> copyHashing(input, output, policy.maxApkBytes + 1) }
-                }
-            } catch (_: IOException) {
-                -1L to ""
+                takeDownloadedApk(downloadDir, APK_NAME, manifest, target, policy.maxApkBytes)
             } finally {
-                downloaded.delete()
+                downloadDir.deleteRecursively()
                 completedId?.let { downloadManagerOrNull { downloads.remove(it) } }
                 completedId = null
             }

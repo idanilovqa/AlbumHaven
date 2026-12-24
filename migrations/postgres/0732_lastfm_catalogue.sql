@@ -136,8 +136,6 @@ create table if not exists integration.lastfm_request_limit (
   next_request_at timestamptz not null default now()
 );
 
-insert into integration.lastfm_request_limit default values on conflict do nothing;
-
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'album_haven_app') then

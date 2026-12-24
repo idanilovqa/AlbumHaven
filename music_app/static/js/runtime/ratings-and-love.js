@@ -461,7 +461,7 @@ function shownTrackTableFields() {
 function trackTableField() {
   const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
   if (shownTrackTableFields().some(([field]) => field === saved)) return saved;
-  return usesMobilePageLayout() ? 'plays' : 'rating';
+  return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
 }
 
 function trackTableFieldLabel() {

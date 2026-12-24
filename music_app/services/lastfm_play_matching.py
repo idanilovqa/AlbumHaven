@@ -579,7 +579,12 @@ class PlayMatcher:
     def _same_song(self, song: LocalSong, other: LocalSong) -> bool:
         if not song.album or (song.album_id in self._year_editions) != (other.album_id in self._year_editions):
             return False
+        if song.mbid and other.mbid and song.mbid.casefold() == other.mbid.casefold():
+            return True
         if self._album_keys[song.id][:1] != self._album_keys[other.id][:1]:
+            if song.mbid and other.mbid:
+                # MusicBrainz keeps them as two recordings: a remix, a new take, the live one.
+                return False
             # On another album (a compilation, a single): the same recording when it is exactly as long. Another
             # take of the title, live or recorded anew, differs by more.
             return bool(other.album and song.duration and other.duration

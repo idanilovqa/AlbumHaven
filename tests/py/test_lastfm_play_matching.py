@@ -546,3 +546,12 @@ def test_of_two_albums_of_one_name_the_song_crediting_the_plays_artist_is_found(
     by_singer, by_nobody = _match(film + cover, (T, "A Singer", "Main Title", "The Film"),
                                   (T + 900, "Somebody Else", "Main Title", "The Film"))
     assert (by_singer.song_id, by_nobody.song_id) == (1, None)
+
+
+def test_musicbrainz_recordings_decide_whether_a_song_on_another_album_is_the_same():
+    def song(song_id, album_id, album, length, recording):
+        return LocalSong(song_id, album_id, ("Artist",), "Harbour", album, 1, 1, length, recording)
+    matcher = PlayMatcher([song(1, 10, "First", 240.0, "aa"), song(2, 20, "Collected", 251.0, "AA"),
+                           song(3, 30, "Later", 240.0, "bb"), song(4, 40, "Unknown", 240.0, "")])
+    # The same recording whatever the lengths; another one though as long; unknown falls back to the lengths.
+    assert [matcher.recording(song_id) for song_id in (1, 2, 3, 4)] == [1, 1, 3, 1]

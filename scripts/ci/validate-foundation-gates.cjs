@@ -203,9 +203,20 @@ function requirePatterns(source, patterns, label, errors) {
   }
 }
 
+// A job's time report (ci-times-*) is the Cloud Verification Gate's evidence that each planned unit ran (plan-ci.cjs
+// verify). Its upload fails the job, so gh run rerun --failed writes it again; a green job with no report would leave
+// the gate red with nothing to rerun.
+function timeReportUploadErrors(workflow) {
+  return workflow.split(/\r?\n(?= +- )/)
+    .filter((step) => /uses: actions\/upload-artifact@/.test(step) && /\n +name: ci-times-/.test(step) && /\n +continue-on-error:/.test(step))
+    .map((step) => `the ${/\n +name: (ci-times-\S*)/.exec(step)[1].replace(/\$\{\{.*/, '')}* upload must not continue on error: the Cloud `
+      + 'Verification Gate reads that report as its evidence that each planned unit ran, and a green job whose upload failed '
+      + 'is never rerun by gh run rerun --failed');
+}
+
 function validateWorkflowContract(workflow) {
   const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...splitDefinitionErrors(workflow),
-    ...ownershipErrors(workflow)];
+    ...ownershipErrors(workflow), ...timeReportUploadErrors(workflow)];
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [

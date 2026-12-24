@@ -26,6 +26,19 @@ function assertWorkflowDrift(validator, workflow, changedWorkflow, expectedError
   assert.match(validator.validateWorkflowContract(changedWorkflow).join('\n'), expectedError);
 }
 
+test('no job time report upload continues on error: the gate reads each one as its evidence', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const uploads = [...workflow.matchAll(/( +)- name: Upload the job's time report\r?\n/g)];
+  assert.equal(uploads.length, 6);
+  for (const upload of uploads) {
+    const at = upload.index + upload[0].length;
+    const changed = `${workflow.slice(0, at)}${upload[1]}  continue-on-error: true\n${workflow.slice(at)}`;
+    assert.match(validator.validateWorkflowContract(changed).join('\n'),
+      /^the ci-times-\S+ upload must not continue on error: the Cloud Verification Gate reads that report as its evidence that each planned unit ran, and a green job whose upload failed is never rerun by gh run rerun --failed$/m);
+  }
+});
+
 test('foundation workflow uses a published Chrome pin and matches component snapshots to Windows', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const jobName of ['test_js', 'test_components']) {

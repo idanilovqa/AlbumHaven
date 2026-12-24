@@ -196,6 +196,35 @@ def release_tracks(media: object) -> list[dict[str, object]]:
     return tracks
 
 
+def plan_songs(plan: Mapping[str, object]) -> list[dict[str, object]]:
+    """The songs one file plays, from its plan (the corrections store's ``one_file_plan``): each with the file's
+    ``path``, its disc and track number on the release, ``title``, ``artist``, ``length_ms`` (0 unknown) and its
+    ``start`` in CUE frames. A start is exact (``best_guess`` False) as the plan's approval kept it, or as the sheet
+    the app wrote has it. Otherwise it is the release's lengths added up, a best guess, and None from the first song
+    whose start those lengths do not give, or for every song but the first when they do not fit the file. Reads no
+    file and measures nothing: a caller that writes files takes ``song_starts`` instead."""
+    tracks = [dict(track) for track in plan.get("tracks") or ()]
+    count = len(tracks)
+    kept = (plan.get("approved") or {}).get("approved_starts")
+    written = list((plan.get("written") or {}).get("tracks") or [])
+    if kept is not None and valid_starts(list(kept), count):
+        starts, guesses = list(kept), [False] * count
+    elif len(written) == count and valid_starts([track.get("start") for track in written], count):
+        starts = [int(track["start"]) for track in written]
+        guesses = [bool(track.get("best_guess")) for track in written]
+    else:
+        fits = fits_file(tracks, float(plan.get("duration_seconds") or 0))
+        starts, guesses, at = [], [True] * count, 0
+        for index, track in enumerate(tracks):
+            starts.append(at if index == 0 or (fits and at is not None) else None)
+            length = int(track.get("length_ms") or 0)
+            at = at + round(length * _FRAMES / 1000) if at is not None and length else None
+    return [{"path": plan.get("path"), "disc_number": track["disc_number"], "track_number": track["track_number"],
+             "title": track["title"], "artist": track["artist"], "length_ms": int(track.get("length_ms") or 0),
+             "start": start, "best_guess": guess}
+            for track, start, guess in zip(tracks, starts, guesses)]
+
+
 def valid_starts(starts: object, count: int) -> bool:
     """Whether ``starts`` are a start in CUE frames for each of ``count`` songs: from 0, rising (0467 checks the
     first; this checks the order, which SQL does not express simply)."""

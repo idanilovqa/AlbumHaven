@@ -82,6 +82,20 @@ def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_
         "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"
 
 
+def test_the_songs_of_an_album_in_one_file_are_read_by_key_and_any_other_album_has_none(monkeypatch):
+    _setup_url, repository, _library_id = _one_file_album(monkeypatch)
+
+    songs = repository.album_songs(library_id=None, album_key="rel-cedar")
+
+    assert [(song["part"], song["track_number"], song["title"], song["artist"], song["length_ms"], song["start"],
+             song["best_guess"]) for song in songs] == [
+        (0, 1, "Harbor Gate", "Amberline", 200_000, 0, True), (0, 2, "Low Tide", "Amberline", 200_000, 15_000, True),
+        (0, 3, "Copper Morning", "Amberline", 200_000, 30_000, True)]
+    assert {song["path"] for song in songs} == {"/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"}
+    assert repository.album_songs(library_id=None, album_key="rel-harbor") == [], "an album of a file per song"
+    assert repository.album_songs(library_id=None, album_key="no-such-album") == []
+
+
 def test_the_split_plan_carries_the_librarys_convert_rare_lossless_formats_choice(monkeypatch):
     setup_url, repository, library_id = _one_file_album(monkeypatch)
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["format"] is None, "nothing stored: FLAC"
@@ -524,6 +538,12 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     assert (plan["path"], plan["part"], [track["title"] for track in plan["tracks"]]) == (
         f"{folder}/Side B.mp3", 2, ["Ferry Song 1", "Ferry Song 2"])
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=3) is None
+    # The album's songs for any reader: each file's run in the release's order, starts added up from its lengths.
+    heard = repository.album_songs(library_id=None, album_key="rel-cedar")
+    assert [(song["part"], song["path"].rsplit("/", 1)[1], song["title"], song["start"]) for song in heard] == [
+        *((1, "Side A.mp3", f"Lantern Suite {n}", (n - 1) * 21_075) for n in range(1, 6)),
+        (2, "Side B.mp3", "Ferry Song 1", 0), (2, "Side B.mp3", "Ferry Song 2", round(304_500 * 75 / 1000))]
+    assert all(song["best_guess"] for song in heard), "nothing approved, written or measured yet"
     with isolatedPostgres._connect(setup_url) as connection:
         for part, name in ((1, "Side A"), (2, "Side B")):
             content = f'FILE "{name}.mp3" MP3\r\n'.encode()

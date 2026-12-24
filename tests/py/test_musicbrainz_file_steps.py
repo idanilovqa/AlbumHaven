@@ -501,5 +501,5 @@ def test_a_gone_file_whose_track_takes_no_new_file_is_kept_as_gone_and_not_delet
     assert "gone.track_id is null or gone.track_id = any(%(track_ids)s::bigint[])" in sql
     # Every other gone row is kept and marked as a scan marks a missing file.
     assert "update library.local_track_files" in sql and "'stale', true" in sql
-    assert "'stale_marked_at'" in sql and "'missing_reason', 'replaced'" in sql
+    assert "'stale_marked_at'" in sql and "'missing_reason', 'deleted'" in sql
     assert not hasattr(changes, "_DELETE_GONE_SQL")

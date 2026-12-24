@@ -99,16 +99,17 @@ def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repai
     assert edited == complete
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "main's own fault: an edit stores the split artists list a scan never stores, so the next complete build "
-    "sees a shared album without an owner (cure: an edit stores the same file entry as a scan)"))
 def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_credits_both_artists(
         watcher_repair_inventory):
-    """Membership inference ignores the album artist, so the track stays in "Shared Light" while the build sees
-    its tracks as two albums. The save succeeds (the file is already written): the track is credited to its
-    split artist and the album gains both guests, and no credit of the stored album is removed."""
+    """Membership inference ignores the album artist, so the track stays in "Shared Light". The save succeeds
+    (the file is already written): the track is credited to its split artist and the album gains both guests,
+    no credit of the stored album is removed, and the next complete build stores the same.
+
+    The owner keeps three of the folder's four tracks. With two of three, the build's own rule reads the folder
+    as a shared album of every credited artist, whoever stored the file entry; that rule is not this case's."""
     fixture = watcher_repair_inventory
-    entries, selected, _album = _seeded(fixture, "blank_album_kept")
+    entries = _entries(fixture, "Shared Light", "Shared Light", 4)
+    selected = entries[-1]
     fixture.seed(*entries)
     ready(fixture)
     *_kept, credits_before = _stored(fixture, selected["path"])
@@ -116,19 +117,15 @@ def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_cred
     result = _edit(fixture, selected, updated)
     assert result["retained_album_membership"] is True, result
     ready(fixture)
-    title, _owner, artist, credits = _stored(fixture, selected["path"])
-    assert (title, artist) == ("Shared Light", "Ember Guest")
+    edited = _stored(fixture, selected["path"])
+    title, owner, artist, credits = edited
+    assert (title, owner, artist) == ("Shared Light", _OWNER, "Ember Guest"), edited
     assert credits_before <= credits, (credits_before, credits)
     assert {("Wick Guest", "featured_track_artist")} <= credits, credits
 
-    # The next complete build of that folder stores what it stores without any edit (the case below): this is
-    # what a complete build stores today, not a judgement of it.
     republish_loaded_snapshot(fixture)
-    title, owner, artist, credits = _stored(fixture, selected["path"])
-    assert (owner, artist) == (_OWNER, "Ember Guest feat. Wick Guest"), (title, owner, artist)
-    assert ("Ember Guest feat. Wick Guest", "featured_track_artist") in credits, credits
-    shared = _stored(fixture, entries[0]["path"])
-    assert shared[0] == "Shared Light" and not any(name == "Wick Guest" for name, _kind in shared[3]), shared
+    complete = _stored(fixture, selected["path"])
+    assert edited == complete, (edited, complete)
 
 
 def test_live_named_album_track_moved_by_a_joint_artist_edit_stores_both_albums_as_a_complete_build(

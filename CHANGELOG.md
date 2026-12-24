@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.213 - 2026-12-24
+
+- Edit Tags: a save finds its tracks, folder files, artists and relation rows by key and updates them by id, so its work no longer depends on how recently the database refreshed its statistics. An edit that changes the artist stores the split artist and its credits as a complete build does, also when the Album tag is blank. An edit of a track that has no current file row is refused and names the track.
+- First scan and large rescans: a whole-library save of more than 500 tracks, and more than four times the tracks the database knows of, refreshes the statistics of its tables as it goes, at most seven times (migration 0486). Its reads stay a fixed number of rows per album instead of growing with the square of the albums. Any other save is unchanged.
+- Search: submitting an exact artist name that is outside the loaded part of the artist tree reads the tree around that name once and selects the artist without waiting for the search answer. Two artists of that name select nothing, as before.
+- Loose Tracks: after a search is cleared, the found track stays whole inside the list while the rows above it settle to their real height. It could end above the list's top edge.
+- Background worker: stopping it wakes its job listener at once instead of waiting out up to a second of its read, so every stop and restart of the app is that much shorter.
+- Tests: the side bar player tests never pause their clock in the past; the album-close measure waits, outside its timing, until no picture is loading and the Close button is steady, and prints where a slow close's time went; the seek test prints one line per seek and a breakdown for a slow one; the tag-edit size contracts read their statement breakdown through the statistics function and fail under their own name when that read fails; the without-statistics tests' seed saves without the bulk save's statistics refresh; the preview move's read contract vacuums its table before it measures.
+
 ## 0.12.212 - 2026-12-24
 
 - No change to the app. This release changes the pull-request pipeline and tests only.

@@ -132,6 +132,33 @@ test('the list of merged reports stays bounded', () => {
   assert.equal(store.merged.at(-1), `${times.MERGED_KEPT + 19}:performance:p:1`);
 });
 
+// Run 51474791425's download from the reused run saw 100 of 182 artifacts: a reused job whose report did not arrive is
+// named, so its missing sample is not read as a job that took no time.
+test('a reused job whose time report did not arrive is named in the summary and as a warning', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-missing-'));
+  try {
+    const folder = path.join(directory, 'theirs', 'ci-times-performance-playback-media-1');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'ci-times-report.json'),
+      JSON.stringify({ run: '1', attempt: '1', job: 'performance:playback-media', units: [{ unit: 'performance:playback-start', seconds: 120, passed: true }] }));
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', path.join(directory, 'store.json'), '--run', '2',
+      '--reports', path.join(directory, 'ours'), '--reused-reports', path.join(directory, 'theirs'), '--reused-run', '1',
+      '--reused-jobs', JSON.stringify(['performance:playback-media', 'functional:job-7', 'python:3']),
+      '--run-plan', path.join(directory, 'plan.json'), '--summary', summary], { warn: (text) => warnings.push(text) });
+    const why = "Reused jobs with no time report from run 1: functional:job-7 and python:3. Their samples are missing from the store, not zero";
+    assert.match(fs.readFileSync(summary, 'utf8'), new RegExp(`^${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.deepEqual(warnings, [`::warning::${why}\n`]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('the merge command takes this run\'s reports and, on main, the reused jobs\' reports from the pull request run', () => {
   const fs = require('node:fs');
   const os = require('node:os');
@@ -158,6 +185,30 @@ test('the merge command takes this run\'s reports and, on main, the reused jobs\
     assert.deepEqual(store.units['performance:playback-start'].slice(-1), [120]);
     assert.deepEqual(store.plan, { schemaVersion: 1, jobs: [] });
     assert.deepEqual(store.savedBy, { run: '2', reusedJobs: ['performance:playback-media'] });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a job list the GitHub API did not answer leaves the run against the model out and says so; the merge still succeeds', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-run-jobs-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    // What `gh api --paginate` left behind when GitHub answered 502 (run 51432945934, CI Times).
+    fs.writeFileSync(path.join(directory, 'run-jobs.jsonl'), '{\n');
+    const out = path.join(directory, 'store.json');
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    const status = times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '2',
+      '--reports', path.join(directory, 'none'), '--run-plan', path.join(directory, 'plan.json'), '--summary', summary,
+      '--run-jobs', path.join(directory, 'run-jobs.jsonl')], { warn: (text) => warnings.push(text) });
+    assert.equal(status, 0);
+    assert.ok(fs.existsSync(out));
+    const written = fs.readFileSync(summary, 'utf8');
+    assert.match(written, /The run against the model is left out: the run's job list from the GitHub API could not be read \(SyntaxError: /);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*?\)\. /, '(SyntaxError). ')),
+      ["::warning::The run against the model is left out: the run's job list from the GitHub API could not be read (SyntaxError). "
+        + 'Run 2\'s call GET actions/runs/2/attempts/<attempt>/jobs (step "List the run\'s jobs") got no readable answer, so the table is missing, not empty\n']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

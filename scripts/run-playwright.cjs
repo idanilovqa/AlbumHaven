@@ -6,6 +6,7 @@ const http = require('node:http');
 const { randomBytes } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { PROCESS_CLEANUP_FAILURE_EXIT_CODE } = require('./playwright-exit-codes.cjs');
+const { markInvocation, markProcessStart } = require('./ci/invocation-marks.cjs');
 const { resolveRuntimeFlags } = require('./playwright-runtime-flags.cjs');
 const { assertNoStructuredStoreFiles } = require('./playwright-data-dir-check.cjs');
 const { isProblematicIndexReady } = require('./problematic-index-readiness.cjs');
@@ -338,6 +339,7 @@ function finalizeMainResult(result, options = {}) {
     exitCode,
   });
   stderr.write(`[playwright-wrapper-final-decision] ${JSON.stringify(diagnostic)}\n`);
+  markInvocation('wrapper-final-decision');
   processObject.exitCode = exitCode;
   return exitCode;
 }
@@ -1711,6 +1713,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
       ...options,
       getLaunchErrorFn: () => launchError,
     });
+    markInvocation('app-healthy', { env: childEnv });
     if (String(childEnv.ALBUM_HAVEN_FIXTURE_PROFILE || '').trim() === 'functional-core') {
       const authenticateFunctionalFixtureFn = options.authenticateFunctionalFixtureFn
         || authenticateFunctionalFixture;
@@ -1718,6 +1721,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         sessionFile: childEnv[WORKER_SESSION_FILE_ENV],
       });
+      markInvocation('session-ready', { env: childEnv });
       const prewarmFunctionalFixtureFn = options.prewarmFunctionalFixtureFn
         || prewarmFunctionalFixture;
       const warmed = await prewarmFunctionalFixtureFn(port, {
@@ -1730,6 +1734,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
           `Managed functional fixture did not complete its gallery and cover warmup on port ${port}.`,
         );
       }
+      markInvocation('app-prewarmed', { env: childEnv });
       const waitForFunctionalFixtureBackgroundIdleFn = (
         options.waitForFunctionalFixtureBackgroundIdleFn
         || waitForFunctionalFixtureBackgroundIdle
@@ -1738,6 +1743,7 @@ async function startManagedIsolatedApp(childEnv, options = {}) {
         fetchHttpResponseCompleteFn: options.fetchHttpResponseCompleteFn,
         requestHeaders,
       });
+      markInvocation('app-background-idle', { env: childEnv });
       const settleScan = String(childEnv[SETTLE_SCAN_ENV] || '').trim();
       if (settleScan && !SETTLE_SCAN_MODES.includes(settleScan)) {
         throw new Error(`${SETTLE_SCAN_ENV} must be one of ${SETTLE_SCAN_MODES.join(', ')}, not ${settleScan}.`);
@@ -2460,6 +2466,8 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     const managedLaunchRootsByPid = new Map();
     const reclaimedProcessOwners = [];
     const portReclaimErrors = [];
+    const completionSnapshotAbort = new AbortController();
+    let completionSnapshotUnavailable = false;
     const recordPortReclaimError = (error, phase, port, pid = null) => {
       ownedCleanupDiagnostics.set(error, {
         phase, port, pid,
@@ -2546,6 +2554,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       settlementState = 'settled';
       clearTimers();
+      completionSnapshotAbort.abort();
       if (abortHandler) abortSignal?.removeEventListener('abort', abortHandler);
       callback();
     };
@@ -2786,7 +2795,9 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       settlementState = 'reporter-cleanup';
       cleanupOutcome = 'in-progress';
       try {
-        if (pendingCompletionSnapshots > 0) await completionSnapshots;
+        // Only managed ports and the launch roots found on them need the snapshots here. Without managed
+        // ports a clean exit has nothing left to stop, and must not wait for PowerShell.
+        if (managedPorts.length > 0 && pendingCompletionSnapshots > 0) await completionSnapshots;
         for (const launchRoot of managedLaunchRootsByPid.values()) {
           if (launchRoot.pid === child.pid) {
             continue;
@@ -2803,6 +2814,11 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
           try {
             const reclaimedOwners = reclaimPortFn(managedPort, {
               allowedOwners: managedRunProcessOwners,
+              onUnownedFn: (owner) => {
+                // Without any snapshot this run cannot tell its own process from a stranger's: name it, never stop it.
+                if (!completionSnapshotUnavailable || managedRunProcessOwners.length > 0) return;
+                writeSnapshotDiagnostic('port-owner-unidentified', { port: managedPort, pid: owner.pid });
+              },
             });
             if (Array.isArray(reclaimedOwners)) {
               reclaimedProcessOwners.push(...reclaimedOwners);
@@ -2844,7 +2860,7 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
     // Completion snapshots start at once but never block the output relay: the real
     // snapshot is asynchronous. Owners are applied in the order the snapshots started, and
     // whatever reads them (cleanup, the finalization diagnostic, the final decision) waits
-    // for pending ones first.
+    // for pending ones first. A run that finishes without needing them ends their processes.
     let completionSnapshots = Promise.resolve();
     let pendingCompletionSnapshots = 0;
     const applyCompletionSnapshot = (processOwners, captureServiceOwners) => {
@@ -2856,12 +2872,26 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
         snapshotManagedServiceOwners();
       }
     };
+    const writeSnapshotDiagnostic = (name, detail) => {
+      const line = `[playwright-wrapper-${name}] ${JSON.stringify(detail)}\n`;
+      combinedOutput += line;
+      stderr.write(line);
+    };
+    const recordUnavailableSnapshot = (error, startedAt) => {
+      if (completionSnapshotAbort.signal.aborted) return null;
+      completionSnapshotUnavailable = true;
+      writeSnapshotDiagnostic('snapshot-unavailable', {
+        elapsedMs: Math.max(0, Date.now() - startedAt), error: safeErrorSummary(error),
+      });
+      return null;
+    };
     const queueCompletionSnapshot = ({ captureServiceOwners = false } = {}) => {
+      const startedAt = Date.now();
       let processOwners = null;
       try {
-        processOwners = readCompletionProcessTreeIdentitiesFn(child.pid);
-      } catch (_error) {
-        processOwners = null;
+        processOwners = readCompletionProcessTreeIdentitiesFn(child.pid, { signal: completionSnapshotAbort.signal });
+      } catch (error) {
+        processOwners = recordUnavailableSnapshot(error, startedAt);
       }
       if (pendingCompletionSnapshots === 0 && typeof processOwners?.then !== 'function') {
         applyCompletionSnapshot(processOwners, captureServiceOwners);
@@ -2869,15 +2899,12 @@ function runPlaywrightProcess(passthroughArgv, childEnv, runTimeoutMs, options =
       }
       pendingCompletionSnapshots += 1;
       const previousSnapshots = completionSnapshots;
+      // Handled from the start: this snapshot can fail while the previous one is still running.
+      const settledOwners = Promise.resolve(processOwners)
+        .catch((error) => recordUnavailableSnapshot(error, startedAt));
       completionSnapshots = (async () => {
         await previousSnapshots;
-        let settledOwners = null;
-        try {
-          settledOwners = await processOwners;
-        } catch (_error) {
-          settledOwners = null;
-        }
-        applyCompletionSnapshot(settledOwners, captureServiceOwners);
+        applyCompletionSnapshot(await settledOwners, captureServiceOwners);
       })().finally(() => {
         pendingCompletionSnapshots -= 1;
       });
@@ -3604,8 +3631,9 @@ function readProcessTreeIdentities(rootPid, options = {}) {
 // output and firing its own deadlines.
 async function readProcessTreeIdentitiesAsync(rootPid, options = {}) {
   const runCommandFn = options.runCommandFn || runCommandAsync;
-  const command = processListCommand({ timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS, ...options });
-  return processTreeFromList(rootPid, parseProcessListResult(rootPid, await runCommandFn(...command)), options);
+  const [command, args, commandOptions] = processListCommand({ timeoutMs: PROCESS_TREE_STOP_TIMEOUT_MS, ...options });
+  const result = await runCommandFn(command, args, { ...commandOptions, signal: options.signal });
+  return processTreeFromList(rootPid, parseProcessListResult(rootPid, result), options);
 }
 
 // Every Chrome crashpad handler with its command line, creation identity, and whether
@@ -3689,6 +3717,7 @@ function reclaimPort(port, options = {}) {
 
   for (const owner of owningProcesses) {
     if (allowedOwnerKeys !== null && !allowedOwnerKeys.has(`${owner.pid}:${owner.creationIdentity}`)) {
+      options.onUnownedFn?.(owner);
       continue;
     }
     if (readProcessCreationIdentityFn(owner.pid) === owner.creationIdentity) {
@@ -3846,6 +3875,17 @@ async function ensurePortReleased(port, options = {}) {
   );
 }
 
+// Every managed port at once, each under ensurePortReleased's own rule, so the wait before a start is the slowest
+// port's, not the sum (P9-CI-031: two ports one after the other took a steady 2 s per invocation). Waits for every
+// port before it fails, and the failure names each port that stayed busy.
+async function ensurePortsReleased(ports, options = {}) {
+  const ensurePortReleasedFn = options.ensurePortReleasedFn || ensurePortReleased;
+  const results = await Promise.allSettled([...new Set(ports)].map((port) => ensurePortReleasedFn(port, options)));
+  const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, failures.map((error) => error.message).join(' '));
+}
+
 function reportManagedPortOwners(port, options = {}) {
   const readPortOwningProcessesFn = options.readPortOwningProcessesFn || readPortOwningProcesses;
   const stderr = options.stderr || process.stderr;
@@ -3988,6 +4028,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
       const resolvedIsolatedProviderPort = Number(
         isolatedProviderPort || childEnv.PLAYWRIGHT_PROVIDER_PORT || resolvedIsolatedAppPort + 2,
       );
+      markInvocation('app-start-begin', { env: childEnv });
       managedIsolatedChild = await startManagedIsolatedAppFn(childEnv, {
         port: resolvedIsolatedAppPort,
         providerPort: resolvedIsolatedProviderPort,
@@ -3998,6 +4039,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         },
       });
       managedIsolatedAppStarted = true;
+      markInvocation('app-ready', { env: childEnv });
       const managedRestartControlRoot = resolveManagedRestartControlRoot(
         childEnv,
         ownedIsolatedTempRoot,
@@ -4031,6 +4073,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
       }
     }
     const playwrightAbortController = new AbortController();
+    markInvocation('playwright-spawn', { env: childEnv });
     const playwrightRunPromise = Promise.resolve().then(
       () => runPlaywrightProcessFn(
         passthroughArgv,
@@ -4074,6 +4117,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
           }),
         ])
         : await playwrightRunPromise;
+      markInvocation('playwright-exit-seen', { env: childEnv });
     } catch (error) {
       if (managedAppFailure) throw preserveManagedAppFailure(error);
       throw error;
@@ -4137,6 +4181,7 @@ async function runManagedPlaywrightAttempt(options = {}) {
         // An app that stopped cleanly and exited 0 has released its database lock and closed its sessions itself.
         cleanAppExit = await stopManagedIsolatedAppFn(managedIsolatedChild, managedPorts) === 'clean'
           && managedIsolatedChild.exitCode === 0;
+        markInvocation('app-stopped', { env: childEnv });
         managedAttempt.isolatedAppCleanup.status = 'completed';
       } catch (error) {
         managedAttempt.isolatedAppCleanup.status = 'failed';
@@ -4268,6 +4313,8 @@ function wrapperStartedLine(pid = process.pid, now = new Date()) {
 
 async function main() {
   process.stdout.write(wrapperStartedLine());
+  markProcessStart('wrapper-process-start');
+  markInvocation('wrapper-main');
   let childEnv = loadDotEnvFile({
     ...process.env,
   });
@@ -4362,9 +4409,7 @@ async function main() {
       }
       let attemptStarted = false;
       try {
-        for (const managedPort of managedPorts) {
-          await ensurePortReleased(managedPort);
-        }
+        await ensurePortsReleased(managedPorts);
         attemptStarted = true;
       } finally {
         if (!attemptStarted && ownedIsolatedTempRoot) {
@@ -4472,6 +4517,7 @@ module.exports = {
     resolveManagedPortReuseTimeoutMs,
     usesManagedSupportAppPort,
     ensurePortReleased,
+    ensurePortsReleased,
     reportManagedPortOwners,
     waitForPortReleased,
     waitForReclaimedProcessesExited,

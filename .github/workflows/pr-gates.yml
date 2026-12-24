@@ -214,26 +214,25 @@ jobs:
           key: ${{ steps.raw_library_image_cache.outputs.cache-primary-key }}
 
   test_android:
-    name: Android ${{ matrix.title }}
+    name: &android-unit-name Android ${{ matrix.leg.title }}
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
+    runs-on: &android-unit-runs-on ubuntu-latest
+    timeout-minutes: &android-unit-timeout-minutes 45
+    permissions: &android-unit-permissions
       contents: read
     # The two flavors' unit tests were 82-85% of one 11.5-22 min job (runs 51013020331 and 51011750493), so the
     # sandbox flavor's run in its own leg. android-promote requires both legs by these names (android-promotion.cjs).
+    # The legs, {leg, title}, are tests/ci/ci-waves.json's units of test_android: the plan puts each here or in the copy.
     strategy:
-      fail-fast: false
+      fail-fast: &android-unit-fail-fast false
       matrix:
-        include:
-          - { leg: build, title: "Build, Lint and Stable Unit Tests" }
-          - { leg: sandbox-unit-tests, title: Sandbox Unit Tests }
-    steps:
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_wave1_json != '[]' && needs.review_scope.outputs.test_android_wave1_json || '["none"]') }}
+    steps: &android-unit-steps
       # The head commit itself, not its merge with the base: android-promote builds exactly this
       # commit, so the APK it signs is the one these jobs verified (docs/android-release-signing.md).
       - name: Checkout the pull request head
@@ -265,13 +264,13 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Compile every variant
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain assembleStableDebug assembleSandboxDebug assembleStableRelease assembleSandboxRelease assembleStableDebugAndroidTest assembleSandboxDebugAndroidTest
 
       # Only a debug build given albumHavenTestServerCa trusts the emulator test server's throwaway CA.
       - name: Release APKs trust no test CA, even when the build is given one
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: |
           bash ../../scripts/ci/make-test-server-certificate.sh "$RUNNER_TEMP/test-server-tls"
@@ -279,28 +278,28 @@ jobs:
           bash ../../scripts/ci/check-release-network-security.sh "$ANDROID_HOME/build-tools/36.0.0/aapt2" app/build/outputs/apk
 
       - name: Lint
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain lintStableRelease lintSandboxRelease :playback-engine:lintRelease
 
       - name: Kotlin unit and contract-fixture tests
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain testStableDebugUnitTest :playback-engine:testDebugUnitTest
 
       - name: Kotlin unit and contract-fixture tests (sandbox flavor)
-        if: ${{ matrix.leg == 'sandbox-unit-tests' }}
+        if: ${{ matrix.leg.leg == 'sandbox-unit-tests' }}
         working-directory: apps/android-shell
         run: ./gradlew --no-daemon --console=plain testSandboxDebugUnitTest
 
       - name: Set up Python
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Set up uv
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2 (no floating major tag)
         with:
           version: "0.13.13"
@@ -309,7 +308,7 @@ jobs:
       # The app's MP3 and FLAC decoders, built for this Linux host from the APK's C sources, against
       # the server's reference decode. It needs make, a C compiler, ffmpeg and node; Windows skips it.
       - name: Android decoder conformance gate
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         env:
           CI: "1"
         run: |
@@ -320,7 +319,7 @@ jobs:
       # The repository is public, so APKs are never uploaded (owner decision,
       # November 4, 2026); only their checksums are kept as build evidence.
       - name: Record unsigned evidence APK checksums
-        if: ${{ matrix.leg == 'build' }}
+        if: ${{ matrix.leg.leg == 'build' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -334,12 +333,32 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: android-reports-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: android-reports-${{ matrix.leg.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/android-shell/app/build/reports/
             apps/android-shell/app/build/test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  # A copy of test_android for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each leg in exactly one of them.
+  test_android_wave2:
+    name: *android-unit-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_android == 'true' && needs.review_scope.outputs.test_android_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_android') }}
+    runs-on: *android-unit-runs-on
+    timeout-minutes: *android-unit-timeout-minutes
+    permissions: *android-unit-permissions
+    steps: *android-unit-steps
+    strategy:
+      fail-fast: *android-unit-fail-fast
+      matrix:
+        leg: ${{ fromJSON(needs.review_scope.outputs.test_android_wave2_json != '[]' && needs.review_scope.outputs.test_android_wave2_json || '["none"]') }}
 
   # Named for its first emulator: android-promote and its tests look the job up by this name.
   test_android_instrumentation:
@@ -952,25 +971,26 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: "Python Tests: ${{ matrix.shard }}/${{ strategy.job-total }}"
+    name: &python-name "Python Tests: ${{ matrix.shard }}/8"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-      - start_wave_two
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
-    runs-on: windows-2025
-    timeout-minutes: 30
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.test_python_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
+    runs-on: &python-runs-on windows-2025
+    timeout-minutes: &python-timeout-minutes 30
     strategy:
-      fail-fast: false
+      fail-fast: &python-fail-fast false
+      # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
+      # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first. The shards are
+      # tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
+      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 8, since a copy's job-total is only its own list's length.
       matrix:
-        # Eight shards of three pytest workers each (owner-approved, 2026-12-15): run 49520644147 took at most
-        # 10.0 minutes a job and 7.1 a test step; a shard's three workers take its heavy units first.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    env:
+        shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json != '[]' && needs.review_scope.outputs.test_python_wave1_json || '["none"]') }}
+    env: &python-env
       PYTEST_WORKERS: 3
-    steps:
+    steps: &python-steps
       - name: Checkout
         uses: actions/checkout@v5
 
@@ -1206,7 +1226,7 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/8
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null
@@ -1287,6 +1307,26 @@ jobs:
             ${{ runner.temp }}\bounded-interactions-evidence.jsonl
           if-no-files-found: error
           retention-days: 14
+
+  # A copy of test_python for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
+  test_python_wave2:
+    name: *python-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_python == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.test_python_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
+    runs-on: *python-runs-on
+    timeout-minutes: *python-timeout-minutes
+    env: *python-env
+    steps: *python-steps
+    strategy:
+      fail-fast: *python-fail-fast
+      matrix:
+        shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave2_json != '[]' && needs.review_scope.outputs.test_python_wave2_json || '["none"]') }}
 
   e2e_production_parity:
     name: "E2E: Production Parity"
@@ -1684,22 +1724,22 @@ jobs:
 
   # Owner-approved (2026-11-29): the phone suites run on every pull request and gate the merge.
   e2e_mobile:
-    name: "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
+    name: &mobile-name "E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}"
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
-    runs-on: windows-2025
-    timeout-minutes: 45
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_mobile_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
+    runs-on: &mobile-runs-on windows-2025
+    timeout-minutes: &mobile-timeout-minutes 45
     # Question 41 (owner-approved): four shards of the layout and feedback spec files, balanced by
     # measured time (scripts/ci/plan-browser-suites.cjs); the gates read the matrix's combined result.
     strategy:
-      fail-fast: false
+      fail-fast: &mobile-fail-fast false
       matrix:
-        shard: ${{ fromJSON(needs.review_scope.outputs.mobile_shards_json) }}
-    steps:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_mobile_wave1_json != '[]' && needs.review_scope.outputs.e2e_mobile_wave1_json || '["none"]') }}
+    steps: &mobile-steps
       - name: Checkout
         uses: actions/checkout@v5
 
@@ -1837,25 +1877,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  e2e_functional:
-    name: "E2E: ${{ matrix.job.name }}"
+  # A copy of e2e_mobile for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each shard in exactly one of them.
+  e2e_mobile_wave2:
+    name: *mobile-name
     needs:
       - review_scope
       - review_prerequisites
       - pr_agent_review
       - codex_review
-    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
-    runs-on: windows-2025
-    timeout-minutes: 90
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_mobile_e2e == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_mobile_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_mobile') }}
+    runs-on: *mobile-runs-on
+    timeout-minutes: *mobile-timeout-minutes
+    steps: *mobile-steps
     strategy:
-      fail-fast: false
+      fail-fast: *mobile-fail-fast
+      matrix:
+        shard: ${{ fromJSON(needs.review_scope.outputs.e2e_mobile_wave2_json != '[]' && needs.review_scope.outputs.e2e_mobile_wave2_json || '["none"]') }}
+
+  e2e_functional:
+    name: &functional-name "E2E: ${{ matrix.job.name }}"
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_functional_wave1_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
+    runs-on: &functional-runs-on windows-2025
+    timeout-minutes: &functional-timeout-minutes 90
+    strategy:
+      fail-fast: &functional-fail-fast false
       # P9-CI-041: each job runs its lanes of the run's plan side by side (scripts/ci/plan-functional-suite.cjs);
       # a runner-exclusive lane runs alone in its job (question 27). The most jobs a plan can hold
       # (MAXIMUM_FUNCTIONAL_JOBS), so every planned job takes a runner at once.
-      max-parallel: 90
+      max-parallel: &functional-max-parallel 90
       matrix:
-        job: ${{ fromJSON(needs.review_scope.outputs.functional_jobs_run_json) }}
-    steps:
+        job: ${{ fromJSON(needs.review_scope.outputs.e2e_functional_wave1_json != '[]' && needs.review_scope.outputs.e2e_functional_wave1_json || '["none"]') }}
+    steps: &functional-steps
       - name: Checkout pull request
         uses: actions/checkout@v5
         with:
@@ -2046,6 +2105,26 @@ jobs:
           path: ${{ runner.temp }}\functional-lane-${{ matrix.job.lanes[1] }}\functional-output-${{ matrix.job.lanes[1] }}
           if-no-files-found: error
           retention-days: 7
+
+  # A copy of e2e_functional for wave two (tests/ci/ci-waves.json): every key but its id, needs, if and matrix list is an alias
+  # of the original's, and validate-foundation-gates.cjs proves it. The plan puts each job in exactly one of them.
+  e2e_functional_wave2:
+    name: *functional-name
+    needs:
+      - review_scope
+      - review_prerequisites
+      - pr_agent_review
+      - codex_review
+      - start_wave_two
+    if: ${{ !cancelled() && needs.review_prerequisites.result == 'success' && needs.start_wave_two.result == 'success' && needs.review_scope.result == 'success' && needs.review_scope.outputs.skip_tests != 'true' && needs.review_scope.outputs.run_functional == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.review_scope.outputs.e2e_functional_wave2_json != '[]' && !contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'e2e_functional') }}
+    runs-on: *functional-runs-on
+    timeout-minutes: *functional-timeout-minutes
+    steps: *functional-steps
+    strategy:
+      fail-fast: *functional-fail-fast
+      max-parallel: *functional-max-parallel
+      matrix:
+        job: ${{ fromJSON(needs.review_scope.outputs.e2e_functional_wave2_json != '[]' && needs.review_scope.outputs.e2e_functional_wave2_json || '["none"]') }}
 
   e2e_performance_ci:
     name: &performance-name "E2E Performance: ${{ matrix.shard }}"
@@ -2917,6 +2996,14 @@ jobs:
       e2e_performance_ci_wave3_json: ${{ steps.wave_lists.outputs.e2e_performance_ci_wave3_json || '[]' }}
       test_android_instrumentation_wave1_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave1_json || '[]' }}
       test_android_instrumentation_wave2_json: ${{ steps.wave_lists.outputs.test_android_instrumentation_wave2_json || '[]' }}
+      test_python_wave1_json: ${{ steps.wave_lists.outputs.test_python_wave1_json || '[]' }}
+      test_python_wave2_json: ${{ steps.wave_lists.outputs.test_python_wave2_json || '[]' }}
+      e2e_functional_wave1_json: ${{ steps.wave_lists.outputs.e2e_functional_wave1_json || '[]' }}
+      e2e_functional_wave2_json: ${{ steps.wave_lists.outputs.e2e_functional_wave2_json || '[]' }}
+      e2e_mobile_wave1_json: ${{ steps.wave_lists.outputs.e2e_mobile_wave1_json || '[]' }}
+      e2e_mobile_wave2_json: ${{ steps.wave_lists.outputs.e2e_mobile_wave2_json || '[]' }}
+      test_android_wave1_json: ${{ steps.wave_lists.outputs.test_android_wave1_json || '[]' }}
+      test_android_wave2_json: ${{ steps.wave_lists.outputs.test_android_wave2_json || '[]' }}
       run_functional: ${{ steps.classify.outputs.run_functional }}
       run_performance: ${{ steps.classify.outputs.run_performance }}
       run_phase7_auth: ${{ steps.classify.outputs.run_phase7_auth }}
@@ -3156,18 +3243,22 @@ jobs:
           SELECTION_FOCUSED_PERFORMANCE_TARGETS_JSON: ${{ steps.classify.outputs.focused_performance_targets_json }}
         run: node scripts/ci/main-reuse.cjs decide
 
-      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance list kept to the shards this
-      # run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every unit runs in its
-      # original's wave.
+      # The split definitions' lists from the plan (tests/ci/ci-waves.json), the performance and functional lists kept
+      # to the units this run still runs. Without a plan, or with the repository variable CI_WAVE_COPIES=off, every
+      # unit runs in its original's wave.
       - name: Split the plan's units over the waves
         id: wave_lists
         env:
           PERFORMANCE_RUN_JSON: ${{ steps.reuse.outputs.performance_shards_run_json || steps.plan.outputs.performance_shards_json || '[]' }}
+          FUNCTIONAL_RUN_JSON: ${{ steps.reuse.outputs.functional_jobs_run_json || steps.plan.outputs.functional_jobs_json || '[]' }}
+          MOBILE_SHARDS_JSON: ${{ steps.plan.outputs.mobile_shards_json || '[]' }}
           CI_WAVE_COPIES: ${{ vars.CI_WAVE_COPIES }}
         run: >-
           node scripts/ci/plan-ci.cjs wave-lists
           --plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --performance-run "$PERFORMANCE_RUN_JSON"
+          --functional-jobs-run "$FUNCTIONAL_RUN_JSON"
+          --mobile-shards "$MOBILE_SHARDS_JSON"
           --copies "$CI_WAVE_COPIES"
           --github-output "$GITHUB_OUTPUT"
 
@@ -3769,11 +3860,14 @@ jobs:
       - test_components
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.pipeline_mode == 'focused-e2e' }}
@@ -3799,19 +3893,28 @@ jobs:
           TEST_COMPONENTS_RESULT: ${{ needs.test_components.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
+          PYTHON_WAVE2_RESULT: ${{ needs.test_python_wave2.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
+          MOBILE_WAVE2_RESULT: ${{ needs.e2e_mobile_wave2.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
+          FUNCTIONAL_WAVE2_RESULT: ${{ needs.e2e_functional_wave2.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
-          # The performance job's and its copy's lists (tests/ci/ci-waves.json): the gate joins the two by them.
+          # The lists of the split jobs this gate reads (tests/ci/ci-waves.json): it joins each original and its copy by them.
           WAVE_LISTS_JSON: >-
             {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
-            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }}}
+            "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }},
+            "e2e_functional": ${{ needs.review_scope.outputs.e2e_functional_wave1_json || 'null' }},
+            "e2e_functional_wave2": ${{ needs.review_scope.outputs.e2e_functional_wave2_json || 'null' }},
+            "test_python": ${{ needs.review_scope.outputs.test_python_wave1_json || 'null' }},
+            "test_python_wave2": ${{ needs.review_scope.outputs.test_python_wave2_json || 'null' }},
+            "e2e_mobile": ${{ needs.review_scope.outputs.e2e_mobile_wave1_json || 'null' }},
+            "e2e_mobile_wave2": ${{ needs.review_scope.outputs.e2e_mobile_wave2_json || 'null' }}}
           FOCUSED_STAGE: ${{ needs.review_scope.outputs.focused_stage }}
         run: |
           $input = @{
@@ -3826,11 +3929,14 @@ jobs:
               test_components = $env:TEST_COMPONENTS_RESULT
               test_node_windows = $env:WINDOWS_RESULT
               test_python = $env:PYTHON_RESULT
+              test_python_wave2 = $env:PYTHON_WAVE2_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
+              e2e_mobile_wave2 = $env:MOBILE_WAVE2_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
+              e2e_functional_wave2 = $env:FUNCTIONAL_WAVE2_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
             }
@@ -3885,19 +3991,23 @@ jobs:
     needs:
       - review_scope
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
       - test_components
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_performance_library_image
       - test_android
+      - test_android_wave2
       - test_android_instrumentation
       - test_android_instrumentation_wave2
       - test_js
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
     if: ${{ !cancelled() && needs.review_scope.result == 'success' && needs.review_scope.outputs.ci_plan == 'true' && (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
@@ -3948,15 +4058,16 @@ jobs:
           --reuse "$REUSE_JSON"
           --github-output "$GITHUB_OUTPUT"
 
+      # gh run download reads the run's whole artifact list (download-artifact with a run-id reads only its first 100);
+      # ci-times.cjs names each reused job whose report is still missing.
       - name: Download the reused jobs' time reports
         if: ${{ steps.reused.outputs.run_id != '' }}
         continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ci-times-*
-          run-id: ${{ steps.reused.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ci-times-reused-reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'ci-times-*' --dir "$RUNNER_TEMP/ci-times-reused-reports"
 
       # The run's jobs (names and times only), for the run against the model.
       - name: List the run's jobs
@@ -3970,6 +4081,7 @@ jobs:
       - name: Merge the measured times
         env:
           REUSED_JOBS: ${{ steps.reused.outputs.jobs }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -3977,6 +4089,7 @@ jobs:
           --run "$GITHUB_RUN_ID"
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reused-reports "$RUNNER_TEMP/ci-times-reused-reports"
+          --reused-run "$REUSED_RUN"
           --reused-jobs "$REUSED_JOBS"
           --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --summary "$GITHUB_STEP_SUMMARY"
@@ -4036,11 +4149,14 @@ jobs:
       - test_components
       - test_node_windows
       - test_python
+      - test_python_wave2
       - e2e_production_parity
       - e2e_phase7
       - e2e_phase7_boundary
       - e2e_mobile
+      - e2e_mobile_wave2
       - e2e_functional
+      - e2e_functional_wave2
       - e2e_performance_ci
       - e2e_performance_ci_wave3
       - e2e_performance_library_image
@@ -4048,6 +4164,7 @@ jobs:
       - start_wave_two
       - start_wave_three
       - test_android
+      - test_android_wave2
       - test_android_instrumentation
       - test_android_instrumentation_wave2
       - review_scope
@@ -4090,6 +4207,8 @@ jobs:
               waveLists: Object.fromEntries(Object.keys(waves.WAVES.split).flatMap(waves.definitionsOf)
                 .map((definition) => [definition, JSON.parse(needs.review_scope.outputs[waves.listOutput(definition)] || "null")])),
               performanceRunShards: JSON.parse(needs.review_scope.outputs.performance_shards_run_json || "[]"),
+              functionalJobs: JSON.parse(needs.review_scope.outputs.functional_jobs_run_json || "[]").map((job) => job.name),
+              mobileShards: JSON.parse(needs.review_scope.outputs.mobile_shards_json || "[]"),
               jobResults: {
                 ...Object.fromEntries(Object.entries(needs).map(([job, { result }]) => [job, result])),
                 // e2e_phase7 runs the auth suite and admin shard 1, e2e_phase7_boundary admin shard 2.
@@ -4121,7 +4240,7 @@ jobs:
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
 
       - name: Set up Node.js for Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -4131,31 +4250,31 @@ jobs:
       # Every attempt of this run, not only the current one: rerunning failed
       # jobs leaves the passing shards' evidence in the attempt that ran them.
       - name: Download Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.test_python.result == 'success' }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') }}
         uses: actions/download-artifact@v4
         with:
           pattern: foundation-versions-python-windows-*
           path: ${{ runner.temp }}/python-shards
 
+      # gh run download reads the run's whole artifact list; download-artifact with a run-id reads only its first
+      # 100 (run 51474791425: 100 of 182, so 4 of the 8 shards). The token reads Actions only (the job's actions: read).
       - name: Download Python contract evidence from the reused run
         if: ${{ github.event_name == 'push' && contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
-        uses: actions/download-artifact@v4
-        with:
-          pattern: foundation-versions-python-windows-*
-          path: ${{ runner.temp }}/python-shards
-          run-id: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
-          github-token: ${{ github.token }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'foundation-versions-python-windows-*' --dir "$RUNNER_TEMP/python-shards"
 
       # Every Python bounded-interaction contract must have measured its own
-      # registered entry in one of the Python shards.
+      # registered entry in one of the Python shards. python-evidence.cjs first fails by name on a shard that
+      # brought no evidence, then combines the shards' files.
       - name: Verify bounded interaction Python contract evidence
-        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.test_python.result == 'success' || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
+        if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
-          for file in "$RUNNER_TEMP"/python-shards/*/bounded-interactions-evidence.jsonl; do
-            if [ -f "$file" ]; then cat "$file"; echo; fi
-          done > "$evidence"
+          node scripts/ci/python-evidence.cjs --dir "$RUNNER_TEMP/python-shards" --out "$evidence"
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 
@@ -4228,13 +4347,16 @@ jobs:
           TEST_COMPONENTS_RESULT: ${{ needs.test_components.result }}
           WINDOWS_RESULT: ${{ needs.test_node_windows.result }}
           PYTHON_RESULT: ${{ needs.test_python.result }}
+          PYTHON_WAVE2_RESULT: ${{ needs.test_python_wave2.result }}
           PRODUCTION_PARITY_RESULT: ${{ needs.e2e_production_parity.result }}
           # One job runs both Phase 7 suites and reports each suite's own result.
           PHASE7_AUTH_RESULT: ${{ needs.e2e_phase7.outputs.auth_result || 'skipped' }}
           PHASE7_ADMIN_RESULT: ${{ needs.e2e_phase7.outputs.admin_result || 'skipped' }}
           PHASE7_ADMIN_BOUNDARY_RESULT: ${{ needs.e2e_phase7_boundary.outputs.admin_result || 'skipped' }}
           MOBILE_RESULT: ${{ needs.e2e_mobile.result }}
+          MOBILE_WAVE2_RESULT: ${{ needs.e2e_mobile_wave2.result }}
           FUNCTIONAL_RESULT: ${{ needs.e2e_functional.result }}
+          FUNCTIONAL_WAVE2_RESULT: ${{ needs.e2e_functional_wave2.result }}
           PERFORMANCE_RESULT: ${{ needs.e2e_performance_ci.result }}
           PERFORMANCE_LIBRARY_IMAGE_RESULT: ${{ needs.e2e_performance_library_image.result }}
           CI_OWNERSHIP_RESULT: ${{ needs.ci_ownership.result }}
@@ -4242,15 +4364,25 @@ jobs:
           START_WAVE_THREE_RESULT: ${{ needs.start_wave_three.result }}
           PERFORMANCE_SHARDS_JSON: ${{ needs.review_scope.outputs.performance_shards_json }}
           PERFORMANCE_SHARDS_RUN_JSON: ${{ needs.review_scope.outputs.performance_shards_run_json }}
+          MOBILE_SHARDS_JSON: ${{ needs.review_scope.outputs.mobile_shards_json }}
           # Each split definition's list (tests/ci/ci-waves.json): the gate holds every definition to its own list.
           WAVE_LISTS_JSON: >-
             {"e2e_performance_ci": ${{ needs.review_scope.outputs.e2e_performance_ci_wave1_json || 'null' }},
             "e2e_performance_ci_wave3": ${{ needs.review_scope.outputs.e2e_performance_ci_wave3_json || 'null' }},
             "test_android_instrumentation": ${{ needs.review_scope.outputs.test_android_instrumentation_wave1_json || 'null' }},
-            "test_android_instrumentation_wave2": ${{ needs.review_scope.outputs.test_android_instrumentation_wave2_json || 'null' }}}
+            "test_android_instrumentation_wave2": ${{ needs.review_scope.outputs.test_android_instrumentation_wave2_json || 'null' }},
+            "test_python": ${{ needs.review_scope.outputs.test_python_wave1_json || 'null' }},
+            "test_python_wave2": ${{ needs.review_scope.outputs.test_python_wave2_json || 'null' }},
+            "e2e_functional": ${{ needs.review_scope.outputs.e2e_functional_wave1_json || 'null' }},
+            "e2e_functional_wave2": ${{ needs.review_scope.outputs.e2e_functional_wave2_json || 'null' }},
+            "e2e_mobile": ${{ needs.review_scope.outputs.e2e_mobile_wave1_json || 'null' }},
+            "e2e_mobile_wave2": ${{ needs.review_scope.outputs.e2e_mobile_wave2_json || 'null' }},
+            "test_android": ${{ needs.review_scope.outputs.test_android_wave1_json || 'null' }},
+            "test_android_wave2": ${{ needs.review_scope.outputs.test_android_wave2_json || 'null' }}}
           ANDROID_INSTRUMENTATION_WAVE2_RESULT: ${{ needs.test_android_instrumentation_wave2.result }}
           PERFORMANCE_WAVE3_RESULT: ${{ needs.e2e_performance_ci_wave3.result }}
           ANDROID_RESULT: ${{ needs.test_android.result }}
+          ANDROID_WAVE2_RESULT: ${{ needs.test_android_wave2.result }}
           ANDROID_INSTRUMENTATION_RESULT: ${{ needs.test_android_instrumentation.result }}
           CHANGE_CLASS: ${{ needs.review_scope.outputs.change_class }}
           SELECTED_JOBS_JSON: ${{ needs.review_scope.outputs.selected_jobs_json }}
@@ -4278,17 +4410,21 @@ jobs:
             plannedFunctionalJobs = @($env:PLANNED_FUNCTIONAL_JOBS_JSON | ConvertFrom-Json | ForEach-Object { $_.name })
             performanceShards = @($env:PERFORMANCE_SHARDS_JSON | ConvertFrom-Json)
             performanceRunShards = @($env:PERFORMANCE_SHARDS_RUN_JSON | ConvertFrom-Json)
+            mobileShards = @($env:MOBILE_SHARDS_JSON | ConvertFrom-Json)
             waveLists = $env:WAVE_LISTS_JSON | ConvertFrom-Json
             jobResults = @{
               test_js = $env:TEST_JS_RESULT
               test_components = $env:TEST_COMPONENTS_RESULT
               test_node_windows = $env:WINDOWS_RESULT
               test_python = $env:PYTHON_RESULT
+              test_python_wave2 = $env:PYTHON_WAVE2_RESULT
               e2e_production_parity = $env:PRODUCTION_PARITY_RESULT
               e2e_phase7_auth = $env:PHASE7_AUTH_RESULT
               e2e_phase7_admin = [string](node scripts/ci/join-shard-results.cjs $env:PHASE7_ADMIN_RESULT $env:PHASE7_ADMIN_BOUNDARY_RESULT)
               e2e_mobile = $env:MOBILE_RESULT
+              e2e_mobile_wave2 = $env:MOBILE_WAVE2_RESULT
               e2e_functional = $env:FUNCTIONAL_RESULT
+              e2e_functional_wave2 = $env:FUNCTIONAL_WAVE2_RESULT
               e2e_performance_ci = $env:PERFORMANCE_RESULT
               e2e_performance_ci_wave3 = $env:PERFORMANCE_WAVE3_RESULT
               e2e_performance_library_image = $env:PERFORMANCE_LIBRARY_IMAGE_RESULT
@@ -4296,6 +4432,7 @@ jobs:
               start_wave_two = $env:START_WAVE_TWO_RESULT
               start_wave_three = $env:START_WAVE_THREE_RESULT
               test_android = $env:ANDROID_RESULT
+              test_android_wave2 = $env:ANDROID_WAVE2_RESULT
               test_android_instrumentation = $env:ANDROID_INSTRUMENTATION_RESULT
               test_android_instrumentation_wave2 = $env:ANDROID_INSTRUMENTATION_WAVE2_RESULT
               review_scope = $env:REVIEW_SCOPE_RESULT

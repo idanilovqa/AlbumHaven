@@ -21,8 +21,9 @@ const FOCUSED_SKIPPED_JOBS = [
   'e2e_mobile',
 ];
 
-// The performance job runs its shards in two definitions (tests/ci/ci-waves.json): one result, joined by their lists.
-const SPLIT_FAMILIES = Object.freeze(['e2e_performance_ci']);
+// The split jobs this gate reads run their units in two definitions (tests/ci/ci-waves.json): one result each, joined
+// by their lists. The Python and phone jobs must be skipped here, and so must their copies.
+const SPLIT_FAMILIES = Object.freeze(['e2e_functional', 'e2e_performance_ci', 'test_python', 'e2e_mobile']);
 
 function validateFocusedE2eGate(focusedInput) {
   const errors = [];

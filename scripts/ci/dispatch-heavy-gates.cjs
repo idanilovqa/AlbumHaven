@@ -14,7 +14,9 @@
 //     --cases FTC-TAGS-015 --targets artist-family [--repeat 5] [--dry-run] [--workflow-ref main]
 //
 // --gates, --cases and --targets may repeat and take comma-separated lists; everything is merged
-// into one run. Cases or targets imply the focused gate.
+// into one run. Cases or targets imply the focused gate. --cases takes FTC ids, exact functional
+// titles and pytest node ids (tests/py/test_x.py::test_name). A long list is fine: the workflow's
+// concurrency group leaves it out, and GitHub cuts only the shown run-name, never the input.
 //
 // Diagnosis repeats: --repeat N runs the focused case set, and the android-update gate's in-app
 // update E2E, N times in one job, reporting each repetition and failing on any failed one.
@@ -129,8 +131,13 @@ function workflowInputs({ ref, gates, cases, targets, repeat, installed, planRun
   };
 }
 
+// GitHub shows a run-name over 512 characters as its first 509 and "..." (run 51390577131).
+function shownRunName(name) {
+  return name.length > 512 ? `${name.slice(0, 509)}...` : name;
+}
+
 function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
-  const name = runName(selection);
+  const name = shownRunName(runName(selection));
   const active = runs.filter((run) => ACTIVE_STATUSES.has(run.status));
   const duplicate = active.find((run) => run.display_title === name);
   if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };

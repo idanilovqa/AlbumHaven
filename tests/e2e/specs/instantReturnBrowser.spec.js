@@ -69,7 +69,7 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
     await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
     await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
-    // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+    // The device itself has no network: the line says Offline, never Server unavailable.
     await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
     await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
     await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
@@ -100,6 +100,26 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
       .toEqual([]);
     expect(navigations).toEqual([]);
     expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
+
+    // Back online with the server down behind its tunnel: the line says so once a check finds it, and changes
+    // stay off. Not on main until what ended read-only here in 2 of 6 attempts is explained (run 51331017328).
+    await context.setOffline(true);
+    await page.goto(`${relay.origin}${LIBRARY_PATH}`);
+    await galleryActions.waitForGalleryReady();
+    // The step starts from the copy, read-only, with its line shown: a wrong start fails here, not later.
+    await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
+    await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
+    await expect(scanControl).toBeHidden();
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+    // The tunnel breaks the connections open to its stopped server: a keep-alive connection from before the
+    // outage must not carry the account check to it (run 51340192502: answered 200 through one, 12 of 12).
+    await relay.gateway(530);
+    await context.setOffline(false);
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'server');
+    await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
+    await expect(galleryPage.appCopyNoticeFullText).toHaveText("Can't reach the server. Showing your library as last seen, changes are off until it answers");
+    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Server unavailable');
+    await expect(scanControl).toBeHidden();
   } finally {
     await context.setOffline(false);
     await relay.restore();

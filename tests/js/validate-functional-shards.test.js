@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { jobSource, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { definitionsOf, matrixLine } = require('../../scripts/ci/ci-waves.cjs');
 const { zip } = require('./helpers/zip-archive.js');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -187,16 +188,16 @@ function errorText(errors) {
   return errors.map((error) => String(error)).join('\n');
 }
 
+// The functional job as GitHub runs it: its copy for wave two (tests/ci/ci-waves.json) aliases every key but its id,
+// needs, if and matrix list, which validate-foundation-gates.cjs holds to the original.
 function functionalJobSource() {
   const workflow = readPrGates();
-  const start = workflow.indexOf('  e2e_functional:');
-  const end = workflow.indexOf('\n  e2e_performance_ci:', start);
-  assert.notEqual(start, -1, 'pr-gates.yml must define e2e_functional');
-  assert.notEqual(end, -1, 'e2e_functional must remain independently bounded');
+  const job = jobSource(workflow, 'e2e_functional');
+  assert.notEqual(job, '', 'pr-gates.yml must define e2e_functional');
   // P9-CI-041: the job runs its shards as lanes; each lane prepares, provisions, runs and tears down its shard.
   const jobScript = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-job.ps1'), 'utf8');
   const lane = fs.readFileSync(path.join(repoRoot, 'scripts', 'ci', 'run-functional-lane.ps1'), 'utf8');
-  return { workflow, job: workflow.slice(start, end), jobScript, lane };
+  return { workflow, job, jobScript, lane };
 }
 
 test('functional registry holds all 425 cases, and every lane a plan makes of them is whole', () => {
@@ -1733,7 +1734,10 @@ test('functional workflow runs every planned job at once on Windows, each lane w
   assert.doesNotMatch(job, /--browser(?:=|\s+)edge\b/i);
   assert.doesNotMatch(job, /if:\s*\$\{\{\s*false\s*\}\}|if:\s*false/);
 
-  assert.match(job, /job:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.functional_jobs_run_json\)\s*\}\}/);
+  // The planned jobs still to run (functional_jobs_run_json), split over the job and its copy by plan-ci.cjs wave-lists.
+  for (const definition of definitionsOf('e2e_functional')) {
+    assert.ok(jobSource(workflow, definition).includes(`\n${matrixLine(definition, 'job')}\n`), definition);
+  }
   assert.match(job, /LANES_JSON:\s*\$\{\{\s*toJSON\(matrix\.job\.lanes\)\s*\}\}/);
   assert.match(job, /run-functional-job\.ps1[\s\S]*?-Lanes @\(\$env:LANES_JSON \| ConvertFrom-Json\)/);
   assert.match(jobScript, /run-functional-lane\.ps1/);
@@ -2646,8 +2650,8 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
 test('every trusted fixture downloader reads the base from its checkout and fetches only a lagging base, authenticated', () => {
   const workflow = readPrGates().replace(/\r\n/g, '\n');
   const steps = workflow.match(/- name: Checkout trusted fixture downloader\n[\s\S]*?(?=\n\s+- name:)/g) || [];
-  // Three jobs, and the performance job's copy for wave three, which runs its steps (tests/ci/ci-waves.json).
-  assert.equal(steps.length, 4);
+  // Three jobs, and the copies of the performance and functional jobs, which run their steps (tests/ci/ci-waves.json).
+  assert.equal(steps.length, 5);
   // A step's body ends before the comment lines that introduce the next step.
   const bodies = steps.map((step) => step.slice(step.indexOf('        run: |')).replace(/(?:\n(?:\s*|      #.*))+$/, ''));
   assert.equal(new Set(bodies).size, 1, 'the trusted downloaders must stay identical');

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.routes import playback_stream_asgi
+from music_app.services import playback_encoded
 from music_app.services.playback_encoded import EncodedStream
 from music_app.services.playback_pcm import PcmChunk, PcmStreamMetadata
 from tests.py.asgi_testing import create_test_asgi_app
@@ -67,6 +68,36 @@ class DecoderFactoryDouble:
         decoder = DecoderDouble(command)
         self.instances.append(decoder)
         return decoder
+
+
+# The fake track the tests play and probe: bytes no decoder reads as audio.
+FAKE_TRACK = b"decoder-boundary-fixture"
+
+
+def _failed_ffmpeg_probe():
+    raise RuntimeError("ffmpeg did not report an audio sample rate")
+
+
+# Each ffmpeg probe the route and the encoded opener make, and what it gives for the fake track: the rate and
+# audio probes fail (sampleRate 0, decoder_failed); the codec read answers "", as it does on a failed probe.
+_FAKE_TRACK_PROBES = (
+    (playback_stream_asgi, "read_native_sample_rate", _failed_ffmpeg_probe),
+    (playback_stream_asgi, "read_native_codec", lambda: ""),
+    (playback_encoded, "read_native_audio", _failed_ffmpeg_probe),
+)
+
+
+def _without_ffmpeg_for_the_fake_track(real, answer):
+    """`real`, but the fake track gets `answer()` without an ffmpeg start: a process start under load could
+    miss the 2 s receive guard. Real files still go to ffmpeg (test_selector_loop_media_processes,
+    test_playback_timing)."""
+
+    def probe(path, *args, **kwargs):
+        if Path(path).stat().st_size == len(FAKE_TRACK) and Path(path).read_bytes() == FAKE_TRACK:
+            return answer()
+        return real(path, *args, **kwargs)
+
+    return probe
 
 
 @pytest.fixture
@@ -134,6 +165,8 @@ def playback_app(tmp_path, monkeypatch, request):
         "music_app.services.postgres_connections.prewarm_connection_pool",
         lambda _database_url, **_kwargs: None,
     )
+    for module, name, answer in _FAKE_TRACK_PROBES:
+        monkeypatch.setattr(module, name, _without_ffmpeg_for_the_fake_track(getattr(module, name), answer))
     app = create_test_asgi_app(tmp_path, monkeypatch)
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
         "postgresql://album_haven_app@localhost/app"
@@ -153,7 +186,7 @@ def playback_app(tmp_path, monkeypatch, request):
 def media_path(playback_app) -> Path:
     path = Path(playback_app.state.config["MUSIC_DIR"]) / "Artist" / "Album" / "track.wav"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"decoder-boundary-fixture")
+    path.write_bytes(FAKE_TRACK)
     return path.resolve()
 
 
@@ -1813,7 +1846,7 @@ def test_cue_segment_uses_the_rate_the_player_can_accept(
     playback_app, media_path, decoder_factory, monkeypatch, native, requested, quality, expected,
 ):
     source = media_path.with_suffix(".flac")
-    source.write_bytes(b"decoder-boundary-fixture")
+    source.write_bytes(FAKE_TRACK)
 
     class SegmentReferenceService:
         def __init__(self, _config):
@@ -2492,7 +2525,7 @@ def test_pcm_socket_answers_a_switch_without_waiting_for_the_open_it_closes(
     monkeypatch,
 ):
     stale_path = media_path.with_name("stale.wav")
-    stale_path.write_bytes(b"decoder-boundary-fixture")
+    stale_path.write_bytes(FAKE_TRACK)
     release = _hold_opens_of(decoder_factory, monkeypatch, stale_path.name)
 
     async def scenario() -> None:
@@ -2541,7 +2574,7 @@ def test_pcm_socket_bounds_the_opens_it_runs_beside_its_control_loop(
     import threading
 
     held_path = media_path.with_name("held.wav")
-    held_path.write_bytes(b"decoder-boundary-fixture")
+    held_path.write_bytes(FAKE_TRACK)
     release = threading.Event()
     resolve = playback_stream_asgi._resolve_socket_media_path
 
@@ -2591,7 +2624,7 @@ def test_pcm_socket_feeds_the_playing_song_while_another_open_is_pending(
     monkeypatch,
 ):
     pending_path = media_path.with_name("pending.wav")
-    pending_path.write_bytes(b"decoder-boundary-fixture")
+    pending_path.write_bytes(FAKE_TRACK)
     release = _hold_opens_of(decoder_factory, monkeypatch, pending_path.name)
 
     async def scenario() -> None:
@@ -2651,7 +2684,7 @@ def test_pcm_socket_refresh_only_probe_still_refuses_media_outside_the_library(
     tmp_path,
 ):
     outside = tmp_path / "outside.wav"
-    outside.write_bytes(b"decoder-boundary-fixture")
+    outside.write_bytes(FAKE_TRACK)
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -4285,6 +4318,36 @@ def test_no_heartbeat_unless_asked_or_outside_its_bounds(playback_app, media_pat
 
     for path in ("/playback/pcm", "/playback/pcm?heartbeat=50", "/playback/pcm?heartbeat=x"):
         assert asyncio.run(scenario(path)) == "probe-result", path
+
+
+def test_a_probe_or_open_of_the_fake_track_starts_no_process_and_fails_as_ffmpeg_would(
+    playback_app, media_path, monkeypatch,
+):
+    # The fake track is no audio: its probe answers sampleRate 0, as ffmpeg's failed probe does, but no test's
+    # answer may wait for a real ffmpeg start behind the 2 s receive guard (a loaded machine missed it).
+    import subprocess
+
+    started: list[tuple[str, ...]] = []
+    real_popen = subprocess.Popen
+
+    class CountingPopen(real_popen):
+        def __init__(self, args, *rest, **kwargs):
+            started.append(tuple(str(arg) for arg in args))
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", CountingPopen)
+
+    async def scenario() -> tuple[dict, dict]:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 1, "path": str(media_path)})
+            probed = await socket.receive_json()
+            await socket.send_json(open_command(media_path))
+            return probed, await socket.receive_json()
+
+    probed, opened = asyncio.run(scenario())
+    assert (probed["type"], probed["sampleRate"]) == ("probe-result", 0)
+    assert (opened["type"], opened["code"]) == ("error", "decoder_failed")
+    assert [args for args in started if str(media_path) in args] == []
 
 
 def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decoder_factory):

@@ -10,14 +10,10 @@
     "3": "start_wave_three"
   },
   "fixed": {
-    "e2e_functional": 1,
-    "e2e_mobile": 1,
     "test_components": 1,
-    "test_android": 1,
     "e2e_phase7": 1,
     "e2e_phase7_boundary": 1,
     "e2e_performance_library_image": 1,
-    "test_python": 2,
     "test_js": 3,
     "test_node_windows": 3,
     "ci_ownership": 3,
@@ -35,8 +31,36 @@
       "copy": "test_android_instrumentation_wave2",
       "copyWave": 2,
       "unitsFile": "tests/ci/android-connected-jobs.json"
+    },
+    "test_python": {
+      "wave": 1,
+      "copy": "test_python_wave2",
+      "copyWave": 2,
+      "units": [1, 2, 3, 4, 5, 6, 7, 8]
+    },
+    "e2e_functional": {
+      "wave": 1,
+      "copy": "e2e_functional_wave2",
+      "copyWave": 2,
+      "unitsFrom": "functionalJobs"
+    },
+    "e2e_mobile": {
+      "wave": 1,
+      "copy": "e2e_mobile_wave2",
+      "copyWave": 2,
+      "unitsFrom": "mobileShards"
+    },
+    "test_android": {
+      "wave": 1,
+      "copy": "test_android_wave2",
+      "copyWave": 2,
+      "units": [
+        { "leg": "build", "title": "Build, Lint and Stable Unit Tests" },
+        { "leg": "sandbox-unit-tests", "title": "Sandbox Unit Tests" }
+      ]
     }
   },
   "libraryImageNote": "e2e_performance_library_image stays in wave one, as before: on a cache miss (any app change misses) it builds the image for later runs, which is long, and in wave three it would end the run late.",
-  "unitsNote": "A split definition's units: the legs of a file (unitsFile: each job of tests/ci/android-connected-jobs.json as {job, title, api}), or named by the gate input that holds them this run (unitsFrom: the performance shards the run still runs after main-run reuse)."
+  "unitsNote": "A split definition's units: listed here (units: Python's shards, the Android unit legs as {leg, title}), the legs of a file (unitsFile: each job of tests/ci/android-connected-jobs.json as {job, title, api}), or named by the gate input that holds them this run (unitsFrom: the performance shards and functional jobs the run still runs after main-run reuse, the planned phone shards).",
+  "copiesWhy": "2026-12-23, 0.12.211 (this replaces why's as few copies as possible): Python, functional, phone and Android unit jobs are split too, so the planner puts every unit of theirs by its measured time: the longest fill wave one, the rest start in wave two. On the job times of runs 51315307818 and 51282626774 (median/p90) this gives 21.62/22.05 and 19.92/20.32 on 40 slots, against 24.45/24.97 and 19.92/20.17 today; on 35 slots 23.15/23.50 and 22.08/22.40, against 25.37/25.80 and 22.08/22.40. Moving whole definitions instead (Python to wave one, the phone and Phase 7 jobs to wave two) gave 29.47/29.97 on 35 slots, and the fewest copies within half a minute of copying every definition were these four."
 }

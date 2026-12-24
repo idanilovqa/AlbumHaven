@@ -995,12 +995,12 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
     table = _entry_table(compatibility)
-    connection.execute(f"""with doomed as (
-          {_holding_sql('section,entry_key', table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
+    # Each lookup has found its row, so the delete takes it by row address. Joined to the table on the entry
+    # key, the delete read every entry of the library whenever the planner took the table for nearly empty.
+    connection.execute(f"""delete from {table} where library_id=%(library_id)s and ctid = any(array(
+          {_holding_sql('ctid', table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
           union
-          {_holding_sql('section,entry_key', table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')})
-        delete from {table} entry using doomed where entry.library_id=%(library_id)s
-          and entry.section=doomed.section and entry.entry_key=doomed.entry_key""",
+          {_holding_sql('ctid', table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')}))""",
         {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
     previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))

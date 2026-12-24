@@ -3015,7 +3015,9 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     assert result["replayed"]["albums"] >= albums
     assert len(value_indexes) == 9
     # With pending lists a batch read up to 9.1 times the first batch's blocks of these indexes before a vacuum
-    # emptied them (3,000 albums, twelve batches); without, 1.9 times, as the indexes fill from empty.
+    # emptied them (3,000 albums, twelve batches); without, 1.9 times, as the indexes fill from empty. The
+    # multiple is provisional: it becomes 1.5 times the largest ratio this test records on the hosted runner at
+    # 15,000 albums, and never more than 3.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
     # A batch is 250 albums of 250 artists, by key: it may read those artists' rows, never the rows of the
     # albums replayed before it. The albums go round the artists, so by batch n each artist has

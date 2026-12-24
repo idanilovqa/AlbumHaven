@@ -13,7 +13,7 @@ from psycopg.rows import tuple_row
 
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_library_route_scanned_rows_postgres as routes
-from tests.py.rows_probe_support import Report, believes, countable, set_autovacuum, spent_minutes, uncountable
+from tests.py.rows_probe_support import Report, believes, countable, plain_failure, set_autovacuum, spent_minutes, uncountable
 from tests.py.test_library_route_scanned_rows_postgres import published_library  # noqa: F401
 
 CASES = [tuple(case.split(":")) for case in """
@@ -128,4 +128,5 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
 
 @pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
 def test_publication(published_library, monkeypatch, capfd, case):
-    publication_case(published_library, monkeypatch, capfd, case, LIMIT_MINUTES)
+    with plain_failure():
+        publication_case(published_library, monkeypatch, capfd, case, LIMIT_MINUTES)

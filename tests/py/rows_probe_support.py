@@ -1,8 +1,12 @@
 """Measurement branch only, never for main: what the two rows-read probes share."""
 import os
+import re
 import time
+import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
 from psycopg.rows import tuple_row
 
 from tests.e2e.support import isolatedPostgres
@@ -14,6 +18,42 @@ STARTED = time.monotonic()
 FOLDER = Path(__file__).resolve().parents[2] / "test-results" / "regression-gates" / "focused"  # the uploaded results
 
 
+PRIVATE = re.compile(r"(?<=')[A-Za-z]:[\\/][^']*|(?<=\")[A-Za-z]:[\\/][^\"]*|\b[A-Za-z]:[\\/][^'\"\s,)]*|\b\w+://\S+|\b(?:host|hostaddr|port|user|password|dbname)=\S+")
+# The trigger groups a case can switch off, to see what they read.
+TRIGGERS = {
+    "nojournal": {"local_artists": ("local_artists_empty_relation_dirty",), "local_albums": ("local_albums_relation_dirty",),
+                  "local_tracks": ("local_tracks_relation_dirty",), "local_track_files": ("local_files_relation_dirty",)},
+    "noattention": {table: tuple(f"{table}_musicbrainz_attention_{event}" for event in ("insert", "update"))
+                    for table in ("local_albums", "local_tracks")},
+}
+
+
+def private(text):
+    """No path or connection detail reaches the log, from a plan or an error text either."""
+    return PRIVATE.sub("<private>", text)
+
+
+def switch_off_triggers(connection, group):
+    """Every group on, then this one off: no case keeps an earlier case's setting."""
+    for name, tables in sorted(TRIGGERS.items(), key=lambda item: item[0] == group):
+        for table, triggers in tables.items():
+            for trigger in triggers:
+                connection.execute(f"alter table library.{table} {'disable' if name == group else 'enable'} trigger {trigger}")
+
+
+@contextmanager
+def plain_failure():
+    """A failure names its error and lines of code only: pytest's own traceback prints fixtures with their addresses."""
+    try:
+        yield
+    except Exception as error:
+        lines = " < ".join(f"{Path(step.filename).name}:{step.lineno}" for step in reversed(traceback.extract_tb(error.__traceback__)))
+        message = private(f"{type(error).__name__}: {str(error).splitlines()[:1]} at {lines}"[:900])
+    else:
+        return
+    pytest.fail(message, pytrace=False)
+
+
 class Report:
     """Every line goes to the job's log at once and to a file in the uploaded results."""
 
@@ -22,6 +62,7 @@ class Report:
         self.path, self.capfd = FOLDER / f"{name}.txt", capfd
 
     def __call__(self, text):
+        text = private(text)
         with self.path.open("a", encoding="utf-8") as stream:
             stream.write(text + "\n")
         with self.capfd.disabled():

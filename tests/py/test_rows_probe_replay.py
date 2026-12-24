@@ -9,7 +9,7 @@ States (autovacuum off in all but the last):
   none       nothing analyzed at any time
   fresh      inventory as above; relations analyzed again before every batch
   untouched  as-test with the server's own autovacuum, as the test itself runs in CI
-Options: notrigger inserts the tracks without the journal trigger; steps also times the rest of the test."""
+Options: notrigger inserts the tracks without the journal trigger, noattention without the MusicBrainz counters; steps also times the rest of the test."""
 import collections
 import importlib.util
 import re
@@ -25,7 +25,8 @@ from psycopg.rows import tuple_row
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as edits
 from tests.py.test_edits_always_save_postgres import library  # noqa: F401
-from tests.py.rows_probe_support import Report, believes, countable, set_autovacuum, spent_minutes, uncountable
+from tests.py.rows_probe_support import (Report, believes, countable, plain_failure, set_autovacuum, spent_minutes,
+                                         switch_off_triggers, uncountable)
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 # The main question first (old against new read, without statistics, small against large), so a cancelled run answers it.
@@ -187,6 +188,8 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
     if option == "notrigger":
         with isolatedPostgres._connect(library.setup_url) as connection:
             EXECUTE(connection.cursor(), "alter table library.local_tracks disable trigger local_tracks_relation_dirty")
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        switch_off_triggers(connection, option)
     growing["now"] = True
     marks.clear()
     began = time.perf_counter()
@@ -238,6 +241,63 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
             out("      " + line)
 
 
+def scan_case(library, monkeypatch, capfd, case, limit_minutes):
+    """The app's own first full scan save: `albums` one-track albums of as many artists through save_snapshot, in its one
+    connection and transaction, into a library of one album. Rows read per kind of statement, its triggers' included.
+    `none`: never analyzed; `small`: everything analyzed while the library had that one album."""
+    out = Report("rows-first-scan", capfd)
+    out(f"\n######## first scan {':'.join(case)} after {spent_minutes():.1f} min")
+    if spent_minutes() > limit_minutes:
+        out("  NOT MEASURED: no time left")
+        return
+    state, albums, option = case[0], int(case[1]), (case[2] if len(case) > 2 else "")
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        set_autovacuum(connection, False)
+        switch_off_triggers(connection, option)
+    if state == "small":
+        isolatedPostgres.settle_maintenance(library.setup_url)
+    entries = list(library.tracks)
+    for number in range(albums):
+        artist = f"Probe Artist {number:05}"
+        entries.append({**library.entry(f"{artist}/Probe Album {number:05}/01.flac", artist=artist,
+                                        album=f"Probe Album {number:05}"), "album_artist": artist})
+    out("  planner believes: " + believes(library.setup_url, edits.INVENTORY_TABLES))
+    main, totals = threading.get_ident(), {}
+
+    def measured(self, sql, params=None, **options):
+        if not isinstance(sql, str) or uncountable(sql) or threading.get_ident() != main:
+            return EXECUTE(self, sql, params, **options)
+        before, began = reads(self.connection), time.perf_counter()
+        result = EXECUTE(self, sql, params, **options)
+        after = reads(self.connection)  # in a pipeline this read also waits for the statement
+        record = totals.setdefault(short(sql), [0, 0.0, collections.Counter(), []])
+        record[0] += 1
+        record[1] += time.perf_counter() - began
+        now = 0
+        for name, (seq, idx) in after.items():
+            for kind, n in (("seq", seq - before.get(name, (0, 0))[0]), ("index", idx - before.get(name, (0, 0))[1])):
+                if n > 0:
+                    record[2][f"{name} {kind}"] += n
+                    now += n
+        record[3].append(now)
+        return result
+
+    monkeypatch.setattr(psycopg.Cursor, "execute", measured)
+    began = time.perf_counter()
+    library.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
+                                  observed_library_root_ids={root["id"] for root in library.roots})
+    monkeypatch.setattr(psycopg.Cursor, "execute", EXECUTE)
+    out(f"  STEP save, counting included: {time.perf_counter() - began:.2f} s; "
+        f"{sum(sum(r[2].values()) for r in totals.values())} rows read")
+    for flat, (calls, took, read, each) in sorted(totals.items(), key=lambda item: -sum(item[1][2].values()))[:9]:
+        target = re.search(r"insert into library\.(\w+)", flat)
+        out(f"  SAVE {sum(read.values()):>10} rows read, {calls} calls, {took:.2f} s: [{target.group(1) if target else '-'}] "
+            f"{flat[:70]} ... {flat[-60:]}")
+        out(f"         by table: {dict(read.most_common(8))}")
+        out(f"         first, middle, last call: {each[0]}, {each[len(each) // 2]}, {each[-1]}")
+
+
 @pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])
 def test_replay(library, monkeypatch, capfd, case):
-    replay_case(library, monkeypatch, capfd, case, LIMIT_MINUTES)
+    with plain_failure():
+        replay_case(library, monkeypatch, capfd, case, LIMIT_MINUTES)

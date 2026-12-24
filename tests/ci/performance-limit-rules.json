@@ -15,7 +15,7 @@
  "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
  "excludedRuns": {
   "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
-   "runs": ["51261695357", "51309807004", "51451595324", "51516459140", "51547718423"],
+   "runs": ["51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529"],
    "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
   }
  },

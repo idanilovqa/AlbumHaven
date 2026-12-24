@@ -13,6 +13,9 @@ param(
     [string[]]$Cases,
     [string]$Plan,
     [string]$Lane,
+    # A folder that receives the blobs of the lanes run (<folder>\<lane>), passed or failed: a hosted lane job
+    # publishes them for the run's exactly-once proof (scripts/ci/heavy-gate-parts.cjs verdict).
+    [string]$BlobsOut,
     # The fixed shard assignment is gone; an old -Shard command stops and says what to use instead.
     [string]$Shard,
     [string]$FixtureDistribution,
@@ -450,6 +453,10 @@ foreach ($selectedLane in $selectedLanes) { $verifyArguments += @('--lane', $sel
 foreach ($selectedCase in $selectedCases) { $verifyArguments += @('--case', $selectedCase) }
 & $node @verifyArguments
 if ($LASTEXITCODE -ne 0) { $overallFailed = $true }
+if ($BlobsOut -and (Test-Path -LiteralPath (Join-Path $runRoot 'blobs'))) {
+    New-Item -ItemType Directory -Force -Path $BlobsOut | Out-Null
+    Copy-Item -Path (Join-Path $runRoot 'blobs\*') -Destination $BlobsOut -Recurse -Force
+}
 if ($overallFailed) {
     Write-Host "The plan and the lanes' blobs are kept at: $runRoot"
     exit 1

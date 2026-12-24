@@ -5,11 +5,16 @@ run-name: "Heavy gates ${{ inputs.gates }} on ${{ inputs.ref }}${{ inputs.cases 
 
 # On-demand hosted run of the mandatory regression gates in AGENTS.md, so agents do not
 # need the owner's machine-wide heavy-job lock. Each gate runs scripts/run-regression-gate.ps1
-# on its own windows-2025 runner with an isolated PostgreSQL 17 database and released
+# on windows-2025 runners with an isolated PostgreSQL 17 database and released
 # synthetic fixtures. Real-library (real MP3) and full-size-library checks stay local.
 #
+# A gate with a functional stage (search, problematic-files, edit-tags) runs in parts, side by side: one job for
+# its Python, Node and component stages and its measured targets, and one job per lane of its functional plan,
+# each lane alone on its runner as in a local gate. Its verdict job, named "Gate: <gate>", succeeds only when
+# every part succeeded and every planned case ran exactly once. Every other gate is one job of that name.
+#
 # Start it only through the dispatch helper, which puts every gate, case and target for one commit
-# into one run and refuses duplicates and dispatches past the account-wide cap:
+# into one run and refuses duplicates and dispatches past the account-wide job budget:
 #
 #   node scripts/ci/dispatch-heavy-gates.cjs --ref <commit-sha> --gates search,problematic-files
 #
@@ -84,18 +89,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gate:
-    name: "Gate: ${{ matrix.gate }}"
+  # The run's jobs (scripts/ci/heavy-gate-parts.cjs): each split gate is planned here once, from the tested ref's
+  # registry, and every lane job runs its lane of that plan.
+  plan:
+    name: Plan the gates' jobs
     # android-update runs in its own Ubuntu job below; a run with only that gate starts no Windows job.
     if: ${{ inputs.gates != '["android-update"]' }}
-    runs-on: windows-2025
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        gate: ${{ fromJSON(inputs.gates) }}
-        exclude:
-          - gate: android-update
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      whole: ${{ steps.matrix.outputs.whole }}
+      split: ${{ steps.matrix.outputs.split }}
+      search: ${{ steps.matrix.outputs.search }}
+      problematic_files: ${{ steps.matrix.outputs.problematic_files }}
+      edit_tags: ${{ steps.matrix.outputs.edit_tags }}
     steps:
       # Every job checks the whole selection, so a bad dispatch fails before any runner work.
       # The allowed list matches GATES in scripts/ci/dispatch-heavy-gates.cjs.
@@ -140,6 +147,79 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # A tested ref from before the split has no planner for it: its gates run whole, as before.
+      - name: Plan each gate's jobs
+        id: matrix
+        shell: bash
+        env:
+          GATES: ${{ inputs.gates }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate-plan"
+          if [ -f scripts/ci/heavy-gate-parts.cjs ]; then
+            node scripts/ci/heavy-gate-parts.cjs matrix --gates "$GATES" --plans "$RUNNER_TEMP/gate-plan" --github-output "$GITHUB_OUTPUT"
+          else
+            {
+              echo "whole=$(jq -c '[.[] | select(. != "android-update") | {gate: .}]' <<<"$GATES")"
+              for key in split search problematic_files edit_tags; do echo "$key=[]"; done
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      # Without an attempt in its name: a re-run of failed lanes reads the plan the first attempt made.
+      - name: Upload the gates' plans
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-gate-plan
+          path: ${{ runner.temp }}/gate-plan
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  # A gate that is not split: all its stages in one job.
+  gate:
+    name: "Gate: ${{ matrix.gate }}"
+    needs: plan
+    if: ${{ needs.plan.outputs.whole != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.whole) }}
+    # Shared with the split gates' jobs below, where matrix.part names the part: "checks" or "lane".
+    steps: &gate-steps
+      - *validate-selection
+
+      # The matrix comes from the plan job, which runs the tested ref's planner: its values are checked here, as data,
+      # before any step uses them.
+      - name: Validate the planned job
+        shell: bash
+        env:
+          GATES: ${{ inputs.gates }}
+          GATE: ${{ matrix.gate }}
+          PART: ${{ matrix.part }}
+          LANE: ${{ matrix.lane }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$GATE" =~ ^[a-z-]+$ && "$GATES" == *"\"$GATE\""* ]] || fail "The planned job names a gate outside the selection: $GATE"
+          case "$PART" in
+            "") [[ -z "$LANE$SHA256" ]] || fail "A whole gate has no lane and no plan." ;;
+            checks) [[ -z "$LANE$SHA256" ]] || fail "A checks job has no lane and no plan." ;;
+            lane) [[ "$LANE" =~ ^functional-[0-9]+$ && "$SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "A lane job needs a lane of the plan and the plan's SHA-256: $LANE $SHA256" ;;
+            *) fail "Unknown part: $PART" ;;
+          esac
+
+      - name: Checkout tested ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
       - name: Checkout trusted fixture scripts
         uses: actions/checkout@v5
         with:
@@ -162,6 +242,14 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/replayed-plan
 
+      # A lane job: the plan the run's plan job made for this gate.
+      - name: Download the run's gate plan
+        if: ${{ matrix.part == 'lane' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-gate-plan
+          path: ${{ runner.temp }}/gate-plan
+
       # Like PR Gates, fetch fixtures with trusted scripts before any tested-ref code runs.
       - name: Fetch released fixture profiles
         env:
@@ -170,12 +258,16 @@ jobs:
           FOCUSED_TARGETS: ${{ inputs.targets }}
           PLAN_JOB: ${{ inputs.plan_job }}
           REPLAYED_PLAN: ${{ runner.temp }}/replayed-plan/ci-plan.json
+          GATE_PART: ${{ matrix.part }}
         run: |
           $distribution = Join-Path "${{ runner.temp }}" "album-haven-fixture-distribution"
           New-Item -ItemType Directory -Force -Path (Join-Path $distribution "profiles") | Out-Null
           $replay = @{}
           if ($env:PLAN_JOB) { $replay = @{ Plan = $env:REPLAYED_PLAN; PlanJob = $env:PLAN_JOB } }
-          foreach ($profile in @(.\.trusted-ci\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" -Cases $env:FOCUSED_CASES -Targets $env:FOCUSED_TARGETS @replay -ListFixtureProfiles)) {
+          # A part of a split gate fetches only its own fixtures.
+          $part = @{}
+          if ($env:GATE_PART) { $part = @{ Part = $env:GATE_PART } }
+          foreach ($profile in @(.\.trusted-ci\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" -Cases $env:FOCUSED_CASES -Targets $env:FOCUSED_TARGETS @replay @part -ListFixtureProfiles)) {
             $exports = Join-Path "${{ runner.temp }}" "fixture-$profile.env"
             # synthetic-production-library is synthetic-large-library released at the owner's library size.
             $release = @{ Release = 'fixtures-v1.0.30'; Profile = $profile; ManifestSha256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752' }
@@ -317,6 +409,9 @@ jobs:
           REPEAT: ${{ inputs.repeat }}
           PLAN_JOB: ${{ inputs.plan_job }}
           REPLAYED_PLAN: ${{ runner.temp }}/replayed-plan/ci-plan.json
+          GATE_PART: ${{ matrix.part }}
+          GATE_LANE: ${{ matrix.lane }}
+          GATE_PLAN_SHA256: ${{ matrix.sha256 }}
         run: |
           $env:PGPASSWORD = $null
           $env:PLAYWRIGHT_PYTHON = Join-Path $env:pythonLocation "python.exe"
@@ -325,6 +420,14 @@ jobs:
           if ("${{ matrix.gate }}" -eq "focused") { $selection = @{ Cases = $env:FOCUSED_CASES; Targets = $env:FOCUSED_TARGETS } }
           # Only a replay passes -Plan and -PlanJob, so a ref whose gate runner predates them still takes the others.
           if ($env:PLAN_JOB) { $selection.Plan = $env:REPLAYED_PLAN; $selection.PlanJob = $env:PLAN_JOB }
+          # A part of a split gate: its checks, or one lane of the run's plan for the gate.
+          if ($env:GATE_PART) { $selection.Part = $env:GATE_PART }
+          if ($env:GATE_PART -eq "lane") {
+            $selection.Plan = Join-Path $env:RUNNER_TEMP "gate-plan\${{ matrix.gate }}\ci-plan.json"
+            $selection.Lane = $env:GATE_LANE
+            $selection.PlanSha256 = $env:GATE_PLAN_SHA256
+            $selection.BlobsOut = Join-Path $env:RUNNER_TEMP "lane-blobs"
+          }
           $repeat = if ("${{ matrix.gate }}" -eq "focused") { [int]$env:REPEAT } else { 1 }
           if ($repeat -eq 1) {
             .\scripts\run-regression-gate.ps1 -Gate "${{ matrix.gate }}" @selection -PostgresMajor 17
@@ -380,12 +483,23 @@ jobs:
             }
           }
 
+      # One artifact per lane, replaced by a later attempt, so the gate's verdict reads each lane's last run only.
+      - name: Upload the lane's blobs
+        if: ${{ always() && matrix.part == 'lane' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-gate-blobs-${{ matrix.gate }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/lane-blobs
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 14
+
       # No teardown: the runner VM and its PostgreSQL service are discarded after the job.
       - name: Upload gate results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: heavy-gate-${{ matrix.gate }}-${{ github.run_attempt }}
+          name: heavy-gate-${{ matrix.gate }}${{ matrix.part && format('-{0}', matrix.lane || matrix.part) || '' }}-${{ github.run_attempt }}
           path: |
             test-results/playwright-performance-targets
             test-results/playwright-artifacts
@@ -393,6 +507,90 @@ jobs:
             test-results/repetitions
           if-no-files-found: ignore
           retention-days: 14
+
+  # The split gates: a matrix of the gate's checks job and its lanes, from the plan, at most ten at once so that one
+  # gate never holds more than ten of the account's runner slots.
+  search:
+    name: "search: ${{ matrix.lane || 'checks and measured targets' }}"
+    needs: plan
+    if: ${{ needs.plan.outputs.search != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.search) }}
+    steps: *gate-steps
+
+  problematic-files:
+    name: "problematic-files: ${{ matrix.lane || 'checks and measured targets' }}"
+    needs: plan
+    if: ${{ needs.plan.outputs.problematic_files != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.problematic_files) }}
+    steps: *gate-steps
+
+  edit-tags:
+    name: "edit-tags: ${{ matrix.lane || 'checks and measured targets' }}"
+    needs: plan
+    if: ${{ needs.plan.outputs.edit_tags != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.edit_tags) }}
+    steps: *gate-steps
+
+  # A split gate's verdict, under the gate's own name: the gate passed on the commit when this job succeeded.
+  verdict:
+    name: "Gate: ${{ matrix.gate }}"
+    needs: [plan, search, problematic-files, edit-tags]
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.split != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ${{ fromJSON(needs.plan.outputs.split) }}
+    steps:
+      - name: Checkout tested ref
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download the run's gate plan
+        uses: actions/download-artifact@v4
+        with:
+          name: heavy-gate-plan
+          path: ${{ runner.temp }}/gate-plan
+
+      - name: Download every lane's blobs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: heavy-gate-blobs-${{ matrix.gate }}-*
+          path: ${{ runner.temp }}/blobs
+          merge-multiple: true
+
+      - name: Give the gate's verdict
+        shell: bash
+        env:
+          GATE: ${{ matrix.gate }}
+          PARTS_RESULT: ${{ needs[matrix.gate].result }}
+        run: node scripts/ci/heavy-gate-parts.cjs verdict --gate "$GATE" --result "$PARTS_RESULT" --plan "$RUNNER_TEMP/gate-plan/$GATE/ci-plan.json" --blobs "$RUNNER_TEMP/blobs"
 
   # The in-app update E2E that PR Gates runs once on its API 36 emulator, here repeated `repeat`
   # times on one emulator to diagnose a flake, never through a branch-local repeat workflow.

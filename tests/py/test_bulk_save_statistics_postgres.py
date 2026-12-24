@@ -134,8 +134,10 @@ def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library,
 
     print(f"first scan, {state}: {smaller} rows read at 1,000 albums, {larger} at 2,000; refreshes {refreshes}")
     record_property("rows_read_at_1000_and_2000_albums", f"{smaller} {larger}")
-    assert smaller <= 1_500_000
-    assert larger - smaller <= 200 * 1_000, "each further album costs a fixed number of rows"
+    # Measured (run 51551783736): 906,054 and 1,008,074 rows never analyzed, 912,096 and 1,016,112 analyzed at one
+    # album. The budgets are the larger of the two plus about 10%.
+    assert smaller <= 1_000_000
+    assert larger - smaller <= 115 * 1_000, "each further album costs a fixed number of rows"
     assert set(refreshes.values()) == {MOST_REFRESHES}
     assert larger_refreshes == refreshes, "a library twice as large is refreshed as often"
     assert len(_saved_paths(still_library)) == 2_003
@@ -161,7 +163,8 @@ def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_p
     refreshes = {count - before[table] for table, count in _analyzes(still_library).items()}
     print(f"rescan before the server's analyze, first save {first_save}: {rows} rows read at 1,000 albums")
     record_property("rows_read_at_1000_albums", str(rows))
-    assert rows <= 400 * 1_000
+    # Measured (run 51551783736): 161,517 rows after a refreshing first save, 150,509 after one that could not.
+    assert rows <= 178 * 1_000
     assert refreshes == ({0} if first_save == "refreshed" else {MOST_REFRESHES})
 
 

@@ -1824,6 +1824,100 @@ test('waitForPortReleased keeps owner enumeration for generic callers', async ()
   assert.equal(bindProbeCalls, 1);
 });
 
+// A virtual clock for the port checks: sleepFn and Date.now share it, and the earliest sleeper wakes first, so checks
+// that run at once take the longest one's time and checks one after the other take the sum.
+async function runOnVirtualClock(t, start) {
+  const originalDateNow = Date.now;
+  let now = 0;
+  const sleepers = [];
+  Date.now = () => now;
+  t.after(() => {
+    Date.now = originalDateNow;
+  });
+  const sleepFn = (ms) => new Promise((resolve) => sleepers.push({ at: now + ms, resolve }));
+  let settled = false;
+  const outcome = start(sleepFn).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  ).finally(() => {
+    settled = true;
+  });
+  while (!settled) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (settled || !sleepers.length) continue;
+    sleepers.sort((left, right) => left.at - right.at);
+    const next = sleepers.shift();
+    now = next.at;
+    next.resolve();
+  }
+  return { ...(await outcome), elapsedMs: now };
+}
+
+// Port 5201 is free at once; port 5202 stays owned for its first [busyPolls] polls (or always, with Infinity).
+function portCheckOptions(sleepFn, { busyPolls }) {
+  const polls = { 5201: 0, 5202: 0 };
+  const stopped = [];
+  return {
+    polls,
+    stopped,
+    options: {
+      timeoutMs: 15000,
+      pollIntervalMs: 250,
+      stablePollCount: 4,
+      readPortOwningProcessesFn(port) {
+        polls[port] += 1;
+        return port === 5202 && polls[port] <= busyPolls ? [4242] : [];
+      },
+      async probePortBindableFn() {
+        return true;
+      },
+      stopProcessTreeFn(pid) {
+        stopped.push(pid);
+      },
+      sleepFn,
+    },
+  };
+}
+
+test('ensurePortsReleased checks both ports at once: the busy one blocks, and the wait is the longer one, not the sum', async (t) => {
+  let check;
+  const { value, error, elapsedMs } = await runOnVirtualClock(t, (sleepFn) => {
+    check = portCheckOptions(sleepFn, { busyPolls: 5 });
+    return _private.ensurePortsReleased([5201, 5202], check.options);
+  });
+
+  assert.equal(error, undefined);
+  assert.equal(value, undefined);
+  // Each port under the same rule: four stable polls, and the busy port's owner stopped on each busy poll.
+  assert.deepEqual(check.polls, { 5201: 4, 5202: 9 });
+  assert.deepEqual(check.stopped, [4242, 4242, 4242, 4242, 4242]);
+  // The free port alone takes 3 sleeps (750 ms), the busy one 8 (2000 ms); one after the other would take 2750 ms.
+  assert.equal(elapsedMs, 2000);
+});
+
+test('ensurePortsReleased waits for every port, then names the one that stayed busy', async (t) => {
+  let check;
+  const { error } = await runOnVirtualClock(t, (sleepFn) => {
+    check = portCheckOptions(sleepFn, { busyPolls: Infinity });
+    return _private.ensurePortsReleased([5201, 5202], check.options);
+  });
+
+  assert.match(error.message, /Managed port 5202 was not reusable before startup/);
+  assert.doesNotMatch(error.message, /5201/);
+  assert.equal(check.polls[5201], 4);
+});
+
+test('ensurePortsReleased names every port that stayed busy', async () => {
+  await assert.rejects(
+    _private.ensurePortsReleased([5301, 5302], {
+      async ensurePortReleasedFn(port) {
+        throw new Error(`Managed port ${port} was not reusable before startup after 15000 ms.`);
+      },
+    }),
+    (error) => error instanceof AggregateError && /5301/.test(error.message) && /5302/.test(error.message),
+  );
+});
+
 test('ensurePortReleased fails closed after readiness polling is exhausted so callers cannot ignore false', async (t) => {
   const originalDateNow = Date.now;
   let currentTimeMs = 0;

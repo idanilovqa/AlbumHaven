@@ -20,7 +20,8 @@ const testInfo = (title, workers = 1) => ({ title, config: { workers } });
 test('declared resets name only the reset tables, and the declaring cases no longer list those writes', () => {
   assert.deepEqual(RESET_TABLES, [
     'app.user_client_layout_preferences', 'app.user_appearance_preferences', 'app.playback_last_played',
-    'app.saved_loops', 'app.saved_loop_orders', 'integration.listen_history',
+    'app.saved_loops', 'app.saved_loop_orders', 'integration.lastfm_settings', 'integration.lastfm_sessions',
+    'integration.listen_history', 'app.playback_claims',
   ]);
   const declaring = readJson('tests/ci/test-data-matrix.json').filter((row) => row.workerAccountReset);
   assert.ok(declaring.length >= 33, `${declaring.length} declaring cases`);
@@ -35,6 +36,11 @@ test('declared resets name only the reset tables, and the declaring cases no lon
     // Listen history is never reset under a Last.fm session: a case that connects one does not declare it.
     if (row.workerAccountReset.includes('integration.listen_history')) {
       assert.ok(!listed.some((violation) => violation.startsWith('integration.lastfm_sessions:')), row.case);
+    }
+    // A session goes back only with its settings, after the case has disconnected through the app. The settings
+    // alone are a case that saves them but never connects: a session it starts is unowned and fails the guard.
+    if (row.workerAccountReset.includes('integration.lastfm_sessions')) {
+      assert.ok(row.workerAccountReset.includes('integration.lastfm_settings'), row.case);
     }
   }
 });

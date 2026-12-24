@@ -1170,6 +1170,23 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
       and albums.album_key = %(album_key)s
 """
 
+# How an album's audio is held, by its key: the one file of a whole release (as the album-in-one-file reads it), or
+# the count of files that each play a run of the release's tracks; neither for any other album.
+_HELD_AS_SQL = _active_library_cte() + f"""
+    select coalesce(decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
+             and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id
+                    and {_NOT_LEFT_BEHIND_SQL}) = 1, false) as one_file,
+           jsonb_array_length(coalesce(({_FILE_RUNS_SQL})::jsonb, '[]'::jsonb)) as parts
+    from library.local_albums albums
+    left join library.local_album_musicbrainz_releases decision
+      on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    {_DISCOGS_RELEASE}
+    where albums.library_id = coalesce(%(library_id)s, (select library_id from active_library))
+      and albums.album_key = %(album_key)s
+"""
+# The files of one album read as runs of a release: more than any release has discs' worth of long files.
+_MOST_PARTS = 40
+
 # How many rows were decided, and their albums.
 _DECIDED_SQL = """
     select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{}'::text[]) as album_keys
@@ -1780,6 +1797,26 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if found.get("file_size_bytes") is not None else None,
                 "album_artist": credited_album_artist(list(_json(found.get("artist_credit")) or [])),
                 "part": int(part), "tracks": tracks, "written": written}
+
+    def album_songs(self, *, library_id: int | None, album_key: str) -> list[dict[str, object]]:
+        """The songs of an album held in one file or in a few long files, in the release's order, as
+        ``musicbrainz_one_file.plan_songs`` gives them, each with its file's ``part`` (0 for the album's one file).
+        Empty for any other album. Keyed: one statement for how the album is held, then one plan per file."""
+        from music_app.services.musicbrainz_one_file import plan_songs
+
+        with self._connect(self._database_url) as connection:
+            held = _row_mapping(connection.execute(
+                _HELD_AS_SQL, {"library_id": library_id, "album_key": str(album_key)}).fetchone())
+        if not held:
+            return []
+        parts = [0] if held.get("one_file") else list(range(1, min(int(held.get("parts") or 0), _MOST_PARTS) + 1))
+        songs: list[dict[str, object]] = []
+        for part in parts:
+            plan = self.one_file_plan(library_id=library_id, album_key=album_key, part=part)
+            if plan is None:
+                return []  # A file of the album is gone: its songs are not known whole.
+            songs.extend({**song, "part": part} for song in plan_songs(plan))
+        return songs
 
     def bonus_disc_item(self, *, album_key: str, bonus_key: str, value: str) -> dict[str, object] | None:
         """The bonus-disc item of ``album_key`` for ``bonus_key`` (its row's proposed ``value``), as

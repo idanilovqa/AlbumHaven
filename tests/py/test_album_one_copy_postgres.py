@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services.album_copies_wait import CopiesOutOfDate
 from music_app.services.album_one_copy_postgres import keep_one_copy, mark_copies, read_one_copy
+from music_app.services.problematic_index import queue_maintenance as _QUEUE_THE_PASS
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
@@ -162,3 +163,76 @@ def test_a_matching_job_reads_one_copy_and_waits_a_day_at_most_for_a_changed_alb
         mark_copies(connection, job, albums, library.config)
         connection.execute("update ops.metadata_enrichment_jobs set created_at = now(), priority = 100 where id = %s", (job,))
         mark_copies(connection, job, albums, library.config)
+
+
+def _waiting_job(library):
+    """Two copies of one album with stored results, then a change the results do not hold: a job and its albums."""
+    library.seed(*_copy(library, "Harbour"), *_copy(library, "Harbour mp3", suffix="mp3", seconds=(0, 0, 0, -6)))
+    _evaluate(library)
+    with _connect(library, setup=True) as connection:
+        job, albums = _job(connection)
+        connection.execute("select library.mark_problematic_album_dirty(library_id, id) from library.local_albums")
+    return job, albums
+
+
+def _mark_copies(library, job, albums):
+    with _connect(library, setup=True) as connection:
+        mark_copies(connection, job, albums, library.config)
+
+
+def test_many_waiting_jobs_queue_the_pass_as_one_worker_job(library, monkeypatch):
+    from music_app.services import problematic_index
+    from music_app.worker import job_store
+
+    job, albums = _waiting_job(library)
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    monkeypatch.setattr(problematic_index, "queue_maintenance", _QUEUE_THE_PASS)
+    store = job_store(library.config)
+    assert store.live_job(problematic_index.MAINTENANCE_JOB_KIND) is None, "nothing else has asked for the pass"
+    queued = set()
+    for _wait in range(3):
+        with pytest.raises(CopiesOutOfDate):
+            _mark_copies(library, job, albums)
+        queued.add(store.live_job(problematic_index.MAINTENANCE_JOB_KIND)["id"])
+    assert len(queued) == 1
+
+
+def test_a_job_does_not_wait_for_a_parked_pass_and_asks_for_none(library, monkeypatch):
+    from music_app.services import problematic_index
+
+    job, albums = _waiting_job(library)
+    asked = []
+    monkeypatch.setattr(problematic_index, "queue_maintenance", asked.append)
+    monkeypatch.setitem(problematic_index._PARKED_BACKFILLS, library.config["ALBUM_HAVEN_APP_DATABASE_URL"],
+                        (problematic_index.BUILDER_VERSION, "failed"))
+    _mark_copies(library, job, albums)
+    assert not asked and {track.get("copy") for track in albums[0]["tracks"]} == {None}
+
+
+def test_a_worker_with_no_app_open_runs_the_pass_a_waiting_job_asked_for(library, monkeypatch):
+    """Nothing but the wait asks: no save, no watcher pass, no status read. The worker's own lane then ends the wait."""
+    import time
+
+    from music_app.services import problematic_index
+    from music_app.worker import Registry, build_runner, job_store, load_registry
+
+    job, albums = _waiting_job(library)
+    monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
+    monkeypatch.setattr(problematic_index, "queue_maintenance", _QUEUE_THE_PASS)
+    with pytest.raises(CopiesOutOfDate):
+        _mark_copies(library, job, albums)
+    store = job_store(library.config)
+    queued = store.live_job(problematic_index.MAINTENANCE_JOB_KIND)
+    only_this_pass = Registry()
+    only_this_pass.add_kind(load_registry().kinds[problematic_index.MAINTENANCE_JOB_KIND])
+    worker = build_runner(library.config, mode="worker", roles=("projections",), registry=only_this_pass)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 120
+        while store.job_state(queued["id"])["state"] != "succeeded":
+            assert time.monotonic() < deadline, store.job_state(queued["id"])
+            time.sleep(0.2)
+    finally:
+        worker.stop(timeout_seconds=30)
+    _mark_copies(library, job, albums)
+    assert {track["copy"] for track in albums[0]["tracks"]} == {1, 2}, "each file names its copy again"

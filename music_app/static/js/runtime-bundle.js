@@ -38583,6 +38583,26 @@ async function watchSaveTask(taskId, context = {}) {
           structuralTagEditRequiresMountedGalleryChildReplacement
           && !finalizedAlbumsCoverOriginalMembership
         );
+        // A save that left a chosen file unsaved is drawn from the server's answer alone. The save's revision is
+        // committed before the gallery lists a new album, so an answer that shows one of the save's albums must
+        // show each of them the page showed; until then the page keeps what it drew and asks again.
+        const namesSameAlbum = (left, right) => {
+          const rightAliases = getAlbumRuntimeIdentityAliases(right);
+          return Array.from(getAlbumRuntimeIdentityAliases(left)).some((alias) => rightAliases.has(alias))
+            || albumsShareLogicalReleaseIdentity(left, right);
+        };
+        const savedAlbumsShown = finalizedAlbums.filter((saved) => (
+          preRefreshVisibleAlbums.some((visible) => namesSameAlbum(visible, saved))
+        ));
+        const answerListsTheSavedAlbumsItShows = (responseData) => {
+          if (!structuralPartialMembershipRequiresCanonicalRefresh) return true;
+          const answered = [
+            responseData?.primary_artist_groups, responseData?.family_artist_groups, responseData?.artist_groups,
+          ].flatMap((groups) => (Array.isArray(groups) ? groups : []))
+            .flatMap((group) => (Array.isArray(group?.albums) ? group.albums : []));
+          const listed = savedAlbumsShown.filter((saved) => answered.some((entry) => namesSameAlbum(entry, saved)));
+          return !listed.length || listed.length === savedAlbumsShown.length;
+        };
         let modalUpdatedAlbums = finalizedAlbums;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
@@ -38669,6 +38689,7 @@ async function watchSaveTask(taskId, context = {}) {
                   shouldApplyResponse: responseData => (
                     !mutationWasSuperseded()
                     && responseContainsCommittedInventoryMutation(responseData)
+                    && answerListsTheSavedAlbumsItShows(responseData)
                   ),
                 },
               ));

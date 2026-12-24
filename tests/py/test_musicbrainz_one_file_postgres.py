@@ -68,8 +68,10 @@ def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_
             " duration_seconds, metadata) select library_id, album_id, artist_id, 'rel-cedar-left', 'Harbor Gate',"
             " 1, 600, '{}'::jsonb from library.local_tracks where track_key = 'rel-cedar-1'")
         connection.execute(
-            "insert into library.local_track_files (track_id, library_root_id, private_path, scan_cache_stale)"
-            " select tracks.id, files.library_root_id, '/fixture-library/Old Copy/Amber Cedar.mp3', true"
+            # Stale as the scan cache marks it: the stale flag is generated from the file's metadata (0021).
+            "insert into library.local_track_files (track_id, library_root_id, private_path, metadata)"
+            " select tracks.id, files.library_root_id, '/fixture-library/Old Copy/Amber Cedar.mp3',"
+            " '{\"scan_cache\": {\"stale\": true}}'::jsonb"
             " from library.local_tracks tracks, library.local_track_files files"
             " join library.local_tracks live on live.id = files.track_id and live.track_key = 'rel-cedar-1'"
             " where tracks.track_key = 'rel-cedar-left'")

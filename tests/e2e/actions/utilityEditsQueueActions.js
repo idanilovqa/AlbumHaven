@@ -286,7 +286,7 @@ export class UtilityEditsQueueActions {
     const own = names.indexOf(kind);
     expect(own, 'the long kind is listed').toBeGreaterThanOrEqual(0);
     const below = names[own + 2];
-    expect(below, 'a kind below the row').toBeTruthy();
+    expect(below, `a kind two places below the long one (listed: ${names.join(', ')})`).toBeTruthy();
     const summary = this.utilityEditsQueueTab.kindSummary(below);
     await this.wheelUntilOnScreen(summary);
     const above = await this.readAnchor();

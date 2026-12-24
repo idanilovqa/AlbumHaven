@@ -943,7 +943,8 @@ export class CoverLookup extends BasePage {
     }, { modal: this.modalSelector, body: this.modalBodySelector });
   }
 
-  // NEW-LOOKUP-CARD: the notification titles in drawer order, in every painted frame.
+  // NEW-LOOKUP-CARD: what each notification is about (its second line's first part: the album of a cover card)
+  // in drawer order, in every painted frame.
   async startDrawerOrderObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- record the rendered drawer order per frame.
     return this.page.evaluateHandle((selectors) => {
@@ -958,13 +959,13 @@ export class CoverLookup extends BasePage {
         if (!running) return;
         const titles = Array.from(document.querySelectorAll(selectors.card))
           .filter(card => card.getClientRects().length)
-          .map(card => String(card.querySelector(selectors.title)?.textContent || '').trim());
+          .map(card => String(card.querySelector(selectors.byline)?.textContent || '').split(' · ')[0].trim());
         if (JSON.stringify(observation.samples.at(-1)) !== JSON.stringify(titles)) observation.samples.push(titles);
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
       return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector });
+    }, { card: this.taskCardSelector, byline: this.taskBylineWithinCardSelector });
   }
 
   async finishFrameObservation(handle) {
@@ -1002,7 +1003,7 @@ export class CoverLookup extends BasePage {
       const frame = () => {
         if (!running) return;
         const card = Array.from(document.querySelectorAll(selectors.card)).find(item => (
-          String(item.querySelector(selectors.title)?.textContent || '').includes(selectors.taskTitle)
+          String(item.querySelector(selectors.byline)?.textContent || '').includes(selectors.taskTitle)
         ));
         const status = String(card?.textContent || '').replace(/\s+/g, ' ').trim();
         if (observation.samples.at(-1) !== status) observation.samples.push(status);
@@ -1010,7 +1011,7 @@ export class CoverLookup extends BasePage {
       };
       requestAnimationFrame(frame);
       return observation;
-    }, { card: this.taskCardSelector, title: this.taskTitleWithinCardSelector, taskTitle });
+    }, { card: this.taskCardSelector, byline: this.taskBylineWithinCardSelector, taskTitle });
   }
 
   readOtherArtLocalPaths() {
@@ -1191,7 +1192,8 @@ export class CoverLookup extends BasePage {
   readTaskCardArtSlots() {
     // parity-check: allow-read-only-measurement-evaluate -- every rendered notification card's art slot as painted
     return this.page.locator(this.taskCardSelector).evaluateAll((cards, selectors) => cards.map((card) => {
-      const title = String(card.querySelector(selectors.title)?.textContent || '').trim();
+      // The album a cover card is about: its second line's first part.
+      const title = String(card.querySelector(selectors.byline)?.textContent || '').split(' · ')[0].trim();
       const slots = Array.from(card.querySelectorAll(selectors.slot));
       if (slots.length !== 1) return { title, kind: 'blank', slots: slots.length };
       const [slot] = slots;
@@ -1210,7 +1212,7 @@ export class CoverLookup extends BasePage {
         && mask !== 'none' && parseFloat(disc.width) > 0 && parseFloat(disc.height) > 0;
       return { title, kind: drawn && shown ? 'missing-disc' : 'blank', className: String(slot.className || ''), shown };
     }), {
-      title: this.taskTitleWithinCardSelector,
+      byline: this.taskBylineWithinCardSelector,
       slot: this.taskArtSlotWithinCardSelector,
       discClass: this.taskMissingArtDiscClass,
     });

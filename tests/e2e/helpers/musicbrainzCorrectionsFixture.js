@@ -76,8 +76,22 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " select stored.library_id, stored.album_key, 'title', 1, n, 'track ' || n, 'Track ' || n, 'case', 'auto'"
         " from library.local_album_musicbrainz_corrections stored cross join generate_series(1, 5) n"
         " where stored.album_key like 's4-correction::%%' and stored.auto_count = 0")
+    # Two short applied kinds listed after the long one ("case"): the first three synthetic albums get one
+    # punctuation and one spacing change each, so a kind's heading can be reached below the long kind.
     connection.execute(
-        "update library.local_album_musicbrainz_corrections set auto_count = 5, correction_count = correction_count + 5"
+        "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+        " track_number, current_value, proposed_value, kind, mode)"
+        " select stored.library_id, stored.album_key, 'title', 1, short.n, short.current, short.proposed, short.kind,"
+        "        'auto'"
+        " from library.local_album_musicbrainz_corrections stored cross join (values"
+        "   (6, 'Track 6 - Coda', 'Track 6: Coda', 'punctuation'), (7, 'Track  7', 'Track 7', 'spacing'))"
+        "   as short(n, current, proposed, kind)"
+        " where stored.album_key in ('s4-correction::00001', 's4-correction::00002', 's4-correction::00003')"
+        "   and stored.auto_count = 0")
+    connection.execute(
+        "update library.local_album_musicbrainz_corrections set"
+        "   auto_count = 5 + case when album_key <= 's4-correction::00003' then 2 else 0 end,"
+        "   correction_count = correction_count + 5 + case when album_key <= 's4-correction::00003' then 2 else 0 end"
         " where album_key like 's4-correction::%%' and auto_count = 0")
     synthetic_ids = [row["id"] for row in connection.execute(
         "select id from library.local_albums where album_key like 's4-correction::%%'").fetchall()]

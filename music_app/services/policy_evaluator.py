@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from music_app.services.capabilities import client_allows_action, grant_keys_for_action
+from music_app.services.capabilities import (
+    client_allows_action, grant_keys_for_action, role_grants_required_for_action,
+)
 from music_app.services.allowed_actions import PolicyDecision
 from music_app.services.current_actor import ActorState, CapabilityGrant
 from music_app.services.policy import PolicyContext
@@ -140,6 +142,12 @@ class PolicyEvaluator:
             return True, "account_self_service"
         if context.action == "system.admin":
             return False, "bootstrap_only"
+        role_grants = role_grants_required_for_action(context.action)
+        if role_grants and role_grants - {
+            grant.capability_key for grant in actor.capability_grants
+            if isinstance(grant, CapabilityGrant) and _scope_matches(grant, context)
+        }:
+            return False, "role_required"
         if any(
             _grant_matches(grant, context)
             for grant in actor.capability_grants

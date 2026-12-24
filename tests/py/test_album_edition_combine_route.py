@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.routes import api_wave_a_asgi_routes as routes
+from music_app.services.capabilities import capability_keys_for_roles
 from tests.py.asgi_testing import decode_json, run_asgi_request
 from tests.py.test_library_route_bounded_contracts import library_app  # noqa: F401 - fixture
 
@@ -127,7 +128,8 @@ def test_nothing_moves_while_tags_are_written_or_where_no_writer_runs(combine, c
 
 # Combine moves files: only the owner preset's library.files.move (with Edit Tags for the renames) may run it, on
 # the web or the desktop, never on a phone or TV.
-_MOVER = ("library.files.move", "library.files.edit_tags", "capability.admin")
+# Moving takes the Owner role itself: a grant of its own, without the role, moves nothing.
+_MOVER = (*capability_keys_for_roles(["owner"]), "library.files.move", "library.files.edit_tags", "capability.admin")
 
 
 def _app_as(actor, monkeypatch, calls):

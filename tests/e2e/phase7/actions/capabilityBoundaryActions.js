@@ -111,7 +111,10 @@ export async function assertCapabilityBoundary(page, profile, testInfo) {
   const boundaryKey = await galleryPage.albumCard.readRequestKeyByIdentity('Settings Navigation Fixture', 'Boundary Arrival', '2026');
   await card.click({ button: 'right' });
   if (profile.name === 'mobile') {
-    await expect(ui.galleryContextMenu).toBeHidden();
+    // A phone's long press offers the album's artists and nothing else.
+    await expect(ui.galleryContextMenu).toBeVisible();
+    await expect(ui.galleryContextMenu.locator('[data-album-card-action]:not([data-album-card-action="go-to-artist"])')).toHaveCount(0);
+    await expect(ui.galleryContextMenu.locator('[data-album-card-action="go-to-artist"]').first()).toBeVisible();
     await expect(ui.galleryFolder).toBeHidden();
     await expect(ui.galleryVersion).toBeHidden();
   } else {

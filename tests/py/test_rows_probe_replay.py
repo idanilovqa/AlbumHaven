@@ -336,7 +336,11 @@ WIDE = ANALYZES["analyze-wide"]
 LATE = {**WIDE, "local_albums": ((100, ("local_albums",)), (None, ("local_albums", *FILLED)))}
 STEPS = {**WIDE, "local_albums": tuple((rows, ("local_albums", *FILLED)) for rows in (100, 1000, None)),
          "local_album_featured_artists": tuple((rows, ("local_album_featured_artists",)) for rows in (100, 1000, None))}
+# One early step, at the size from which the planner prices the lookup by key below reading the whole table.
+EARLY = {**WIDE, "local_albums": tuple((rows, ("local_albums", *FILLED)) for rows in (300, None)),
+         "local_album_featured_artists": tuple((rows, ("local_album_featured_artists",)) for rows in (300, None))}
 VARIANTS = {
+    "early": (EARLY, "base", "grant"), "early+keyed": (EARLY, "keyed", "grant"), "early+function": (EARLY, "base", "function"),
     "late": (LATE, "base", "grant"), "steps": (STEPS, "base", "grant"), "wide+attention": (WIDE, "keyed-attention", "grant"),
     "late+keyed": (LATE, "keyed", "grant"), "steps+keyed": (STEPS, "keyed", "grant"),
     "steps+keyed+function": (STEPS, "keyed", "function"),
@@ -473,7 +477,7 @@ def scan_case(library, monkeypatch, capfd, case, limit_minutes):
         if state == "small":
             isolatedPostgres.settle_maintenance(library.setup_url)
         entries = one_track_albums(library, albums)
-        explains = [] if option in ("analyze-wide", "steps", "late") and case[-1] != "timed" else None
+        explains = [] if option in ("analyze-wide", "steps", "late", "early") and case[-1] != "timed" else None
         plain = option.removesuffix("-ungranted")
         analyzes = save_with_analyze(library, monkeypatch, out, plain, plain == option, explains) if plain in ANALYZES else []
         if case[-1] == "timed":

@@ -116,6 +116,13 @@ def save_json_file(path: Path | str, payload: object, *, sort_keys: bool = True)
 `;
 
 // `revoked_serials` before #152 (music_app/services/android_artifact_access.py), called per attestation.
+const SEEDED_SQLITE_STORE = `import sqlite3
+
+
+def open_store(path):
+    return sqlite3.connect(path)
+`;
+
 const SEEDED_REVOKED_SERIALS = `from __future__ import annotations
 
 import json
@@ -1155,6 +1162,14 @@ const DEFECTS = [
     file: 'music_app/services/seeded_revoked_serials.py',
     source: SEEDED_REVOKED_SERIALS,
     expected: /^rejected BI-16 structured-file-store:json-file-object \(json\.load\) at music_app\/services\/seeded_revoked_serials\.py:\d+ from py:music_app\/services\/seeded_revoked_serials\.py#revoked_serials$/,
+  },
+  {
+    // foobar2000's own databases may be opened by the two foobar2000 modules only: elsewhere SQLite is a file store.
+    id: 'BI-16 a SQLite file opened outside the foobar2000 modules',
+    language: 'py',
+    file: 'music_app/services/seeded_sqlite_store.py',
+    source: SEEDED_SQLITE_STORE,
+    expected: /^rejected BI-16 structured-file-store:sqlite3 \(sqlite3\.connect\) at music_app\/services\/seeded_sqlite_store\.py:\d+ from py:music_app\/services\/seeded_sqlite_store\.py#open_store$/,
   },
   {
     // The build manifest may be parsed only by `read_build_manifest`: a second reader is a file store.

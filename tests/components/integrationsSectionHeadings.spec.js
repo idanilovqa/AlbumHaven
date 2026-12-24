@@ -27,7 +27,7 @@ async function mountIntegrations(page, width, palette) {
   for (const name of STYLES) await page.addStyleTag({ path: path.join(staticRoot, 'css', name) });
   await page.evaluate(() => {
     window.state = { utility: {
-      foobarFormat: 'Playback Statistics XML', integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
+      integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
       librarySettings: { loaded: true, settings: { main_library_roots: [{ id: 'm1', path: 'Music' }] }, draft: null, error: '', allowedActions: { 'library.settings.manage': true } },
     } };
     window.getDetectedBrowserTimeZone = () => 'UTC';

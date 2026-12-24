@@ -120,6 +120,9 @@ def run_import_job(context) -> None:
                 _match(context, connection, account_id)
                 store.save_state(connection, account_id, last_error=None, plays_counted_at=read_at)
                 connection.commit()
+                # foobar2000 plays are compared with the history as it now stands, so none is counted twice.
+                from music_app.services.foobar_import import request_reconcile
+                request_reconcile(context.config, account_id)
                 delay = REFRESH_SECONDS
         except JobStopped:
             raise

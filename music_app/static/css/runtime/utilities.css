@@ -2053,6 +2053,8 @@
 .settings-playback-statistics dl { display: grid; gap: 12px; }
 .settings-playback-statistics dl > div { display: flex; gap: 24px; justify-content: space-between; }
 .settings-playback-statistics dd { margin: 0; }
+.settings-foobar-backward { display: flex; gap: 8px; align-items: center; }
+.settings-foobar-backward.is-disabled { opacity: .45; }
 .settings-foobar-format-menu { box-sizing: border-box; width: min(280px, calc(100vw - 16px)); display: flex; flex-direction: column; }
 /* The placed menu's max-height bounds the list; the list scrolls, not the anchored menu. */
 .settings-foobar-format-menu > .trigger-anchor-scroll { min-height: 0; max-height: none; }

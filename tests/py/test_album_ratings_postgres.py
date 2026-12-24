@@ -271,7 +271,7 @@ def test_file_tag_scan_uses_callers_transaction_ignores_absent_or_zero_and_rejec
     assert connection.transaction_entries == 0
     assert connection.transaction_exits == 0
     [(sql, params)] = _write_operations(connection)
-    assert "on conflict (account_id, library_id, album_key) do nothing" in sql
+    assert "on conflict (account_id, library_id, album_key) do update" in sql
     assert "unnest" in sql or "jsonb_to_recordset" in sql
     flattened_params = _flatten_values(params)
     assert "new-album" in flattened_params
@@ -318,7 +318,7 @@ def test_file_tag_scan_is_idempotent_and_null_rows_count_as_authority_skipped(
     assert len(_write_operations(connection)) == 2
     for sql, _params in _write_operations(connection):
         assert "rating is null" not in sql
-        assert "on conflict (account_id, library_id, album_key) do nothing" in sql
+        assert "on conflict (account_id, library_id, album_key) do update" in sql
 
 
 def test_file_tag_scan_deduplicates_logical_album_candidates_before_the_set_write(
@@ -374,7 +374,7 @@ def test_seed_sql_scopes_conflict_identity_by_account_library_and_album_key(
     assert "library.libraries.owner_account_id" in sql
     assert "library.local_albums.library_id = bootstrap_context.library_id" in sql
     assert "library.local_albums.album_key" in sql
-    assert "on conflict (account_id, library_id, album_key) do nothing" in sql
+    assert "on conflict (account_id, library_id, album_key) do update" in sql
 
 
 def test_seed_sql_types_source_parameters_for_postgres_parameter_inference(
@@ -450,7 +450,7 @@ def test_album_disc_key_normalizes_the_disc_tag(ratings_module, raw, number, exp
     assert ratings_module.album_disc_key(raw, number) == expected
 
 
-def test_scan_disc_seed_reuses_callers_transaction_and_never_overwrites(ratings_module):
+def test_scan_disc_seed_reuses_callers_transaction_and_follows_only_tag_ratings(ratings_module):
     connection = FakeConnection(
         disc_write_results=[[{"created": 1, "authority_skipped": 1, "failed": 0}]],
     )
@@ -479,8 +479,8 @@ def test_scan_disc_seed_reuses_callers_transaction_and_never_overwrites(ratings_
         "file_tag_scan",
     )
     assert "app.bootstrap_owners" in sql
-    assert "on conflict (account_id, library_id, album_key, disc_key) do nothing" in sql
-    assert "do update" not in sql
+    assert "on conflict (account_id, library_id, album_key, disc_key) do update" in sql
+    assert "where app.album_disc_ratings.provenance = 'file_tag_scan' and excluded.provenance = 'file_tag_scan'" in sql
 
 
 def test_scan_disc_seed_skips_the_database_without_candidates_and_rejects_unknown_sources(

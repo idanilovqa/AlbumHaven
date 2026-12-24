@@ -46,6 +46,7 @@ from music_app.services.app_logging import log_app_event
 from music_app.services.client_surfaces import resolve_client_surface_class
 from music_app.services.capability_ui import is_current_library_owner
 from music_app.services.cue_corrections import CueCorrectionError, CueCorrectionService
+from music_app.services import foobar_import
 from music_app.services.foobar_integrations import build_foobar_help_payload, build_foobar_integration_payload
 from music_app.services.lastfm import (
     LastfmError,
@@ -664,6 +665,75 @@ async def utilities_lastfm_scrobbles_submit(request: Request) -> JSONResponse:
 @router.get("/utilities/integrations/foobar/help")
 def utilities_foobar_help() -> JSONResponse:
     return JSONResponse(build_foobar_help_payload(build_asset_url=build_foobar_asset_url))
+
+
+async def _foobar_source_response(request: Request, scope) -> JSONResponse:
+    status = await run_in_threadpool(foobar_import.source_status, _app_config(request), scope.account_id)
+    can_manage = allowed_actions_for_request(
+        request, ("integration.foobar.manage",),
+    ).allows("integration.foobar.manage")
+    return JSONResponse({"ok": True, **status, "can_manage": can_manage})
+
+
+@router.get("/utilities/integrations/foobar/source")
+async def utilities_foobar_source_status(request: Request) -> JSONResponse:
+    return await _foobar_source_response(request, await history_scope_for_request(request))
+
+
+@router.post("/utilities/integrations/foobar/source")
+async def utilities_foobar_source_choose(request: Request) -> JSONResponse:
+    """Reads a foobar2000 folder or export on the server for its preview. Nothing is shown or applied before
+    the preview is accepted."""
+    scope = await history_scope_for_request(request)
+    payload = await _json_payload(request) or {}
+    try:
+        await run_in_threadpool(
+            foobar_import.choose_source, _app_config(request), scope.account_id, scope.library_id,
+            str(payload.get("location") or ""), str(payload.get("zone") or ""))
+    except foobar_import.FoobarSourceError as error:
+        return _json_response(({"ok": False, "error": str(error)}, 400))
+    return await _foobar_source_response(request, scope)
+
+
+@router.post("/utilities/integrations/foobar/source/import")
+async def utilities_foobar_source_import(request: Request) -> JSONResponse:
+    """Accepts the preview: the plays count from now on, and ratings and loves are applied."""
+    scope = await history_scope_for_request(request)
+    if not await run_in_threadpool(
+            foobar_import.change_source, _app_config(request), scope.account_id, imported_at=datetime.now(timezone.utc)):
+        return _json_response(({"ok": False, "error": "Choose a foobar2000 source first."}, 409))
+    return await _foobar_source_response(request, scope)
+
+
+@router.post("/utilities/integrations/foobar/source/sync")
+async def utilities_foobar_source_sync(request: Request) -> JSONResponse:
+    """Turns sync, and under it backward sync, on or off."""
+    scope = await history_scope_for_request(request)
+    payload = await _json_payload(request) or {}
+    fields: dict[str, object] = {}
+    if isinstance(payload.get("sync_enabled"), bool):
+        fields["sync_enabled"] = payload["sync_enabled"]
+        if not payload["sync_enabled"]:
+            fields["write_back_enabled"] = False
+    if isinstance(payload.get("write_back_enabled"), bool) and fields.get("sync_enabled", True):  # off with sync
+        fields["write_back_enabled"] = payload["write_back_enabled"]
+        if payload["write_back_enabled"]:
+            # Only listens from this moment on are written.
+            fields["write_back_since"] = datetime.now(timezone.utc)
+            fields["write_back_error"] = None
+    if not fields or not await run_in_threadpool(
+            foobar_import.change_source, _app_config(request), scope.account_id, **fields):
+        return _json_response(({"ok": False, "error": "This needs an imported foobar2000 source; backward sync "
+                                "also needs sync switched on and a foobar2000 folder."}, 409))
+    return await _foobar_source_response(request, scope)
+
+
+@router.post("/utilities/integrations/foobar/source/remove")
+async def utilities_foobar_source_remove(request: Request) -> JSONResponse:
+    """Undoes the import as a whole: its plays, and the ratings and loves it wrote that nobody changed since."""
+    scope = await history_scope_for_request(request)
+    await run_in_threadpool(foobar_import.remove_source, _app_config(request), scope.account_id)
+    return await _foobar_source_response(request, scope)
 
 
 @router.get("/utilities/integrations/foobar/assets/{asset_key}")

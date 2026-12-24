@@ -69,7 +69,7 @@ function loadHelpers(overrides = {}) {
   return context;
 }
 
-test('buildUtilityIntegrationDetail shows supported Foobar guidance and unavailable import', () => {
+test('buildUtilityIntegrationDetail shows the Foobar import section and its guidance', () => {
   const context = loadHelpers();
 
   const html = context.buildUtilityIntegrationDetail({
@@ -119,10 +119,8 @@ test('buildUtilityIntegrationDetail shows supported Foobar guidance and unavaila
 
   assert.match(html, /Foobar2000/);
   assert.match(html, /Read setup instructions/);
-  assert.match(html, /data-foobar-format-trigger/);
-  assert.match(html, /Playback Statistics XML/);
-  assert.match(html, /Import is unavailable in this build/);
-  assert.match(html, /data-foobar-import/);
+  assert.match(html, /data-foobar-source/);
+  assert.doesNotMatch(html, /Import is unavailable in this build/);
   assert.doesNotMatch(html, /Continuous Foobar sync|One-time import only/);
 
 });

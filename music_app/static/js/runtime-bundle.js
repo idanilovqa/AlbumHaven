@@ -6766,7 +6766,8 @@ function buildGalleryRatingHtml(config = {}) {
   const className = ['rating-row', config.interactive ? 'is-interactive' : '', config.className].filter(Boolean).join(' ');
   const label = escapeHtml(config.label || `Rated ${value} out of ${maximum}`);
   const text = value || config.interactive ? `<div class="rating-text">${value ? `${value}/${maximum}` : ''}</div>` : '';
-  const opening = `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"${dataAttributes}>`;
+  const note = config.note ? ` title="${escapeHtml(config.note)}"` : '';
+  const opening = `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"${dataAttributes}${note}>`;
   if (!config.interactive) return `${opening}<div class="stars" role="img" aria-label="${label}">${points}</div>${text}</div>`;
   // One keyboard stop for the whole rating. The button takes the stars' place where they are too small to hit.
   const valueText = value ? `${value} out of ${maximum}` : 'Not rated';
@@ -6909,8 +6910,14 @@ function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className =
   return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }
 
-function buildTrackRatingHtml({ identity, value = 0, title = '' }) {
+// `foobarTaste`: what foobar2000 holds where it differs from the song's own rating or love, said on hover.
+function buildTrackRatingHtml({ identity, value = 0, title = '', foobarTaste = null }) {
+  const differs = [
+    foobarTaste?.rating ? `rates this song ${foobarTaste.rating} out of 5` : '',
+    foobarTaste?.loved ? 'has it as loved' : '',
+  ].filter(Boolean).join(' and ');
   return buildGalleryRatingHtml({
+    note: differs ? `foobar2000 ${differs}. Album Haven keeps what you set here.` : '',
     value,
     maximum: 5,
     label: 'Song rating',
@@ -7100,7 +7107,12 @@ function buildAlbumRatingHtml(album, { className = '' } = {}) {
   const value = getAlbumCardRating(album) || 0;
   const albumKey = albumRatingKey(album);
   const interactive = Boolean(albumKey) && canManagePreferences('album');
+  // A rating set or cleared here stays; a different rating in the files' tags is only said on hover.
+  const tagRating = Number(album?.tag_album_rating);
+  const tagDiffers = album?.album_preference && 'rating' in album.album_preference
+    && Number.isInteger(tagRating) && tagRating >= 1 && tagRating <= 10 && tagRating !== value;
   return buildGalleryRatingHtml({
+    note: tagDiffers ? `The files' tags rate this album ${tagRating} out of 10. Album Haven keeps what you set here.` : '',
     value,
     maximum: 10,
     label: interactive ? 'Album rating' : value ? `Album rating ${value}/10` : 'Album unrated',
@@ -23896,6 +23908,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
           : { scrobble_count: item.track_scrobble_count }
       ),
       trackPopularity: item.track_popularity || {},
+      foobarTaste: item.foobar_taste || null,
       displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,
@@ -34067,7 +34080,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     { content: String(column.cell(track, index) || '') },
   ]));
   const preferenceCells = config.preferences ? {
-    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
+    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
     love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
@@ -34091,14 +34104,26 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   };
 }
 
-// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+// A song's plays, with a hover that says what each source counted. Plays of a title the artist used on several
+// albums are divided between them, and say so.
 function buildTrackPlaysHtml(stats) {
   const plays = Number(stats?.scrobble_count) || 0;
   if (!plays) return '';
-  const estimate = stats.estimated
-    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
-    : '';
-  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+  const count = (value, noun = 'play') => `${Number(value).toLocaleString('en-US')} ${noun}${Number(value) === 1 ? '' : 's'}`;
+  const sources = stats.play_sources;
+  const lines = [];
+  if (sources) {
+    if (sources.lastfm != null) lines.push(`Last.fm: ${count(sources.lastfm)}`);
+    const undated = Number(sources.undated) ? ` (${Number(sources.undated).toLocaleString('en-US')} without an exact time)` : '';
+    lines.push(`foobar2000: ${count(sources.foobar)}${undated}`);
+    if (sources.album_haven) lines.push(`Album Haven: ${count(sources.album_haven)}`);
+    const seenTwice = (Number(sources.lastfm) || 0) + Number(sources.foobar) + Number(sources.album_haven) - plays;
+    if (seenTwice > 0) lines.push(`${count(seenTwice)} seen by more than one of them, counted once.`);
+    if (Number(sources.uncertain)) lines.push(`${count(sources.uncertain)} matched by a looser time, counted once.`);
+  }
+  if (stats.estimated) lines.push('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.');
+  const title = lines.length ? ` title="${escapeHtml(lines.join('\n'))}"` : '';
+  return `<span class="album-track-table__plays"${title}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -35128,6 +35153,64 @@ function buildLastfmHistoryImportSection() {
     })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
 }
 
+// The foobar2000 source as its section shows it: choose a folder or export, check the preview, import, then sync.
+function buildFoobarSourceSection() {
+  const owner = state.utility.foobarSource || {};
+  const status = owner.status;
+  const button = options => window.ButtonComponent.renderButton(options);
+  const count = value => Number(value || 0).toLocaleString('en-US');
+  const heading = buildUtilitySectionHeading('Foobar2000');
+  const wrap = body => `<section class="library-settings-section settings-playback-statistics" data-foobar-source>${heading}${body}</section>`;
+  if (!status) return wrap('<p data-foobar-source-status>Checking the import...</p>');
+  const locked = Boolean(owner.busy) || status.can_manage !== true;
+  const error = status.error ? `<p class="utility-rule-album-meta" data-foobar-source-error>${escapeHtml(status.error)}</p>` : '';
+  const remove = label => button({ label, disabled: locked, attributes: { 'data-foobar-source-remove': '1' } });
+  if (status.phase === 'not_chosen') {
+    const draft = owner.draft || {};
+    const zone = draft.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
+    return wrap(`<p data-foobar-source-status>Give the foobar2000 folder (the one that holds metadb.sqlite), or an export file: Playback Statistics XML or a Text Tools text file. The folder holds the most: every exact play time foobar2000 kept.</p>
+      <label class="lastfm-inline-field"><span>Folder or export file</span><input class="utility-search-input" type="text" value="${escapeHtml(draft.location || '')}" data-foobar-source-field="location" autocomplete="off" placeholder="Path on the server" ${locked ? 'disabled' : ''}></label>
+      <label class="lastfm-inline-field"><span>Time zone of that computer</span><input class="utility-search-input" type="text" value="${escapeHtml(zone)}" data-foobar-source-field="zone" autocomplete="off" placeholder="Europe/Riga" ${locked ? 'disabled' : ''}></label>
+      ${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Reading...' : 'Read', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-choose': '1' } })}</div>`);
+  }
+  const preview = status.preview || {};
+  const source = `<p class="utility-rule-album-meta" data-foobar-source-location>${escapeHtml(status.location || '')}</p>`;
+  if (status.phase === 'removing') return wrap(`${source}<p data-foobar-source-status>Removing the import...</p>`);
+  if (preview.songs == null) {
+    const text = status.phase === 'failed' ? 'The source could not be read.'
+      : 'Reading foobar2000, matching its songs to your library and comparing plays with your other sources...';
+    return wrap(`${source}<p data-foobar-source-status>${escapeHtml(text)}</p>${error}<div class="settings-integration-actions">${remove('Cancel')}</div>`);
+  }
+  const corrected = Number(preview.corrected) ? `<div><dt>Play times corrected by an hour</dt><dd>${count(preview.corrected)}</dd></div>` : '';
+  const numbers = `<dl data-foobar-source-preview>
+      <div><dt>Songs in foobar2000</dt><dd>${count(preview.songs)}</dd></div>
+      <div><dt>Found in your library</dt><dd>${count(preview.matched)}</dd></div>
+      <div><dt>Plays</dt><dd>${count(preview.plays)}</dd></div>
+      <div><dt>Plays with an exact time</dt><dd>${count(preview.exact_times)}</dd></div>
+      <div><dt>Same play in another source, counted once</dt><dd>${count(preview.shared)}</dd></div>
+      <div><dt>Plays only foobar2000 has</dt><dd>${count(preview.only_foobar)}</dd></div>
+      <div><dt>Rated songs</dt><dd>${count(preview.rated)}</dd></div>${corrected}</dl>`;
+  if (!status.imported) {
+    return wrap(`${source}<p data-foobar-source-status>Nothing is changed yet. Import adds these plays to your counts and applies ratings and loved songs where you have not set your own.</p>
+      ${numbers}${error}<div class="settings-integration-actions">${button({ label: owner.busy ? 'Importing...' : 'Import', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-import': '1' } })}${remove('Cancel')}</div>`);
+  }
+  const folder = status.kind === 'folder';
+  const waiting = Number(status.write_back_waiting) || 0;
+  const backward = `<label class="settings-foobar-backward ${status.sync_enabled && folder ? '' : 'is-disabled'}">
+      <input type="checkbox" data-foobar-source-backward ${status.write_back_enabled ? 'checked' : ''} ${locked || !status.sync_enabled || !folder ? 'disabled' : ''}>
+      <span>Backward sync</span></label>
+    <p class="utility-rule-album-meta" data-foobar-backward-note>${folder
+      ? 'Plays you listen to in Album Haven from now on are written into foobar2000: the play count, last played and the exact time. Album Haven writes only while foobar2000 is closed, keeps a backup of its database first, and never counts such a play twice.'
+      : 'Backward sync needs the foobar2000 folder; an export file cannot be written to.'}${status.write_back_error ? ` <span data-foobar-backward-error>${escapeHtml(status.write_back_error)}</span>` : ''}${waiting ? ` <span data-foobar-backward-waiting>${count(waiting)} ${waiting === 1 ? 'play is' : 'plays are'} waiting for foobar2000 to close.</span>` : ''}</p>`;
+  return wrap(`${source}<p data-foobar-source-status>${escapeHtml(status.sync_enabled
+    ? (folder ? 'Imported. Album Haven looks for changes in foobar2000 about every minute.' : 'Imported. Album Haven watches the export\'s folder for a newer export.')
+    : 'Imported. Turn Sync on to keep following foobar2000.')}</p>
+    ${numbers}${error}
+    <div class="library-settings-move-policy-row">${buildGallerySwitchHtml({ id: 'foobar-source-sync', label: 'Sync', checked: status.sync_enabled, disabled: locked })}
+    ${backward}</div>
+    <div class="settings-integration-actions">${remove('Remove import')}</div>`);
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -35135,14 +35218,8 @@ function buildUtilityIntegrationDetail(item) {
     return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
-    const format = state.utility.foobarFormat || 'Playback Statistics XML';
-    return `<div class="utility-rule-detail">
-      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
-      <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
-      <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
-      ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
-      ${button({ label: 'Import', disabled: true, attributes: { 'data-foobar-import': '1' } })}</div>
-      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p>
+    return `<div class="utility-rule-detail">${buildFoobarSourceSection()}
+      <section class="library-settings-section">${buildUtilitySectionHeading('Setup')}
       <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
@@ -40530,8 +40607,6 @@ function handleLibrarySettingsClick(event) {
   if (browse) { event.preventDefault(); browseLibraryRootDraft(browse.getAttribute('data-browse-library-root'), Number(browse.getAttribute('data-library-root-index'))); return true; }
   const foobarHelp = event.target.closest('[data-foobar-help]');
   if (foobarHelp) { event.preventDefault(); openUtilityFoobarGuide(); return true; }
-  const foobarFormat = event.target.closest('[data-foobar-format-trigger]');
-  if (foobarFormat) { event.preventDefault(); openUtilityFoobarFormats(foobarFormat); return true; }
   const addLibraryRootButton = event.target.closest('[data-add-library-root]');
   if (addLibraryRootButton) {
     event.preventDefault();
@@ -40870,13 +40945,6 @@ async function openUtilityFoobarGuide() {
 
 let utilityFoobarFormatCleanup = null;
 let utilityChoiceTrigger = null;
-function openUtilityFoobarFormats(trigger) {
-  return openUtilityChoiceDropdown(trigger, {
-    formats: ['Playback Statistics XML', 'Text Tools — standard', 'Text Tools — enhanced'],
-    selected: state.utility.foobarFormat || 'Playback Statistics XML', label: 'Foobar export format',
-    onSelect: value => { state.utility.foobarFormat = value; },
-  });
-}
 function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, viewportBottom) {
   const gap = 4;
   const height = Math.max(80, Number(menuHeight) || 0);
@@ -45915,6 +45983,44 @@ async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   }
 }
 
+// The foobar2000 section, read from the source's row while the section is on screen. A first read runs for a
+// while, so the section follows it. `action` posts one of the section's actions first.
+async function loadFoobarSource({ action = '', body = {} } = {}) {
+  const owner = state.utility.foobarSource = state.utility.foobarSource || {};
+  const section = () => document.querySelector('#utility-modal [data-foobar-source]');
+  const show = () => {
+    if (section()) section().outerHTML = buildFoobarSourceSection();
+  };
+  clearTimeout(owner.timer);
+  if (!section()) return;
+  if (action) {
+    owner.busy = true;
+    show();
+  }
+  const path = `/utilities/integrations/foobar/source${{ choose: '', import: '/import', sync: '/sync', remove: '/remove' }[action] || ''}`;
+  try {
+    const response = await fetch(path, action ? {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    } : { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the foobar2000 import.');
+    owner.status = data;
+    if (action === 'remove') owner.draft = {};
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to read the foobar2000 import.', error);
+    owner.status = { ...(owner.status || { phase: 'not_chosen', can_manage: true }), error: String(error.message || error) };
+  }
+  owner.busy = false;
+  show();
+  const status = owner.status;
+  const working = ['reading', 'removing'].includes(status.phase) || (status.phase === 'preview' && status.imported);
+  if (section()?.offsetParent && (working || Number(status.write_back_waiting))) {
+    owner.timer = setTimeout(loadFoobarSource, working ? 2000 : 30000);
+  }
+}
+
 async function loadUtilityIntegrations(force = false) {
   if (state.utility.integrationsLoading) return state.utility.integrationsLoadPromise;
   if (state.utility.integrationsLoaded && !force) {
@@ -45922,6 +46028,7 @@ async function loadUtilityIntegrations(force = false) {
     const lastfm = state.utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
     void loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
     if (lastfm?.connected) void loadLastfmHistoryImport();
+    void loadFoobarSource();
     return;
   }
   state.utility.integrationsLoading = true;
@@ -45941,6 +46048,7 @@ async function loadUtilityIntegrations(force = false) {
       renderUtilityModalContent();
       void loadLastfmScrobbleSummary(lastfm);
       if (lastfm?.connected) void loadLastfmHistoryImport();
+      void loadFoobarSource();
     } catch (error) {
       console.error('[AlbumHaven][Integrations] Failed to load integrations.', error);
       state.utility.integrations = [];
@@ -46476,6 +46584,8 @@ async function disconnectLastfmIntegration() {
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
     clearTimeout(state.utility.lastfmHistory?.timer);
     state.utility.lastfmHistory = {};
+    clearTimeout(state.utility.foobarSource?.timer);
+    state.utility.foobarSource = {};
     invalidateLastfmScrobbleSummary();
     renderUtilityModalContent();
     showToast('Last.fm disconnected.', 'success', 2600);
@@ -60148,6 +60258,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
         trackStats: trackRow?.track_stats || {},
+        foobarTaste: trackRow?.foobar_taste || null,
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -70817,6 +70928,7 @@ async function handleUtilityBootstrapClick(event) {
         if (handled) return;
         state.utility.selectedIntegrationKey = integrationKey;
         renderUtilityModalContent();
+        void loadFoobarSource();
       });
       return;
     }
@@ -70825,6 +70937,7 @@ async function handleUtilityBootstrapClick(event) {
     }
     state.utility.selectedIntegrationKey = integrationKey;
     renderUtilityModalContent();
+    void loadFoobarSource();
     return;
   }
 
@@ -70863,6 +70976,38 @@ async function handleUtilityBootstrapClick(event) {
   const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
   if (unloveRemoved) {
     await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+    return;
+  }
+
+  const foobarSection = event.target.closest('[data-foobar-source]');
+  if (foobarSection) {
+    const owner = state.utility.foobarSource = state.utility.foobarSource || {};
+    const field = name => String(foobarSection.querySelector(`[data-foobar-source-field="${name}"]`)?.value || '').trim();
+    const sync = event.target.closest('#foobar-source-sync');
+    const backward = event.target.closest('[data-foobar-source-backward]');
+    if (event.target.closest('[data-foobar-source-choose]')) {
+      event.preventDefault();
+      owner.draft = { location: field('location'), zone: field('zone') };
+      await loadFoobarSource({ action: 'choose', body: owner.draft });
+    } else if (event.target.closest('[data-foobar-source-import]')) {
+      event.preventDefault();
+      await loadFoobarSource({ action: 'import' });
+    } else if (event.target.closest('[data-foobar-source-remove]')) {
+      event.preventDefault();
+      // A preview holds nothing of the account's yet; an import does.
+      if (!owner.status?.imported || await showAppConfirmDialog({
+        title: 'Remove the foobar2000 import?',
+        message: 'Its plays leave your counts, and ratings and loved songs it set are taken back where you have not changed them since. foobar2000 itself is not touched.',
+        cancelLabel: 'Cancel',
+        acceptLabel: 'Remove import',
+        danger: true,
+      })) await loadFoobarSource({ action: 'remove' });
+    } else if (sync) {
+      event.preventDefault();
+      await loadFoobarSource({ action: 'sync', body: { sync_enabled: sync.getAttribute('aria-checked') !== 'true' } });
+    } else if (backward) {
+      await loadFoobarSource({ action: 'sync', body: { write_back_enabled: backward.checked } });
+    }
     return;
   }
 

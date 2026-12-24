@@ -88,14 +88,14 @@ for (const deviceScaleFactor of [1, 1.25, 2]) {
         await actions.closePeriod();
       });
 
-      await stepLogger.step('Settings choice dropdown: Integrations, Foobar2000 import format', async () => {
+      await stepLogger.step('Settings choice dropdown: Integrations, Library destination', async () => {
         await utilityTabBarActions.openTab('integrations');
         await utilityIntegrationsActions.waitForReady();
-        await new SettingsIntegrations(page).navigation('Foobar2000').click();
-        await actions.toggleFoobarFormat();
+        await new SettingsIntegrations(page).navigation('Library').click();
+        await actions.toggleSettingsChoice();
         await expectJoinedOutline(page,
-          { name: 'Foobar2000 import format', trigger: dropdowns.foobarFormatTrigger, surface: dropdowns.foobarFormatMenu }, label);
-        await actions.toggleFoobarFormat();
+          { name: 'Library destination', trigger: dropdowns.settingsChoiceTrigger, surface: dropdowns.settingsChoiceMenu }, label);
+        await actions.toggleSettingsChoice();
       });
 
       await utilityTabBarActions.openTab('problematic-files');

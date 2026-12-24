@@ -9940,6 +9940,29 @@
       "rollback": "Revert the queued Submit and its progress poller; Submit then waits for the request that sends every pending scrobble."
     },
     {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource",
+      "action": "Read the foobar2000 import's section or post one of its actions, and follow a running read every few seconds while the Integrations page is open",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource:request:fetch",
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadFoobarSource:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/foobar/source*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport",
       "action": "Read or start the Last.fm history import and follow a running one every few seconds while the Integrations page is open",
       "entrypoints": [
@@ -14300,6 +14323,91 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_choose",
+      "action": "Serve POST /utilities/integrations/foobar/source: store the chosen folder or export and queue its read",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_choose:route:POST /utilities/integrations/foobar/source"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_import",
+      "action": "Serve POST /utilities/integrations/foobar/source/import: accept the preview on the source row and queue the run that applies it",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_import:route:POST /utilities/integrations/foobar/source/import"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_remove",
+      "action": "Serve POST /utilities/integrations/foobar/source/remove: mark the source row for removal and queue the run that undoes the import",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_remove:route:POST /utilities/integrations/foobar/source/remove"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_status",
+      "action": "Serve GET /utilities/integrations/foobar/source: the account's source row and its count of plays waiting to be written",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_status:route:GET /utilities/integrations/foobar/source"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/api_wave_b_asgi_routes.py#utilities_foobar_source_sync",
+      "action": "Serve POST /utilities/integrations/foobar/source/sync: switch sync or backward sync on the source row",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_b_asgi_routes.py#utilities_foobar_source_sync:route:POST /utilities/integrations/foobar/source/sync"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_b_asgi_routes.py",
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/api_wave_b_asgi_routes.py#utilities_integrations",
       "action": "Serve GET /utilities/integrations",
       "entrypoints": [
@@ -18495,6 +18603,75 @@
       "rollback": "The worker's job lists each library folder once and writes each root in one statement, as the in-process walk does; a stat or open per file, or a write per folder, fails its budgets. Reverting (or BACKGROUND_MODE=inprocess) runs the walk on web's own thread again."
     },
     {
+      "id": "py:services/foobar_import.py#_reconcile",
+      "action": "Compare the foobar2000 plays of the changed songs' artists with Last.fm's and Album Haven's own, and store each song's numbers; every song only on the first read or when the Last.fm history was counted again",
+      "entrypoints": [
+        "py:music_app/services/foobar_import.py#_reconcile:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/foobar_import.py",
+        "music_app/services/foobar_store.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/foobar_import.py#request_reconcile",
+      "action": "Queue one account's foobar2000 run after its Last.fm history changed: one read by key and one keyed job upsert",
+      "entrypoints": [
+        "py:music_app/services/foobar_import.py#request_reconcile:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/foobar_import.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/foobar_import.py#run_sync_job",
+      "action": "Read an account's foobar2000 folder or export in the worker when its file changed: the first read stores, matches and compares everything once (a backfill with progress on the job row), later reads only the records whose numbers changed and their songs; a source marked for removal is undone and deleted instead",
+      "entrypoints": [
+        "py:music_app/services/foobar_import.py#run_sync_job:worker:job:job foobar.sync"
+      ],
+      "owners": [
+        "music_app/services/foobar_import.py",
+        "music_app/services/foobar_store.py",
+        "music_app/services/foobar_taste.py",
+        "music_app/services/foobar_write_back.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "filesystem_enumerations": 1,
+        "open_calls": 0,
+        "stat_calls": 6,
+        "pool_leases": 1
+      },
+      "growth": {
+        "metric": "stat_calls",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_foobar_import_postgres.py::test_a_run_that_finds_nothing_new_does_the_same_work_in_a_small_and_a_large_import",
+      "testIdentity": "test_a_run_that_finds_nothing_new_does_the_same_work_in_a_small_and_a_large_import",
+      "rollback": "Revert the foobar2000 import: migration 0750's tables are dropped as its header says and the foobar.sync job kind goes with the code; no other data changes."
+    },
+    {
       "id": "py:services/foreground_requests.py#ForegroundRequestMiddleware.__call__",
       "action": "Count each HTTP request as in flight from its arrival until its response starts, so background warm-up steps aside",
       "entrypoints": [
@@ -20521,6 +20698,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/play_reconciliation.py#reconcile",
+      "action": "Pair the plays of the recordings it is given, in memory; it reads and writes nothing",
+      "entrypoints": [
+        "py:music_app/services/play_reconciliation.py#reconcile:reconciler:name"
+      ],
+      "owners": [
+        "music_app/services/play_reconciliation.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
       "proof": "static"
     },
     {

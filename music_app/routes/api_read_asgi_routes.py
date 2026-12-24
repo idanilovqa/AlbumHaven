@@ -226,12 +226,14 @@ def _project_album_payload_for_request(
 def _project_imported_plays_for_request(request: Request, payload: object) -> object:
     """An album's and a playlist's rows carry the library owner's imported Last.fm plays from their own query.
     Loose Tracks rows come from a stored list, so they get the reader's plays here; another member gets their own
-    on every row, and never the owner's estimate mark or love note. One read by the songs' keys; the payload may
-    be a shared cache entry, so changed rows are copied."""
+    on every row, and never the owner's estimate mark or love note. Every song row then gets the reader's
+    foobar2000 numbers once those are imported. Reads by the songs' keys; the payload may be a shared cache
+    entry, so changed rows are copied."""
     actor = request.state.current_actor
-    track_list_keys = _LOOSE_TRACK_LIST_KEYS if is_current_library_owner(actor) \
-        else _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
+    track_list_keys = _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
+    lastfm_keys = _LOOSE_TRACK_LIST_KEYS if is_current_library_owner(actor) else track_list_keys
     refs: set[str] = set()
+    lastfm_refs: set[str] = set()
 
     def collect(value: object) -> None:
         if isinstance(value, list):
@@ -240,37 +242,48 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         elif isinstance(value, dict):
             for key, nested in value.items():
                 if key in track_list_keys and isinstance(nested, list):
-                    refs.update(str(row.get("path") or "") for row in nested if isinstance(row, dict))
+                    paths = {str(row.get("path") or "") for row in nested if isinstance(row, dict)}
+                    refs.update(paths)
+                    if key in lastfm_keys:
+                        lastfm_refs.update(paths)
                 else:
                     collect(nested)
 
     collect(payload)
     refs.discard("")
+    lastfm_refs.discard("")
     if not refs:
         return payload
-    from music_app.services.lastfm_history_import import imported_track_plays
+    from music_app.services.foobar_import import combined_track_plays
 
     try:
-        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, sorted(refs))
+        plays = combined_track_plays(_app_config(request), actor.account_id, actor.current_library_id,
+                                     sorted(refs), sorted(lastfm_refs))
     except Exception:
         # Missing plays never block a page.
         logging.getLogger(__name__).exception("Could not load the imported plays.")
         plays = {}
 
-    def for_member(row: object) -> object:
-        if not isinstance(row, dict):
-            return row
+    def for_member(row: dict[str, object], lastfm: object) -> dict[str, object]:
         stats = dict(row.get("track_stats") or {})
         owners = "estimated" in stats or "lastfm_love_removed_on" in row
-        if row.get("path") not in plays and not owners:
+        if not lastfm and not owners:
             return row
         stats.pop("estimated", None)
         changed = {key: value for key, value in row.items() if key != "lastfm_love_removed_on"}
-        if row.get("path") in plays:
-            stats["scrobble_count"], stats["estimated"], removed_on = plays[row["path"]]
+        if lastfm:
+            stats["scrobble_count"], stats["estimated"], removed_on = lastfm
             # The day a love of the song was found removed on Last.fm, while it is still loved here.
             changed["lastfm_love_removed_on"] = removed_on and removed_on.isoformat()
         return {**changed, "track_stats": stats}
+
+    def projected_row(row: object, with_lastfm: bool) -> object:
+        if not isinstance(row, dict):
+            return row
+        found = plays.get(row.get("path")) or {}
+        if with_lastfm:
+            row = for_member(row, found.get("lastfm"))
+        return _with_foobar_numbers(row, found) if found.get("foobar") or found.get("taste") else row
 
     def project(value: object) -> object:
         if isinstance(value, list):
@@ -281,7 +294,7 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         changes: dict[str, object] = {}
         for key, item in value.items():
             if key in track_list_keys and isinstance(item, list):
-                rows = [for_member(row) for row in item]
+                rows = [projected_row(row, key in lastfm_keys) for row in item]
                 if any(a is not b for a, b in zip(rows, item)):
                     changes[key] = rows
             elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
@@ -289,6 +302,21 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         return {**value, **changes} if changes else value
 
     return project(payload)
+
+
+def _with_foobar_numbers(row: dict[str, object], found: dict[str, object]) -> dict[str, object]:
+    """A song row with the plays only foobar2000 saw added to its total; `play_sources` says what each source
+    counted, for the hover. The row's own number is the reader's Last.fm plays once that history is imported
+    (the row then carries `estimated`), else what Album Haven counted itself."""
+    foobar, taste = found.get("foobar"), found.get("taste")
+    stats = dict(row.get("track_stats") or {})
+    if foobar:
+        shown = int(stats.get("scrobble_count") or 0)
+        stats["play_sources"] = {
+            "lastfm": shown if "estimated" in stats else None, "foobar": foobar["foobar_plays"],
+            "album_haven": foobar["own_plays"], "undated": foobar["undated"], "uncertain": foobar["uncertain"]}
+        stats["scrobble_count"] = shown + foobar["only_foobar"]
+    return {**row, "track_stats": stats, **({"foobar_taste": taste} if taste else {})}
 
 
 # Projected separately, with their references, by _project_non_album_tracks_for_request.

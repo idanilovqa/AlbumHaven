@@ -252,8 +252,6 @@ function handleLibrarySettingsClick(event) {
   if (browse) { event.preventDefault(); browseLibraryRootDraft(browse.getAttribute('data-browse-library-root'), Number(browse.getAttribute('data-library-root-index'))); return true; }
   const foobarHelp = event.target.closest('[data-foobar-help]');
   if (foobarHelp) { event.preventDefault(); openUtilityFoobarGuide(); return true; }
-  const foobarFormat = event.target.closest('[data-foobar-format-trigger]');
-  if (foobarFormat) { event.preventDefault(); openUtilityFoobarFormats(foobarFormat); return true; }
   const addLibraryRootButton = event.target.closest('[data-add-library-root]');
   if (addLibraryRootButton) {
     event.preventDefault();
@@ -592,13 +590,6 @@ async function openUtilityFoobarGuide() {
 
 let utilityFoobarFormatCleanup = null;
 let utilityChoiceTrigger = null;
-function openUtilityFoobarFormats(trigger) {
-  return openUtilityChoiceDropdown(trigger, {
-    formats: ['Playback Statistics XML', 'Text Tools — standard', 'Text Tools — enhanced'],
-    selected: state.utility.foobarFormat || 'Playback Statistics XML', label: 'Foobar export format',
-    onSelect: value => { state.utility.foobarFormat = value; },
-  });
-}
 function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, viewportBottom) {
   const gap = 4;
   const height = Math.max(80, Number(menuHeight) || 0);

@@ -20,20 +20,20 @@ BATCH_ROWS = 5000
 BUSY_SECONDS = 2.0
 _LOOKUP_ROWS = 500
 
-_STATISTICS = f"metadb_index_{STATISTICS_ID.replace('-', '_')}"
-_PLAY_TIMES = f"metadb_index_{PLAY_TIMES_ID.replace('-', '_')}"
+STATISTICS_TABLE = f"metadb_index_{STATISTICS_ID.replace('-', '_')}"
+PLAY_TIMES_TABLE = f"metadb_index_{PLAY_TIMES_ID.replace('-', '_')}"
 # Count, unused, first played, last played, added, rating, unused.
-_STATISTICS_VALUE = struct.Struct("<IIQQQii")
+STATISTICS_VALUE = struct.Struct("<IIQQQii")
 # Version, own times, Last.fm times, unused. The times follow in that order.
-_PLAY_TIMES_HEADER = struct.Struct("<IIII")
+PLAY_TIMES_HEADER = struct.Struct("<IIII")
 _KEY_START, _KEY_END = -(2**63), 2**63 - 1
 
 
 def read_foobar_folder(folder: Path) -> FoobarSource:
     """Every song with a play, an exact play time or a rating, and every loved song."""
-    with closing(_open(folder / "metadb.sqlite")) as connection:
+    with closing(open_read_only(folder / "metadb.sqlite")) as connection:
         _require_version(connection, "SELECT value FROM config WHERE key = 'version'", "metadb.sqlite")
-        values = {key: _song_values(value) for key, value in _batches(connection, _STATISTICS)}
+        values = {key: _song_values(value) for key, value in _batches(connection, STATISTICS_TABLE)}
         times, unassigned = _times_by_song(connection)
         kept = [key for key, (count, _, _, rating) in values.items() if count or rating or key in times]
         files = _files_by_key(connection, kept)
@@ -42,7 +42,7 @@ def read_foobar_folder(folder: Path) -> FoobarSource:
         count, first, last, rating = values[key]
         own, lastfm = times.get(key, ((), ()))
         songs.append(FoobarSong(
-            record_id=_record_id(key), files=files.get(key, ()), play_count=count, first_played=first,
+            record_id=record_id_of(key), files=files.get(key, ()), play_count=count, first_played=first,
             last_played=last, rating=rating, play_times=own, lastfm_times=lastfm))
     loves, unreadable = _read_loves(folder / "customdb_sqlite.db")
     return FoobarSource(tuple(songs), loves, unreadable, unassigned)
@@ -50,12 +50,12 @@ def read_foobar_folder(folder: Path) -> FoobarSource:
 
 def read_song_files(folder: Path, record_ids: Iterable[str]) -> dict[str, tuple[FoobarFile, ...]]:
     """The files behind the record IDs of an XML export. IDs foobar2000 no longer knows are left out."""
-    keys = [_key(record_id) for record_id in record_ids]
-    with closing(_open(folder / "metadb.sqlite")) as connection:
-        return {_record_id(key): files for key, files in _files_by_key(connection, keys).items()}
+    keys = [key_of(record_id) for record_id in record_ids]
+    with closing(open_read_only(folder / "metadb.sqlite")) as connection:
+        return {record_id_of(key): files for key, files in _files_by_key(connection, keys).items()}
 
 
-def _open(path: Path) -> sqlite3.Connection:
+def open_read_only(path: Path) -> sqlite3.Connection:
     if not path.is_file():
         raise FoobarFormatError(f"{path.name} was not found. Choose the foobar2000 profile folder.")
     address = path.resolve().as_posix()
@@ -101,36 +101,36 @@ def _lookup(connection: sqlite3.Connection, query: str, values: Iterable[object]
 
 
 def _song_values(value: bytes) -> tuple[int, datetime | None, datetime | None, int | None]:
-    if value is None or len(value) != _STATISTICS_VALUE.size:
+    if value is None or len(value) != STATISTICS_VALUE.size:
         raise FoobarFormatError("Playback Statistics uses an unknown layout.")
-    count, _, first, last, _, rating, _ = _STATISTICS_VALUE.unpack(value)
+    count, _, first, last, _, rating, _ = STATISTICS_VALUE.unpack(value)
     return count, filetime_to_datetime(first), filetime_to_datetime(last), None if rating == -1 else stars(rating)
 
 
 def _play_times(value: bytes) -> tuple[tuple[datetime, ...], tuple[datetime, ...]]:
-    if value is None or len(value) < _PLAY_TIMES_HEADER.size:
+    if value is None or len(value) < PLAY_TIMES_HEADER.size:
         raise FoobarFormatError("Enhanced Playback Statistics uses an unknown layout.")
-    version, own, lastfm, _ = _PLAY_TIMES_HEADER.unpack_from(value)
-    if version != 1 or len(value) != _PLAY_TIMES_HEADER.size + 8 * (own + lastfm):
+    version, own, lastfm, _ = PLAY_TIMES_HEADER.unpack_from(value)
+    if version != 1 or len(value) != PLAY_TIMES_HEADER.size + 8 * (own + lastfm):
         raise FoobarFormatError("Enhanced Playback Statistics uses an unknown layout.")
-    times = [filetime_to_datetime(time) for time in struct.unpack_from(f"<{own + lastfm}Q", value, _PLAY_TIMES_HEADER.size)]
+    times = [filetime_to_datetime(time) for time in struct.unpack_from(f"<{own + lastfm}Q", value, PLAY_TIMES_HEADER.size)]
     return tuple(filter(None, times[:own])), tuple(filter(None, times[own:]))
 
 
 def _times_by_song(connection: sqlite3.Connection) -> tuple[dict[int, tuple], int]:
     """Exact times by statistics key. The two components number songs differently and meet at the file."""
-    if not _rows(connection, "SELECT 1 FROM sqlite_master WHERE name = ?", (f"{_PLAY_TIMES}_data",)):
+    if not _rows(connection, "SELECT 1 FROM sqlite_master WHERE name = ?", (f"{PLAY_TIMES_TABLE}_data",)):
         return {}, 0
     times = {}
-    for key, value in _batches(connection, _PLAY_TIMES):
+    for key, value in _batches(connection, PLAY_TIMES_TABLE):
         own, lastfm = _play_times(value)
         if own:  # Scrobbles alone are no foobar2000 play.
             times[key] = own, lastfm
     key_by_file = {filename: key for key, filename in _lookup(
-        connection, f"SELECT key, filename FROM {_PLAY_TIMES} WHERE key IN ({{}})", times)}
+        connection, f"SELECT key, filename FROM {PLAY_TIMES_TABLE} WHERE key IN ({{}})", times)}
     songs: dict[int, set[int]] = {key: set() for key in times}
     for song, filename in _lookup(
-            connection, f"SELECT key, filename FROM {_STATISTICS} WHERE filename IN ({{}})", key_by_file):
+            connection, f"SELECT key, filename FROM {STATISTICS_TABLE} WHERE filename IN ({{}})", key_by_file):
         songs[key_by_file[filename]].add(song)
     found: dict[int, tuple] = {}
     unassigned = 0
@@ -146,7 +146,7 @@ def _times_by_song(connection: sqlite3.Connection) -> tuple[dict[int, tuple], in
 
 def _files_by_key(connection: sqlite3.Connection, keys: Iterable[int]) -> dict[int, tuple[FoobarFile, ...]]:
     files: dict[int, tuple[FoobarFile, ...]] = {}
-    for key, filename in _lookup(connection, f"SELECT key, filename FROM {_STATISTICS} WHERE key IN ({{}})", keys):
+    for key, filename in _lookup(connection, f"SELECT key, filename FROM {STATISTICS_TABLE} WHERE key IN ({{}})", keys):
         subsong, _, address = filename.partition("+")
         if not subsong.isdecimal() or not address:
             raise FoobarFormatError("metadb.sqlite names its files in an unknown way.")
@@ -157,7 +157,7 @@ def _files_by_key(connection: sqlite3.Connection, keys: Iterable[int]) -> dict[i
 def _read_loves(path: Path) -> tuple[tuple[FoobarLove, ...], int]:
     if not path.is_file():
         return (), 0
-    with closing(_open(path)) as connection:
+    with closing(open_read_only(path)) as connection:
         _require_version(connection, "SELECT ver FROM database_version", path.name)
         rows = _rows(connection, "SELECT url FROM quicktag WHERE fieldname = 'FAVORITE_DB' AND value = '1'")
     names = [url.rsplit(";;", 3)[-3:] for url, in rows]
@@ -165,10 +165,10 @@ def _read_loves(path: Path) -> tuple[tuple[FoobarLove, ...], int]:
     return loves, len(rows) - len(loves)
 
 
-def _record_id(key: int) -> str:
+def record_id_of(key: int) -> str:
     return f"{key % 2**64:016x}"
 
 
-def _key(record_id: str) -> int:
+def key_of(record_id: str) -> int:
     value = int(record_id, 16)
     return value - 2**64 if value > _KEY_END else value

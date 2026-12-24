@@ -528,11 +528,10 @@ test('playlist integration exposes only one disabled Import control',()=>{
  assert.doesNotMatch(html,/data-analyze-local-playlist|textarea|target_recommendation|Album Top/);
 });
 
-test('Foobar uses shared format trigger and truthful unavailable import with left guide action',()=>{
+test('Foobar shows its import section and the left guide action',()=>{
  const html=load().buildUtilityIntegrationDetail({key:'foobar',help_route:'/utilities/integrations/foobar/help'});
- assert.match(html,/SQLite database/);assert.match(html,/data-foobar-format-trigger/);assert.match(html,/Playback Statistics XML/);
- assert.match(html,/data-foobar-import[^>]*disabled|disabled[^>]*data-foobar-import/);
- assert.match(html,/Read setup instructions/);assert.match(html,/unavailable in this build/i);assert.doesNotMatch(html,/<select|<iframe/);
+ assert.match(html,/data-foobar-source/);assert.match(html,/Checking the import/);
+ assert.match(html,/Read setup instructions/);assert.doesNotMatch(html,/unavailable in this build|<select|<iframe/i);
 });
 
 test('root path rows keep browse and destructive remove inside one accessible input shell',()=>{

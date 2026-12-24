@@ -6244,8 +6244,8 @@ def _seed_missing_tag_ratings(
     config: dict[str, object],
     albums: list[object],
 ) -> None:
-    """Import file-tag ratings the owner has no app record for, in the
-    publication's transaction. App records, cleared ones included, win."""
+    """Import file-tag ratings in the publication's transaction: new ones, and a changed tag where the rating
+    still is the one a tag gave. Ratings set or cleared in the app win."""
     ratings = PostgresAlbumRatingsService(config)
     ratings.seed_missing_album_ratings_in_transaction(
         connection, _tag_album_rating_candidates(albums), source="file_tag_scan",

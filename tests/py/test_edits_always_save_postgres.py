@@ -385,8 +385,8 @@ def _component_sizes(monkeypatch):
 
 
 def _blank_album_joint_artist(fixture, guest, *, adapter=None):
-    """(d)'s edit: the album's second track gets a blank Album (its first save) and a joint credit led by its own
-    artist; its siblings keep it in the album. The first track, which the seeder clones, stays as seeded."""
+    """(d)'s edit: the album's second track gets a blank Album and a joint credit led by its own artist; its
+    siblings keep it in the album. The first track, which the seeder clones, stays as seeded."""
     adapter = adapter or fixture.adapter
     track = fixture.tracks[1]
     previous = {track["path"]: dict(track)}
@@ -397,6 +397,19 @@ def _blank_album_joint_artist(fixture, guest, *, adapter=None):
     result = adapter.persist_structural_tag_edit(**options)
     fixture.tracks = [fixture.tracks[0], updated[track["path"]], *fixture.tracks[2:]]
     return result
+
+
+def _restore_blank_album_track(fixture):
+    """Unmeasured: the second track gets its Album and own artist back, so the next measured save is again the
+    same blank-Album edit, not an artist edit of a track already blank."""
+    track = fixture.tracks[1]
+    previous = {track["path"]: dict(track)}
+    updated = {track["path"]: {**track, "album": ALBUM, "artist": "Owner"}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"album", "artist"})
+    fixture.adapter.validate_structural_tag_edit(**options)
+    fixture.adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = [fixture.tracks[0], updated[track["path"]], *fixture.tracks[2:]]
 
 
 def _assert_blank_album_track_saved(fixture, guest):
@@ -444,9 +457,11 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
 
     small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(fixture, "Wick Guest")
+    _restore_blank_album_track(fixture)
     _seed_albums(fixture, 2000, analyse=analysed)
     large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(fixture, "Ember Guest")
+    _restore_blank_album_track(fixture)
     _seed_albums(fixture, 4000, tag="more", analyse=analysed)
     largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_blank_album_joint_artist)
     _assert_blank_album_track_saved(fixture, "Lamp Guest")

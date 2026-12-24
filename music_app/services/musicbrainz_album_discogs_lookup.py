@@ -14,6 +14,7 @@ throttled client; each job logs how many albums it asked and found.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
@@ -104,6 +105,12 @@ def _find_release(album: dict[str, object], *, discogs, artists: dict | None = N
     return result
 
 
+def _same_spelling(name: str) -> str:
+    """Two names with one key are one search: they differ only in case, in spacing or in the width or composed
+    form of their characters. Other letters, accents or punctuation are another spelling, searched too."""
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
+
+
 def _title_searches(album: dict[str, object], fetched: list, *, discogs) -> dict[str, object]:
     if album.get("known_release_id"):
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
@@ -116,7 +123,7 @@ def _title_searches(album: dict[str, object], fetched: list, *, discogs) -> dict
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
         if name:
-            names.setdefault(name.casefold(), name)
+            names.setdefault(_same_spelling(name), name)
     result = {"classification": "invalid_request"}
     for name in names.values():
         result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs, fetched=fetched)

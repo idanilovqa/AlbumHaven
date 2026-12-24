@@ -512,7 +512,9 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
             and (richer := richer_title(current, proposed)) is not None:
         # The files say more than the source ("Interlude - Glass"): only its spelling of the part both hold (G8).
         # A "feat. X" the files add is the featured artist's rule below, not more of the title.
-        return richer if richer != str(current or "") else None
+        # Not where the source's title ends inside the files' bracket ("(instrumental version)" for "(instrumental)"):
+        # its closing bracket would land mid-phrase. The files' own wording stays.
+        return richer if richer != str(current or "") and _bracket_depths(richer) == _bracket_depths(current) else None
     if field == "title" and remote is not None and _adds_version(current, proposed) and not (
             same_track_title(current, remote.get("title")) and track_length_agrees(dict(local or {}), dict(remote))):
         # A version word ("(instrumental)", "(live)") only for the track that is that
@@ -527,6 +529,20 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
                 return None
             return f"{proposed} {str(current or '')[featured.start():].strip()}"
     return proposed
+
+
+def _bracket_depths(title: object) -> list[int]:
+    """How deep in round or square brackets each bracket of the title sits, in order: equal for two titles
+    bracketed alike, and never so once one of them closes a bracket the other leaves open."""
+    depths, depth = [], 0
+    for character in str(title or ""):
+        if character in "([":
+            depth += 1
+            depths.append(depth)
+        elif character in ")]":
+            depth -= 1
+            depths.append(depth)
+    return depths
 
 
 def _differs(current: object, proposed: object) -> bool:

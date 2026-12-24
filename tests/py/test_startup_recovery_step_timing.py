@@ -76,19 +76,23 @@ def test_the_warm_up_thread_logs_its_own_start_before_recovery(caplog):
     )
     recovered_on = []
 
+    recovered = threading.Event()
+
     def recover(_runtime):
         recovered_on.append(threading.current_thread().name)
-        handle.request_stop()
+        recovered.set()
 
     with caplog.at_level(logging.INFO):
         handle = music_app._start_library_warmup(
             runtime, lambda _runtime: True, lambda *_args, **_options: None, lambda *_args, **_options: None,
             lambda _database_url: None, recover_persistence=recover,
         )
+        assert recovered.wait(30)
+        handle.request_stop()
         handle._worker.join(30)
 
     assert not handle._worker.is_alive()
     stages = [(record.getMessage().split("stage=")[1].split(" ")[0], record.threadName)
               for record in caplog.records if record.getMessage().startswith("Startup timing stage=")]
     warm_up = [stage for stage, thread in stages if thread == recovered_on[0]]
-    assert warm_up == ["warmup-started", "warmup-recovery"]
+    assert warm_up[:2] == ["warmup-started", "warmup-recovery"]

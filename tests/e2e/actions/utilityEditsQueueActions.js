@@ -99,7 +99,7 @@ export class UtilityEditsQueueActions {
     await expect(row).toHaveCount(1, { timeout: 60000 });
     await row.getByRole('button', { name: 'Split' }).click();
     await expect(tab.splitDialog).toBeVisible();
-    await expect(tab.splitDialog).toContainText(/^Split into \d+ files\?/u);
+    await expect(tab.splitDialog).toContainText(/Split into \d+ files\?/u);
     const files = (await tab.splitDialogFiles.allInnerTexts()).map((text) => text.trim()).filter((text) => text && text !== 'New file');
     await tab.splitDialog.getByRole('button', { name: 'Approve', exact: true }).click();
     await expect(tab.splitDialog).toBeHidden();

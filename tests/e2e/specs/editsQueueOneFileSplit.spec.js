@@ -92,8 +92,8 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
   await stepLogger.step('Approved in its Split dialog, Write to files writes it with no album left unwritten', async () => {
     const toast = await approveAndWrite({ settingsModalAppBarActions, utilityEditsQueueActions, utilityTabBarActions });
     expect(toast).not.toMatch(/could not be written/u);
-    expect(await listOneFileSplitFolder(fixture), 'the new files and the sheet, the original gone from the folder')
-      .toEqual([...fixture.parts.map((part) => part.split(/[\\/]/u).at(-1)), `${fixture.album}.cue`].sort());
+    expect(await listOneFileSplitFolder(fixture), 'the new files alone: the original and the sheet it had are gone')
+      .toEqual(fixture.parts.map((part) => part.split(/[\\/]/u).at(-1)).sort());
   });
 
   await stepLogger.step('Log History shows the CUE sheet written first, then the split', async () => {

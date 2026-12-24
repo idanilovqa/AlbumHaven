@@ -7734,3 +7734,23 @@ test('exact artist search reads no tree window for a sidebar that is not showing
 
   assert.equal(windowReads.length, 0);
 });
+
+test('only a submitted search reads the tree window around its name: typing and an emptied field read none', () => {
+  const { context, windowReads } = createWindowedExactSearch('Ария', windowedSidebarRows(0));
+
+  // Each keystroke, and the debounced commit it schedules, selects nothing early and asks for no window.
+  for (const draft of ['А', 'Ар', 'Ари', 'Ария']) context.handleGalleryBootstrapSearchInput(draft);
+  assert.equal(windowReads.length, 0, 'typing asks for no window');
+
+  // A field emptied and left ends the search through the submit handler: an empty name asks for nothing.
+  context.state.view.query = 'Ария';
+  context.state.ui.pendingSearchClearOnBlur = true;
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur({});
+  assert.equal(windowReads.length, 0, 'an emptied field asks for no window');
+
+  context.state.view.query = '';
+  context.document.getElementById('search-input').value = 'Ария';
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.equal(windowReads.length, 1, 'the submit asks once');
+});

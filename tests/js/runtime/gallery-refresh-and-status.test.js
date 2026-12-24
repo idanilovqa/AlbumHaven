@@ -9835,6 +9835,12 @@ test('an exact search whose name the tree does not list in that letter case show
   assert.equal(context.state.view.artists_sidebar, heldRows);
   assert.equal(calls.renderSidebar || 0, 0);
   assert.equal(search.shown, 0, 'nothing is selected early: the search answer selects');
+
+  // The same text submitted again (an album or track search names no artist either) asks nothing more while
+  // the tree is at the revision that answered.
+  await ask();
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a name the tree does not list is asked for once');
 });
 
 test('an exact search window that waited for a publication is asked again only while the field still names it', async () => {

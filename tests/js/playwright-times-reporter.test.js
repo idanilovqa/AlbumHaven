@@ -37,6 +37,31 @@ test('the reporter writes each spec file\'s summed time, retries included, and f
   }
 });
 
+test('a suite run in two passes keeps both passes\' files in its one part', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'times-reporter-'));
+  const previous = process.env.CI_TIMES_PARTS_DIR;
+  process.env.CI_TIMES_PARTS_DIR = directory;
+  try {
+    const shared = new Reporter({ suite: 'components' });
+    shared.onTestEnd(fakeTest('a1', 'tests/components/a.spec.js', 'expected'), { duration: 1200 });
+    shared.onEnd();
+    const timing = new Reporter({ suite: 'components' });
+    timing.onTestEnd(fakeTest('t1', 'tests/components/t.spec.js', 'expected'), { duration: 16000 });
+    timing.onEnd();
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(directory, 'components.json'), 'utf8')), {
+      suite: 'components',
+      files: {
+        'tests/components/a.spec.js': { seconds: 1.2, passed: true },
+        'tests/components/t.spec.js': { seconds: 16, passed: true },
+      },
+    });
+  } finally {
+    if (previous === undefined) delete process.env.CI_TIMES_PARTS_DIR;
+    else process.env.CI_TIMES_PARTS_DIR = previous;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('a config adds the reporter only when CI asks for the times', () => {
   assert.deepEqual(Reporter.withTimesReporter([['list']], 'components', {}), [['list']]);
   const reporters = Reporter.withTimesReporter([['list']], 'components', { CI_TIMES_PARTS_DIR: 'x' });

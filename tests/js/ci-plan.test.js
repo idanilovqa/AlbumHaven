@@ -45,6 +45,15 @@ test('a run plans every selected unit exactly once and records where its times c
   assert.deepEqual(planCi.verifyRan(planned, reportsFor(planned)), []);
 });
 
+test('a run places its unplanned jobs by the store\'s job minutes and writes them into the plan', () => {
+  const measured = { ...store(), jobMinutes: { 'Python Tests: 1/8': [[15.2, '10'], [18.52, '12']], 'A Job The Model Does Not Name': [[5, '10']] } };
+  const planned = plan({ store: measured });
+  assert.deepEqual(planned.times.jobMinutes, { 'Python Tests: 1/8': [15.2, 18.52] });
+  assert.deepEqual(planned.run.unplannedPlacedBy, { store: 1, fallback: Object.keys(require('../ci/ci-run-model.json').unplannedJobs).length - 1 });
+  assert.match(planCi.formatSummary(planned), /unplanned jobs placed by measured minutes: 1 from the store, \d+ from the checked-in fallback/);
+  assert.deepEqual(plan().times.jobMinutes, {});
+});
+
 test('a run planned from the fallback says so in its summary', () => {
   const planned = plan({ storeSource: { source: 'fallback', reason: 'no store restored' } });
   assert.match(planCi.formatSummary(planned), /times: fallback \(no store restored\)/);
@@ -223,7 +232,11 @@ test('the reused command names the reused job ids and their run for the times me
     planCi.main(['reused', '--plan', path.join(directory, 'plan.json'), '--reuse', JSON.stringify({ runId: '7', jobs: ['e2e_mobile'] }),
       '--github-output', output]);
     planCi.main(['reused', '--plan', path.join(directory, 'plan.json'), '--reuse', 'null', '--github-output', output]);
-    assert.equal(fs.readFileSync(output, 'utf8'), 'run_id=7\njobs=["mobile:1","mobile:2"]\nrun_id=\njobs=[]\n');
+    // A run that reused only jobs outside the plan names no plan job, but still the run its job minutes come from.
+    planCi.main(['reused', '--plan', path.join(directory, 'plan.json'), '--reuse', JSON.stringify({ runId: '8', jobs: ['test_python'] }),
+      '--github-output', output]);
+    assert.equal(fs.readFileSync(output, 'utf8'), 'run_id=7\njobs=["mobile:1","mobile:2"]\nclaimed_run=7\n'
+      + 'run_id=\njobs=[]\nclaimed_run=\nrun_id=\njobs=[]\nclaimed_run=8\n');
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -236,4 +249,20 @@ test('a focused job\'s partial report may leave its planned files out, never run
   assert.deepEqual(planCi.verifyRan(planned, reports), []);
   const twice = { ...reports[0], units: [{ unit: first.units[0], passed: true }, { unit: first.units[0], passed: true }] };
   assert.deepEqual(planCi.verifyRan(planned, [twice, ...reports.slice(1)]), [`${first.units[0]} ran 2 times`]);
+});
+
+test('files --stage lists a component job\'s shared files or its alone files, together every file once', () => {
+  const alone = require('../ci/ci-plan-constraints.json').browser.components.alone;
+  const files = ['tests/components/a.spec.js', alone[1], 'tests/components/b.spec.js'];
+  const env = { BROWSER_PLAN_JSON: JSON.stringify({ 'components:1': { components: files } }) };
+  const listed = (stage) => {
+    const lines = [];
+    planCi.main(['files', '--job', 'components:1', '--suite', 'components', ...(stage ? ['--stage', stage] : [])],
+      { env, write: (text) => lines.push(text.trim()) });
+    return lines;
+  };
+  assert.deepEqual(listed(null), files);
+  assert.deepEqual(listed('shared'), ['tests/components/a.spec.js', 'tests/components/b.spec.js']);
+  assert.deepEqual(listed('alone'), [alone[1]]);
+  assert.throws(() => listed('serial'), /--stage is shared or alone/);
 });

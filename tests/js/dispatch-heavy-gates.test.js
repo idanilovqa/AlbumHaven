@@ -105,6 +105,46 @@ test('a queued or in-progress run with the same run-name is a duplicate and is r
   assert.equal(run(['--ref', SHA, '--gates', 'search'], [finished, otherSelection]).exitCode, 0);
 });
 
+// A focused run's concurrency group holds its own run id, so GitHub never queues two identical focused runs behind
+// each other: this refusal is their only guard.
+test('a focused duplicate that is still queued or running is refused', () => {
+  for (const status of ['queued', 'in_progress']) {
+    const { exitCode, calls, output } = run(['--ref', SHA, '--gates', 'focused', '--cases', 'FTC-TAGS-015', '--repeat', '5'],
+      [activeRun(status, { gates: ['focused'], cases: ['FTC-TAGS-015'], repeat: 5 })]);
+    assert.equal(exitCode, 1);
+    assert.equal(calls.length, 1, 'a refusal spends only the one read');
+    assert.match(output, new RegExp(`Already ${status}`));
+  }
+});
+
+test('a duplicate is found when GitHub shows its run-name cut at 512 characters', () => {
+  // Run 51390577131's title came back as its first 509 characters and "...".
+  const cases = Array.from({ length: 12 }, (_, index) => `tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_detail_${index}_reads_by_key`);
+  const shown = (name) => (name.length > 512 ? `${name.slice(0, 509)}...` : name);
+  const long = activeRun('queued', { gates: ['focused'], cases });
+  assert.ok(long.display_title.length > 512);
+  const { exitCode, output } = run(['--ref', SHA, '--gates', 'focused', '--cases', cases.join(',')],
+    [{ ...long, display_title: shown(long.display_title) }], () => cases);
+  assert.equal(exitCode, 1);
+  assert.match(output, /Already queued/);
+});
+
+// The workflow's concurrency group, as GitHub evaluates it before any job exists: under 400 characters or the
+// run fails at once with no job ("Concurrency group name must be less than 400 characters", run 51432752078).
+test('the concurrency group stays under 400 characters for every selection, a focused run by its own run id', () => {
+  assert.match(workflow, /^concurrency:\n  group: heavy-gates-\$\{\{ inputs\.ref \}\}-\$\{\{ inputs\.gates \}\}-\$\{\{ inputs\.repeat \}\}-\$\{\{ inputs\.installed \}\}\$\{\{ \(inputs\.cases != '' \|\| inputs\.targets != '' \|\| inputs\.plan_job != ''\) && format\('-run-\{0\}', github\.run_id\) \|\| '' \}\}\n/m);
+  const group = (inputs, runId) => `heavy-gates-${inputs.ref}-${inputs.gates}-${inputs.repeat || '1'}-${inputs.installed || ''}`
+    + (inputs.cases || inputs.targets || inputs.plan_job ? `-run-${runId}` : '');
+  const cases = Array.from({ length: 40 }, (_, index) => `tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_${index}_by_key`);
+  const widest = [
+    buildSelection({ ref: SHA, gates: GATES.filter((gate) => gate !== 'focused'), repeat: MAX_REPEAT, installed: SHA }),
+    buildSelection({ ref: SHA, gates: ['focused'], cases, targets: ['artist-family', 'search-browse'], repeat: MAX_REPEAT }),
+  ];
+  for (const selection of widest) {
+    assert.ok(group(workflowInputs(selection), '99999999999').length < 400, group(workflowInputs(selection), '99999999999'));
+  }
+});
+
 test(`at most ${MAX_ACTIVE_HEAVY_RUNS} heavy runs are queued or running account-wide`, () => {
   assert.equal(MAX_ACTIVE_HEAVY_RUNS, 4, 'K is the owner-approved 4 (2026-12-05)');
   const others = (count) => Array.from({ length: count }, (_, index) => activeRun(index % 2 ? 'queued' : 'in_progress', { cases: [`FTC-X-${index}`] }));
@@ -357,4 +397,19 @@ test('--plan <run> --job <name> also replays one planned functional job exactly:
   assert.match(workflow, /run-id: \$\{\{ inputs\.plan_run \}\}/);
   // Only a replay passes -Plan and -PlanJob, so a ref whose gate runner predates them still takes the others.
   assert.match(workflow, /if \(\$env:PLAN_JOB\) \{ \$selection\.Plan = \$env:REPLAYED_PLAN; \$selection\.PlanJob = \$env:PLAN_JOB \}/);
+});
+
+// A failed update case must leave its evidence: the script writes its logs to UPDATE_E2E_REPORTS, and only that folder
+// is uploaded (update-e2e/ also holds the two APKs).
+test('the android-update job keeps the update E2E\'s reports, and only them, also when a repetition fails', () => {
+  const job = workflow.replace(/\r\n/g, '\n').split('\n  android-update:\n')[1];
+  const steps = job.split(/\n(?= {6}- )/);
+  const repeat = steps.find((step) => step.includes('name: Repeat the in-app update E2E on an API 36 emulator'));
+  assert.match(repeat, /\n {10}UPDATE_E2E_REPORTS: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  const upload = steps.find((step) => step.includes("name: Upload the update E2E's reports"));
+  assert.ok(upload, 'the job uploads the reports');
+  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each repetition')));
+  assert.match(upload, /\n {8}if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(upload, /\n {10}path: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  assert.equal(upload.match(/update-e2e/g).length, 1);
 });

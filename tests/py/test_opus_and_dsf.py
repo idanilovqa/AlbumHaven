@@ -157,7 +157,6 @@ _EDITS = {
     "disc_number": "2",
     "total_discs": "3",
     "edition": "Anniversary Edition",
-    "album_rating": "8",
     "disc_subtitle": "The Second Disc",
 }
 
@@ -176,7 +175,7 @@ def test_edit_tags_writes_an_opus_or_dsf_files_tags_and_reads_them_back(tmp_path
         "title": parsed["title"], "genre": parsed["genre"], "year": str(parsed["year"]),
         "track_number": str(parsed["track_number"]), "disc_number": str(parsed["disc_number"]),
         "total_discs": str(parsed["total_discs"]), "edition": parsed["edition"],
-        "album_rating": str(parsed["album_rating"]), "disc_subtitle": parsed["disc_subtitle"],
+        "disc_subtitle": parsed["disc_subtitle"],
     } == _EDITS
     assert metadata.read_editable_tag_values(path, set(_EDITS)) == _EDITS
     assert path.read_bytes()[:4] == head

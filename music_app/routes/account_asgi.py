@@ -17,6 +17,7 @@ from music_app.routes.auth_asgi import (
     _policy_config,
     _same_origin,
 )
+from music_app.routes.page_rendering import render_page
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
 from music_app.services.auth_profile_password_postgres import (
@@ -82,7 +83,8 @@ async def _page(
         return HTMLResponse("Account settings are temporarily unavailable.", status_code=503)
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
     password_minlength, password_maxlength = _password_form_constraints(request)
-    response = templates.TemplateResponse(
+    response = await render_page(
+        templates,
         request,
         "account.html",
         {

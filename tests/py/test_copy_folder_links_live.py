@@ -366,3 +366,84 @@ def test_live_songs_every_album_holds_relink_in_work_linear_in_the_albums(watche
     assert (albums_40, albums_320) == (40, 320)
     assert work_320 <= 8 * 1.25 * work_40, (
         f"The copy-link work grew from {work_40:.0f} to {work_320:.0f} rows for 8 times the albums.")
+
+
+def _scoped_pass(fixture, album_title):
+    """The relation pass's copy-link step for one album, committed as a save commits it."""
+    from music_app.services.copy_folder_links import COPY_LINK_CTES
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
+        album_id = connection.execute("select id from library.local_albums where title = %s",
+                                      (album_title,)).fetchone()["id"]
+        connection.execute(f"with {COPY_LINK_CTES} select count(*) from copy_linked",
+                           {"library_id": library_id, "copy_album_ids": [album_id]}).fetchone()
+        connection.commit()
+
+
+@pytest.mark.parametrize("elsewhere", [0, 1], ids=["only_copy_elsewhere", "also_copied_in_another_folder"])
+def test_live_an_albums_change_leaves_the_folder_classes_a_whole_refresh_finds(watcher_repair_inventory, elsewhere):
+    """A container of three one-file copies of a song (three albums in one folder) whose one copy elsewhere is the
+    changed album flips when that album leaves; with another copy elsewhere too it stays a container. The step
+    reads at most 3 of the song's other holders, so in the second case it may read the container's three files or
+    two of them and the other copy: either way the classes it stores are those a whole refresh computes."""
+    fixture = watcher_repair_inventory
+    song = (("Common Song", 200),)
+    held = []
+    for index in range(3):  # three files in one folder, so each its own name
+        entry = fixture.entry(f"Loose Copies/{index}-Common Song.flac", album=f"Held {index}",
+                              artist=f"Held Artist {index}")
+        entry.update(album_artist=f"Held Artist {index}", title="Common Song", track_number=1, duration_seconds=200,
+                     year=1995)
+        held.append(entry)
+    others = [entry for index in range(elsewhere) for entry in _album(
+        fixture, f"Other Copy {index}", f"Other {index}", artist="Other Artist", songs=song)]
+    fixture.seed(*_album(fixture, "Changed", "Changed Album", artist="Changed Artist", songs=song), *held, *others)
+    _albums, folders = _refresh(fixture)
+    assert {folder.casefold(): row["is_copy_container"] for folder, row in folders.items()}["loose copies"] is True
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            r"""update library.local_track_files
+               set metadata = jsonb_set(metadata, '{scan_cache}',
+                                        coalesce(metadata -> 'scan_cache', '{}'::jsonb) || '{"stale": true}')
+               where private_path ~ '[\\/]Changed[\\/]'""")
+        connection.commit()
+    _scoped_pass(fixture, "Changed Album")
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        scoped = {row["folder"].casefold(): row["is_copy_container"] for row in connection.execute(
+            """select regexp_replace(folder_key, '^.*/', '') as folder, is_copy_container
+               from library.local_folder_copy_classes""").fetchall()}
+    _albums, whole = _refresh(fixture)
+
+    assert scoped == {folder.casefold(): row["is_copy_container"] for folder, row in whole.items()}
+    assert scoped["loose copies"] is bool(elsewhere)
+
+
+def test_live_an_album_without_an_artist_row_still_links_by_its_title(watcher_repair_inventory):
+    """Sources are read among albums of the copy's title or artist row: an album with no artist row still finds
+    the fuller album of its title."""
+    fixture = watcher_repair_inventory
+    fixture.seed(
+        *_album(fixture, "Whole", "Shared Title"),
+        *_album(fixture, "Part", "Shared Title", artist="Other Name", songs=(SONGS[1], SONGS[3], SONGS[4]),
+                numbers=[2, 4, 5]),
+    )
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            r"""update library.local_albums set artist_id = null,
+                 metadata = jsonb_set(coalesce(metadata, '{}'::jsonb), '{album_artist}', '"Other Name"')
+               where id = (select tracks.album_id from library.local_tracks tracks
+                           join library.local_track_files files on files.track_id = tracks.id
+                           where files.private_path ~ '[\\/]Part[\\/]' limit 1)""")
+        connection.commit()
+
+    _refresh(fixture)
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        rows = connection.execute(
+            """select artist_id is null as artistless, id,
+                      (metadata #>> '{incomplete_copy_of,album_id}')::bigint as copy_of
+               from library.local_albums order by artist_id is null""").fetchall()
+    assert [row["artistless"] for row in rows] == [False, True]
+    assert rows[1]["copy_of"] == rows[0]["id"]

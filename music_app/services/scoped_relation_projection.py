@@ -684,6 +684,24 @@ def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
     return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({separation_tracks_sql(batch_ids)}) tracks)"
 
 
+# The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
+# key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
+_NAMED_ALBUMS = """with path_tracks as materialized (
+          select track.library_id, track.album_id from library.local_track_files files
+          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=files.track_id offset 0) track
+          where files.private_path=any(%(paths)s::text[]))
+        select id,album_key from library.local_albums
+        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
+        union select id,album_key from library.local_albums
+        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
+        union select albums.id,albums.album_key from path_tracks
+          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
+            where keyed.id=path_tracks.album_id offset 0) albums
+          where path_tracks.library_id=%(library_id)s"""
+
+
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
     """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
@@ -777,22 +795,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             ids.add(row['album_id'])
             keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    # The paths' tracks are read by key (a path names one file) and their library checked on those rows:
-    # a tracks.library_id predicate let the planner, without statistics, AND in the library_id-prefixed
-    # index and walk the library even with no path given.
-    current_albums =connection.execute("""with path_tracks as materialized (
-          select track.library_id, track.album_id from library.local_track_files files
-          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
-            where keyed.id=files.track_id offset 0) track
-          where files.private_path=any(%(paths)s::text[]))
-        select id,album_key from library.local_albums
-        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
-        union select id,album_key from library.local_albums
-        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from path_tracks
-          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
-            where keyed.id=path_tracks.album_id offset 0) albums
-          where path_tracks.library_id=%(library_id)s
+    current_albums =connection.execute(_NAMED_ALBUMS + """
         union all select 0 as id, null as album_key where exists (
           select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
@@ -975,16 +978,10 @@ def _publish_own_gallery_membership(connection, options):
             if context is None:
                 return
             library_id = context['library_id']
-            rows = connection.execute(
-                '''select albums.id, albums.album_key from library.local_albums albums
-                   where albums.library_id=%(library_id)s
-                     and (albums.id=any(%(ids)s::bigint[]) or albums.album_key=any(%(keys)s::text[])
-                          or albums.id in (select tracks.album_id from library.local_track_files files
-                                           join library.local_tracks tracks on tracks.id=files.track_id
-                                           where tracks.library_id=%(library_id)s
-                                             and files.private_path=any(%(paths)s::text[])))''',
-                {'library_id': library_id, 'ids': sorted(album_ids), 'keys': sorted(album_keys),
-                 'paths': track_paths}).fetchall()
+            # By key: one condition over all three made the planner read every album of the library.
+            rows = connection.execute(_NAMED_ALBUMS, {
+                'library_id': library_id, 'album_ids': sorted(album_ids), 'album_keys': sorted(album_keys),
+                'paths': track_paths}).fetchall()
             album_ids.update(int(row['id']) for row in rows)
             album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
             # The keys these albums had before the write (a vacated album is gone from local_albums): its

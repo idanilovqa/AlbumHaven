@@ -203,9 +203,30 @@ function requirePatterns(source, patterns, label, errors) {
   }
 }
 
+// A job's time report (ci-times-*) is the Cloud Verification Gate's evidence that each planned unit ran (plan-ci.cjs
+// verify). Its upload fails the job, so gh run rerun --failed writes it again; a green job with no report would leave
+// the gate red with nothing to rerun.
+function timeReportUploadErrors(workflow) {
+  return workflow.split(/\r?\n(?= +- )/)
+    .filter((step) => /uses: actions\/upload-artifact@/.test(step) && /\n +name: ci-times-/.test(step) && /\n +continue-on-error:/.test(step))
+    .map((step) => `the ${/\n +name: (ci-times-\S*)/.exec(step)[1].replace(/\$\{\{.*/, '')}* upload must not continue on error: the Cloud `
+      + 'Verification Gate reads that report as its evidence that each planned unit ran, and a green job whose upload failed '
+      + 'is never rerun by gh run rerun --failed');
+}
+
+// actions/download-artifact with a run-id lists only that run's first 100 artifacts, so a pattern can silently miss
+// some (run 51474791425: 100 of 182, half the Python shards). A download by name asks for that name; a pattern from
+// another run goes through gh run download, which reads the whole list.
+function crossRunPatternErrors(workflow) {
+  return workflow.split(/\r?\n(?= +- )/)
+    .filter((step) => /uses: actions\/download-artifact@/.test(step) && /\n +run-id:/.test(step) && /\n +pattern:/.test(step))
+    .map((step) => `the download of ${/\n +pattern: *(\S+)/.exec(step)[1]} from another run must use gh run download: `
+      + 'download-artifact with a run-id and a pattern lists only the run\'s first 100 artifacts');
+}
+
 function validateWorkflowContract(workflow) {
   const errors = [...pipelineTriggerErrors(workflow), ...startOrderErrors(workflow), ...splitDefinitionErrors(workflow),
-    ...ownershipErrors(workflow)];
+    ...ownershipErrors(workflow), ...timeReportUploadErrors(workflow), ...crossRunPatternErrors(workflow)];
   // GitHub rejects the whole workflow file when a step keeps a `with:` whose last input was removed.
   if (/^( +)with:[ \t]*\r?\n(?!\1 +\S)/m.test(workflow)) errors.push('foundation workflow has an empty with: block');
   requirePatterns(workflow, [

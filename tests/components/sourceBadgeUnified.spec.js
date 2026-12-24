@@ -4,10 +4,11 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 
 // Owner (round 12): the Gallery card's source badge is the Album Details badge — same size, same roundness, same
-// border and glyph size. Both come from the shared SmallAlert component. On a phone the card's source is its glyph
-// alone over the cover (D2 rows 38/39), which galleryCardPhoneGlyphs.spec.js covers.
+// border and glyph size. Both come from the shared SmallAlert component. On a phone both are the bare glyph
+// (D2 rows 38/39): the Album Details marker stays the card's marker there too.
 const viewports = [
   { name: 'desktop', width: 1280, height: 800, mobile: false },
+  { name: 'phone', width: 390, height: 844, mobile: true },
 ];
 
 async function mountBoth(page, { width, height, mobile }) {

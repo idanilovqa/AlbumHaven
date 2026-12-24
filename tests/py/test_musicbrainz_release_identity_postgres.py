@@ -1966,15 +1966,15 @@ def test_only_artists_with_a_bonus_join_candidate_are_decided_again(monkeypatch)
 
     with isolatedPostgres._connect(setup_url) as connection:
         # Harbor Field (two songs) and a third song on Amber Cedar: both in Amber Cedar's group.
-        connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s"
-                           " where album_key = 'rel-harbor'", (GROUP,))
+        connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s,"
+                           " state = 'release_group', diagnostic = null where album_key = 'rel-harbor'", (GROUP,))
         connection.execute(
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
             " track_number, duration_seconds, metadata) select library_id, id, artist_id, 'rel-cedar-3', 'Song 3',"
             " 1, 3, 200, '{}'::jsonb from library.local_albums where id = %s", (albums["cedar"],))
         # Another artist's album in the same group is never a candidate.
         connection.execute("update library.local_album_musicbrainz_releases set release_group_mbid = %s,"
-                           " state = 'release' where album_key = 'rel-else'", (GROUP,))
+                           " state = 'release_group', diagnostic = null where album_key = 'rel-else'", (GROUP,))
     assert repository.enqueue_bonus_join_candidates(observed_at=NOW) == 1
     with isolatedPostgres._connect(setup_url) as connection:
         queued = connection.execute("select local_artist_id from ops.metadata_enrichment_jobs where job_kind = %s"

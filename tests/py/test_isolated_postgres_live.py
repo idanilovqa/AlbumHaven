@@ -10681,6 +10681,52 @@ def test_live_the_change_listener_notices_its_backend_ended_and_listens_again(wa
         broker.stop()
 
 
+def test_live_the_change_listener_stops_at_once_and_its_notice_leaves_other_listeners_listening(watcher_repair_inventory):
+    # P9-CI-031: the listener read notifies(timeout=1.0), so a stop waited up to a second for it. A stop wakes its own
+    # listener with a notice on the shared channel; another process's listener hears that notice and keeps listening.
+    import time
+
+    import psycopg
+    from music_app.services.library_change_broker import CHANNEL, LibraryChangeBroker
+    from music_app.services import postgres_connections
+
+    url = watcher_repair_inventory.runtime_url
+    stopping = LibraryChangeBroker.for_database(url, read_head=lambda: 5, prune=lambda: None)
+    other = LibraryChangeBroker.for_database(url, read_head=lambda: 5, prune=lambda: None)
+
+    def listeners(admin):
+        return {row[0] for row in admin.execute(
+            "select pid from pg_stat_activity where datname = current_database() and query = %s",
+            (f"listen {CHANNEL}",)).fetchall()}
+
+    stopping.start()
+    other.start()
+    try:
+        with psycopg.connect(url, autocommit=True) as admin:
+            deadline = time.monotonic() + 20
+            while len(listeners(admin)) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            before = listeners(admin)
+            assert len(before) == 2 and stopping.head == 5 and other.head == 5
+            thread = stopping._thread
+            stopping.stop()
+            assert not thread.is_alive(), "the listener ended before stop returned"
+            deadline = time.monotonic() + 10
+            while len(listeners(admin)) != 1 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert len(listeners(admin)) == 1, "the stopped listener's connection closed"
+            assert other.head == 5 and other._thread.is_alive(), "the stop notice is no revision and ends nothing else"
+            admin.execute("select pg_notify(%s, %s)", (CHANNEL, "987655"))
+            deadline = time.monotonic() + 10
+            while other.head != 987655 and time.monotonic() < deadline:
+                time.sleep(0.05)
+        assert other.head == 987655, "the other listener still hears changes"
+    finally:
+        stopping.stop()
+        other.stop()
+        postgres_connections.close_pools()
+
+
 def test_live_pooled_and_session_connections_carry_tcp_keepalives(watcher_repair_inventory):
     # 12-08: a database on another machine can vanish without closing the socket. Keepalives end such a connection
     # so the lease's idle check replaces it instead of a request hanging on it.

@@ -332,6 +332,50 @@ def test_live_an_edit_tags_save_that_makes_the_folders_one_album_rejoins_the_par
     assert retired == 0
 
 
+def test_live_a_split_by_edit_tags_stays_two_albums_in_the_gallery_through_the_pass(watcher_repair_inventory):
+    """A user's split is never undone: four songs of a one-folder album saved to another album title in Edit
+    Tags (a fifth chosen with them is gone from disk and stays unsaved, with the rest, on the album) are their
+    own album under the same artist, in the gallery, after the save, after the separation pass and after the
+    journal is drained again."""
+    from pathlib import Path
+
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture, "Solenium", "Tampa", 7)
+    fixture.seed(*songs)
+    Path(songs[4]["path"]).unlink()  # chosen for the split, gone before the write: not saved
+    moved = {entry["path"]: {**entry, "album": "Solenium Two"} for entry in songs[:4]}
+
+    fixture.adapter.persist_structural_tag_edit(
+        changed_paths=set(moved), previous_file_entries={entry["path"]: entry for entry in songs[:4]},
+        updated_file_entries=moved, changed_field_names={"album"})
+
+    def state():
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            albums = {row["title"]: row for row in connection.execute(
+                """select albums.title, albums.album_key, albums.artist_id, count(tracks.id) as songs,
+                          exists (select 1 from library.gallery_membership_entries entries
+                                  where entries.library_id = albums.library_id
+                                    and entries.album_key = albums.album_key) as in_gallery
+                   from library.local_albums albums
+                   left join library.local_tracks tracks on tracks.album_id = albums.id
+                   where albums.title in ('Solenium', 'Solenium Two')
+                   group by albums.id""").fetchall()}
+        return {title: (row["songs"], row["in_gallery"]) for title, row in albums.items()}, {
+            row["artist_id"] for row in albums.values()}
+
+    for step in ("the save", "the journal drain", "the separation pass", "a second drain"):
+        if step in ("the journal drain", "a second drain"):
+            drain_journaled_relations(fixture.config)
+        elif step == "the separation pass":
+            _separate(fixture)
+        shown, artists = state()
+        published = step != "the save"  # the save journals the new album; the drain lists it
+        assert shown == {"Solenium": (3, True), "Solenium Two": (4, published)}, step
+        assert len(artists) == 1, step
+
+
 def _kept(connection):
     return sorted((row["album_key"], row["folder"].rsplit("/", 1)[-1].casefold(), row["decided_by"], row["account_id"])
                   for row in connection.execute(

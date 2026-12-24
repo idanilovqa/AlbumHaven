@@ -1,7 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import {
-  INTERVIEW_TRACKS,
+  INTERVIEW_ALBUM,
   LIBRARY_WIDE_LOOSE_TRACKS as LIBRARY_WIDE,
   RARITY_ALBUM,
   RARITY_ARTIST,
@@ -86,6 +86,9 @@ test.describe('Selectable text on the web', () => {
 
     const { artistPageSettings } = artistPageSettingsActions;
     const rowByTitle = title => artistPageSettings.nonAlbumTrackRowByTitle(title);
+    // The Interviews in the order the page lists them, after the one rarity; the first eight are on screen.
+    const interview = index => artistPageSettings.nonAlbumTrackRows.nth(index + 1);
+    const interviewTitleSpan = index => ui.textSpan(interview(index), `${INTERVIEW_ALBUM} Track`);
     const selectedRows = artistPageSettings.selectedNonAlbumTrackRows;
 
     await stepLogger.step('Loose Tracks: a row title highlights without selecting the row, also across rows', async () => {
@@ -95,48 +98,49 @@ test.describe('Selectable text on the web', () => {
       expect(await selectedText(ui)).toBe(RARITY_TRACK);
       await expect(selectedRows).toHaveCount(0);
 
-      const from = ui.title(rowByTitle(INTERVIEW_TRACKS[2]));
-      const to = ui.title(rowByTitle(INTERVIEW_TRACKS[3]));
-      const a = await from.boundingBox();
-      const b = await to.boundingBox();
-      await page.mouse.move(a.x + 2, a.y + a.height / 2);
+      // On the title's own line: the middle of the two-line title cell is the space above its credit line.
+      const from = await interviewTitleSpan(2);
+      const to = await interviewTitleSpan(3);
+      await page.mouse.move(from.x0, from.y);
       await page.mouse.down();
-      await page.mouse.move(b.x + 40, b.y + b.height / 2, { steps: 10 });
+      await page.mouse.move(to.x0 + 40, to.y, { steps: 10 });
       await page.mouse.up();
-      expect(await selectedText(ui)).toMatch(new RegExp(`^${INTERVIEW_TRACKS[2]}[\\s\\S]+Rarity`));
+      expect(await selectedText(ui)).toMatch(new RegExp(`^${INTERVIEW_ALBUM} Track \\d+[\\s\\S]+Rarity`));
       await expect(selectedRows).toHaveCount(0);
     });
 
     await stepLogger.step('Loose Tracks: a hold selects a row, a click adds one, a drag off the text selects a range', async () => {
       // The titles above are still highlighted, as they are for a user.
-      const held = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[0]));
+      const held = await offTextPoint(ui, interview(0));
       await page.mouse.move(held.x, held.y);
       await page.mouse.down();
       await page.waitForTimeout(800);
       await page.mouse.up();
       await expect(selectedRows).toHaveCount(1);
-      await expect(rowByTitle(INTERVIEW_TRACKS[0])).toHaveClass(/album-track-table__row--selected/);
+      await expect(interview(0)).toHaveClass(/album-track-table__row--selected/);
 
       // With a selection, a click on another row's text adds that row.
-      const title = await ui.title(rowByTitle(INTERVIEW_TRACKS[1])).boundingBox();
-      await page.mouse.click(title.x + 4, title.y + title.height / 2);
+      const title = await interviewTitleSpan(1);
+      await page.mouse.click(title.x0 + 4, title.y);
       await expect(selectedRows).toHaveCount(2);
-      await expect(rowByTitle(INTERVIEW_TRACKS[1])).toHaveClass(/album-track-table__row--selected/);
+      await expect(interview(1)).toHaveClass(/album-track-table__row--selected/);
 
       await artistPageSettings.clearNonAlbumSelectionButton.click();
       await expect(selectedRows).toHaveCount(0);
 
-      const start = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[4]));
-      const end = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[7]));
+      const start = await offTextPoint(ui, interview(4));
+      const end = await offTextPoint(ui, interview(7));
+      const highlighted = await selectedText(ui);
       await page.mouse.move(start.x, start.y);
       await page.mouse.down();
       await page.mouse.move(end.x, end.y, { steps: 12 });
       await page.mouse.up();
       await expect(selectedRows).toHaveCount(4);
       for (const index of [4, 5, 6, 7]) {
-        await expect(rowByTitle(INTERVIEW_TRACKS[index])).toHaveClass(/album-track-table__row--selected/);
+        await expect(interview(index)).toHaveClass(/album-track-table__row--selected/);
       }
-      expect(await selectedText(ui)).toBe('');
+      // The row drag highlights no text.
+      expect(await selectedText(ui)).toBe(highlighted);
     });
   });
 });

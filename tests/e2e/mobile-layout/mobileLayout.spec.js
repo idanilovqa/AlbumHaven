@@ -269,9 +269,12 @@ test('FTC-PHONE-LAYOUT-008 real local playback continues across pages and player
   await mountedPlayer.dispose();
 });
 
+// Every name the tree lists with all sources on: the album artists, and the artist of the one track credited to
+// someone other than its album's artist, under the name its file gives.
+const everyArtist = ['Aster Lane feat. Mira Vale', 'Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
+
 test('FTC-PHONE-LAYOUT-009 artists without albums in the selected sources are not in the artist tree', async ({ page }) => {
   const app = new MobileLayoutPage(page);
-  const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);
@@ -302,7 +305,6 @@ test('FTC-PHONE-LAYOUT-009 artists without albums in the selected sources are no
 
 test('FTC-PHONE-LAYOUT-010 a source switched off on an artist page leaves its artist out of the tree until it is switched back on', async ({ page }) => {
   const app = new MobileLayoutPage(page);
-  const everyArtist = ['Echo Harbor', 'Mira Vale', 'Northlight', 'Northlight & Mira Vale'];
   await login(app);
   await app.libraryButton.click();
   await expect.poll(() => app.treeArtistNames()).toEqual(everyArtist);

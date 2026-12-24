@@ -24,6 +24,11 @@ CHANNEL = "album_haven_library_changes"
 KEEPALIVE_SECONDS = 25.0
 REAUTHORIZE_SECONDS = 300.0
 PRUNE_INTERVAL_SECONDS = 3600.0
+# A stop's notice on the channel: not a revision, so every listener that hears it only wakes its streams.
+STOP_PAYLOAD = "stop"
+# How long a stop waits for a pooled connection to send its notice; the join that follows still bounds the stop.
+WAKE_CHECKOUT_SECONDS = 0.5
+STOP_JOIN_SECONDS = 1.0
 
 
 class LibraryChangeBroker:
@@ -32,10 +37,12 @@ class LibraryChangeBroker:
         *,
         listen: Callable[[threading.Event], Iterable[object]] | None = None,
         prune: Callable[[], object] | None = None,
+        wake: Callable[[], object] | None = None,
         logger: logging.Logger | None = None,
     ) -> None:
         self._listen = listen
         self._prune = prune
+        self._wake = wake
         self._logger = logger or logging.getLogger(__name__)
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
@@ -75,7 +82,15 @@ class LibraryChangeBroker:
                     yield from connection.notifies(timeout=1.0)
                     yield None  # heartbeat so the loop can prune and observe stop
 
-        return cls(listen=listen, prune=prune, logger=logger)
+        def wake() -> None:
+            # A notice the listener's own connection hears, so the loop sees its stop now rather than at the
+            # end of notifies' timeout. Sent from a pooled connection: the listener's is only ever read by its thread.
+            from music_app.services.postgres_connections import pooled_connection
+
+            with pooled_connection(database_url, checkout_timeout_seconds=WAKE_CHECKOUT_SECONDS) as connection:
+                connection.execute("select pg_notify(%s, %s)", (CHANNEL, STOP_PAYLOAD))
+
+        return cls(listen=listen, prune=prune, wake=wake, logger=logger)
 
     def start(self) -> None:
         if self._listen is None or self._thread is not None:
@@ -84,12 +99,21 @@ class LibraryChangeBroker:
         self._thread.start()
 
     def stop(self) -> None:
+        """Ends the listener: open streams learn of it at once, then the listener is woken and joined, so its
+        thread has ended and closed its connection when this returns. If the wake cannot be sent, the stop returns
+        after WAKE_CHECKOUT_SECONDS and STOP_JOIN_SECONDS at most."""
         self.closing = True
         self._stop.set()
+        self.publish()  # each open stream checks `closing` when it wakes, so it ends now
         thread, self._thread = self._thread, None
-        if thread is not None:
-            thread.join(timeout=1)
-        self.publish()
+        if thread is None:
+            return
+        if self._wake is not None and thread.is_alive():
+            try:
+                self._wake()
+            except Exception:  # the database or its pool is gone: the join still bounds the stop
+                self._logger.debug("Live library change listener could not be woken for its stop.", exc_info=True)
+        thread.join(timeout=STOP_JOIN_SECONDS)
 
     def publish(self) -> None:
         with self._lock:

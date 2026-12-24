@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.appearance_asgi import load_appearance_context
 from music_app.routes.bounded_json import read_bounded_json_object
+from music_app.routes.page_rendering import render_page
 from music_app.services.admin_account_creation import AdminAccountCreationService
 from music_app.services.admin_account_creation_postgres import (
     ManagedAccountIdentityConflict,
@@ -912,7 +913,8 @@ async def _render_admin(request: Request, template: str, **context) -> Response:
     if template == "admin-account-detail.html":
         context["access_editor"] = assignment_editor(context.get("member"), context["listener_defaults"])
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    response = templates.TemplateResponse(
+    response = await render_page(
+        templates,
         request,
         template,
         {"request": request, "csrf_token": csrf_token,

@@ -6980,8 +6980,9 @@ function buildLibrarySourceGlyphHtml(category) {
 }
 
 function buildAlbumSourceMarkerItemsHtml(categories = []) {
-  // INT-040: on mobile the sources are colorful icon badges on the album art, never printed names.
-  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  // INT-040: on mobile the sources are icons on the album art, never printed names: the phone card's bare glyph
+  // (D2 rows 38/39), which a tap still widens to its name.
+  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   return normalizeLibrarySourceCategories(categories)
     .filter((category) => LIBRARY_SOURCE_MARKERS[category])
     .map((category) => {
@@ -49099,11 +49100,22 @@ function joinCompleteDestinationAlbum(bucket, sourceTrackPaths) {
 function buildOptimisticCreditTrackRow(sourceTrackRow, track, albumArtist) {
   const artist = String(track?.artist || '').trim();
   const ownsAlbum = artist.toLocaleLowerCase() === String(albumArtist || '').trim().toLocaleLowerCase();
+  // The server's credit parts, which the table draws in place of the text, name the credit before the edit.
+  const { secondary_credit: _staleParts, ...row } = deepCloneJson(sourceTrackRow);
   return {
-    ...deepCloneJson(sourceTrackRow),
+    ...row,
     title: String(track?.title || '').trim() || sourceTrackRow.title,
     secondary_artist: artist && !ownsAlbum ? artist : null,
   };
+}
+
+// A credit's parts without the album's own artist; its featured artists, from the "feat. " lead on, all stay.
+function creditPartsWithoutAlbumArtist(parts, albumArtistKey) {
+  const featuredFrom = parts.findIndex((part) => part?.lead);
+  const kept = parts.filter((part, index) => (
+    (featuredFrom >= 0 && index >= featuredFrom) || String(part?.name || '').trim().toLocaleLowerCase() !== albumArtistKey
+  ));
+  return kept.map((part, index) => (index === kept.length - 1 ? { ...part, join: '' } : part));
 }
 
 function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
@@ -49337,6 +49349,8 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
           return {
             ...row,
             secondary_artist: secondaryCredits.join(' / ') || null,
+            ...(Array.isArray(row?.secondary_credit)
+              ? { secondary_credit: creditPartsWithoutAlbumArtist(row.secondary_credit, promotedAlbumArtistKey) } : {}),
           };
         })
         : null;

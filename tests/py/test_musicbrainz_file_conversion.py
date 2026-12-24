@@ -2,12 +2,33 @@
 Convert dialog reads. No file and no database is touched here."""
 from __future__ import annotations
 
+import pytest
+
+from music_app.services import musicbrainz_file_conversion as file_conversion
 from music_app.services.musicbrainz_file_conversion import (
     CONVERT_FIELD, CONVERT_KIND, conversion_rows, format_name, new_file_name, shown_formats)
 
 
 def _tracks(*names, cue=False):
     return [{"track_id": index, "file_name": name, "cue": cue} for index, name in enumerate(names, 1)]
+
+
+@pytest.fixture(autouse=True)
+def rows_shown(monkeypatch):
+    monkeypatch.setattr(file_conversion, "CONVERT_ROWS_SHOWN", True)
+
+
+def test_no_album_gets_the_row_while_its_switch_is_off(monkeypatch):
+    listed = {"tracks": _tracks("01 - Tide.wv", "02 - Reef.wv")}
+    assert len(conversion_rows(listed, source="musicbrainz", exceptions={})) == 1
+    monkeypatch.setattr(file_conversion, "CONVERT_ROWS_SHOWN", False)
+    assert conversion_rows(listed, source="musicbrainz", exceptions={}) == []
+
+
+def test_the_row_is_hidden_as_shipped():
+    from pathlib import Path
+
+    assert "\nCONVERT_ROWS_SHOWN = False\n" in Path(file_conversion.__file__).read_text(encoding="utf-8")
 
 
 def test_only_single_song_files_in_a_rare_lossless_format_are_converted():

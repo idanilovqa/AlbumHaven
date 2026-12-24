@@ -35,12 +35,17 @@ def shown_formats(names: list[str]) -> str:
     return found[0] if len(found) == 1 else f"{', '.join(found[:-1])} and {found[-1]}"
 
 
+# The one switch for the conversion suggestion: while False no album gets its row, so nothing of the conversion
+# (its row, its dialog, its approval, its step) can be reached. Set to True once the conversion is proven live.
+CONVERT_ROWS_SHOWN = False
+
+
 def conversion_rows(album: Mapping[str, object], *, source: str,
                     exceptions: Mapping[tuple, str]) -> list[dict[str, object]]:
     """The album's conversion row: its current value the formats of its files to convert, its proposed value how
     many there are. None for an album held as one file or as several long files (its split converts), for a song a
     CUE sheet plays, and for a row the user removed from the queue."""
-    if album.get("one_file") or album.get("several_files"):
+    if not CONVERT_ROWS_SHOWN or album.get("one_file") or album.get("several_files"):
         return []
     formats = [name for track in album.get("tracks") or ()
                if not track.get("cue") and (name := format_name(track.get("file_name")))]

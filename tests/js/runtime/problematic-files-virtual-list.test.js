@@ -550,3 +550,31 @@ test('every row the list mounts, a scroll\'s included, is handed to onRowMounted
   assert.deepEqual(mounted.filter(([key]) => keys.includes(key)), keys.map(key => [key, key, key === 'album-0']));
   assert.equal(new Set(mounted.map(([key]) => key)).size, mounted.length, 'a mounted row is handed over once');
 });
+
+// A failed page is asked for again by the user's scroll to the list's end, never by a render there (which would
+// ask a failing server without end), so the list says which of the two brought it to its end.
+test('reaching the end of the list says whether a scroll or a render got there', () => {
+  const { api, frames } = loadVirtualList();
+  const list = createList();
+  const reports = [];
+  const virtualList = api.create({
+    list,
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>`,
+    onNearEnd(report) { reports.push(report?.scrolled); },
+  });
+  // Each step's reports, taken as it ends: a render may make more than one pass.
+  const reported = () => reports.splice(0);
+  virtualList.render(makeItems(5), 'album-0');
+  const rendered = reported();
+  assert.ok(rendered.length > 0, 'a short list is at its end as soon as it is rendered');
+  assert.deepEqual(rendered.filter(scrolled => scrolled !== false), [], 'and no scroll got it there');
+
+  list.emit('scroll', { type: 'scroll' });
+  while (frames.length) frames.shift()();
+  assert.deepEqual(reported(), [true], 'the pass after a scroll says so, once');
+
+  virtualList.render(makeItems(5), 'album-0');
+  const renderedAgain = reported();
+  assert.ok(renderedAgain.length > 0);
+  assert.deepEqual(renderedAgain.filter(scrolled => scrolled !== false), [], 'a render after the scroll is a render again');
+});

@@ -40710,6 +40710,8 @@ function mountAlertsAppearanceEditor(detail) {
     renderRow,
     // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
     onRowMounted,
+    // Called when a pass leaves the list within its read-ahead of the last row, with { scrolled }: whether the
+    // list was scrolled since the pass before, so the caller can tell a scroll to the end from a render there.
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -40721,6 +40723,7 @@ function mountAlertsAppearanceEditor(detail) {
     let items = [];
     let selectedKey = '';
     let frame = 0;
+    let scrolledSincePass = false;
     let disposed = false;
     let spacerGeometry = '';
     let footerText = '';
@@ -40839,10 +40842,14 @@ function mountAlertsAppearanceEditor(detail) {
           return;
         }
       }
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
+      const scrolled = scrolledSincePass;
+      scrolledSincePass = false;
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
-    const schedule = () => {
+    // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
+    const schedule = (event) => {
+      if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
       frame = global.requestAnimationFrame(renderNow);
     };
@@ -41223,6 +41230,7 @@ const problematicDuplicateReviewContent = new WeakMap();
 const renderedProblematicDetails = new WeakMap();
 // Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
 const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
+const PROBLEMATIC_LOAD_FAILED_TEXT = 'Unable to load problematic albums.';
 
 let problematicFilesVirtualList = null;
 
@@ -41275,20 +41283,23 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         onRowMounted: (row, album, selected) => {
           problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
         },
-        onNearEnd: () => {
+        onNearEnd: ({ scrolled = false } = {}) => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          // After a failed list page only a scroll to the list's end asks again: a render there (the failure's
+          // own render included) would ask a failing server without end.
+          if (state.utility.problematicPageLoadFailed === true && !scrolled) return;
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
+      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
-        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
+        + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
     }
     Array.from(els.list.querySelectorAll?.('[data-problematic-album-key]') || []).forEach(row => {
       const album = albumsByKey.get(row.getAttribute('data-problematic-album-key'));
@@ -41362,13 +41373,16 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
-  if (!items.length && state.utility.problematicLoadError) {
-    replaceListContents('<div class="utility-empty-state compact">Unable to load problematic albums.</div>');
+  const showListUnavailable = () => {
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOAD_FAILED_TEXT}</div>`);
     els.detail.innerHTML = buildOnPageAlertHtml({
       severity: 'error',
       title: 'Problematic Files unavailable',
       message: 'Unable to load problematic albums. Try again.',
     });
+  };
+  if (!items.length && state.utility.problematicLoadError) {
+    showListUnavailable();
     return;
   }
 
@@ -41378,9 +41392,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const moreToLoad = serverQuery.key
     ? state.utility.problematicServerSearchHasMore === true
     : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  // A later page of the list that failed (noteProblematicPageLoadFailed): rows are missing and none is loading.
+  const pageLoadFailed = !serverQuery.key && state.utility.problematicPageLoadFailed === true;
+  const listFooter = !moreToLoad ? '' : pageLoadFailed ? PROBLEMATIC_LOAD_FAILED_TEXT : PROBLEMATIC_LOADING_MORE_TEXT;
   if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
     replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
+    return;
+  }
+  // No render asks for a failed page again: a failing server would be asked on every render.
+  if (!items.length && moreToLoad && pageLoadFailed) {
+    showListUnavailable();
     return;
   }
   if (!items.length && moreToLoad) {
@@ -43736,6 +43758,8 @@ async function loadProblematicFiles(force = false, options = {}) {
   }
   state.utility.problematicArtistHasMore = !refreshesShownList;
   state.utility.problematicArtistNextCursor = '';
+  state.utility.problematicPageLoadFailed = false;
+  state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
@@ -44006,6 +44030,38 @@ async function loadProblematicFiles(force = false, options = {}) {
 
 let problematicServerSearchTimer = 0;
 
+function renderProblematicFilesTabIfOpen() {
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+// A later page of the list (albums or Artist rows) that could not be read. Its rows are missing and nothing is
+// loading, so the list's end says so in the words a failed first page uses, with that failure's toast, where it
+// said "Loading more results…". Nothing asks again by itself: the next scroll to the list's end does. The text
+// is the standing signal, so an owner ('albums' or 'artists') toasts for the first failure of a streak only; a
+// page of its own that arrives (endProblematicPageFailureStreak) or reading the list again ends the streak.
+function noteProblematicPageLoadFailed(owner) {
+  state.utility.problematicPageLoadFailed = true;
+  const toasted = state.utility.problematicPageFailureToasted || {};
+  if (!toasted[owner]) {
+    state.utility.problematicPageFailureToasted = { ...toasted, [owner]: true };
+    showToast('Unable to load problematic files.', 'error', 3200);
+  }
+  renderProblematicFilesTabIfOpen();
+}
+
+function endProblematicPageFailureStreak(owner) {
+  if (state.utility.problematicPageFailureToasted?.[owner]) {
+    state.utility.problematicPageFailureToasted = { ...state.utility.problematicPageFailureToasted, [owner]: false };
+  }
+}
+
+// A page request starting after such a failure: the list's end says "Loading more results…" again.
+function clearProblematicPageLoadFailure() {
+  if (!state.utility.problematicPageLoadFailed) return false;
+  state.utility.problematicPageLoadFailed = false;
+  return true;
+}
+
 async function loadNextProblematicArtistPage() {
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const activeRequest = state.utility.problematicArtistLoadPromise;
@@ -44015,15 +44071,21 @@ async function loadNextProblematicArtistPage() {
   ) return activeRequest;
   if (state.utility.problematicArtistHasMore === false) return null;
   const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const asksAgain = clearProblematicPageLoadFailure();
+  let failed = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
       const { summaryItems } = validateProblematicSummaryPayload(data);
+      endProblematicPageFailureStreak('artists');
       const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       const changed = additions.length > 0 || data.cursor_restarted === true;
@@ -44044,13 +44106,17 @@ async function loadNextProblematicArtistPage() {
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+      // A list read again since owns its own pages; this page's failure is not its failure.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === summaryToken) noteProblematicPageLoadFailed('artists');
     }
   })();
   request.problematicSummaryRequestToken = summaryToken;
   state.utility.problematicArtistLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -44071,12 +44137,17 @@ async function loadNextProblematicFilesPage() {
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
   let dropped = false;
+  let failed = false;
+  const asksAgain = clearProblematicPageLoadFailure();
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
       // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
@@ -44103,18 +44174,24 @@ async function loadNextProblematicFilesPage() {
         ]));
       }
       answered = true;
+      endProblematicPageFailureStreak('albums');
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // As for a dropped answer: a list read again since, or already past this cursor, owns its own pages.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === requestToken
+          && String(state.utility.problematicNextCursor || '') === cursor) noteProblematicPageLoadFailed('albums');
       // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
       // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
       if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 

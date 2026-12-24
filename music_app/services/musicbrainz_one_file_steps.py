@@ -65,8 +65,10 @@ _WRITTEN_CUE_SQL = """
 # Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
 # (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
 # The name its rows show is the one the page sent; only a request without it works the name out from the album's
-# other files (two more rows read). With the sheet comes its library root, the innermost around its path, so the
-# Undo reads the active library once.
+# other files (two more rows read). With the sheet comes its library root, the innermost active one around its
+# path, so the Undo reads the active library once. Stored roots are the configured ones: saving the root settings
+# activates and deactivates their rows in the same save, and indexing resolves a root id against these rows. A
+# sheet under no active stored root (a root removed since) gets none here, and the configured roots are read.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
            written.content, albums.id as album_id,
@@ -75,7 +77,7 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
            (select jsonb_build_array(coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text),
                                      roots.root_path)
             from library.library_roots roots
-            where roots.library_id = written.library_id
+            where roots.library_id = written.library_id and roots.is_active
               and starts_with(replace(library.local_path_key(written.cue_path), E'\\\\', '/'),
                               rtrim(replace(library.local_path_key(roots.root_path), E'\\\\', '/'), '/') || '/')
             order by length(roots.root_path) desc

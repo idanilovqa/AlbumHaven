@@ -1980,3 +1980,25 @@ def test_a_scan_leaves_a_kept_originals_path_out():
 
     found = handed_off(Connection(), {kept: {"path": kept}, other: {"path": other}})
     assert found.skip == frozenset({kept}) and found.ready == ()
+
+
+def test_an_undo_takes_the_root_read_with_its_sheet_and_reads_the_configured_roots_only_without_one(tmp_path):
+    from music_app.services import musicbrainz_one_file_steps as one_file_steps
+
+    sql = " ".join(one_file_steps._ACTIVE_WRITTEN_CUE_SQL.split())
+    # The innermost active stored root around the sheet: a removed root stays stored, inactive, and is no root.
+    assert "from library.library_roots roots where roots.library_id = written.library_id and roots.is_active" in sql
+    assert "order by length(roots.root_path) desc limit 1) as root" in sql
+
+    for stored_root, asked in ((["root-9", str(tmp_path)], 0), (None, 1)):
+        (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+        database = _Database()
+        steps, reconciled = _steps(database)
+        assert steps.write_cue(_plan(tmp_path)) is None
+        lookups = []
+        steps._root_of = lambda path: lookups.append(path) or ("root-1", str(tmp_path))
+        database.written["root"] = stored_root
+        assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+        assert len(lookups) == asked
+        indexed = [entry for entry in reconciled if "root_id" in entry][-1]  # the Undo's read, after the write's
+        assert indexed["root_id"] == ("root-9" if stored_root else "root-1")

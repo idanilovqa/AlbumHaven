@@ -630,13 +630,16 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: fixture.adapter)
     sheet_read = {"root_path": Path(fixture.roots[0]["path"]), "root_id": fixture.roots[0]["id"],
                   "source_path": sheet, "media_durations": {image["path"]: 120.0}}
+    # The inventory fixture's library plays FLAC only; this album is an MP3, so its sheet is read by a library that
+    # plays MP3 too (a sheet naming a format the library does not play is refused).
+    config = {**fixture.config, "SUPPORTED_EXTENSIONS": {".flac", ".mp3"}}
     # The sheet as a scan reads it, said in full when it is not one clean sheet: the indexing below refuses it then.
-    read = discover_external_cue(fixture.config, checked=False, **sheet_read)
+    read = discover_external_cue(config, checked=False, **sheet_read)
     assert [candidate.program.problems for candidate in read.candidates] == [()], (
         f"{len(read.candidates)} sheet(s) read; their audio {[candidate.media_paths for candidate in read.candidates]}"
         f" against the length given for {image['path']}; in the folder {sorted(p.name for p in sheet.parent.iterdir())}")
-    reconcile_external_cue(fixture.config, **sheet_read)
-    steps = OneFileSteps(fixture.config, connect=lambda _url: isolatedPostgres._connect(fixture.runtime_url))
+    reconcile_external_cue(config, **sheet_read)
+    steps = OneFileSteps(config, connect=lambda _url: isolatedPostgres._connect(fixture.runtime_url))
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         library_id = connection.execute("select id from library.libraries order by id limit 1").fetchone()["id"]
 

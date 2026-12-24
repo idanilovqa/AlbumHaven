@@ -773,7 +773,7 @@ _LISTED_SQL = _active_library_cte() + f"""
       cross join lateral (
         select review_whole from library.local_album_musicbrainz_corrections
         where library_id = keys.library_id and album_key = keys.album_key offset 0
-      ) own
+      ) stored
       cross join lateral (
         select * from library.local_album_musicbrainz_correction_rows
         where library_id = keys.library_id and album_key = keys.album_key offset 0

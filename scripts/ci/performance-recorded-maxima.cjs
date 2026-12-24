@@ -15,6 +15,9 @@
 // rewrites the "ci" budgets of tests/ci/performance-times.json that are above their limit, and prints each change.
 // A budget only moves down: a ceiling at or under its limit, a measure the rule does not judge and the "local"
 // contract are left as they are.
+//   node scripts/ci/performance-recorded-maxima.cjs report --artifacts <dir> [--summary <file>]
+// writes the measures of the run whose artifacts <dir> holds that left TARGET MET, each with its value in the last
+// recorded run and its recorded maximum (the Cloud Verification Gate's summary). It only reports and exits 0.
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -31,9 +34,10 @@ const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
 
-// The results one run's artifacts hold: [{ metricId, actual }] for every passing "ci" time measure.
-function runResults(runDirectory) {
+// Every "ci" time row the performance-result-* artifacts under a directory hold, one per measure and attempt.
+function runRows(runDirectory) {
   const results = [];
+  if (!fs.existsSync(runDirectory)) return results;
   for (const artifact of fs.readdirSync(runDirectory).filter((name) => name.startsWith('performance-result-')).sort()) {
     const history = path.join(runDirectory, artifact, 'history');
     if (!fs.existsSync(history)) continue;
@@ -44,14 +48,50 @@ function runResults(runDirectory) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
         for (const result of readJson(file).rawMetrics?.benchmarkValidation?.results || []) {
-          if (result.contractName !== CONTRACT_NAME || result.units !== 'ms' || result.passed !== true) continue;
-          if (!result.metricId || !Number.isFinite(result.actual)) continue;
-          results.push({ metricId: result.metricId, actual: result.actual });
+          if (result.contractName === CONTRACT_NAME && result.units === 'ms' && result.metricId && Number.isFinite(result.actual)) results.push(result);
         }
       }
     }
   }
   return results;
+}
+
+// The results one run's artifacts hold: [{ metricId, actual }] for every passing "ci" time measure.
+function runResults(runDirectory) {
+  return runRows(runDirectory).filter((row) => row.passed === true).map(({ metricId, actual }) => ({ metricId, actual }));
+}
+
+// The summary section: each measure of a run (runRows) whose slowest attempt left TARGET MET, the furthest over its
+// target first, beside its value in the last recorded run and its recorded maximum.
+function formatLeftTargetMet(rows, maxima) {
+  const heading = '## Measures that left TARGET MET\n\n';
+  const measures = new Map();
+  for (const row of rows) {
+    const measure = measures.get(row.metricId) || { attempts: 0, worst: row };
+    measures.set(row.metricId, { attempts: measure.attempts + 1, worst: row.actual > measure.worst.actual ? row : measure.worst });
+  }
+  if (!measures.size) return `${heading}No measured time in this run.\n`;
+  const left = [...measures.values()].filter(({ worst }) => worst.performanceStatus !== 'target-met')
+    .sort((a, b) => b.worst.actual / b.worst.targetMaximum - a.worst.actual / a.worst.targetMaximum
+      || a.worst.metricId.localeCompare(b.worst.metricId));
+  if (!left.length) return `${heading}None: all ${measures.size} measured times met their target.\n`;
+  const ms = (value) => `${round(value)} ms`;
+  const lastRun = maxima.runs.at(-1);
+  return `${[
+    `${heading}${left.length} of ${measures.size} measured times are above their target. A target is at most the slowest value of the `
+      + 'recorded runs (tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
+      + 'a measure over its hard ceiling fails in its own job.',
+    '',
+    `| measure | this run | status | target | hard ceiling | run ${lastRun} | recorded maximum |`,
+    '|---|---|---|---|---|---|---|',
+    ...left.map(({ attempts, worst }) => {
+      const known = maxima.measures[worst.metricId];
+      const status = `${worst.performanceStatus === 'hard-fail' ? 'HARD FAIL' : 'GRACE USED'}${attempts > 1 ? ` (${attempts} attempts)` : ''}`;
+      return `| ${worst.metricId} | ${ms(worst.actual)} | ${status} | ${ms(worst.targetMaximum)} | ${ms(worst.hardCeiling)} | `
+        + `${!known ? 'not recorded' : known.values[lastRun] === undefined ? 'not counted' : ms(known.values[lastRun])} | `
+        + `${known ? ms(known.maximumMs) : 'not recorded'} |`;
+    }),
+  ].join('\n')}\n`;
 }
 
 // resultsByRun: { runId: [{ metricId, actual }] } in the order the runs were given. A rule's excludedRuns leaves a
@@ -183,11 +223,18 @@ function main(argv) {
     console.log(`${changes.length} "ci" budgets lowered`);
     return 0;
   }
-  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower');
+  if (command === 'report') {
+    const text = formatLeftTargetMet(runRows(option('--artifacts')), readJson(MAXIMA_PATH));
+    if (option('--summary')) fs.appendFileSync(option('--summary'), `\n${text}`, 'utf8');
+    else process.stdout.write(text);
+    return 0;
+  }
+  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower|report');
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, lowerContractText, loweredBudget, maximaFromRuns, runResults, unjudged,
+  MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, formatLeftTargetMet, lowerContractText, loweredBudget, maximaFromRuns,
+  runResults, runRows, unjudged,
 };

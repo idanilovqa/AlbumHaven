@@ -92,3 +92,65 @@ test('no checked-in "ci" ceiling is above its limit over the recorded maximum', 
   }
   assert.deepEqual(recorded.ceilingErrors(contract, maxima, rules), []);
 });
+
+// The Cloud Verification Gate's report: this run's measures that left TARGET MET, set against the recorded runs.
+// It only reports; a measure over its ceiling fails in its own job.
+test('the report lists each measure that left TARGET MET with the last recorded run\'s value and the recorded maximum', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'grace-used-report-'));
+  try {
+    const writeAttempt = (artifact, results) => {
+      const run = path.join(directory, artifact, 'history', 'report', 'runs', 'one');
+      fs.mkdirSync(run, { recursive: true });
+      fs.writeFileSync(path.join(run, 'metrics.json'), JSON.stringify({ rawMetrics: { benchmarkValidation: { results } } }));
+    };
+    const row = (metricId, actual, performanceStatus, targetMaximum, hardCeiling) => ({
+      metricId, key: metricId.split('.')[1], contractName: 'ci', units: 'ms', actual, performanceStatus, targetMaximum, hardCeiling,
+      passed: performanceStatus !== 'hard-fail',
+    });
+    writeAttempt('performance-result-a-1', [
+      row('a.openMs', 700, 'hard-fail', 400, 600), row('a.closeMs', 30, 'target-met', 40, 90),
+      { key: 'peakBytes', units: 'bytes', actual: 9, hardCeiling: 10, passed: true, performanceStatus: 'target-met' },
+    ]);
+    writeAttempt('performance-result-a-2', [row('a.openMs', 450.4, 'grace-used', 400, 600), row('a.closeMs', 31, 'target-met', 40, 90)]);
+    writeAttempt('performance-result-b-1', [row('b.readyMs', 52, 'grace-used', 50, 100), row('b.newMs', 12, 'grace-used', 10, 60)]);
+    const maxima = { runs: ['7', '8'], measures: {
+      'a.openMs': { values: { 7: 390, 8: 380 }, maximumMs: 390 },
+      'a.closeMs': { values: { 7: 30, 8: 33 }, maximumMs: 33 },
+      'b.readyMs': { values: { 7: 48 }, maximumMs: 48 },
+    } };
+    assert.equal(recorded.formatLeftTargetMet(recorded.runRows(directory), maxima), [
+      '## Measures that left TARGET MET',
+      '',
+      '3 of 4 measured times are above their target. A target is at most the slowest value of the recorded runs '
+        + '(tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
+        + 'a measure over its hard ceiling fails in its own job.',
+      '',
+      '| measure | this run | status | target | hard ceiling | run 8 | recorded maximum |',
+      '|---|---|---|---|---|---|---|',
+      '| a.openMs | 700 ms | HARD FAIL (2 attempts) | 400 ms | 600 ms | 380 ms | 390 ms |',
+      '| b.newMs | 12 ms | GRACE USED | 10 ms | 60 ms | not recorded | not recorded |',
+      '| b.readyMs | 52 ms | GRACE USED | 50 ms | 100 ms | not counted | 48 ms |',
+      '',
+    ].join('\n'));
+    assert.equal(recorded.formatLeftTargetMet([row('a.closeMs', 30, 'target-met', 40, 90)], maxima),
+      '## Measures that left TARGET MET\n\nNone: all 1 measured times met their target.\n');
+    assert.equal(recorded.formatLeftTargetMet([], maxima), '## Measures that left TARGET MET\n\nNo measured time in this run.\n');
+    // Artifacts that were never downloaded are no rows, not an error.
+    assert.deepEqual(recorded.runRows(path.join(directory, 'missing')), []);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the Cloud Verification Gate reports the measures that left TARGET MET from the artifacts its flake report downloaded, and never fails for it', () => {
+  const workflow = require('../../scripts/ci/workflow-source.cjs').readPrGates().replace(/\r\n/g, '\n');
+  const start = workflow.indexOf('- name: Report the measures that left TARGET MET');
+  assert.ok(start > workflow.indexOf('- name: Build flake report'), 'after the flake report, which downloads the artifacts');
+  const step = workflow.slice(start, workflow.indexOf('- name: Upload flake report'));
+  assert.ok(step.length > 0 && start < workflow.indexOf('- name: Upload flake report'));
+  assert.match(step, /if: \$\{\{ !cancelled\(\) && steps\.flake_report\.conclusion != 'skipped' \}\}/);
+  assert.match(step, /continue-on-error: true/);
+  assert.match(step, /node scripts\/ci\/performance-recorded-maxima\.cjs report\s+--artifacts "\$RUNNER_TEMP\/flake-report-inputs"\s+--summary "\$GITHUB_STEP_SUMMARY"/);
+});

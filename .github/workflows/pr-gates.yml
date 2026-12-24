@@ -4513,6 +4513,19 @@ jobs:
             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
             --summary="$GITHUB_STEP_SUMMARY"
 
+      # Report only: this run's measured times that left TARGET MET, each beside its value in the last recorded run and
+      # its recorded maximum (tests/ci/performance-recorded-maxima.json), read from the performance results the flake
+      # report downloaded. It never changes this job's conclusion: a time over its hard ceiling fails in its own job.
+      - name: Report the measures that left TARGET MET
+        if: ${{ !cancelled() && steps.flake_report.conclusion != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: >-
+          node scripts/ci/performance-recorded-maxima.cjs report
+          --artifacts "$RUNNER_TEMP/flake-report-inputs"
+          --summary "$GITHUB_STEP_SUMMARY"
+
       - name: Upload flake report
         if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}
         continue-on-error: true

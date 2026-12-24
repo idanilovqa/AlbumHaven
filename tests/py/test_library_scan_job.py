@@ -144,6 +144,31 @@ def test_a_root_change_saved_during_a_worker_scan_queues_the_forced_scan_after_i
     assert QUEUED_ROOT_CHANGE_KEY not in library_state, "the queue holds it, not web's memory"
 
 
+def test_web_keeps_no_library_copy_in_worker_mode(web_state):
+    """A save in web published its files and albums into web's copy. With the scan in the worker nothing ever
+    loads that copy, so a save left a partial one: an album with only its saved tracks, a file count of one."""
+    from music_app.services.edit_state import rebuild_affected_albums_in_state
+    from music_app.services.library_album_index import (
+        merge_file_cache_entries, publish_library_albums, replace_library_albums,
+    )
+
+    library_state, _control, _submitted = web_state
+    entry = {"path": "C:/m/a/1.flac", "album": "A", "album_artist": "X", "artist": "X", "title": "one"}
+
+    merged = merge_file_cache_entries(library_state, {"C:/m/a/1.flac": entry})
+    rebuild_affected_albums_in_state(library_state, {}, merged, {"C:/m/a/1.flac"}, set())
+    replace_library_albums(library_state, [], [object()], sort_key=id)
+    publish_library_albums(library_state, [object()])
+
+    assert merged == {"C:/m/a/1.flac": entry}, "the save still gets the entries it committed"
+    assert library_state["file_cache"] == {} and library_state["albums"] == []
+
+    own_state = state_service.empty_library_state()  # in process, and the worker's own scan state
+    merge_file_cache_entries(own_state, {"C:/m/a/1.flac": entry})
+    publish_library_albums(own_state, ["album"])
+    assert own_state["file_cache"] == {"C:/m/a/1.flac": entry} and own_state["albums"] == ["album"]
+
+
 def test_web_shutdown_leaves_the_worker_scan_running(web_state):
     from music_app.services.runtime_shutdown import _request_runtime_shutdown_for_state
 

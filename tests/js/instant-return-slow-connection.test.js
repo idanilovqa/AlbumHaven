@@ -7,7 +7,7 @@ const WORKER = { targetId: 'w1', type: 'service_worker', url: 'http://127.0.0.1:
 const TAB = { targetId: 'p1', type: 'page', url: 'http://127.0.0.1:5850/albums?artist=Private%20Artist', attached: true };
 
 // A browser whose worker answers every command except those in [silent]; [refused] names one whose send is rejected.
-function fakeBrowser({ silent = [], refused = '', neverAttaches = false, targetsLater = null } = {}) {
+function fakeBrowser({ silent = [], refused = '', neverAttaches = false, targetsLater = null, silentPage = false } = {}) {
   const listeners = [];
   const sent = [];
   let listings = 0;
@@ -32,7 +32,7 @@ function fakeBrowser({ silent = [], refused = '', neverAttaches = false, targets
     },
   };
   const pageSession = {
-    async send(method) { sent.push(`page:${method}`); return {}; },
+    send(method) { sent.push(`page:${method}`); return silentPage ? new Promise(() => {}) : Promise.resolve({}); },
     async detach() { sent.push('page:detach'); },
   };
   const page = { context: () => ({ newCDPSession: async () => pageSession, browser: () => ({ newBrowserCDPSession: async () => browserSession }) }) };
@@ -84,5 +84,14 @@ test('attaching to the worker is bounded the same way', async () => {
   await assert.rejects(
     slowConnection(page, 2000, { replyMs: 20 }),
     /^Error: The copy worker did not answer Target\.attachToTarget within 20 ms\./,
+  );
+});
+
+test('a page command that gets no reply fails by name too', async () => {
+  const { slowConnection } = await helpers();
+  const { page } = fakeBrowser({ silentPage: true });
+  await assert.rejects(
+    slowConnection(page, 2000, { replyMs: 20 }),
+    /^Error: The page did not answer Network\.enable within 20 ms\. Worker targets when the command was sent: \[\{"type":"service_worker"/,
   );
 });

@@ -62,3 +62,33 @@ def test_other_folders_never_join():
     cache = {**_cache(("Gospel Of Poets", range(3, 13))),
              **_cache(("Gospel Of Peots", (1, 2)), folder=r"D:\Music\Elsewhere\Gospel")}
     assert _albums(cache) == {"Gospel Of Poets": list(range(3, 13)), "Gospel Of Peots": [1, 2]}
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("larger, smaller", [
+    ("Harbour Lights", "Harbour Lights2"),        # a number added: the second album of that name
+    ("Ремиксы", "Ремиксы2"),                      # FTC-TAGS-065, -066, -067: four of nine tracks split off
+    ("Harbour Lights2", "Harbour Lights3"),       # one number for another
+    ("Harbour Vol. 1", "Harbour Vol. 2"),
+    ("Harbour Lights 12", "Harbour Lights 21"),   # two digits swapped
+    ("Harbour Lights II", "Harbour Lights III"),  # roman numerals
+    ("Harbour Lights IV", "Harbour Lights VI"),
+    ("Harbour Lights V", "Harbour Lights X"),
+])
+def test_titles_that_differ_by_a_number_stay_two_albums(larger, smaller):
+    """A number in a title counts albums or parts: it is never a typo, so a part's number is never merged away
+    (a split of four tracks into "Title2" stays a split when its folder is built again)."""
+    assert _albums(_cache((larger, range(5, 10)), (smaller, (1, 2, 3, 4)))) == {
+        larger: list(range(5, 10)), smaller: [1, 2, 3, 4]}
+
+
+def test_a_letter_typo_beside_a_number_is_still_the_same_album():
+    assert _albums(_cache(("Harbour Lights 2", range(3, 13)), ("Harbuor Lights 2", (1, 2)))) == {
+        "Harbour Lights 2": list(range(1, 13))}
+
+
+def test_a_word_of_roman_letters_that_is_no_numeral_can_still_be_a_typo():
+    assert _albums(_cache(("Harbour Civic", range(3, 13)), ("Harbour Civil", (1, 2)))) == {
+        "Harbour Civic": list(range(1, 13))}

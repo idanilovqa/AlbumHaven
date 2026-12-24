@@ -4,6 +4,8 @@ In one album folder (the build's bucket container) and one edition, the files of
 one letter (one added, dropped or changed, or two neighbours swapped) are one album when they have the same album
 artists and years and no disc and track number in common. The smaller set joins the larger, whose title the album
 keeps; on a tie they stay apart. Titles shorter than ``_SHORTEST_TITLE`` letters never join ("Tide", "Tides").
+A difference that is a number is never a typo: a digit added, dropped, changed or swapped, or one roman numeral
+for another ("Title" and "Title2", "Vol. 1" and "Vol. 2", "II" and "III") counts albums or parts.
 
 Decided from one folder's tags alone. Titles one edit apart share a title with one letter deleted, so each title
 is compared only with those, never with every other title of the folder.
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, MutableMapping
+import re
 
 _SHORTEST_TITLE = 6
 
@@ -28,6 +31,28 @@ def _one_edit_apart(left: str, right: str) -> bool:
             and left[differing[0]] == right[differing[1]] and left[differing[1]] == right[differing[0]])
     shorter, longer = sorted((left, right), key=len)
     return any(longer[:index] + longer[index + 1:] == shorter for index in range(len(longer)))
+
+
+_ROMAN_NUMERAL = re.compile(r"(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})", re.IGNORECASE)
+_WORD = re.compile(r"\w+")
+
+
+def _numbering_apart(left: str, right: str) -> bool:
+    """Whether what differs between two titles one edit apart is a number: a digit on either side, or the one
+    word that differs being a roman numeral in both."""
+    start = 0
+    while start < min(len(left), len(right)) and left[start] == right[start]:
+        start += 1
+    end = 0
+    while end < min(len(left), len(right)) - start and left[-1 - end] == right[-1 - end]:
+        end += 1
+    if any(letter.isdigit() for letter in left[start:len(left) - end] + right[start:len(right) - end]):
+        return True
+    left_words, right_words = _WORD.findall(left), _WORD.findall(right)
+    if len(left_words) != len(right_words):
+        return False
+    differing = [(a, b) for a, b in zip(left_words, right_words) if a != b]
+    return len(differing) == 1 and all(_ROMAN_NUMERAL.fullmatch(word) for word in differing[0])
 
 
 def _deletions(title: str) -> set[str]:
@@ -55,7 +80,8 @@ def join_title_typos(
             if not files:
                 continue
             candidates = {other for variant in _deletions(key[1]) for other in by_variant[variant]
-                          if other != key and _one_edit_apart(key[1], other[1])}
+                          if other != key and _one_edit_apart(key[1], other[1])
+                          and not _numbering_apart(key[1], other[1])}
             homes = [other for other in candidates
                      if len(buckets.get(other) or ()) > len(files) and _one_album(files, buckets[other],
                                                                                    artist_key, number)]

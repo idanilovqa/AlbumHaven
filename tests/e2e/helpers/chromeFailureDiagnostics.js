@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import errorLabels from './errorLabel.cjs';
 import minidumpSummary from './minidumpSummary.cjs';
+
+const { errorLabel } = errorLabels;
 
 // Evidence for a browser that goes away in the middle of a test (FTC-ANCHOR-JOIN-001: Chrome closed during
 // page.screenshot twice in CI). The project launches Chrome with crash reporting off, so without this a failure
@@ -55,7 +58,7 @@ function runPowerShell(script) {
     });
     return output.trim() ? output : 'none found';
   } catch (error) {
-    return `unavailable: ${minidumpSummary.errorLabel(error)}`;
+    return `unavailable: ${errorLabel(error)}`;
   }
 }
 
@@ -63,7 +66,7 @@ function chromeLogTail() {
   try {
     return fs.readFileSync(chromeLogFile, 'utf8').split(/\r?\n/).slice(-CHROME_LOG_TAIL_LINES).join('\n');
   } catch (error) {
-    return `unreadable: ${minidumpSummary.errorLabel(error)}`;
+    return `unreadable: ${errorLabel(error)}`;
   }
 }
 
@@ -86,7 +89,7 @@ function crashSummaryLines() {
     summaries = minidumpSummary.summarizeAndRemoveDumps(chromeDumpFolder);
   } catch (error) {
     // Thrown on, it would reach the test's own report with the dump's path in its message.
-    return `unavailable: ${minidumpSummary.errorLabel(error)}`;
+    return `unavailable: ${errorLabel(error)}`;
   }
   // One line per dump in the job log too, so the crash is findable without the report.
   for (const summary of summaries) process.stderr.write(`[chrome-crash-dump] ${JSON.stringify(summary)}\n`);
@@ -113,6 +116,9 @@ function createChromeFailureDiagnostics() {
         '--- browser processes ---',
         await browserProcessLog({ browserGone: lifecycle.some(({ event }) => event === 'browser-disconnected') }),
         windowsEvidence(startedAt),
+        // Chrome's log and the Windows events are copied as they are, and both can hold paths (Chrome logs its own
+        // command line). On a hosted runner those are the runner's generic paths, and a local run uploads nothing:
+        // never upload or publish this attachment from a local run.
         `--- chrome log tail (${path.basename(chromeLogFile)}) ---`,
         chromeLogTail(),
         '--- crash dumps (summary only; each dump is deleted) ---',
@@ -168,7 +174,7 @@ export function removeCrashDumps() {
     crashSummaryLines();
     if (fs.existsSync(chromeDumpFolder)) fs.rmSync(chromeDumpFolder, { recursive: true, maxRetries: 10, retryDelay: 200 });
   } catch (error) {
-    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${minidumpSummary.errorLabel(error)}\n`);
+    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${errorLabel(error)}\n`);
   }
 }
 
@@ -186,7 +192,7 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
     if (fs.existsSync(chromeLogFile)) fs.rmSync(chromeLogFile, { maxRetries: 10, retryDelay: 200 });
   } catch (error) {
     if (error.code !== 'ENOENT') {
-      process.stderr.write(`[chrome-log-cleanup] ${path.basename(chromeLogFile)} kept: ${minidumpSummary.errorLabel(error)}\n`);
+      process.stderr.write(`[chrome-log-cleanup] ${path.basename(chromeLogFile)} kept: ${errorLabel(error)}\n`);
     }
   }
   removeCrashDumps();

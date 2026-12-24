@@ -140,6 +140,20 @@ test('an error is named by its code or class in the evidence, never by a message
     return bodies.join('\n');
   };
 
+  // The one function every Chrome helper names an error with, the shared browser's close included.
+  const { errorLabel } = require('../e2e/helpers/errorLabel.cjs');
+  assert.equal(errorLabel(Object.assign(new Error('C:\\private'), { code: 'EBUSY' })), 'EBUSY');
+  assert.equal(errorLabel(Object.assign(new Error('Command failed: C:\\private'), { code: 1 })), 'exit 1');
+  assert.equal(errorLabel(Object.assign(new Error('Command failed: C:\\private'), { code: null, killed: true })), 'ETIMEDOUT');
+  assert.equal(errorLabel(new TypeError('C:\\private')), 'TypeError');
+  const warnings = [];
+  let finish;
+  const { closeOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
+  await closeOwnedChrome({ close: () => new Promise((resolve) => { finish = resolve; }) },
+    Promise.resolve({ error: new Error('cannot start C:\\private\\powershell.exe') }),
+    { graceMs: 5, warnFn: (line) => { warnings.push(line); finish(); } });
+  assert.deepEqual(warnings, ['[owned-chrome-close] {"graceMs":5,"found":null,"released":[],"error":"Error"}']);
+
   // Codeless errors whose message names the file.
   const read = t.mock.method(fs, 'readFileSync', (file) => { throw new RangeError(`cannot read ${file}`); });
   fs.writeFileSync(path.join(folder, 'crash.dmp'), 'any');

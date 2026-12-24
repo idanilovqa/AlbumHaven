@@ -8,6 +8,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { errorLabel } = require('./errorLabel.cjs');
+
 const SIGNATURE = 0x504d444d; // 'MDMP'
 const THREAD_LIST_STREAM = 3;
 const MODULE_LIST_STREAM = 4;
@@ -16,11 +18,6 @@ const MODULE_ENTRY_BYTES = 108;
 const THREAD_ENTRY_BYTES = 48;
 const CONTEXT_X64_RSP = 0x98;
 const STACK_FRAME_LIMIT = 64;
-
-// How an error is named in a public log: by its code, else its class. Its message can hold a full local path.
-function errorLabel(error) {
-  return String(error?.code || error?.name || 'Error');
-}
 
 function summarizeMinidump(bytes) {
   if (bytes.length < 32 || bytes.readUInt32LE(0) !== SIGNATURE) return { error: 'not a minidump' };
@@ -129,4 +126,4 @@ function summarizeAndRemoveDumps(directory) {
   return summaries;
 }
 
-module.exports = { errorLabel, summarizeAndRemoveDumps, summarizeMinidump };
+module.exports = { summarizeAndRemoveDumps, summarizeMinidump };

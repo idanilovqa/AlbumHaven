@@ -486,3 +486,20 @@ def test_a_step_that_moves_files_is_recorded_in_one_statement_unless_a_sheet_goe
         [stored] = json.loads(statements[1][1]["moves"])
         assert statements[1][1]["id"] == 9
         assert [plan["target"] for plan in stored["sheets"]] == [str(new / "01 - Song.cue")]
+
+
+def test_a_gone_file_whose_track_takes_no_new_file_is_kept_as_gone_and_not_deleted():
+    """A split's original belongs to the whole-file track, which none of its songs is: its file row stays, marked
+    stale as a scan marks a file that went, so every reader of live files leaves that track out. A file whose own
+    track takes the new file (a conversion) has its row deleted, as before."""
+    from music_app.services import library_file_changes as changes
+
+    sql = " ".join(changes._RETIRE_GONE_SQL.split())
+    assert "private_path = any(%(gone)s::text[])" in sql
+    # Deleted only where the row's track is one of the change's (or it has none).
+    assert "delete from library.local_track_files" in sql
+    assert "gone.track_id is null or gone.track_id = any(%(track_ids)s::bigint[])" in sql
+    # Every other gone row is kept and marked as a scan marks a missing file.
+    assert "update library.local_track_files" in sql and "'stale', true" in sql
+    assert "'stale_marked_at'" in sql and "'missing_reason', 'replaced'" in sql
+    assert not hasattr(changes, "_DELETE_GONE_SQL")

@@ -5659,23 +5659,32 @@ def _load_selected_file_entries(connection, paths, *, include_siblings=False):
     parent_sql = """regexp_replace(case when library.local_path_style(files.private_path) = 'windows'
       then replace(library.local_path_key(files.private_path), chr(92), '/')
       else library.local_path_key(files.private_path) end, '/[^/]*$', '')"""
+    # Each edited folder reads its own files and its disc subfolders' as two ranges of that index. As one
+    # condition joined by "or" the planner read every file of the root instead.
     rows = connection.execute(f"""
         with selected_files as (
           select files.* from library.local_track_files files where files.private_path=any(%(paths)s::text[])
           union
-          select files.* from (
+          select siblings.* from (
             select distinct seed.library_root_id,
               rtrim(case when library.local_path_style(request.container)='windows'
                 then replace(library.local_path_key(request.container),chr(92),'/')
                 else library.local_path_key(request.container) end, '/') as parent
             from jsonb_to_recordset(%(containers)s::jsonb) as request(path text,container text)
-            join library.local_track_files seed on seed.private_path=request.path
-          ) bounds join library.local_track_files files on files.library_root_id=bounds.library_root_id
-            and files.scan_cache_stale is false
-            and ({parent_sql}=bounds.parent or (
-              {parent_sql}>=bounds.parent || '/' and {parent_sql}<bounds.parent || '0'
+            cross join lateral (
+              select files.library_root_id from library.local_track_files files
+              where files.private_path=request.path limit 1) seed
+          ) bounds cross join lateral (
+            select files.* from library.local_track_files files
+            where files.library_root_id=bounds.library_root_id and files.scan_cache_stale is false
+              and {parent_sql}=bounds.parent
+            union all
+            select files.* from library.local_track_files files
+            where files.library_root_id=bounds.library_root_id and files.scan_cache_stale is false
+              and {parent_sql}>=bounds.parent || '/' and {parent_sql}<bounds.parent || '0'
               and substring({parent_sql} from length(bounds.parent)+2) !~ '/'
-              and substring({parent_sql} from length(bounds.parent)+2) ~* %(disc_pattern)s))
+              and substring({parent_sql} from length(bounds.parent)+2) ~* %(disc_pattern)s
+          ) siblings
         )
         select files.private_path, files.metadata #> '{{scan_cache,file_entry}}' as file_entry
         from selected_files files
@@ -8548,18 +8557,21 @@ def _persist_blank_album_tag_edit_sql() -> str:
         ),
         selected_track_files as materialized (
           select
-            library.local_tracks.id as track_id,
-            library.local_tracks.album_id as source_album_id,
-            library.local_track_files.id as track_file_id,
+            local_tracks.id as track_id,
+            local_tracks.album_id as source_album_id,
+            local_track_files.id as track_file_id,
             input_rows.file_entry
           from bootstrap_context
           join input_rows on true
-          join library.local_track_files
-            on library.local_track_files.private_path = input_rows.private_path
-           and library.local_track_files.scan_cache_stale is false
-          join library.local_tracks
-            on library.local_tracks.id = library.local_track_files.track_id
-           and library.local_tracks.library_id = bootstrap_context.library_id
+          -- One indexed lookup per edited path: as plain joins the planner read every track of the library.
+          cross join lateral (
+            select files.id, files.track_id from library.local_track_files files
+            where files.private_path = input_rows.private_path and files.scan_cache_stale is false
+            limit 1) local_track_files
+          cross join lateral (
+            select tracks.id, tracks.album_id from library.local_tracks tracks
+            where tracks.id = local_track_files.track_id and tracks.library_id = bootstrap_context.library_id
+            limit 1) local_tracks
         ),
         selection_scope as materialized (
           select
@@ -8571,13 +8583,16 @@ def _persist_blank_album_tag_edit_sql() -> str:
           from selected_track_files
         ),
         source_album_track_files as materialized (
+          -- The album's tracks come by album id alone ("offset 0" keeps the library check out of the index
+          -- choice), then each track's files by track id.
           select library.local_track_files.id
           from bootstrap_context
-          join library.local_tracks
-            on library.local_tracks.library_id = bootstrap_context.library_id
-           and library.local_tracks.album_id = (select source_album_id from selection_scope)
+          join (
+            select tracks.id, tracks.library_id from library.local_tracks tracks
+            where tracks.album_id = (select source_album_id from selection_scope) offset 0
+          ) album_tracks on album_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
+            on library.local_track_files.track_id = album_tracks.id
            and library.local_track_files.scan_cache_stale is false
         ),
         updated_tracks as (

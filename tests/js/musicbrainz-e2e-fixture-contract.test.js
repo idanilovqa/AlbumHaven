@@ -299,3 +299,16 @@ test('MusicBrainz Info pastes the provider fixture release: ids, band and tracks
   assert.match(provider, new RegExp(`"${pasted.artist.mbid}": \\("${pasted.artist.name}", "[A-Z]{2}"\\)`),
     'saving looks the band up when the library has not stored it');
 });
+
+// The shard runner seeds a "musicbrainz:" case before its app starts and turns the MusicBrainz workers on for it;
+// a case the fixture lacks stops its whole lane. A case that seeds its own rows takes another scenario prefix.
+test('exactly the cases with a "musicbrainz:" scenario have a pre-start MusicBrainz fixture', async () => {
+  const { MUSICBRAINZ_FIXTURE_CASES } = await import('../e2e/helpers/musicbrainzIdentityFixture.js');
+  const matrix = JSON.parse(read('tests/ci/test-data-matrix.json'));
+  const rows = Array.isArray(matrix) ? matrix : Object.values(matrix).find(Array.isArray);
+  const seeded = rows
+    .filter((row) => (row.databaseScenarios || []).some((scenario) => scenario.startsWith('musicbrainz:')))
+    .map((row) => row.case.split(' ')[0]);
+
+  assert.deepEqual(seeded.sort(), [...MUSICBRAINZ_FIXTURE_CASES].sort());
+});

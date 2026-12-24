@@ -120464,6 +120464,36 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/selectableText.spec.js",
+    "case": "a Loose Tracks row drag starts on the blank space beside the title, and on a title or a path it highlights text",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-drag-starts-on-the-blank-space-beside-the-title-and-on-a-title-or-a-path-it-highlights-text"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "a Loose Tracks row drag starts in the space between a cut-off title and its path",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-drag-starts-in-the-space-between-a-cut-off-title-and-its-path"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
     "case": "a gallery card title and metadata highlight, and only a click opens the album",
     "profile": null,
     "setupScope": "suite",
@@ -121339,7 +121369,7 @@
     "appProcessOrder": "after-shared",
     "setupGroup": "genre-pills-desktop",
     "databaseScenarios": [
-      "musicbrainz:owned-genre-pills-two-albums"
+      "gallery:owned-genre-pills-two-albums"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [
@@ -121454,7 +121484,7 @@
     "appProcessOrder": "after-shared",
     "setupGroup": "genre-pills-phone",
     "databaseScenarios": [
-      "musicbrainz:owned-genre-pills-two-albums"
+      "gallery:owned-genre-pills-two-albums"
     ],
     "filesystemScenarios": [],
     "expectedContracts": [

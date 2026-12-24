@@ -454,3 +454,108 @@ def test_a_list_whose_sheet_would_replace_another_is_refused_before_any_file_mov
         store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
     assert all(Path(move["source"]).exists() for move in moves) and store.published == []
     assert store.finished == [(9, "failed", "Moving 11 - Song 11.flac would replace another CUE sheet.")]
+
+
+# Taking a file out of the library: the Recycle Bin only where it provably keeps the file, else the root's trash
+# folder; never deleted, and never another file that took its name.
+from music_app.services.musicbrainz_file_steps import (  # noqa: E402
+    FileStepMismatch,
+    move_out,
+    recycle_bin_keeps,
+)
+
+_BIN = {"nuke": False, "max_bytes": 1000}
+
+
+def _keeps(path, **changes):
+    options = {"settings": lambda _path: _BIN, "own_session": lambda: True, "enabled": True, **changes}
+    return recycle_bin_keeps(str(path), **options)
+
+
+def test_the_recycle_bin_is_used_only_where_it_provably_keeps_the_file(tmp_path):
+    path = _broken(tmp_path)
+    assert _keeps(path) is True
+    # Windows deletes for good, with no error, a file larger than the bin's cap or with the bin set to remove
+    # files immediately: neither is ever handed to it.
+    path.write_bytes(b"x" * 1000)
+    assert _keeps(path) is False, "as large as the bin's cap"
+    path.write_bytes(b"no audio")
+    assert _keeps(path, settings=lambda _path: {**_BIN, "nuke": True}) is False, "removes files immediately"
+    assert _keeps(path, settings=lambda _path: None) is False, "its settings cannot be read"
+    # Another account's bin (a service, another desktop session) is one the user never sees.
+    assert _keeps(path, own_session=lambda: False) is False
+    assert _keeps(path, enabled=False) is False, "switched off by the operator"
+    # The shell's call takes no path of 260 characters or more.
+    assert recycle_bin_keeps("C:\\" + "a" * 260, settings=lambda _path: _BIN, own_session=lambda: True, enabled=True,
+                             size=lambda _path: 1) is False
+
+
+@pytest.mark.parametrize("doubt", ["too large", "refused"])
+def test_a_file_the_bin_does_not_take_goes_to_the_roots_trash_folder(tmp_path, doubt):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: True)
+    asked = []
+
+    def refuse(source):
+        asked.append(source)
+        raise OSError(5, "Access is denied")
+
+    where = move_out(move, recycle=refuse, bin_keeps=lambda _path: doubt == "refused", fall_back=True)
+
+    # Never handed to a bin that might delete it; refused by the bin, it is moved on the same drive.
+    assert (where, asked) == ("trash", [str(path)] if doubt == "refused" else [])
+    trashed = tmp_path / TRASH_FOLDER / "2026-12-19" / "Album" / "03 - Silent.flac"
+    assert not path.exists() and trashed.read_bytes() == b"no audio"
+
+
+def test_a_broken_file_is_never_handed_to_a_bin_that_might_delete_it(tmp_path):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: True)
+    remove_broken_file(move, has_audio=lambda _path: False, recycle=_never, bin_keeps=lambda _path: False)
+    assert not path.exists() and (tmp_path / TRASH_FOLDER / "2026-12-19" / "Album" / "03 - Silent.flac").exists()
+
+
+def test_another_file_that_took_the_name_is_never_moved(tmp_path):
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    path.unlink()
+    (tmp_path / "Album" / "other.flac").write_bytes(b"another file, same length as none")
+    (tmp_path / "Album" / "other.flac").rename(path)
+
+    with pytest.raises(FileStepMismatch,
+                       match=r"^03 - Silent.flac has been replaced by another file, so it was left where it is\.$"):
+        move_out(move, recycle=_never, bin_keeps=_never, fall_back=True)
+    assert path.read_bytes() == b"another file, same length as none" and not (tmp_path / TRASH_FOLDER).exists()
+
+
+def test_a_trash_folder_that_refuses_says_so_without_a_local_path(tmp_path, monkeypatch):
+    from music_app.services import musicbrainz_file_steps
+
+    path = _broken(tmp_path)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+
+    def refuse(_source, target):
+        raise PermissionError(13, "Permission denied", target)
+
+    monkeypatch.setattr(musicbrainz_file_steps, "_rename", refuse)
+    with pytest.raises(FileStepFailed) as refused:
+        move_out(move, recycle=_never, bin_keeps=_never, fall_back=True)
+    assert str(refused.value) == \
+        "03 - Silent.flac could not be moved to the library's trash folder: Permission denied."
+    # No error text at all: still no path.
+    monkeypatch.setattr(musicbrainz_file_steps, "_rename", lambda _source, target: (_ for _ in ()).throw(
+        FileExistsError(target)))
+    with pytest.raises(FileStepFailed) as refused:
+        move_out(move, recycle=_never, bin_keeps=_never, fall_back=True)
+    assert str(tmp_path) not in str(refused.value) and "trash folder" in str(refused.value)
+
+
+def test_a_trash_path_longer_than_windows_short_limit_still_takes_the_file(tmp_path):
+    # The trash path adds the trash folder and the date to the file's own: past 260 characters it still moves.
+    relative = "/".join(["a" * 60] * 3) + "/03 - Silent.flac"
+    path = _broken(tmp_path, relative)
+    move = plan_removal(str(path), str(tmp_path), today=DAY, recycle_bin=lambda _path: False)
+    assert len(str(move["trash_folder"])) + len("03 - Silent.flac") > 200
+
+    assert move_out(move, recycle=_never, bin_keeps=_never, fall_back=True) == "trash"
+    assert not path.exists()

@@ -578,9 +578,9 @@ class Steps:
         self.events.append(("renamed", step_id))
         return None
 
-    def recover(self):
-        self.events.append(("recover",))
-        return []
+    def recover(self, **options):
+        self.events.append(("recover", *options.items()))
+        return list(getattr(self, "open_steps", ()))
 
     def relocate(self, *, library_id, album_key, move, recorded=None):
         self.events.append(("relocate", dict(move)))
@@ -604,6 +604,45 @@ def _ordered_album(tmp_path, names=("01 - Opening.flac", "02 - Middle.flac", "12
 def _with_steps(monkeypatch, steps):
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
     return steps
+
+
+def test_unfinished_file_steps_are_tried_again_by_the_writers_task_with_no_run_asked_for(monkeypatch):
+    steps = _with_steps(monkeypatch, Steps())
+    clock = {"now": NOW}
+    monkeypatch.setattr(writer_module, "_repository", lambda _config: Repository({}))
+    writer = MusicBrainzCorrectionsWriter(_app(enabled=True), now=lambda: clock["now"])
+
+    def passes(minutes):
+        clock["now"] += timedelta(minutes=minutes)
+        before = len(steps.events)
+        asyncio.run(writer.write_requested())
+        return steps.events[before:]
+
+    # At the start, then every five minutes; only steps left alone for two minutes, so none another request is
+    # making right now.
+    retry = ("recover", ("idle_seconds", 120))
+    assert passes(0) == [retry] and passes(1) == [] and passes(4) == [retry]
+    # While a step stays open (a locked original, an offline drive) the wait doubles, up to an hour.
+    steps.open_steps = [(4, None)]
+    assert passes(5) == [retry]
+    assert passes(5) == [] and passes(5) == [retry]
+    assert passes(19) == [] and passes(1) == [retry]
+    assert passes(39) == [] and passes(1) == [retry]
+    assert passes(59) == [] and passes(1) == [retry]
+    assert passes(59) == [] and passes(1) == [retry], "never longer than an hour"
+    # Nothing left open: back to five minutes.
+    steps.open_steps = []
+    assert passes(60) == [retry] and passes(5) == [retry]
+
+
+def test_nothing_is_recovered_or_moved_while_writing_to_files_is_off(monkeypatch, saves):
+    steps = _with_steps(monkeypatch, Steps())
+    writer = _writer(monkeypatch, Repository({"lumor": ALBUM}), enabled=False)
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    asyncio.run(writer.write_requested())
+
+    assert steps.events == [] and saves == []
 
 
 def test_a_written_track_order_renames_its_files_once_the_tags_are_saved(monkeypatch, saves, tmp_path, logged):

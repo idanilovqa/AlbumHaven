@@ -23,8 +23,9 @@ from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noq
 INTERACTION = "py:routes/api_read_asgi_routes.py#view_data"
 # The playlist detail's own reads, whatever the library size: its four tracks' names, their listens, and the
 # rule rows the playlists surface reads. Measured 116 at 20 tracks (tiny tables are read whole) and 36 at
-# 160,000; resolving every track's names instead read 480,018 rows at 160,000.
-PLAYLIST_SCANNED_ROWS = 150
+# 160,000; resolving every track's names instead read 480,018 rows at 160,000. The rows' imported Last.fm
+# plays are one more keyed read of the same tracks: 40 more rows at 20 tracks, where the tiny tables are read whole.
+PLAYLIST_SCANNED_ROWS = 160
 EXPECTED_COUNTS = {"Listened by id": 2, "Listened by key": 1, "Listened by path": 1, "Measured elsewhere": 0}
 
 

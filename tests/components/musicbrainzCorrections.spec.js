@@ -544,6 +544,94 @@ test('R4: at 390 px albums in one file fit the screen, Couldn\'t write CUE keeps
   for (const name of ['Split', 'Undo']) await expect(failed.getByRole('button', { name, exact: true })).toBeInViewport();
 });
 
+// An album whose songs are separate files in a rare lossless format: its row and its Convert dialog, the shared
+// form dialog (partials/app-form-modal.html) holding the shared compact table.
+const CONVERT_FILES = [['01 - Low Water at the Northern Breakwater (Early Version)', 185],
+  ['02 - Slack', 62], ['03 - Spring Tide Over the Salt Flats, Parts One and Two', 240]];
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['desktop', { width: 1440, height: 900 }]]) {
+  test(`2b: on ${name} a rare lossless album's conversion row and its Convert dialog fit the screen and approve with the dialog's format`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate((markup) => document.body.insertAdjacentHTML('beforeend', markup),
+      read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, ''));
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
+    await page.evaluate((files) => {
+      window.AlbumHavenCapabilities = { allows: (action) => ['library.metadata_matches.review', 'library.files.move']
+        .includes(action) };
+      const kinds = [{ kind: 'files_convert', albums: 1, rows: 1 }];
+      window.convertPosts = [];
+      const reply = (body) => Promise.resolve({ ok: true, status: 200, json: async () => body });
+      window.fetch = (url, options = {}) => {
+        if (String(url).includes('/convert-plan')) {
+          return reply({ formats: 'WavPack', format: 'flac', dsd: false, files: files.map(([title, seconds]) => (
+            { name: `${title}.wv`, new_name: `${title}.flac`, length_seconds: seconds })) });
+        }
+        if (options.method === 'POST') { window.convertPosts.push(JSON.parse(options.body)); return reply({ decided: 1 }); }
+        return reply({ section: 'all', sections: { review: { kinds, pages: {} }, applied: { kinds: [], pages: {} } },
+          write_count: 1, settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' } });
+      };
+      const row = { section: 'review', album_key: 'fixture tide tables', album_title: 'Fixture Tide Tables',
+        artist_name: 'The Fixture Breakwater Ensemble', field: 'convert', disc_number: 0, track_number: 0,
+        current_value: 'WavPack', proposed_value: '3', kind: 'files_convert', state: 'pending',
+        release_mbid: '00000000-0000-4000-8000-0000000000c5' };
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null, rare_lossless_format: 'flac' },
+        writeCount: 0, selected: new Set(), lookups: [], sections: { review: kinds },
+        kinds: [{ ...kinds[0], sections: ['review'] }],
+        pages: { 'review:files_convert': { rows: [{ ...row, id: editsQueueRowId(row) }], nextAfter: null } } });
+      renderUtilityEditsQueue();
+    }, CONVERT_FILES);
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByText('Album in a rare lossless format: conversion suggested')).toBeVisible();
+    const row = queueRow(detail, /Fixture Tide Tables/).first();
+    await expect(row.locator('[data-cdt-column="summary"] .alert-label-change')).toHaveText(/3 files\s*→\s*FLAC/);
+    if (viewport.phone) await insideScreen(page, detail);
+    const convert = row.getByRole('button', { name: 'Convert', exact: true });
+    await expect(convert).toBeInViewport();
+    // No Approve all: a conversion is approved only from its dialog.
+    await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: /^Approve all$/ })).toHaveCount(0);
+    await expect(detail.locator('[data-edits-queue-top]').getByRole('button', { name: /^Undo all$/ })).toBeVisible();
+
+    await convert.click();
+    const dialog = page.locator('#app-form-modal');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('Convert 3 files to FLAC?')).toBeVisible();
+    await expect(dialog.getByText('3 WavPack files are converted to FLAC files, without quality loss. '
+      + 'Each new file keeps its track\'s tags and cover. '
+      + 'Each original file is removed only after every new file is written and checked.')).toBeVisible();
+    const table = dialog.locator('#edits-queue-convert-files');
+    await expect(table.getByRole('row').filter({ hasText: '.wv' })).toHaveCount(3);
+    for (const [title] of CONVERT_FILES) {
+      await expect(table.getByText(`${title}.wv`, { exact: true })).toBeVisible();
+      await expect(table.getByText(`${title}.flac`, { exact: true })).toBeVisible();
+    }
+    // Nothing scrolls sideways or leaves the screen: long names wrap inside the dialog.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    expect(await table.evaluate((node) => node.scrollWidth - node.clientWidth), 'no sideways table scroll').toBeLessThanOrEqual(0);
+    const cells = await table.locator('[data-cdt-column]').evaluateAll((nodes) => nodes
+      .map((node) => node.getBoundingClientRect().toJSON()).filter((box) => box.width > 0));
+    expect(cells.length).toBeGreaterThan(0);
+    for (const cell of cells) {
+      expect(cell.left).toBeGreaterThanOrEqual(0);
+      expect(cell.right).toBeLessThanOrEqual(viewport.width);
+    }
+    const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+    const approve = dialog.getByRole('button', { name: 'Approve', exact: true });
+    for (const button of [cancel, approve]) await expect(button).toBeInViewport();
+
+    await cancel.click();
+    await expect(dialog).toBeHidden();
+    expect(await page.evaluate(() => window.convertPosts.length), 'Cancel decides nothing').toBe(0);
+
+    await convert.click();
+    await expect(dialog).toBeVisible();
+    await approve.click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.convertPosts)).toEqual([{ section: 'review', split_format: 'flac',
+      rows: [{ album_key: 'fixture tide tables', field: 'convert', disc_number: 0, track_number: 0,
+        current_value: 'WavPack', proposed_value: '3' }] }]);
+  });
+}
+
 test('R4: on a phone Write to files and Auto submit sit flush to their sides right under the header, and a wrapped change keeps clear of its neighbours', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);

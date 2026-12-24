@@ -41,7 +41,9 @@ async function mountPhoneCards(page, mode, { missing = false } = {}) {
 const frame = (locator) => locator.evaluate((node) => {
   const style = getComputedStyle(node);
   const icon = node.querySelector('.small-alert__icon').getBoundingClientRect();
-  return { border: style.borderTopWidth, background: style.backgroundColor, shadow: style.boxShadow, icon: Math.round(icon.width) };
+  // The drawing fills its 14px icon box, so it sits in the glyph's exact center.
+  const svg = node.querySelector('svg').getBoundingClientRect();
+  return { border: style.borderTopWidth, background: style.backgroundColor, shadow: style.boxShadow, icon: Math.round(icon.width), svg: Math.round(svg.width) };
 });
 
 for (const mode of ['cards', 'list']) {
@@ -68,7 +70,7 @@ for (const mode of ['cards', 'list']) {
     expect(cover.y + cover.height - (triangle.y + triangle.height)).toBeLessThanOrEqual(4);
 
     for (const marker of [hoard, warning]) {
-      expect(await frame(marker)).toEqual({ border: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none', icon: 14 });
+      expect(await frame(marker)).toEqual({ border: '0px', background: 'rgba(0, 0, 0, 0)', shadow: 'none', icon: 14, svg: 14 });
       const box = await marker.boundingBox();
       expect([Math.round(box.width), Math.round(box.height)]).toEqual([24, 24]);
     }

@@ -391,8 +391,9 @@ function buildLibrarySourceGlyphHtml(category) {
 }
 
 function buildAlbumSourceMarkerItemsHtml(categories = []) {
-  // INT-040: on mobile the sources are colorful icon badges on the album art, never printed names.
-  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'badge' : '';
+  // INT-040: on mobile the sources are icons on the album art, never printed names: the phone card's bare glyph
+  // (D2 rows 38/39), which a tap still widens to its name.
+  const presentation = typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'glyph' : '';
   return normalizeLibrarySourceCategories(categories)
     .filter((category) => LIBRARY_SOURCE_MARKERS[category])
     .map((category) => {

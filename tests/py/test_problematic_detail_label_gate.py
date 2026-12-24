@@ -71,6 +71,32 @@ def _route_reads(monkeypatch, route, unlabelled):
     return read
 
 
+@pytest.mark.parametrize("index_readable", [True, False])
+def test_a_loose_group_has_no_album_label_to_read_whether_or_not_the_index_answers(monkeypatch, index_readable):
+    from music_app.services import library_browse_postgres as browse
+
+    monkeypatch.setattr(problematic_index, "refresh", lambda _repository: index_readable)
+    monkeypatch.setattr(problematic_index, "indexed_loose_group_detail", lambda _repository, key: {"key": key})
+    key = browse._problematic_loose_group_key("root 1, folder a")
+    answer: dict = {}
+    if index_readable:
+        repository = object.__new__(browse.PostgresLibraryBrowseRepository)
+        assert repository.build_problematic_file_detail_payload(key, answer=answer) == {"key": key}
+    else:
+        # The fallback that follows reads the database: only the answer, set before it, is checked here.
+        class Stop(Exception):
+            pass
+
+        def stop(*_args, **_kwargs):
+            raise Stop
+
+        monkeypatch.setattr(problematic_index, "duplicate_results_readable", stop)
+        with pytest.raises(Stop):
+            object.__new__(browse.PostgresLibraryBrowseRepository).build_problematic_file_detail_payload(
+                key, answer=answer)
+    assert answer == {"musicbrainz_unlabelled": True}
+
+
 @pytest.mark.parametrize("route", ["path", "query"])
 def test_a_detail_whose_current_item_has_no_label_skips_the_problem_reads_and_keeps_the_correction(
         monkeypatch, route):

@@ -4143,6 +4143,9 @@ class PostgresLibraryBrowseRepository:
             # A CUE sheet without album, or an album listed by its MusicBrainz labels alone, has no problem
             # detail to build: the client shows its entry.
             return None
+        if answer is not None and _is_problematic_loose_tracks_key(normalized_album_key):
+            # A loose group is no album: the MusicBrainz labels, raised by album key, cannot name it.
+            answer["musicbrainz_unlabelled"] = True
         if _is_problematic_loose_tracks_key(normalized_album_key) and problematic_index.refresh(self):
             # While the index can be read it alone answers a loose group: the fallback below reads every
             # loose group's header in the library.

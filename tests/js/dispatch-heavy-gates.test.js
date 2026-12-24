@@ -105,6 +105,18 @@ test('a queued or in-progress run with the same run-name is a duplicate and is r
   assert.equal(run(['--ref', SHA, '--gates', 'search'], [finished, otherSelection]).exitCode, 0);
 });
 
+// A focused run's concurrency group holds its own run id, so GitHub never queues two identical focused runs behind
+// each other: this refusal is their only guard.
+test('a focused duplicate that is still queued or running is refused', () => {
+  for (const status of ['queued', 'in_progress']) {
+    const { exitCode, calls, output } = run(['--ref', SHA, '--gates', 'focused', '--cases', 'FTC-TAGS-015', '--repeat', '5'],
+      [activeRun(status, { gates: ['focused'], cases: ['FTC-TAGS-015'], repeat: 5 })]);
+    assert.equal(exitCode, 1);
+    assert.equal(calls.length, 1, 'a refusal spends only the one read');
+    assert.match(output, new RegExp(`Already ${status}`));
+  }
+});
+
 test('a duplicate is found when GitHub shows its run-name cut at 512 characters', () => {
   // Run 51390577131's title came back as its first 509 characters and "...".
   const cases = Array.from({ length: 12 }, (_, index) => `tests/py/test_problematic_files_scanned_rows_postgres.py::test_live_detail_${index}_reads_by_key`);

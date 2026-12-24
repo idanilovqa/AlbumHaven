@@ -450,6 +450,12 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # sdkmanager calls a corrupt download a warning and succeeds, so the emulator action below would go on without an
+      # emulator. Installed and proved here first (one more download of a corrupt package, then a failure that names it),
+      # the action finds both packages in place.
+      - name: Install and prove the Android emulator and the leg's system image
+        run: bash scripts/ci/install-android-emulator.sh "${{ matrix.leg.api }}"
+
       - name: The leg's cases on an API 29 emulator
         if: ${{ matrix.leg.api == 29 }}
         uses: reactivecircus/android-emulator-runner@v2

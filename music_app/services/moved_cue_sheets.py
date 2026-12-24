@@ -30,6 +30,8 @@ import posixpath
 import re
 from collections.abc import Iterable, Mapping
 
+from music_app.services.storage_devices import same_file_name
+
 _FILE_LINE = re.compile(r'^(\s*FILE\s+)"([^"]*)"', re.IGNORECASE | re.MULTILINE)
 _logger = logging.getLogger(__name__)
 
@@ -39,7 +41,10 @@ def _paths(path: str):
 
 
 def _same(left: str, right: str) -> bool:
-    return os.path.normcase(os.path.normpath(left)) == os.path.normcase(os.path.normpath(right))
+    left, right = os.path.normpath(left), os.path.normpath(right)
+    if os.path.lexists(left) or os.path.lexists(right):
+        return same_file_name(left, right)
+    return os.path.normcase(left) == os.path.normcase(right)
 
 
 def _digest(payload: bytes) -> str:
@@ -263,6 +268,8 @@ def carry_sheets(plans: Iterable[Mapping[str, object]], *, left: list | None = N
                     Path(str(old)).rename(str(new))
             if not _same(sheet, target):
                 _remove(sheet)
+            elif sheet != target:
+                Path(sheet).rename(target)  # A name changed only in case.
             if plan.get("restore"):
                 _remove(str(plan["restore"]))
         except OSError as error:

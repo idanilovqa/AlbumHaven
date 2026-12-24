@@ -51,6 +51,16 @@ def test_files_that_swapped_names_keep_their_tracks_with_the_new_paths(monkeypat
             (second, f"{FOLDER}\\01.flac", "Swap\\01.flac", f"{FOLDER}\\01.flac")]
 
 
+def test_a_file_renamed_only_in_case_keeps_its_track_under_the_new_spelling(monkeypatch):
+    setup_url, *_rest = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        (first, second), _library_id = _files(connection)
+        assert repoint_renamed(connection, [{**_swap()[0], "target": f"{FOLDER}\\01.FLAC"}]) == 1
+        assert _paths(connection, [first, second]) == [
+            (first, f"{FOLDER}\\01.FLAC", "Swap\\01.FLAC", f"{FOLDER}\\01.FLAC"),
+            (second, f"{FOLDER}\\02.flac", "Swap\\02.flac", f"{FOLDER}\\02.flac")]
+
+
 def test_a_step_is_planned_until_it_is_done_failed_or_cancelled_once(monkeypatch):
     setup_url, *_rest = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

@@ -1413,7 +1413,7 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
 # album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the
-# job, so its decision stays.
+# job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed.
 _STORE_BONUS_JOINS = """
     with incoming as (
       select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*
@@ -1433,12 +1433,15 @@ _STORE_BONUS_JOINS = """
           main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
           bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
           main_signature = excluded.main_signature, decided_at = excluded.decided_at
+      -- A join the user took apart stays apart: only the user joins it again.
+      where album_bonus_joins.reason is distinct from 'user_apart'
       returning bonus_album_key
     )
     delete from library.album_bonus_joins joins
     using library.local_albums albums
     where albums.id = any(%(album_ids)s::bigint[]) and joins.library_id = albums.library_id
       and joins.bonus_album_key = albums.album_key and joins.source = 'musicbrainz'
+      and joins.reason is distinct from 'user_apart'
       and not exists (select 1 from incoming where incoming.bonus_album_key = albums.album_key)
 """
 

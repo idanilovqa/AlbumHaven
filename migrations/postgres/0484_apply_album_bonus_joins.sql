@@ -1,0 +1,67 @@
+-- depends on: 0476_record_album_bonus_joins.sql
+-- depends on: 0464_queue_album_separation.sql
+-- The separation pass applies the bonus-only joins (album_bonus_join_apply.py). A record gets:
+-- - an id, which its Log History entry names for Undo;
+-- - when the join was applied (applied_at): until its songs are back, the empty bonus album row is kept (never
+--   retired as empty albums are), so it keeps its id, key and everything it holds for itself;
+-- - the bonus album as it was when joined (bonus_album: artist, title, year, metadata), to make the row again
+--   should it be gone all the same;
+-- - the album ratings carried to the main album, which held none for that account (carried: account, rating,
+--   updated_at): one still unchanged leaves the main album again when the songs go back;
+-- - the reasons the pass and the user end a join with: the bonus album holds a user choice the main one lacks or
+--   holds otherwise (choices_differ), the main album is gone (album_changed), the user took it apart (user_apart).
+-- A record written or changed queues its albums for the pass. The main album index covers every state: the
+-- songs of a join that ended are found by it. A bonus album row kept for a join is found by
+-- album_bonus_joins_pkey (the empty-album retirement predicate).
+alter table library.album_bonus_joins add column if not exists id bigint generated always as identity;
+-- jsonb-bound: per album (one album row's own fields)
+alter table library.album_bonus_joins add column if not exists bonus_album jsonb;
+alter table library.album_bonus_joins add column if not exists applied_at timestamptz;
+-- jsonb-bound: per account (one album rating each)
+alter table library.album_bonus_joins add column if not exists carried jsonb;
+create unique index if not exists album_bonus_joins_id_idx on library.album_bonus_joins (id);
+
+alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_reason_check;
+alter table library.album_bonus_joins add constraint album_bonus_joins_reason_check check (reason in (
+  'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'choices_differ', 'album_changed',
+  'user_apart'));
+
+drop index if exists library.album_bonus_joins_main_idx;
+create index if not exists album_bonus_joins_main_album_idx on library.album_bonus_joins (library_id, main_album_key);
+
+create or replace function library.queue_album_bonus_joins()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  library_ids bigint[];
+  album_keys text[];
+begin
+  -- A decision written or changed; the pass's own record of applying a join (bonus_album, applied_at) is not one.
+  -- (A statement on the insert trigger cannot name old_rows, so each operation has its own.)
+  if tg_op = 'INSERT' then
+    select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
+    from new_rows rows
+    cross join lateral (values (rows.library_id, rows.bonus_album_key), (rows.library_id, rows.main_album_key))
+      changed(library_id, album_key);
+  else
+    select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
+    from new_rows rows
+    join old_rows old on old.library_id = rows.library_id and old.bonus_album_key = rows.bonus_album_key
+    cross join lateral (values (rows.library_id, rows.bonus_album_key), (rows.library_id, rows.main_album_key),
+                               (old.library_id, old.main_album_key)) changed(library_id, album_key)
+    where (old.state, old.main_album_key, old.bonus_signature, old.main_signature)
+          is distinct from (rows.state, rows.main_album_key, rows.bonus_signature, rows.main_signature);
+  end if;
+  perform library.queue_album_separation_families(library_ids, album_keys, false);
+  return null;
+end
+$$;
+
+drop trigger if exists album_bonus_joins_queue_insert on library.album_bonus_joins;
+create trigger album_bonus_joins_queue_insert after insert on library.album_bonus_joins
+  referencing new table as new_rows for each statement execute function library.queue_album_bonus_joins();
+drop trigger if exists album_bonus_joins_queue_update on library.album_bonus_joins;
+create trigger album_bonus_joins_queue_update after update on library.album_bonus_joins
+  referencing old table as old_rows new table as new_rows for each statement
+  execute function library.queue_album_bonus_joins();
+
+revoke all on function library.queue_album_bonus_joins() from public;

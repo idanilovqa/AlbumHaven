@@ -1,0 +1,98 @@
+"""Size contract of the separation pass's bonus-only join step (album_bonus_join_apply.apply_bonus_joins) on real
+isolated PostgreSQL: one join and twenty, in a small and a large library. Its statements do not grow with the
+joins or the library, and the rows Postgres reads grow with the joins applied only, never with the library."""
+from __future__ import annotations
+
+import os
+from uuid import uuid4
+
+import pytest
+
+from music_app.services.album_bonus_join_apply import apply_bonus_joins
+from music_app.services.album_bonus_joins import songs_signature
+from tests.e2e.support import isolatedPostgres
+from tests.py.bounded_interactions import CountingConnection, OperationCounts, largest_reads
+from tests.py.test_album_bonus_join_apply_live import _songs
+
+SMALL, LARGE = 20, 4000
+
+
+def _library(connection, *, pairs: int, others: int):
+    """`pairs` bonus albums (2 songs) each decided joined to a main album (3 songs) of one artist, among `others`
+    albums of one song; the ids of the bonus albums."""
+    token = "bonus-contract-" + uuid4().hex
+    library_id = connection.execute("""select libraries.id from app.bootstrap_owners owners
+        join library.libraries libraries on libraries.owner_account_id=owners.account_id
+        where owners.owner_key='local-bootstrap-owner' and libraries.name='Local Library'
+          and libraries.library_kind='local'""").fetchone()["id"]
+    artist_id = connection.execute("""insert into library.local_artists (library_id,artist_key,name)
+        values(%s,%s,'Vessel Choir') returning id""", (library_id, token)).fetchone()["id"]
+    connection.execute("""
+        with albums as (
+          insert into library.local_albums (library_id, artist_id, album_key, title)
+          select %(library_id)s, %(artist_id)s, %(token)s || '::other ' || n, 'Other ' || n
+          from generate_series(1, %(others)s) n returning id
+        )
+        insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,
+                                          track_number, duration_seconds)
+        select %(library_id)s, albums.id, %(artist_id)s, %(token)s || '-' || albums.id, 'Song', 1, 1, 180
+        from albums""", {"library_id": library_id, "artist_id": artist_id, "token": token, "others": others})
+    bonus_ids = []
+    for index in range(pairs):
+        ids = {}
+        for name, count in ((f"Solenium {index}", 3), (f"Solenium {index} Extras", 2)):
+            album_id = connection.execute("""insert into library.local_albums (library_id,artist_id,album_key,title)
+                values(%s,%s,%s,%s) returning id""",
+                (library_id, artist_id, f"{token}::{name.casefold()}", name)).fetchone()["id"]
+            tracks = [connection.execute("""insert into library.local_tracks
+                (library_id,album_id,artist_id,track_key,title,disc_number,track_number,duration_seconds)
+                values(%s,%s,%s,%s,%s,1,%s,200) returning id""",
+                (library_id, album_id, artist_id, f"{token}-{name}-{number}", f"{name} {number}", number)
+            ).fetchone()["id"] for number in range(1, count + 1)]
+            ids[count] = (album_id, f"{token}::{name.casefold()}", tracks)
+        (_main_id, main_key, main_tracks), (bonus_id, bonus_key, bonus_tracks) = ids[3], ids[2]
+        connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state,
+              main_album_key, release_mbid, bonus_track_ids, bonus_signature, main_signature)
+            values (%s, %s, 'joined', %s, gen_random_uuid(), %s, %s, %s)""",
+            (library_id, bonus_key, main_key, bonus_tracks, songs_signature(_songs(connection, bonus_tracks)),
+             songs_signature(_songs(connection, main_tracks))))
+        bonus_ids.append(bonus_id)
+    connection.execute("analyze library.local_albums")
+    connection.execute("analyze library.local_tracks")
+    return library_id, bonus_ids
+
+
+def _measure(setup_url, *, pairs: int, others: int) -> OperationCounts:
+    counts = OperationCounts()
+    with isolatedPostgres._connect(setup_url) as connection:
+        library_id, bonus_ids = _library(connection, pairs=pairs, others=others)
+        changed = apply_bonus_joins(CountingConnection(connection, counts, scan_rows=True), library_id, bonus_ids)
+        assert changed, "the joins moved their songs"
+        connection.rollback()
+    return counts
+
+
+@pytest.fixture
+def setup_url():
+    if not os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV):
+        pytest.skip("Dedicated isolated Postgres URLs not configured.")
+    setup_url, runtime_url = isolatedPostgres.resolve_isolated_database_urls()
+    isolatedPostgres.prepare_isolated_database(setup_url, runtime_url)
+    return setup_url
+
+
+def test_live_the_bonus_join_step_reads_by_key_whatever_the_joins_or_the_library(setup_url, capsys):
+    one_small = _measure(setup_url, pairs=1, others=SMALL)
+    one_large = _measure(setup_url, pairs=1, others=LARGE)
+    many_large = _measure(setup_url, pairs=20, others=LARGE)
+    with capsys.disabled():
+        for label, counts in (("1 join, small", one_small), ("1 join, large", one_large),
+                              ("20 joins, large", many_large)):
+            print(f"\n{label}: {counts.sql_statements} statements, {counts.scanned_rows} rows read;"
+                  f" {largest_reads(counts)}")
+
+    # The read, the move, the joined records and the Log History lines: one statement each.
+    assert one_small.sql_statements == one_large.sql_statements == many_large.sql_statements <= 5
+    assert one_large.scanned_rows <= one_small.scanned_rows + 20, largest_reads(one_large)
+    assert many_large.scanned_rows <= 20 * one_large.scanned_rows, largest_reads(many_large)
+    assert one_large.scanned_rows < LARGE / 4, "a keyed read: nothing like the library's rows"

@@ -779,6 +779,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0481_mark_release_group_title_changes.sql",
         "0482_read_cover_task_album_after_its_key_matches.sql",
         "0483_journal_no_retired_artist.sql",
+        "0484_apply_album_bonus_joins.sql",
         "0486_analyze_tables_during_bulk_scan_saves.sql",
         "0487_record_discogs_lookup_step_and_requests.sql",
         "0489_mark_compared_albums_for_rules_version_12.sql",

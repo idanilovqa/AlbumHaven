@@ -41,9 +41,9 @@ const NOTHING_WORD = 'attt';
 const PAGE_SIZE = 50;
 const LIBRARY_ROWS = 706;
 const QUIET_MS = 2000;
-const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('utility-problematic-files-isolated-postgres.searchReadyMs'));
+const SEARCH_BUDGET = Object.freeze(performanceTimingBudget('problematic-files-focused.searchReadyMs'));
 const REENTER_BUDGET = Object.freeze(performanceTimingBudget(
-  'utility-problematic-files-isolated-postgres.problematicCachedReenterMs',
+  'problematic-files-focused.cachedReenterMs',
 ));
 // Album-level problems have no track to name; every other type names its tracks and their values (BUGFIX-30).
 const ALBUM_LEVEL_TYPES = new Set(['Missing cover art', 'Album not found']);

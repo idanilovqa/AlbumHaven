@@ -25,7 +25,7 @@ function loadTestArtifacts() {
     { URL },
   );
   const [fixture, options = {}] = Array.isArray(declared) ? declared : [declared];
-  return { fixture, options };
+  return { fixture, options, formatRuntimeLogs: vm.runInNewContext(`${helpers}\nformatRuntimeLogs`, { URL }) };
 }
 
 const ORIGIN = 'http://localhost:5000';
@@ -148,4 +148,47 @@ test('a passing test attaches nothing, and every listener is removed', async () 
   assert.deepEqual(duringTest, [4, 1, 4], 'four listeners a page, one on the context');
   assert.equal(attachments.size, 0);
   assert.deepEqual([listenerCount(page), listenerCount(context), listenerCount(tab)], [0, 0, 0]);
+});
+
+// The blob report is a public artifact: a session, download or stream token in a query must never reach it.
+const TOKEN_URL = `${ORIGIN}/playback/stream?token=s3cret-value&offset=12`;
+const failedRequest = (url) => ({
+  method: () => 'GET', url: () => url, headers: () => ({}), failure: () => ({ errorText: 'net::ERR_FAILED' }),
+});
+
+test('attached logs keep the path and the names of query parameters, never their values', async () => {
+  const { attachments, collector } = await runTest({
+    failed: true,
+    body: async ({ context, page }) => {
+      const tab = standInPage(`${ORIGIN}/albums?artist=Private%20Artist&q=secret+search`);
+      context.emit('page', tab);
+      page.emit('requestfailed', failedRequest(TOKEN_URL));
+      page.emit('response', { status: () => 500, url: () => TOKEN_URL, request: () => ({ method: () => 'GET' }) });
+      page.emit('console', {
+        type: () => 'error',
+        text: () => 'Failed to load /downloads/file?token=s3cret-value',
+        location: () => ({ url: `${ORIGIN}/static/js/app.js?v=s3cret-value`, lineNumber: 1, columnNumber: 2 }),
+      });
+      tab.emit('requestfailed', failedRequest(TOKEN_URL));
+      page.emit('pageerror', { stack: `Error: boom\n    at boot (${ORIGIN}/static/js/app.js?v=s3cret-value:10:5)` });
+      tab.emit('requestfailed', failedRequest(`${ORIGIN}/cover/7?at=12:30:05&size=2`));
+    },
+  });
+  const attached = [...attachments].filter(([name]) => name.endsWith('.txt')).map(([, text]) => text).join('\n');
+  assert.doesNotMatch(attached, /s3cret|Private|secret\+search/);
+  assert.match(attachments.get('runtime-log.txt'), /GET http:\/\/localhost:5000\/playback\/stream\?token&offset$/m);
+  assert.match(attachments.get('runtime-log.txt'), /GET 500 http:\/\/localhost:5000\/playback\/stream\?token&offset$/m);
+  assert.match(attachments.get('runtime-log.txt'), /Failed to load \/downloads\/file\?token @ .*app\.js\?v:1:2$/m);
+  assert.match(attachments.get('runtime-log.txt'), /at boot \(http:\/\/localhost:5000\/static\/js\/app\.js\?v:10:5\)$/m);
+  assert.match(attachments.get('tab-2-runtime-log.txt'), /GET http:\/\/localhost:5000\/cover\/7\?at&size$/m);
+  assert.match(attachments.get('tab-2-runtime-log.txt'), /^Tab: http:\/\/localhost:5000\/albums\?artist&q\n/);
+  // What a spec reads is untouched: performance specs match failed cover requests by their full address.
+  assert.equal(collector.getRuntimeLogs().find((entry) => entry.kind === 'requestfailed').url, TOKEN_URL);
+});
+
+test('a fresh browser session formats its log through the same cut', () => {
+  const text = loadTestArtifacts().formatRuntimeLogs([{
+    timestamp: 't', kind: 'requestfailed', type: 'net::ERR_FAILED', text: `GET ${TOKEN_URL}`,
+  }]);
+  assert.equal(text, `[t] requestfailed/net::ERR_FAILED: GET ${ORIGIN}/playback/stream?token&offset`);
 });

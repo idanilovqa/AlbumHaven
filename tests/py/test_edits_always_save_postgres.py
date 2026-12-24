@@ -534,7 +534,11 @@ def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(libra
     small constant per album, and no more in a larger library. Three points: 20 of the artist's albums in a
     library of 2,020, 200 in 2,200, and 200 in 6,001. The first pair isolates the artist's albums (180 added);
     the second pair isolates the library around them (3,801 added). The ordered-cover identity check, which
-    looks for the artist's album of the saved title twice per save, reads that album and not the artist's."""
+    looks for the artist's album of the saved title twice per save, reads that album and not the artist's.
+
+    What still grows with the artist, about 17 rows per album, is the artist's own gallery rows: the membership
+    read of the gallery publication (8 per album) and its change log (2), then the relation facts and the
+    projection state of each album. A save that changes the artist's credit republishes those rows."""
     fixture = library
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)

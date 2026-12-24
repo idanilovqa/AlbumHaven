@@ -8,11 +8,11 @@ const acorn = require('acorn');
 const repoRoot = path.resolve(__dirname, '..', '..');
 const load = () => import(pathToFileURL(path.join(repoRoot, 'tests/e2e/helpers/workerAccountReset.js')).href);
 const readJson = (relativePath) => JSON.parse(fs.readFileSync(path.join(repoRoot, relativePath), 'utf8'));
+const RESET_SOURCE = fs.readFileSync(path.join(repoRoot, 'tests/e2e/support/worker_account_reset.py'), 'utf8');
+const tableNames = (text) => [...text.matchAll(/"([a-z_.]+)"/gu)].map((match) => match[1]);
 // The tables tests/e2e/support/worker_account_reset.py accepts.
-const RESET_TABLES = (() => {
-  const source = fs.readFileSync(path.join(repoRoot, 'tests/e2e/support/worker_account_reset.py'), 'utf8');
-  return [...source.match(/^TABLES = \(([\s\S]*?)\)$/mu)[1].matchAll(/"([a-z_.]+)"/gu)].map((match) => match[1]);
-})();
+const RESET_TABLES = tableNames(RESET_SOURCE.match(/^TABLES = \(([\s\S]*?)\)$/mu)[1]);
+const guardedTables = (name) => tableNames(RESET_SOURCE.match(new RegExp(`^${name} = frozenset\\(\\{(.*?)\\}\\)$`, 'mu'))[1]);
 
 const CASE = 'FTC-RESET-001 keeps the layout';
 const resets = new Map([[CASE, ['app.user_client_layout_preferences']]]);
@@ -46,12 +46,15 @@ test('declared resets name only the reset tables, and the declaring cases no lon
   }
 });
 
-// The restore's Last.fm rules (worker_account_reset.py): settings and sessions go back only once the account is
-// disconnected, listen history only once it holds no session row at all. So a case that connects declares the
-// settings and the sessions with whatever else it declares, and disconnects in its own body. Read from the spec's
-// source: the known-polluter list above only knows the writes some run has already been charged with.
-const LASTFM_CONNECTION_TABLES = ['integration.lastfm_settings', 'integration.lastfm_sessions'];
-const LASTFM_RESET_TABLES = [...LASTFM_CONNECTION_TABLES, 'integration.listen_history'];
+// The restore's Last.fm rules, by the guard's own lists (worker_account_reset.py): DISCONNECTED_TABLES go back only
+// once the account is disconnected, SESSIONLESS_TABLES only once it holds no session row at all. So a case that
+// connects and declares any of them declares the disconnected tables too, which are restored first, and disconnects
+// in its own body. "Connects" is read from the source: a call of connectLastfm or ensureLastfmConnected in the
+// case's own test(...) call, or anywhere in its spec outside every test (hooks, helpers of the file). Not seen: a
+// connection made another way (a direct request, a renamed action), which the last assertion below narrows by
+// refusing any shared e2e file that connects. The known-polluter list above only knows writes a run was charged with.
+const LASTFM_CONNECTION_TABLES = guardedTables('DISCONNECTED_TABLES');
+const LASTFM_RESET_TABLES = [...LASTFM_CONNECTION_TABLES, ...guardedTables('SESSIONLESS_TABLES')];
 const CONNECTS_LASTFM = /\b(?:connectLastfm|ensureLastfmConnected)\(/u;
 const DISCONNECTS_LASTFM = /\bdisconnectLastfmAfterTest\(/u;
 const E2E_ROOT = 'tests/e2e';
@@ -124,6 +127,11 @@ function lastfmResetProblems(rows, readSource) {
 }
 
 test('a case that connects to Last.fm declares the settings and sessions with its reset and disconnects itself', () => {
+  // Both lists were read from the guard: neither is empty, and each names reset tables.
+  for (const name of ['DISCONNECTED_TABLES', 'SESSIONLESS_TABLES']) {
+    const tables = guardedTables(name);
+    assert.ok(tables.length > 0 && tables.every((table) => RESET_TABLES.includes(table)), name);
+  }
   const readSource = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
   assert.deepEqual(lastfmResetProblems(readJson('tests/ci/test-data-matrix.json'), readSource), []);
   // The check reads each spec's own source, so nothing shared between specs may connect for them.

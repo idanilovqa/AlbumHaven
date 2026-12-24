@@ -9804,8 +9804,10 @@ def _validate_blank_album_tag_edit_sql() -> str:
         source_album_track_files as materialized (
           select library.local_track_files.id
           from bootstrap_context
+          -- The album's tracks by the album index alone. ``library_id + 0`` keeps the planner from
+          -- intersecting it with an index of the whole library, which it does without statistics.
           join library.local_tracks
-            on library.local_tracks.library_id = bootstrap_context.library_id
+            on library.local_tracks.library_id + 0 = bootstrap_context.library_id
            and library.local_tracks.album_id = (select source_album_id from selection_scope)
           join library.local_track_files
             on library.local_track_files.track_id = library.local_tracks.id

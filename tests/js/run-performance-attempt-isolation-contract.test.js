@@ -220,6 +220,8 @@ test('the target artifact root is cleared once before attempt one and not betwee
   assert.equal(clears[0].options.force, true);
 });
 
+const isOneTimePassCheck = (call) => call.args.includes('--mode=one-time-passes');
+
 test('preloaded targets reload the released fixture before every Playwright attempt', (t) => {
   const python = 'C:\\Python\\python.exe';
   const fixtureRoot = 'C:\\runner-temp\\performance-fixture';
@@ -233,7 +235,7 @@ test('preloaded targets reload the released fixture before every Playwright atte
   });
 
   const { calls, result } = runThreeExplicitDiagnosticAttempts(t, 'all-artists');
-  const loaderCalls = calls.filter((call) => call.command === python);
+  const loaderCalls = calls.filter((call) => call.command === python && !isOneTimePassCheck(call));
   const playwrightCalls = calls.filter((call) => call.command === process.execPath);
   const expectedArgs = [
     path.join(repoRoot, 'scripts', 'ci', 'load-fixture-profile.py'),
@@ -249,9 +251,10 @@ test('preloaded targets reload the released fixture before every Playwright atte
   assert.equal(loaderCalls.length, 3);
   assert.equal(playwrightCalls.length, 3);
   assert.deepEqual(loaderCalls.map((call) => call.args), new Array(3).fill(expectedArgs));
+  // Each attempt: the reload, the pending-pass check on the reloaded state, then Playwright.
   assert.deepEqual(
-    calls.map((call) => call.command),
-    [python, process.execPath, python, process.execPath, python, process.execPath],
+    calls.map((call) => (call.command === python ? (isOneTimePassCheck(call) ? 'check' : 'reload') : 'playwright')),
+    new Array(3).fill(['reload', 'check', 'playwright']).flat(),
   );
 });
 
@@ -280,12 +283,15 @@ test('the cold-start target restores the deploy step state before every attempt,
 
   _private.runTargetWithPolicy(performanceRunner.PERFORMANCE_TARGETS['cold-start'], options, ports);
   const loaderCalls = calls.filter((call) => call.command === python);
-  assert.equal(loaderCalls.length, 3);
+  assert.equal(loaderCalls.length, 3, 'three reloads and no pending-pass check: its first start runs the passes');
   assert.equal(loaderCalls.every((call) => call.args.join(' ').endsWith('--relation-projection deploy')), true);
 
   calls.length = 0;
   _private.runTargetWithPolicy(performanceRunner.PERFORMANCE_TARGETS['all-artists'], options, ports);
-  assert.equal(calls.filter((call) => call.command === python).length, 0, 'a prepared shard keeps its pre-built state');
+  const pythonCalls = calls.filter((call) => call.command === python);
+  assert.equal(pythonCalls.filter((call) => !isOneTimePassCheck(call)).length, 0,
+    'a prepared shard keeps its pre-built state');
+  assert.equal(pythonCalls.length, 3, 'and each attempt on it still checks for a pending one-time pass');
 });
 
 test('generated-isolated targets never invoke the released fixture loader', (t) => {
@@ -345,8 +351,9 @@ test('preloaded policy accepts an exact suffix-coupled passwordless loopback mig
   assert.equal(result.exitCode, 1, 'metric-bearing mocks without finalized metrics fail closed');
   assert.deepEqual(
     calls.map((call) => call.command),
-    ['C:\\Python\\python.exe', process.execPath],
+    ['C:\\Python\\python.exe', 'C:\\Python\\python.exe', process.execPath],
   );
+  assert.equal(isOneTimePassCheck(calls[1]), true, 'the reload, the pending-pass check, then Playwright');
 });
 
 for (const [label, databaseUrl] of [

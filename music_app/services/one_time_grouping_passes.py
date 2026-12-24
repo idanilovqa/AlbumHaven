@@ -103,17 +103,24 @@ def pending_passes(connection: Any) -> list[str]:
 
 
 def run_passes(config: Mapping[str, object], connection: Any, *, report: Callable[[str], None],
-               stopped: Callable[[], bool] = lambda: False) -> bool:
+               stopped: Callable[[], bool] = lambda: False,
+               finished: Callable[[str, float, Mapping[str, object]], None] = lambda *_pass: None) -> bool:
     """Every pending pass, in order, on this connection; True when all are ready. Each pass commits per batch
-    and checks ``stopped`` between batches."""
+    and checks ``stopped`` between batches. ``finished`` gets each pass that became ready in this run: its name,
+    the seconds it took and its result."""
+    from time import perf_counter
+
     from music_app.services import album_copy_label_pass, album_part_carry_over, album_regroup_backfill
 
     runners = {"regroup": album_regroup_backfill.apply, "carry": album_part_carry_over.carry_pass,
                "copy_labels": album_copy_label_pass.apply}
     for name in pending_passes(connection):
         connection.commit()
-        if not runners[name](connection, config, report=report, stopped=stopped).get("ready"):
+        started = perf_counter()
+        result = runners[name](connection, config, report=report, stopped=stopped)
+        if not result.get("ready"):
             return False
+        finished(name, perf_counter() - started, result)
     connection.commit()
     return True
 
@@ -188,7 +195,8 @@ class GroupingPasses:
             self._thread.join(timeout=5)
 
     def run(self, *, stopped: Callable[[], bool] | None = None,
-            report: Callable[[str], None] | None = None) -> bool:
+            report: Callable[[str], None] | None = None,
+            finished: Callable[[str, float, Mapping[str, object]], None] | None = None) -> bool:
         identity = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
         stop_requested = self._stop.is_set if stopped is None else (lambda: self._stop.is_set() or stopped())
         with _PROGRESS_LOCK:
@@ -200,9 +208,17 @@ class GroupingPasses:
             if report is not None:
                 report(line)
 
+        def pass_finished(name: str, seconds: float, result: Mapping[str, object]) -> None:
+            # The one record of what a pass cost this library.
+            self._logger.info("Grouping pass %s finished in %.1f s: %s", name, seconds,
+                              {key: value for key, value in result.items() if key != "ready"})
+            if finished is not None:
+                finished(name, seconds, result)
+
         try:
             with self._connection() as connection:
-                return run_passes(self._config, connection, report=reported, stopped=stop_requested)
+                return run_passes(self._config, connection, report=reported, stopped=stop_requested,
+                                  finished=pass_finished)
         except Exception:
             self._logger.warning("The grouping passes failed; they resume at the next start.", exc_info=True)
             return False

@@ -2474,6 +2474,42 @@ function reloadPreloadedFixtureForAttempt(
   }
 }
 
+// A measured attempt starts as a settled server does. A one-time pass still pending in its ready state would run,
+// on the whole library, beside the measures: the attempt fails before it starts and names the pass. The cold
+// start runs the passes at its first start, as a deploy does; a target with a fixture of its own is not asked.
+function assertOneTimePassesSettled(target, env, spawnSync = childProcess.spawnSync) {
+  if (target.fixtureMode !== PRELOADED_RELEASE_FIXTURE_MODE || target.fixtureState) return;
+  const label = target.aliasNames?.[0] || target.specPath;
+  const python = String(env.PLAYWRIGHT_PYTHON || '').trim();
+  const rawDatabaseUrl = String(env.DATABASE_MIGRATOR_URL || '').trim();
+  if (!python || !rawDatabaseUrl) {
+    throw new Error(
+      `Performance target ${label} cannot check its one-time passes: `
+      + 'PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required.',
+    );
+  }
+  const databaseUrl = assertFixtureDatabaseUrlSafe(rawDatabaseUrl);
+  const result = spawnSync(python, [
+    goldenImagePath, '--mode=one-time-passes', `--database-url=${databaseUrl}`,
+  ], { cwd: repoRoot, env, encoding: 'utf8', windowsHide: true });
+  if (result?.error) throw result.error;
+  if (result?.stdout) process.stdout.write(result.stdout);
+  if (result?.status === 0 && !result?.signal) return;
+  if (result?.stderr) process.stderr.write(result.stderr);
+  let pending = [];
+  for (const line of String(result?.stdout || '').split(/\r?\n/).reverse()) {
+    try {
+      const report = JSON.parse(line);
+      if (report?.golden_image === 'one-time-passes') { pending = report.pending_in_image || []; break; }
+    } catch { /* not the report line */ }
+  }
+  throw new Error(pending.length
+    ? `Performance target ${label} would run beside one-time passes still pending in its ready state: `
+      + `${pending.join(', ')}.`
+    : `Performance target ${label} could not check its one-time passes `
+      + `(status=${String(result?.status)}, signal=${String(result?.signal || 'none')}).`);
+}
+
 function runPerformanceAttempt(
   target,
   runnerArgs,
@@ -2504,6 +2540,7 @@ function runPerformanceAttempt(
   if (!preparedFixture || target.fixtureState) {
     reloadPreloadedFixtureForAttempt(target, attemptEnv);
   }
+  assertOneTimePassesSettled(target, attemptEnv);
   const lastRunPath = resolvePlaywrightLastRunPath(attemptRunnerArgs);
   if (lastRunPath) {
     fs.rmSync(lastRunPath, { force: true });
@@ -3318,6 +3355,7 @@ function printUsage() {
 module.exports = {
   _private: {
     reloadPreloadedFixtureForAttempt,
+    assertOneTimePassesSettled,
     applyTargetEnvOverrides,
     buildTargetRunnerArgs,
     assertSinglePreloadedFixtureProfile,

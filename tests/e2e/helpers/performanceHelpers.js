@@ -36,8 +36,14 @@ export async function collectJsonResponsesDuringAction(page, matchesRequest, act
  * wait = response start minus request start), the browser's long tasks and long animation frames
  * (script, style and layout, render), and the page's own `album-haven:` phase marks, all in
  * milliseconds from the start. Observes only; nothing is intercepted.
+ *
+ * It also reads the browser's own timing of each pointer press, release and click (`inputs`: when the event
+ * arrived, when its handlers ran, and `durationMs` up to the next paint after them; the browser reports none
+ * for an event painted within 16 ms), when each press and click reached the page (`pointerEvents`) and, for
+ * `hiddenSelector`, the moments that element's `hidden` changed, so a slow close shows whether the click, the
+ * page or the wait was late.
  */
-export async function observeInteractionBreakdown(page) {
+export async function observeInteractionBreakdown(page, { hiddenSelector = '' } = {}) {
   const startedAt = Date.now();
   const requests = [];
   const record = (request, failure = '') => {
@@ -59,23 +65,42 @@ export async function observeInteractionBreakdown(page) {
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
-  const browser = await page.evaluateHandle(() => {
-    const observe = (type, sink) => {
+  const browser = await page.evaluateHandle((watchedSelector) => {
+    const observe = (type, sink, options = {}) => {
       if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
       const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
-      observer.observe({ type, buffered: false });
+      observer.observe({ type, buffered: false, ...options });
       return observer;
     };
     const tasks = [];
     const frames = [];
+    const inputs = [];
+    const hiddenChanges = [];
+    const watched = watchedSelector ? document.querySelector(watchedSelector) : null;
+    const hiddenObserver = watched
+      ? new MutationObserver(() => hiddenChanges.push({ at: performance.now(), hidden: watched.hidden }))
+      : null;
+    hiddenObserver?.observe(watched, { attributes: true, attributeFilter: ['hidden'] });
+    const pointerEvents = [];
+    const onPointerEvent = (event) => pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
+    const pointerEventTypes = ['mousedown', 'click'];
+    pointerEventTypes.forEach((type) => window.addEventListener(type, onPointerEvent, { capture: true, passive: true }));
     return {
       tasks,
       frames,
+      inputs,
+      hiddenChanges,
+      hiddenObserver,
+      pointerEvents,
+      stopPointerEvents: () => pointerEventTypes.forEach((type) => window.removeEventListener(type, onPointerEvent, { capture: true })),
       taskObserver: observe('longtask', tasks),
       frameObserver: observe('long-animation-frame', frames),
+      // 16 ms is the shortest duration the browser reports for an event.
+      inputObserver: observe('event', inputs, { durationThreshold: 16 }),
       startedAt: performance.now(),
+      startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
-  });
+  }, hiddenSelector);
   return {
     async stop() {
       page.off('requestfinished', onFinished);
@@ -86,10 +111,26 @@ export async function observeInteractionBreakdown(page) {
           const since = (time) => Math.round(time - sample.startedAt);
           const tasks = [...sample.tasks, ...(sample.taskObserver?.takeRecords() || [])];
           const frames = [...sample.frames, ...(sample.frameObserver?.takeRecords() || [])];
+          const inputs = [...sample.inputs, ...(sample.inputObserver?.takeRecords() || [])];
           sample.taskObserver?.disconnect();
           sample.frameObserver?.disconnect();
+          sample.inputObserver?.disconnect();
+          sample.hiddenObserver?.disconnect();
+          sample.stopPointerEvents();
           return {
+            startedAtEpochMs: Math.round(sample.startedAtEpochMs),
             durationMs: since(performance.now()),
+            inputs: inputs
+              .filter((input) => ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].includes(input.name))
+              .map((input) => ({
+                name: input.name,
+                startMs: since(input.startTime),
+                handlersStartMs: since(input.processingStart),
+                handlersEndMs: since(input.processingEnd),
+                durationMs: Math.round(input.duration),
+              })),
+            pointerEvents: sample.pointerEvents.map((event) => ({ type: event.type, sentMs: since(event.sentAt), atMs: since(event.at) })),
+            hiddenChanges: sample.hiddenChanges.map((change) => ({ atMs: since(change.at), hidden: change.hidden })),
             longTasks: tasks.map((task) => ({ startMs: since(task.startTime), durationMs: Math.round(task.duration) })),
             longFrames: frames.sort((a, b) => b.duration - a.duration).slice(0, 5).map((frame) => ({
               startMs: since(frame.startTime),

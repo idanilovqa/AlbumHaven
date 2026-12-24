@@ -5428,6 +5428,10 @@ test('the album track table reveals a row centred and clear of the sticky header
   context.revealAlbumTrackTableRow(row);
   assert.equal(scroller.scrollTop, 160);
   assert.ok(row.getBoundingClientRect().top >= header.getBoundingClientRect().bottom, 'the whole row shows below the header');
+
+  // Revealed again where it already is (a held row's first size report), it ends in the same place.
+  context.revealAlbumTrackTableRow(row);
+  assert.equal(scroller.scrollTop, 160);
 });
 
 // The found loose track ended above the list's top edge when rows above it were drawn after the reveal (their
@@ -5465,6 +5469,11 @@ test('a held row is revealed again when rows drawn above it change the height of
   assert.equal(scroller.scrollTop, 620);
   assert.deepEqual(observers[0].observed, [list], 'the list inside the scroller is watched, not the scroller\'s own box');
   assert.equal(timers[0].delay, 2650);
+
+  // A ResizeObserver reports each watched element once when the watch starts. The row is where its reveal put it,
+  // so that first report moves nothing: no second scroll the user could see.
+  observers[0].callback();
+  assert.equal(scroller.scrollTop, 620, 'the first report leaves the list where the reveal put it');
 
   // 45 rows above the row drawn at 45 px instead of the estimated 61 px: the row moves 721 px up, out of view.
   place.rowTop -= 721;

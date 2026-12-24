@@ -184,7 +184,9 @@ def test_live_in_worker_mode_fetch_covers_asked_during_a_scan_runs_in_the_worker
     """Web kept the request in its own memory, where the worker's scan never saw it and the next scan
     announcement erased it: the batch the user asked for never ran."""
     from music_app.services import state as state_service
+    from music_app.services.library_scan_job import SCAN_JOB_KIND
     from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY, WorkerCoverControl
+    from music_app.worker import job_store
 
     fixture, web_state, kept = worker_scan
     web_state[COVERS_RUN_IN_WORKER_KEY] = WorkerCoverControl(fixture.config)
@@ -220,6 +222,8 @@ def test_live_in_worker_mode_fetch_covers_asked_during_a_scan_runs_in_the_worker
             web_state["scan_outcome"], web_state["last_error"])
         assert _wait(lambda: planned and not web_state["covers_in_progress"]
                      and not web_state["pending_cover_refresh_after_scan"], 60), (planned, heard[-5:])
+        # Checked while the worker still runs: a scan job that failed would wait here for its retry.
+        assert _wait(lambda: job_store(fixture.config).live_job(SCAN_JOB_KIND) is None, 30), "the scan's job finished"
     finally:
         release.set()
         worker.stop(timeout_seconds=30)
@@ -228,10 +232,6 @@ def test_live_in_worker_mode_fetch_covers_asked_during_a_scan_runs_in_the_worker
     # As in process, the batch a scan left pending is planned by that scan's own thread as it ends.
     assert planned[0] == "albumhaven-lane-scan", "the batch was planned in the worker, by the scan that ended"
     assert worker_library._STATE["covers_outcome"] != "failed", worker_library._STATE["covers_last_error"]
-    from music_app.services.library_scan_job import SCAN_JOB_KIND
-    from music_app.worker import job_store
-
-    assert job_store(fixture.config).live_job(SCAN_JOB_KIND) is None, "the scan's job finished; it waits for no retry"
     assert worker_library.COVER_STATE_ANNOUNCEMENT in heard
     assert web_state["file_cache"] == {} and web_state["albums"] == []
 

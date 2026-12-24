@@ -261,7 +261,8 @@ class PlayMatcher:
             if song.mbid:
                 self._by_mbid[song.mbid.casefold()].append(song)
             for album in self._album_keys[song.id]:
-                self._on_albums[album, title].append(song)
+                for name in dict.fromkeys((title, title_key(song.tag_title or song.title))):
+                    self._on_albums[album, name].append(song)
         # Albums stored twice, as a second copy or another edition: some track number is taken twice.
         places = Counter((song.album_id, song.disc or 1, song.number) for song in self._songs.values()
                          if song.album_id is not None and song.number)
@@ -722,7 +723,11 @@ class PlayMatcher:
                 match, left = self._match_named(play, self._alike_on_album(play))
             if match.evidence == "not_in_library" and play.album:
                 # A soundtrack, a classical album or a collection: the library credits someone else for the song.
-                on_album = self._distinct(self._on_albums.get((album_key(play.album), title_key(play.title)), []))
+                on_album = self._on_albums.get((album_key(play.album), title_key(play.title)), [])
+                # Two albums of that name (the film's and a cover of it): the one crediting this artist.
+                credited = [song for song in on_album
+                            if any(_share_a_word(artist_key(play.artist), artist_key(name)) for name in song.artists)]
+                on_album = self._distinct(credited or on_album)
                 if len(on_album) == 1 and len(album_key(play.album)) >= LOOSE_TITLE_LENGTH:
                     return self._placed(on_album[0], "album_title", on_album), []
             return match, left

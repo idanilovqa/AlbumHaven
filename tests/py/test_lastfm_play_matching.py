@@ -538,3 +538,11 @@ def test_a_song_credited_to_someone_else_is_found_by_its_album_and_title():
                                         (T + 900, "A Singer", "Main Title", "Another Film"),
                                         (T + 1800, "A Singer", "Unheard", "The Film Soundtrack"))
     assert (main.song_id, main.evidence, other_album.song_id, unknown.song_id) == (1, "album_title", None, None)
+
+
+def test_of_two_albums_of_one_name_the_song_crediting_the_plays_artist_is_found():
+    film = _album(1, 10, "The Film", ["Main Title"], artist="A Singer & Friends")
+    cover = _album(11, 20, "The Film", ["Main Title"], artist="Town Orchestra", durations={1: 300.0})
+    by_singer, by_nobody = _match(film + cover, (T, "A Singer", "Main Title", "The Film"),
+                                  (T + 900, "Somebody Else", "Main Title", "The Film"))
+    assert (by_singer.song_id, by_nobody.song_id) == (1, None)

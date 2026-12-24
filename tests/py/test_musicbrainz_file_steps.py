@@ -503,7 +503,8 @@ def test_a_file_the_bin_does_not_take_goes_to_the_roots_trash_folder(tmp_path, d
     where = move_out(move, recycle=refuse, bin_keeps=lambda _path: doubt == "refused", fall_back=True)
 
     # Never handed to a bin that might delete it; refused by the bin, it is moved on the same drive.
-    assert (where, asked) == ("trash", [str(path)] if doubt == "refused" else [])
+    # A refusal is told apart from a bin left out by rule: only the first is something that failed.
+    assert (where, asked) == (("trash_after_refusal", [str(path)]) if doubt == "refused" else ("trash", []))
     trashed = tmp_path / TRASH_FOLDER / "2026-12-19" / "Album" / "03 - Silent.flac"
     assert not path.exists() and trashed.read_bytes() == b"no audio"
 

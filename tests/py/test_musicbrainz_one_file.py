@@ -1976,7 +1976,7 @@ def _removing(events, *, trash_blocked):
             raise FileStepFailed(TRASH_REFUSED)
         events.append(("trashed",))
         Path(removal["source"]).unlink()
-        return "trash"
+        return "trash_after_refusal"
     return remove
 
 
@@ -2135,12 +2135,14 @@ def test_an_original_the_user_took_away_finishes_its_split_without_a_retry_line(
     assert _messages(database) == []
 
 
-def test_a_crash_after_the_move_to_the_trash_folder_still_says_where_the_original_went(one_file_album):
-    events = []
-    trash = one_file_album / ".trash" / "2026-12-23"
-    database, steps, step, source = _published_split(one_file_album, events, recycle=True, trash_folder=str(trash))
-    trash.mkdir(parents=True)
-    source.rename(trash / source.name)
+def test_an_original_the_bin_was_left_out_for_by_rule_goes_to_the_trash_folder_without_a_line(one_file_album,
+                                                                                               recycle_bin_drive):
+    events, database = [], _Database()
+    steps, _reconciled = _steps(database, file_changes=_Changes(events),
+                                remove_original=lambda removal: (Path(removal["source"]).unlink(), "trash")[1])
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
 
-    assert steps.recover(step) is None
-    assert database.steps[1]["state"] == "done" and _messages(database) == [MOVED_TO_TRASH]
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    # Nothing failed: the bin was not asked (its settings, the operator's switch, a background account).
+    assert [step["state"] for step in database.steps.values()] == ["done"] and _messages(database) == []

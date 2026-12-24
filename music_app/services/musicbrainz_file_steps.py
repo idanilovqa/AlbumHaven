@@ -377,14 +377,16 @@ def move_out(move: Mapping[str, object], *, recycle=move_to_recycle_bin, bin_kee
              fall_back: bool = False) -> str:
     """Move a file out of the library, never deleting it and never another file under its name: to the Recycle Bin
     ("bin") where its removal names it and the bin provably keeps it, else to its root's trash folder ("trash"),
-    which also takes a file the bin refused when ``fall_back``. ``FileStepFailed`` says why it stayed, naming no
-    local path; ``FileStepMismatch`` that the file there is another one."""
+    which also takes a file the bin refused when ``fall_back`` ("trash_after_refusal": something failed, unlike a
+    bin left out by rule). ``FileStepFailed`` says why it stayed, naming no local path; ``FileStepMismatch`` that
+    the file there is another one."""
     source = str(move["source"])
     name = _name(source)
     if not os.path.isfile(source):
         raise FileStepFailed(f"{name} is no longer in its folder.")
     if not _is_recorded_file(move):
         raise FileStepMismatch(f"{name} has been replaced by another file, so it was left where it is.")
+    went = "trash"
     if move["recycle"] and bin_keeps(source):
         try:
             recycle(source)
@@ -393,6 +395,7 @@ def move_out(move: Mapping[str, object], *, recycle=move_to_recycle_bin, bin_kee
             if not fall_back:
                 raise FileStepFailed(f"{name} could not be moved to the Recycle Bin: "
                                      f"{error.strerror or type(error).__name__}.") from error
+            went = "trash_after_refusal"
     folder = str(move["trash_folder"])
     stem, extension = os.path.splitext(name)
     try:
@@ -401,7 +404,7 @@ def move_out(move: Mapping[str, object], *, recycle=move_to_recycle_bin, bin_kee
             target = _long(_paths(folder).join(folder, name if copy == 1 else f"{stem} ({copy}){extension}"))
             if not os.path.lexists(target):
                 _rename(_long(source), target)
-                return "trash"
+                return went
         reason = "too many files of that name are already there"
     except OSError as error:
         reason = error.strerror or type(error).__name__

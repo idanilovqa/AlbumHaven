@@ -736,8 +736,11 @@ class OneFileSteps:
         except Exception as error:  # The parts play already; the next pass takes the original out.
             _logger.warning("The original of a split file stayed in its folder: %s.", type(error).__name__)
             return
-        self._finish_split(step, move, said=_moved_to_trash(name) if where == "trash" and removal.get("recycle")
-                           else None)
+        # Said only when the bin refused the file: one the bin was left out for by rule (its settings, the
+        # operator's switch, a background account) went to the trash folder as planned, and nothing failed.
+        self._finish_split(step, move, said=(
+            "info", f"{name} could not be moved to the Recycle Bin, so it was moved to the library's trash folder.")
+            if where == "trash_after_refusal" else None)
 
     def _finish_split(self, step: int, move: Mapping[str, object], *,
                       said: tuple[str, str] | None = None) -> None:
@@ -837,7 +840,7 @@ class OneFileSteps:
                 raise FileStepFailed(f"A part of {name} could not be named: {error.strerror or error}.") from error
 
     def _original_removed(self, removal: Mapping[str, object]) -> object:
-        """The original out of the library, never deleted for good: where it went ("bin" or "trash")."""
+        """The original out of the library, never deleted for good: where it went (``move_out``)."""
         if self._remove_original is not None:
             return self._remove_original(removal)
         from music_app.services.musicbrainz_file_steps import move_out, recycle_bin_for
@@ -912,7 +915,7 @@ class OneFileSteps:
             if not state["published"]:
                 self._finish(step_id, "cancelled")
             elif not there[source]:
-                self._finish_split(step_id, move, said=_trashed_already(move))  # Out already: only finished.
+                self._finish_split(step_id, move)  # Out already: only finished.
             else:
                 kept = (f"{file_name(missing)} of its split is missing." if missing is not None
                         else self._part_not_as_cut(move))
@@ -1121,19 +1124,6 @@ def _same_bytes(path: str, content: bytes) -> bool:
         return Path(path).read_bytes() == content
     except OSError:
         return False
-
-
-def _moved_to_trash(name: str) -> tuple[str, str]:
-    return "info", f"{name} could not be moved to the Recycle Bin, so it was moved to the library's trash folder."
-
-
-def _trashed_already(move: Mapping[str, object]) -> tuple[str, str] | None:
-    """The line of an original the trash folder took in place of the Recycle Bin before a crash, read from where
-    its removal put it; None when it went another way."""
-    removal, name = move.get("removal") or {}, file_name(str(move["source"]))
-    folder = str(removal.get("trash_folder") or "")
-    return _moved_to_trash(name) if removal.get("recycle") and folder and os.path.lexists(
-        os.path.join(folder, name)) else None
 
 
 def _remove_parts(parts: list[Mapping[str, object]]) -> None:

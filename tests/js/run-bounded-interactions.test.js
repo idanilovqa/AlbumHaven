@@ -129,6 +129,34 @@ test('every selected contract entry must be measured under its own id by its own
   ]);
 });
 
+test('a contract is proven only by a line that carries its measured counts at both cardinalities', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-evidence-counts-'));
+  const file = path.join(dir, 'evidence.jsonl');
+  const entry = {
+    id: 'py:routes/a.py#route', testIdentity: 'test_route',
+    cardinalities: { small: 20, production: 14000 }, budgets: { sql_statements: 4, scanned_rows: 900 },
+  };
+  const errorsFor = (line) => {
+    fs.writeFileSync(file, `${JSON.stringify({ id: entry.id, test: entry.testIdentity, ...line })}\n`);
+    return evidenceErrors([entry], file);
+  };
+  const full = { 20: { sql_statements: 3, scanned_rows: 40 }, 14000: { sql_statements: 3, scanned_rows: 610 } };
+  assert.deepEqual(errorsFor({ counts: full }), []);
+  assert.deepEqual(errorsFor({}), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of sql_statements at 20',
+  ]);
+  assert.deepEqual(errorsFor({ counts: { ...full, 14000: { sql_statements: 3 } } }), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of scanned_rows at 14000',
+  ]);
+  assert.deepEqual(errorsFor({ counts: { ...full, 20: { sql_statements: '3', scanned_rows: 40 } } }), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of sql_statements at 20',
+  ]);
+  // A second, complete line of the same test proves it.
+  fs.appendFileSync(file, `${JSON.stringify({ id: entry.id, test: entry.testIdentity, counts: full })}\n`);
+  assert.deepEqual(evidenceErrors([entry], file), []);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a check-only stage fails the run without spawning anything', () => {
   const spawn = () => assert.fail('a check-only stage must not spawn');
   assert.equal(runCommands([[null, [], () => ['x: its test "t" did not measure x']]], spawn), 1);

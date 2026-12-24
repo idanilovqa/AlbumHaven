@@ -19420,6 +19420,60 @@ def test_live_an_artist_deleted_with_albums_journals_those_albums_and_a_new_arti
         connection.rollback()
 
 
+@pytest.mark.parametrize('reference', ['album', 'track', 'credit'])
+def test_live_an_artist_deleted_while_referenced_journals_the_album_by_id_and_leaves_its_listings(
+    watcher_repair_inventory, monkeypatch, default_empty_relation_alias_projection, reference,
+):
+    """0483's counterpart: the artist's own delete journals nothing, so each foreign key to it must journal the
+    album itself. An album's artist and a track's artist are set null (the row's update marks the album), a credit
+    row is deleted with the artist (its delete marks the album); after the journal is drained no artist listing
+    names the deleted artist."""
+    from music_app.services.gallery_projection_postgres import drain_journaled_relations
+    from tests.e2e.support import isolatedPostgres
+
+    def publish():
+        drain_journaled_relations(fixture.config)
+        _run_queued_projection_refresh(fixture)
+
+    fixture = watcher_repair_inventory
+    _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)
+    fixture.seed(fixture.entry('Owner/Album/01.flac'))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        album = connection.execute("select id, library_id from library.local_albums").fetchone()
+        artist_id = connection.execute(
+            "insert into library.local_artists (library_id, artist_key, name) values (%s, 'guestline', 'Guestline')"
+            " returning id", (album['library_id'],)).fetchone()['id']
+        if reference == 'album':
+            connection.execute("update library.local_albums set artist_id = %s where id = %s", (artist_id, album['id']))
+        elif reference == 'track':
+            connection.execute("update library.local_tracks set artist_id = %s where album_id = %s",
+                               (artist_id, album['id']))
+        else:
+            connection.execute(
+                "insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)"
+                " values (%s, %s, %s, 'featured_track_artist')", (album['library_id'], album['id'], artist_id))
+        connection.commit()
+    publish()
+
+    def listings(connection):
+        return {table: connection.execute(f"select count(*) as n from {table} listing"
+                                          f" where to_jsonb(listing)::text ~ '\\mGuestline\\M'").fetchone()['n']
+                for table in _ARTIST_LISTINGS}
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # A track's own artist is listed nowhere by itself; an album's artist and a credit are.
+        assert reference == 'track' or sum(listings(connection).values()), 'listed while referenced'
+        connection.execute("delete from library.local_relation_dirty_albums")
+        connection.execute("delete from library.local_artists where id = %s", (artist_id,))
+        assert [row['album_id'] for row in connection.execute(
+            "select album_id from library.local_relation_dirty_albums")] == [album['id']], 'the album, by its id'
+        connection.commit()
+    publish()
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert listings(connection) == dict.fromkeys(_ARTIST_LISTINGS, 0)
+
+
 def test_live_targeted_publication_keeps_another_writers_album_change_queued(
     watcher_repair_inventory, monkeypatch,
 ):

@@ -623,10 +623,11 @@ def needs_build(state: Mapping[str, object] | None) -> bool:
     return _seconds_until_retry(state) == 0.0
 
 
-def build(inventory: Any, connect: Any, *, progress=None) -> int | None:
+def build(inventory: Any, connect: Any, *, progress=None, hold: Any = None) -> int | None:
     """Build every row once (start-up, builder change or owner rebuild); return the tracks written, or None
-    while another process holds the build (its "building" state is then not an interrupted build)."""
-    with connect() as owner:
+    while another process holds the build (its "building" state is then not an interrupted build). `hold` opens
+    the connection that keeps the build lock for the whole build, when it is not one of `connect`'s."""
+    with (hold or connect)() as owner:
         if not dict(owner.execute(_BUILD_LOCK_SQL).fetchone())["held"]:
             return None
         return _build_rows(inventory, connect, progress=progress)
@@ -752,8 +753,16 @@ class LooseTrackStoreOwner:
 
     def prepare_now(self) -> float | None:
         """Prepare on the caller's thread and raise its failure (fixture loading publishes the store)."""
+        from music_app.services.postgres_connections import leased_connection
+
         repository = self._repository()
-        return prepare(repository._inventory_repository, repository._owned_connection_context)
+        database_url = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+        # The build's lock connection is held for the whole build: from the held passes' pool, never a request
+        # connection, which would keep the request pool's start-up warm-up waiting. A lease not served there
+        # fails this preparation, and run_once retries it after its wait. Without a database (a test's own
+        # repository) the lock stays on the repository's connection.
+        hold = {"hold": lambda: leased_connection(database_url, workload="maintenance")} if database_url else {}
+        return prepare(repository._inventory_repository, repository._owned_connection_context, **hold)
 
     def run_once(self) -> float | None:
         """One owner pass: prepare, and return how long until a failed build's retry (None: nothing failed)."""
@@ -787,7 +796,7 @@ class LooseTrackStoreOwner:
         self._thread.join(timeout)
 
 
-def prepare(inventory: Any, connect: Any, *, progress=None) -> float | None:
+def prepare(inventory: Any, connect: Any, *, progress=None, hold: Any = None) -> float | None:
     """The background owner: build when start-up preparation needs it, then drain every waiting mark. Returns
     how long a failed build still waits for its retry, or None once the store is ready and drained."""
     # The start-up owner and a queued drain both prepare. One at a time, and never waiting: the running
@@ -801,7 +810,7 @@ def prepare(inventory: Any, connect: Any, *, progress=None) -> float | None:
         wait = _seconds_until_retry(state)
         if wait:
             return wait  # a failed build whose retry time has not come
-        if needs_build(state) and build(inventory, connect, progress=progress) is None:
+        if needs_build(state) and build(inventory, connect, progress=progress, hold=hold) is None:
             return _BUSY_RECHECK_SECONDS  # another process holds the build
         while True:
             with connect() as connection:

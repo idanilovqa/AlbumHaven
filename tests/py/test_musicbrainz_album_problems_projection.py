@@ -21,7 +21,7 @@ LANTERNS = {"album_key": "lanterns", "album_title": "...And the Lanterns Followe
 
 
 def _request(rows, *, owner=True, fail=False, calls=None):
-    def list_album_attention(*, album_key=None):
+    def list_album_attention(*, album_key=None, library_id=None):
         if calls is not None:
             calls.append(album_key)
         if fail:
@@ -94,6 +94,43 @@ def test_a_loaded_album_detail_keeps_its_label_and_only_that_album_is_read():
     stranger = {"key": "lanterns", "problem_reasons": []}
     project_album_problem_into_problematic_detail(_request([LANTERNS], owner=False), stranger)
     assert stranger == {"key": "lanterns", "problem_reasons": []}
+
+
+def test_the_album_problem_reads_take_the_opener_s_library_and_do_not_look_it_up():
+    from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
+
+    asked = {}
+    request = _request([LANTERNS])
+    request.app.state.musicbrainz_enrichment_api_service.list_album_attention = (
+        lambda **options: asked.update(options) or [])
+    load_problematic_album_items(request, album_key="lanterns")
+    assert asked == {"album_key": "lanterns", "library_id": 1}
+
+    class Connection:
+        statements = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            return False
+
+        def execute(self, sql, params):
+            self.statements.append((" ".join(str(sql).split()), params))
+            return SimpleNamespace(fetchall=lambda: [])
+
+    repository = MusicBrainzEnrichmentPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://fixture"}, connect=lambda _url: Connection())
+    repository.list_album_attention(album_key="lanterns", library_id=1)
+    given, Connection.statements = Connection.statements, []
+    assert len(given) == 2
+    for sql, params in given:
+        assert "bootstrap_owners" not in sql and "library.libraries" not in sql
+        assert sql.startswith("with active_library as (select %(library_id)s::bigint as library_id)")
+        assert params["library_id"] == 1 and params["album_key"] == "lanterns"
+    # A caller that names no library still reads the local library.
+    repository.list_album_attention(album_key="lanterns")
+    assert all("app.bootstrap_owners" in sql for sql, _params in Connection.statements)
 
 
 def test_the_album_attention_query_reads_only_automatic_missing_album_flags_of_present_albums():

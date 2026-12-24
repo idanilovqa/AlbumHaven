@@ -349,13 +349,15 @@ def project_artist_problems_into_problematic_files(
 def load_problematic_album_items(request: Request, *, album_key: str | None = None) -> list[dict[str, object]]:
     """The primary owner's albums MusicBrainz has no info on (S5) or whose artist is
     undecided, as Problematic Files rows, owner-only like the artist rows. A failure yields no rows."""
-    if not _is_current_library_owner(getattr(request.state, "current_actor", None)):
+    actor = getattr(request.state, "current_actor", None)
+    if not _is_current_library_owner(actor):
         return []
     service = getattr(request.app.state, "musicbrainz_enrichment_api_service", None)
     list_attention = getattr(service, "list_album_attention", None)
     try:
         rows = (list_attention if callable(list_attention) else MusicBrainzEnrichmentPostgresRepository(
-            request.app.state.config).list_album_attention)(album_key=album_key)
+            request.app.state.config).list_album_attention)(
+                album_key=album_key, library_id=actor.current_library_id)
     except Exception:
         logger = getattr(request.app.state, "logger", logging.getLogger(__name__))
         logger.warning("MusicBrainz album problems were unavailable for Problematic Files.")

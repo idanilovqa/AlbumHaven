@@ -2100,7 +2100,7 @@ def notify_searchable_values_changed(database_url: object, album_keys: Iterable[
 def enable_background_correction_refresh(database_url: object,
                                          on_change: Callable[[tuple[str, ...]], None] | None = None) -> None:
     """Let Problematic Files invalidations refresh this database's stored corrections (the
-    application does this at startup while MusicBrainz enrichment runs), and refresh now.
+    application does this at startup, with MusicBrainz enrichment on or off), and refresh now.
     ``on_change`` receives the album keys whose corrected values changed."""
     url = str(database_url or "").strip()
     if url:

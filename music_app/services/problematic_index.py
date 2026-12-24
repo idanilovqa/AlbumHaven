@@ -2092,23 +2092,40 @@ def separate_release_album_identities(connection: Any, item_key: str, release_ke
     ).fetchall()
 
 
-def listed_as_missing(repository: Any, item_key: str, connection: Any) -> bool | None:
-    """Whether the index lists ``item_key`` as a missing album; None when it cannot say."""
+def listed_as_missing(repository: Any, item_key: str, connection: Any,
+                      answer: dict[str, object] | None = None) -> bool | None:
+    """Whether the index lists ``item_key`` as a missing album; None when it cannot say.
+
+    ``answer`` receives ``musicbrainz_unlabelled`` when the album's item is current and carries no MusicBrainz
+    label: the index is ready and the album is not marked for its next pass.
+    A label is stored by that pass, after the change that raised it, so a marked album may have one to come."""
     if not _available(repository):
         return None
     try:
         row = connection.execute(
-            f"""select item -> 'problem_reasons' ? 'Album not found' as missing
-                from library.problematic_index_items
-                where library_id = ({_LIBRARY_SQL}) and item_key = %s""",
-            (item_key,),
+            f"""select item -> 'problem_reasons' ? 'Album not found' as missing,
+                  album_id is not null and not {musicbrainz_problem_labels.ITEM_LABELLED_SQL}
+                  and exists (select 1 from library.problematic_index_state state
+                              where state.library_id = items.library_id
+                                and state.builder_version = %(builder_version)s and state.status = 'ready')
+                  and not exists (select 1 from library.problematic_index_dirty_albums marks
+                                  where marks.library_id = items.library_id
+                                    and marks.album_id = items.album_id) as musicbrainz_unlabelled
+                from library.problematic_index_items items
+                where library_id = ({_LIBRARY_SQL}) and item_key = %(item_key)s""",
+            {"item_key": item_key, "builder_version": BUILDER_VERSION,
+             **musicbrainz_problem_labels.ITEM_LABELLED_PARAMETERS},
         ).fetchone()
     except Exception as error:
         if _is_undefined_table(error):
             _UNAVAILABLE_DATABASES.add(repository._database_url)
             return None
         raise
-    return None if row is None else bool(_value(row, "missing"))
+    if row is None:
+        return None
+    if answer is not None and _value(row, "musicbrainz_unlabelled"):
+        answer["musicbrainz_unlabelled"] = True
+    return bool(_value(row, "missing"))
 
 
 def listed_track_problems(repository: Any, paths: Iterable[str]) -> dict[str, dict[str, object]] | None:

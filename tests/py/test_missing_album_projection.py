@@ -48,7 +48,7 @@ def _read_on_one_connection_without_the_index(monkeypatch, repository) -> None:
     from music_app.services import library_browse_postgres as browse
 
     monkeypatch.setattr(repository, "_browse_connection_context", lambda: nullcontext(_CONNECTION))
-    monkeypatch.setattr(browse.problematic_index, "listed_as_missing", lambda _repository, _key, _connection: None)
+    monkeypatch.setattr(browse.problematic_index, "listed_as_missing", lambda _repository, _key, _connection, _answer: None)
     monkeypatch.setattr(browse, "_lay_pending_ignored_repairs", lambda rows, _connection: rows)
 
 

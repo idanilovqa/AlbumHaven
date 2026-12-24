@@ -280,5 +280,31 @@
   "stepSeconds": 60
  },
  "slowestFunctionalP90Seconds": 1050,
- "ruleReason": "Of the functional targets whose slowest functional job stays within 17.5 min at p90 (half a minute for the model's own error under the 18-min limit), the plan takes the one with the shortest whole-run p90."
+ "ruleReason": "Of the functional targets whose slowest functional job stays within 17.5 min at p90 (half a minute for the model's own error under the 18-min limit), the plan takes the one with the shortest whole-run p90.",
+ "lastRecordedRun": {
+  "run": "51505815084",
+  "reason": "Each unplanned job's started-to-completed minutes in the last full run read for this file. tests/js/ci-plan-run-model.test.js fails when a job's slowest sample here is far below it: a job the model takes for short starts in a later wave.",
+  "minutes": {
+   "Android Build, Lint and Stable Unit Tests": 13.88,
+   "Android Instrumentation (API 29 network and downloads)": 10.05,
+   "Android Instrumentation (API 29 playback)": 8.42,
+   "Android Instrumentation (API 36 battery)": 7.1,
+   "Android Instrumentation (API 36 real server)": 11.77,
+   "Android Instrumentation (API 36 shell and update)": 9.88,
+   "Android Sandbox Unit Tests": 5.35,
+   "CI Ownership Check": 1.17,
+   "E2E Performance: library image": 0.32,
+   "E2E: Production Parity": 0.25,
+   "JavaScript Tests (Portable)": 5.87,
+   "JavaScript Tests (Windows Contract)": 5.15,
+   "Python Tests: 1/8": 18.52,
+   "Python Tests: 2/8": 9.52,
+   "Python Tests: 3/8": 8.52,
+   "Python Tests: 4/8": 10.82,
+   "Python Tests: 5/8": 10.48,
+   "Python Tests: 6/8": 10.77,
+   "Python Tests: 7/8": 10.87,
+   "Python Tests: 8/8": 10.23
+  }
+ }
 }

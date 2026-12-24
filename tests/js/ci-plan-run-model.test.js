@@ -83,6 +83,20 @@ test('every unplanned job of a split definition names its unit, and each unit ha
   }
 });
 
+// An unplanned job is placed by its slowest sample: a long job started in a later wave ends the run late, a short one
+// started early costs a slot for a while. The samples are kept by hand, so the last recorded run checks them: a job
+// that took far longer there than the model's slowest sample (over a minute and over a fifth) fails here by name.
+test('no unplanned job is placed by minutes far below the last recorded run', () => {
+  const { unplannedJobs, lastRecordedRun } = require('../../tests/ci/ci-run-model.json');
+  assert.deepEqual(Object.keys(lastRecordedRun.minutes).sort(), Object.keys(unplannedJobs).sort());
+  const placed = Object.fromEntries(model.runJobs(planAt(780)).filter((job) => !job.planned).map((job) => [job.id, job.minutes]));
+  const stale = Object.entries(lastRecordedRun.minutes)
+    .filter(([id, recorded]) => recorded - placed[id] > Math.max(1, recorded / 5))
+    .map(([id, recorded]) => `${id}: placed by ${placed[id]} min, run ${lastRecordedRun.run} took ${recorded}`);
+  assert.deepEqual(stale, []);
+  for (const [id, { minutes }] of Object.entries(unplannedJobs)) assert.equal(placed[id], Math.max(...minutes), id);
+});
+
 // The review_scope outputs of the lists (plan-ci.cjs wave-lists): the plan decides them, a list whose units a run input
 // holds keeps only the units the run still runs, each unit goes as the matrix takes it, and without the plan's lists
 // every unit runs in its original's wave.

@@ -61,7 +61,8 @@ function libraryTrees({ page, navigationPanelActions, phone, seeded }) {
   return {
     async start() {
       await page.goto('/albums');
-      await expect(mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
+      // A phone opens on Home, which draws no gallery card; a desktop opens on the gallery.
+      await expect(phone ? mobile.home : mobile.galleryCards.first()).toBeVisible({ timeout: 60000 });
       await expectSeriesTreeAnswers(page, expect);
     },
     async openSeries() {

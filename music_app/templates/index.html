@@ -157,7 +157,7 @@
         </div>
       </div>
       <nav class="shell-navigation-compact" id="shell-navigation-compact" aria-label="Library navigation" hidden>
-        {% call action_button('Artist Tree', class_name='shell-navigation-compact-action', id='artist-tree-navigation-button', title='Artist Tree', attributes={'data-toggle-artist-tree-fold': '1', 'data-library-navigation-mode': 'artists', 'aria-controls': 'sidebar-list', 'aria-expanded': 'false'}, presentation='bare') %}
+        {% call action_button('Artist Tree', class_name='shell-navigation-compact-action is-active', id='artist-tree-navigation-button', title='Artist Tree', attributes={'data-toggle-artist-tree-fold': '1', 'data-library-navigation-mode': 'artists', 'aria-pressed': 'true', 'aria-controls': 'sidebar-list', 'aria-expanded': 'false'}, presentation='bare') %}
           <svg viewBox="0 0 24 24" aria-hidden="true"><g stroke-width="1.25"><path d="M12 20V5M12 8 9 5V2M9 5 6 3M12 6l3-3V1.5M15 3l3-1M12 12 7 9 5 6M7 9H3l-1-2M5 6V3.5M12 10l5-3 2-3M17 7h4l1-2M19 4V2.5M12 16l-5-3-3-1-2-2M7 13v-2M12 15l5-3 3-1 2-3M17 12V9.5M12 19l-3 3M12 19l3 3M12 20v2M9 22H7M15 22h2"></path></g></svg>
         {% endcall %}
         {# MusicBrainz series (the linked-sleeves icon). #}

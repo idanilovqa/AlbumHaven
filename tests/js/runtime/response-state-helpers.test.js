@@ -2891,3 +2891,33 @@ test('a view that brings no tree keeps the held window of the root tree with its
     .artist_count, 6345);
   assert.equal(normalizeViewPayload({ artist_count: 3 }, { ...held, artists_sidebar_start: null }).artist_count, 3);
 });
+
+// FTC-SERIES-NAV-003: a series gallery is not the All artists gallery. Shown on screen with its albums, it used to
+// pass as the root gallery already on screen, so All artists showed the series again under an All artists address.
+{
+  const context = loadHelpers();
+  const rootView = {
+    surface: { active: 'albums' },
+    query: '',
+    selected_artist: '',
+    all_artists_active: true,
+    artist_groups: [{ artist: 'Root Artist', albums: [{ key: 'root::album', name: 'Root Album' }] }],
+  };
+  context.applyViewPayload(rootView, { trackSidebarReveal: false });
+  context.applyViewPayload({
+    surface: { active: 'albums' },
+    query: '',
+    selected_artist: '',
+    selected_series: 'series-1',
+    series: { mbid: 'series-1', name: 'Series One' },
+    artist_groups: [{ artist: 'Series One', series: true, albums: [{ key: 'series::album', name: 'Series Album' }] }],
+  }, { trackSidebarReveal: false });
+  assert.equal(context.state.view.selected_series, 'series-1');
+
+  const restored = context.getReusableRootBrowseView({ ...context.state.view, selected_series: '', series: null, all_artists_active: true });
+  assert.ok(restored, 'the All artists gallery remembered before the series is the one reused');
+  assert.equal(restored.selected_series, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.artist_groups.map((group) => group.artist))), ['Root Artist']);
+  // A view that still names its series is never a root gallery.
+  assert.equal(context.getReusableRootBrowseView({ ...context.state.view }), null);
+}

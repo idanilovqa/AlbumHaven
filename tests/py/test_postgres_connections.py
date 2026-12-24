@@ -1051,3 +1051,52 @@ def test_a_query_error_on_a_live_connection_is_never_retried(driver):
     assert only.statements == ["select pg_sleep(60)"]
     assert len(driver.connections) == 1
 
+
+def _warm_up_seconds_while_held(take_lease):
+    """How long the start-up warm-up takes while a pass on a thread of its own keeps its connection throughout."""
+    holding, finished = threading.Event(), threading.Event()
+
+    def run_pass():
+        with take_lease():
+            holding.set()
+            finished.wait(30)
+
+    holder = threading.Thread(target=run_pass)
+    holder.start()
+    try:
+        assert holding.wait(10), "the pass never got its connection"
+        started = time.monotonic()
+        postgres_connections.prewarm_connection_pool(
+            _URL, warmers={"default": lambda connect: connect(_URL).execute("select warm")})
+        return time.monotonic() - started
+    finally:
+        finished.set()
+        holder.join(10)
+
+
+def test_the_start_up_warm_up_waits_out_its_bound_on_a_request_pool_connection_lent_for_a_whole_run(driver, monkeypatch):
+    # What a long-running pass on the default pool costs every start: the warm-up's whole wait for it.
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 2.0)
+
+    assert _warm_up_seconds_while_held(lambda: postgres_connections.leased_connection(_URL)) >= 2.0
+
+
+@pytest.mark.parametrize("owner", ["grouping passes", "empty album retirement", "series tree"])
+def test_the_start_up_warm_up_never_waits_on_a_background_pass_that_keeps_its_connection(driver, monkeypatch, owner):
+    """Each pass that keeps one connection for its whole run leases it from the maintenance pool, which the
+    warm-up does not warm: the warm-up ends long before its bound while the pass still holds it."""
+    from music_app.services import series_tree_projection
+    from music_app.services.empty_album_retirement_backfill import EmptyAlbumRetirementBackfill
+    from music_app.services.one_time_grouping_passes import GroupingPasses
+
+    config = {"ALBUM_HAVEN_APP_DATABASE_URL": _URL}
+    take_lease = {
+        "grouping passes": lambda: GroupingPasses(config)._connection(),
+        "empty album retirement": lambda: EmptyAlbumRetirementBackfill(config)._connect(_URL),
+        "series tree": lambda: series_tree_projection._pass_connection(config),
+    }[owner]
+    monkeypatch.setattr(postgres_connections, "_WARM_WAIT_SECONDS", 2.0)
+
+    assert _warm_up_seconds_while_held(take_lease) < 1.0
+    assert all(workload != postgres_connections.MAINTENANCE_WORKLOAD
+               for workload, _depth in (*postgres_connections._WARM_POOLS, *postgres_connections._SAVE_POOLS))

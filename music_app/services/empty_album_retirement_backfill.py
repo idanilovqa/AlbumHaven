@@ -21,7 +21,7 @@ import threading
 from typing import Any
 
 from music_app.services.empty_local_album_retirement import RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL
-from music_app.services.postgres_connections import pooled_connection
+from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, pooled_connection
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
 _LOGGER = logging.getLogger(__name__)
@@ -236,7 +236,8 @@ class EmptyAlbumRetirementBackfill:
                  connect: Callable[..., Any] | None = None):
         self._config = config
         self._logger = logger or _LOGGER
-        self._connect = connect or pooled_connection
+        # One connection for the whole pass, from the maintenance pool.
+        self._connect = connect or (lambda url: pooled_connection(url, workload=MAINTENANCE_WORKLOAD))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 

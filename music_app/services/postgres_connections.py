@@ -201,6 +201,11 @@ _SESSION_WORKLOAD = "session"
 # An edit holds its session lease through the media writes, so session leases need the request
 # pool's headroom or a fifth concurrent save would wait for the first.
 _LARGE_WORKLOADS = frozenset({"default", _SESSION_WORKLOAD})
+# A pass that keeps one connection for its whole run (the grouping passes, the empty-album retirement, the
+# Series tree pass) leases it here, never from a warm request pool: the start-up warm-up waits for every
+# connection of a pool it warms, so one lent for a whole run cost each start that whole wait, and every pool
+# warmed after it stayed cold as long. Each such pass holds one; the pool is theirs alone.
+MAINTENANCE_WORKLOAD = "maintenance"
 # A user's save leases its default-workload connections from a pool of its own (6.5, 11-23, row B3), so
 # publications and browse reads holding every request connection never make a save wait or fail.
 _SAVE_WORKLOAD = "save"

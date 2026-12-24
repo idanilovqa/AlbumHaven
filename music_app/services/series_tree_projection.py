@@ -299,15 +299,20 @@ def maintain(config: Mapping[str, object], *, report: Callable[[dict[str, object
              checkpoint: Callable[[], None] = lambda: None, now: Callable[[], datetime] | None = None) -> None:
     """The background pass on one connection: the backfill's keyed batches until its completion
     marker, then the marked albums, each batch its own transaction, until none wait."""
-    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-
     clock = now or (lambda: datetime.now(timezone.utc))
-    with PostgresLibraryBrowseRepository(dict(config))._connect_to_database() as connection:
+    with _pass_connection(config) as connection:
         while (step := backfill_batch(connection, observed_at=clock())) is not None:
             report(step)
             checkpoint()
         while drain(connection) >= BATCH_SIZE:
             checkpoint()
+
+
+def _pass_connection(config: Mapping[str, object]) -> Any:
+    """The pass's one connection, from the maintenance pool."""
+    from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, leased_connection
+
+    return leased_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload=MAINTENANCE_WORKLOAD)
 
 
 def _enabled(config: Mapping[str, object]) -> bool:

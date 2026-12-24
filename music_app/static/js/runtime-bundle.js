@@ -1087,9 +1087,11 @@ function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
+  // A series gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
-    && !String(view?.selected_artist || '').trim();
+    && !String(view?.selected_artist || '').trim()
+    && !String(view?.selected_series || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {
@@ -27322,6 +27324,10 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     // A card clicked after the change is still loading its details: that open gives way to the refreshed
     // gallery when its own request is answered. Only Album Details that had opened is followed or asked.
     if (String(state.ui?.pendingTrackModalLoadAlbumKey || '').trim() === albumKey) return false;
+    if (trackModalOpenedOutOfContactAlbumKey === albumKey) {
+      giveWayToRefreshedGallery();
+      return false;
+    }
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
     if (release) {
@@ -27335,6 +27341,7 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     return true;
   }
   if (loadError) throw loadError;
+  trackModalOpenedOutOfContactAlbumKey = '';
   refreshOpenTrackModalVersionState(albumKey, refreshedAlbum);
   return true;
 }
@@ -27721,9 +27728,26 @@ function markAlbumOpenPhase(phase) {
   performance.mark(`album-haven:album-open:${phase}`);
 }
 
+// The album a card opened at once, from details in memory, while the status connection was lost: the page had
+// not heard of a change made meanwhile, so that open is a card opened after the change. Emptied when the server
+// answers for the album or Album Details closes.
+let trackModalOpenedOutOfContactAlbumKey = '';
+
+// A card opened after its album changed gives way to the refreshed gallery.
+function giveWayToRefreshedGallery() {
+  closeTrackModal();
+  if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
+    refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
+      console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
+    });
+  }
+}
+
 function openTrackModal(album, options = {}) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  const opensFromGallery = els.overlay.hidden;
+  if (opensFromGallery) trackModalOpenedOutOfContactAlbumKey = '';
   // The gallery card Album Details was opened from keeps its hover frame until it closes; an
   // edition switch or a refresh of the open Album Details keeps it.
   if ((options.originCardKey || els.overlay.hidden) && typeof setAlbumCardSurface === 'function') {
@@ -27796,12 +27820,7 @@ function openTrackModal(album, options = {}) {
         }
         // Owner (2026-11-21): "This album changed" belongs only to a modal that was already open on
         // the old identity. A card opened after the change just gives way to the refreshed gallery.
-        closeTrackModal();
-        if (typeof refreshCurrentViewAfterBackgroundCompletion === 'function') {
-          refreshCurrentViewAfterBackgroundCompletion().catch((refreshError) => {
-            console.error('[AlbumHaven][AlbumDetails] Failed to refresh the gallery.', refreshError);
-          });
-        }
+        giveWayToRefreshedGallery();
         return;
       }
       if (error?.serverUnreachable) {
@@ -27816,6 +27835,9 @@ function openTrackModal(album, options = {}) {
     return;
   }
   invalidatePendingTrackModalLoad();
+  if (opensFromGallery && state.status?.status_connection_lost === true) {
+    trackModalOpenedOutOfContactAlbumKey = String(getAlbumRequestKey(albumWithPlaybackContext) || '').trim();
+  }
   // Edition hydration must not rebuild the tabs around a different base name.
   const preserved = options.releaseSet;
   const preservedAlbum = preserved?.releases?.[preserved.selectedIndex];
@@ -28233,6 +28255,7 @@ function closeTrackModal() {
   els.overlay.hidden = true;
   els.overlay.classList.remove('is-above-settings');
   invalidatePendingTrackModalLoad();
+  trackModalOpenedOutOfContactAlbumKey = '';
   state.modalReleases = [];
   state.modalReleaseIndex = 0;
   // A copy chosen in Album Details lasts while it is open; the next open follows its card.

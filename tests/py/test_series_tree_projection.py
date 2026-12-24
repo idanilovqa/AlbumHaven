@@ -53,10 +53,7 @@ def test_the_pass_backfills_to_completion_then_drains_until_a_short_batch(monkey
             opened.append(1)
             return False
 
-    from music_app.services import library_browse_postgres
-
-    monkeypatch.setattr(library_browse_postgres.PostgresLibraryBrowseRepository, "_connect_to_database",
-                        lambda self: Connection())
+    monkeypatch.setattr(series_tree_projection, "_pass_connection", lambda config: Connection())
     reported, checkpoints, opened = [], [], []
     series_tree_projection.maintain(CONFIG, report=reported.append, checkpoint=lambda: checkpoints.append(1))
     assert [step["checked"] for step in reported] == [500, 700]

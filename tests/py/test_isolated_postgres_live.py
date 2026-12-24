@@ -2852,7 +2852,8 @@ def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watche
     assert scan_cache.get("relation_projection"), "the stored relation metadata is kept"
 
 
-def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(watcher_repair_inventory):
+def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(
+        watcher_repair_inventory, record_property):
     # Measured 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
     # inventory lock every save waits for; its gallery membership read compared every candidate album with every
     # eligible track. Each batch is now its own transaction of at most REPLAY_BATCH_ALBUMS albums by key.
@@ -2898,8 +2899,32 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
             lock_waits.append(lock_wait_ends[-1] - started)
             time.sleep(0.2)
 
+    # (table, "autovacuum" or "autoanalyze", when it ended), for the report of every run; the view keeps only
+    # each table's latest, so it is read while the replay runs.
+    maintenance_seen, noting_failed = set(), []
+
+    def the_servers_maintenance_is_noted():  # on a connection of its own, every two seconds and once at the end
+        try:
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                connection.autocommit = True
+                last = False
+                while not last:
+                    last = not replaying.is_set()
+                    for row in connection.execute(
+                            """select relname, extract(epoch from last_autovacuum) as autovacuum,
+                                      extract(epoch from last_autoanalyze) as autoanalyze
+                               from pg_stat_user_tables where schemaname = 'library'""").fetchall():
+                        maintenance_seen.update((row["relname"], kind, float(row[kind]))
+                                                for kind in ("autovacuum", "autoanalyze") if row[kind] is not None)
+                    if not last:
+                        time.sleep(2)
+        except Exception as error:  # raised by the test below: a thread's own error would only be a warning
+            noting_failed.append(error)
+
     saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
+    noted = Thread(target=the_servers_maintenance_is_noted, daemon=True)
     saves.start()
+    noted.start()
     started = time.monotonic()
     wall_offset = time.time() - started  # maps monotonic times to Postgres timestamps for the stall diagnostic
     try:
@@ -2908,9 +2933,23 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     finally:
         replaying.clear()
         saves.join(30)
+        noted.join(30)
     elapsed = time.monotonic() - started
+    assert not noted.is_alive(), "the read of the server's maintenance times did not end"
+    if noting_failed:
+        raise noting_failed[0]
     # One update as each batch commits; the last batch's says the replay completed.
     durations = [later - earlier for (earlier, _), (later, _) in zip([(started, None), *batches], batches)]
+    # Every run reports how close it sat to the limit, a passing one too.
+    ends = [wall_offset + at for at, _ in batches]
+    record_property("replay_seconds", f"{elapsed:.1f}")
+    record_property("replay_batch_seconds", str([round(each, 2) for each in durations]))
+    if durations:
+        longest = max(range(len(durations)), key=durations.__getitem__)
+        record_property("replay_longest_batch", f"batch {longest + 1} of {len(durations)}: {durations[longest]:.2f} s")
+    record_property("replay_batch_maintenance", str({
+        number: tables for number, (began, ended) in enumerate(zip([wall_offset + started, *ends], ends), start=1)
+        if (tables := sorted(f"{kind} {table}" for table, kind, at in maintenance_seen if began <= at <= ended))}))
 
     assert result["replayed"]["albums"] >= albums
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS

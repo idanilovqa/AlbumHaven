@@ -117,9 +117,32 @@ def _run(undo, undo_ref, confirm=None):
 
 def test_an_entry_names_its_write_by_kind_and_ids_and_nothing_else_reads_as_one():
     assert parse_ref("tags:12") == ("tags", [12]) and parse_ref("steps:4,5") == ("steps", [4, 5])
+    assert parse_ref("bonus_join:7") == ("bonus_join", [7])
     assert ref("cue_sheet", [3]) == "cue_sheet:3" and ref("steps", []) is None
     for value in ("tags:", "split:4", "tags:1;drop", "steps:4,", None, 12):
         assert parse_ref(value) is None
+
+
+# -- A bonus-only join -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("state", "reason", "applied", "shown"), [
+    ("joined", None, True, "ready"),
+    ("apart", "user_apart", False, "undone"),
+    ("apart", "songs_overlap", False, "refused"),
+    ("joined", None, False, "refused"),
+])
+def test_a_bonus_join_goes_back_while_applied_reads_undone_once_taken_apart_and_otherwise_is_refused(
+        state, reason, applied, shown):
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    record = {"kind": "bonus_join", "ids": [7], "undo_ref": "bonus_join:7", "undone": False,
+              "rows": [{"state": state, "reason": reason, "applied": applied}]}
+
+    plan = HistoryUndo({}).plan(record)
+
+    assert plan["state"] == shown
+    if shown == "ready":
+        assert plan["questions"] == [], "it moves no file, so it asks nothing"
 
 
 # -- Tags ------------------------------------------------------------------------------------------------------------

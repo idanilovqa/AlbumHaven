@@ -1,7 +1,8 @@
 """A bonus-only join through real scans on isolated PostgreSQL: the pass applies it and publishes it at once (the
 bonus songs are the main album's in the gallery, the empty bonus album row stays and is listed nowhere), a full
-scan keeps it, a join the user took apart stays apart through the pass and a full scan, and a main album retagged
-to another title ends the join with a Log History line."""
+scan keeps it, a join the user took apart stays apart through the pass and a full scan, a main album retagged
+to another title ends the join with a Log History line, and Undo from Log History puts the songs back on their own
+album in one published change that stays apart."""
 from __future__ import annotations
 
 from tests.e2e.support import isolatedPostgres
@@ -118,3 +119,37 @@ def test_live_a_main_album_retagged_to_another_title_ends_the_join_with_a_log_li
         assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
         (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
         assert ended["album"] == "Solenium Extras" and "renamed or removed" in ended["message"]
+
+
+def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_apart(watcher_repair_inventory):
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        (joined,) = _logged(connection, library_id, "album_bonus_join")
+    undo = HistoryUndo(fixture.config, connect=isolatedPostgres._connect)
+
+    shown = undo.assess(joined["undo_ref"])
+    assert (shown["state"], shown["questions"]) == ("ready", []), "no question: it moves no file"
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}, "back at once, no pass run"
+        assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "the same album"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {
+            main["album_key"], bonus["album_key"]}, "published in the same change"
+        (undone,) = _logged(connection, library_id, "album_bonus_join_undo")
+        assert undone["album"] == "Solenium Extras" and undone["count"] == 2
+        assert _logged(connection, library_id, "album_bonus_join_ended") == [], "one line for one undo"
+    assert undo.assess(joined["undo_ref"])["state"] == "undone"
+    assert asyncio.run(undo.undo(joined["undo_ref"], actor_account_id=None)) == {"undone": True}
+
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    _rescan(fixture)
+    drain(fixture.config, connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _stored(connection, library_id, bonus)["reason"] == "user_apart"

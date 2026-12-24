@@ -337,8 +337,8 @@ async function createListener(page) {
   await expect(members.libraryAccess).toBeDisabled();
   await expect(members.capabilitySwitches).toHaveCount(EDITABLE_CAPABILITIES.length);
   for (const label of EDITABLE_CAPABILITIES) {
-    // Move remains a visible, unavailable placeholder even for the owner.
-    await expect(members.capabilitySwitch(label)).toBeChecked({ checked: label !== 'Move music' });
+    // The owner holds every capability, Move music among them, and none is a choice.
+    await expect(members.capabilitySwitch(label)).toBeChecked();
     await expect(members.capabilitySwitch(label)).toBeDisabled();
   }
   await expect(page.getByRole('button', { name: 'Send email', exact: true })).toBeVisible();
@@ -433,8 +433,8 @@ async function createListener(page) {
   await expect(members.libraryAccess).toBeDisabled();
   await expect(members.capabilitySwitches).toHaveCount(EDITABLE_CAPABILITIES.length);
   for (const label of EDITABLE_CAPABILITIES) {
-    // Move remains a visible, unavailable placeholder even for the owner.
-    await expect(members.capabilitySwitch(label)).toBeChecked({ checked: label !== 'Move music' });
+    // The owner holds every capability, Move music among them, and none is a choice.
+    await expect(members.capabilitySwitch(label)).toBeChecked();
     await expect(members.capabilitySwitch(label)).toBeDisabled();
   }
   const after = await databaseState();

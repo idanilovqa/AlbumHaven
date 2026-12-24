@@ -15,7 +15,7 @@ from music_app.services.admin_authority import (
 )
 from music_app.services.capability_assignments import (
     ASSIGNABLE_CAPABILITY_KEYS, AssignmentConflict, build_assignment, read_assignment, access_revision as assignment_revision,
-    store_assignment,
+    refuse_preset_only_grants, store_assignment,
 )
 
 
@@ -442,6 +442,7 @@ def _capabilities(values: Iterable[object], *, allow_empty: bool = False) -> tup
         or any(item not in ASSIGNABLE_CAPABILITY_KEYS for item in received)
     ):
         raise ValueError("Account management capabilities are invalid.")
+    refuse_preset_only_grants((), received)  # No roles are sent this way.
     return tuple(sorted(received))
 
 

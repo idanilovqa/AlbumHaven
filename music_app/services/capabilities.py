@@ -57,6 +57,11 @@ UNAVAILABLE_CAPABILITIES = MappingProxyType({})
 UNAVAILABLE_ACTIONS = MappingProxyType({
     "library.albums.move": "Not implemented. Moving music is unavailable.",
 })
+# Capabilities that come only with a role preset, each with what its switch says: no member is given one by a
+# grant of its own, so a save that sets one outside its role is refused (capability_assignments).
+PRESET_ONLY_CAPABILITIES = MappingProxyType({
+    "capability.move": ("owner", "Move music comes with the Owner role only.", "Comes with the Owner role only."),
+})
 # Stored pre-merge Rules grants still work; new assignments use one canonical key.
 CAPABILITY_ALIASES = MappingProxyType({"capability.rules": "capability.repair"})
 # Complete prerequisites, shared by assignment expansion and durable-grant lookup.

@@ -17,7 +17,7 @@ from music_app.services.current_actor import CurrentActor
 
 
 from music_app.services.admin_authority import is_library_administrator
-from music_app.services.capability_assignments import ASSIGNABLE_CAPABILITY_KEYS, LEGACY_CAPABILITY_KEYS, build_assignment
+from music_app.services.capability_assignments import ASSIGNABLE_CAPABILITY_KEYS, LEGACY_CAPABILITY_KEYS, build_assignment, refuse_preset_only_grants
 
 # Retained public catalogue for the existing 18-switch legacy form.
 MANAGED_CAPABILITY_KEYS = LEGACY_CAPABILITY_KEYS
@@ -146,4 +146,5 @@ def _capabilities(values: Iterable[object]) -> tuple[str, ...]:
         or any(item not in ASSIGNABLE_CAPABILITY_KEYS for item in received)
     ):
         raise ValueError("Managed account capabilities are invalid.")
+    refuse_preset_only_grants((), received)  # No roles are sent this way.
     return tuple(sorted(received))

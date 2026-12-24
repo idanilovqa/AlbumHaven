@@ -332,6 +332,14 @@ def test_translated_titles_are_matched_by_their_order_and_lengths():
     assert learned == [("album_order", song) for song in (41, 42, 43, 44, 45, 46, 44)]
 
 
+def test_titles_in_the_songs_own_alphabet_that_share_no_word_are_not_matched_by_order():
+    known = [Play(T - 9000, "Artist", "Second Song", "First"), Play(T - 8760, "Artist", "Unknown", "First")]
+    latin = _album(41, 50, "Blue", ["Morning", "Path", "Quiet Room", "Dusk", "Wind Child", "Way Back"], durations=LENGTHS)
+    sent = ["One Day", "Road", "Quiet Hall", "Night", "Dragon Boy", "Homeward"]
+    learned = _learned(FIRST + latin, [*known, *_in_a_row("Artist", "Spirited", sent, [190, 128, 135, 183, 81, 240])])[2:]
+    assert [song for _why, song in learned] == [None, None, 43, None, None, None]
+
+
 def test_plays_stamped_when_a_song_ended_are_not_placed_one_song_off():
     # Three known songs show how this player stamps: each wait is the length of the song after it.
     known = _album(61, 60, "Known", ["Alpha", "Beta", "Gamma", "Delta"], durations={1: 100.0, 2: 150.0, 3: 210.0, 4: 330.0})

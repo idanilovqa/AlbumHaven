@@ -230,6 +230,11 @@ def _is_shortened(sent: str, held: str) -> bool:
         for word in rest.split())
 
 
+def _share_a_title_word(left: str, right: str) -> bool:
+    words = [{word for word in title_key(title).split() if len(word) >= 4} for title in (left, right)]
+    return bool(words[0] & words[1])
+
+
 def _share_a_word(left: str, right: str) -> bool:
     """Whether two names share a long word, in any case form ("Nalich", "Nalicha")."""
     return any(len(word) >= 5 and len(other) >= 5 and (word.startswith(other) or other.startswith(word))
@@ -392,7 +397,11 @@ class PlayMatcher:
                 if start + count == len(lengths) < len(played) and place + count < len(songs):
                     count += 1
                 for step in range(count):
-                    votes[artist, album, title_key(played[start + step].title)][songs[place + step].id] += 1
+                    sent, song = played[start + step].title, songs[place + step]
+                    # Order and length alone name a song written in another alphabet; in the same one, a title
+                    # sharing no word with the song's is another song.
+                    if sent.isascii() != song.title.isascii() or _share_a_title_word(sent, song.title):
+                        votes[artist, album, title_key(sent)][song.id] += 1
 
     def _learn_album_names(self, plays: Sequence[Play]) -> None:
         """Albums the history spells differently, and albums the library lacks that only repeat its songs."""

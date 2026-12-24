@@ -92,3 +92,30 @@ def test_a_letter_typo_beside_a_number_is_still_the_same_album():
 def test_a_word_of_roman_letters_that_is_no_numeral_can_still_be_a_typo():
     assert _albums(_cache(("Harbour Civic", range(3, 13)), ("Harbour Civil", (1, 2)))) == {
         "Harbour Civic": list(range(1, 13))}
+
+
+@pytest.mark.parametrize("set_by_user", ["Gospel Of Peots", "Gospel Of Poets"])
+def test_a_title_a_user_set_in_edit_tags_is_never_joined_by_the_typo_rule(set_by_user):
+    """A split the user saved stays a split when its folder is built again, whichever side they titled."""
+    from music_app.services.album_title_typos import titles_set_by_user
+    from music_app.services.user_titled_albums import title_identity
+
+    cache = _cache(("Gospel Of Poets", range(3, 13)), ("Gospel Of Peots", (1, 2)))
+    token = titles_set_by_user.set(frozenset({title_identity({"album_artist": "Singer One", "album": set_by_user})}))
+    try:
+        assert _albums(cache) == {"Gospel Of Poets": list(range(3, 13)), "Gospel Of Peots": [1, 2]}
+    finally:
+        titles_set_by_user.reset(token)
+    assert _albums(cache) == {"Gospel Of Poets": list(range(1, 13))}, "outside that build the rule is unchanged"
+
+
+def test_another_artists_title_set_by_a_user_keeps_nothing_apart():
+    from music_app.services.album_title_typos import titles_set_by_user
+    from music_app.services.user_titled_albums import title_identity
+
+    token = titles_set_by_user.set(frozenset({title_identity({"album_artist": "Singer Two", "album": "Gospel Of Peots"})}))
+    try:
+        assert _albums(_cache(("Gospel Of Poets", range(3, 13)), ("Gospel Of Peots", (1, 2)))) == {
+            "Gospel Of Poets": list(range(1, 13))}
+    finally:
+        titles_set_by_user.reset(token)

@@ -6,6 +6,8 @@ artists and years and no disc and track number in common. The smaller set joins 
 keeps; on a tie they stay apart. Titles shorter than ``_SHORTEST_TITLE`` letters never join ("Tide", "Tides").
 A difference that is a number is never a typo: a digit added, dropped, changed or swapped, or one roman numeral
 for another ("Title" and "Title2", "Vol. 1" and "Vol. 2", "II" and "III") counts albums or parts.
+An album whose title a user set in Edit Tags (``titles_set_by_user``, held for the build by
+``user_titled_albums.titles_set_by_user_for_build``) never joins and is never joined.
 
 Decided from one folder's tags alone. Titles one edit apart share a title with one letter deleted, so each title
 is compared only with those, never with every other title of the folder.
@@ -14,11 +16,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Mapping, MutableMapping
+from contextvars import ContextVar
 import re
 
 _SHORTEST_TITLE = 6
 
 BucketKey = tuple[str, str, str]  # (container, folded album title, folded edition)
+TitleIdentity = tuple[str, str, str]  # (folded album artist, folded album title, folded edition)
+
+# The titles a user set in Edit Tags, among those of the build in progress. Empty outside such a build.
+titles_set_by_user: ContextVar[frozenset[TitleIdentity]] = ContextVar("album_haven_titles_set_by_user",
+                                                                     default=frozenset())
 
 
 def _one_edit_apart(left: str, right: str) -> bool:
@@ -64,8 +72,13 @@ def join_title_typos(
     *, artist_key: Callable[[object], str], number: Callable[[object], int | None],
 ) -> None:
     """Moves each typo bucket's files into the bucket of the title it misspells, in place."""
+    set_by_user = titles_set_by_user.get()
     by_place: dict[tuple[str, str], list[BucketKey]] = defaultdict(list)
-    for key in buckets:
+    for key, files in buckets.items():
+        if set_by_user and any(
+                (artist_key(entry.get("album_artist") or entry.get("artist")), key[1], key[2]) in set_by_user
+                for entry in files):
+            continue
         if len(key[1]) >= _SHORTEST_TITLE:
             by_place[(key[0], key[2])].append(key)
     for keys in by_place.values():

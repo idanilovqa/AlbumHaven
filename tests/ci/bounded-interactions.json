@@ -12469,7 +12469,7 @@
         "stat_calls": 4,
         "open_calls": 0,
         "media_parses": 0,
-        "sql_statements": 13,
+        "sql_statements": 12,
         "returned_rows": 12,
         "builder_calls": 0
       },

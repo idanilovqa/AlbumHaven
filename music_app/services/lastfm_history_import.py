@@ -17,7 +17,7 @@ from music_app.services.lastfm import (
     load_saved_lastfm_sessions,
 )
 from music_app.services.lastfm_love_sync import apply_new_loves
-from music_app.services.lastfm_play_matching import LocalSong, Play, PlayMatcher
+from music_app.services.lastfm_play_matching import LocalSong, Match, Play, PlayMatcher
 
 IMPORT_JOB_KIND = "lastfm.history_import"
 # New plays are read this often, from a little before the newest one stored.
@@ -238,17 +238,24 @@ def _match(context, connection: Any, account_id: int) -> None:
         added = store.artists_added_since(connection, library_id, state["library_seen_at"])
         store.add_artist_links(connection, account_id, [(store.sent_artist_key(name), artist_id)
                                                         for artist_id, name in added])
-        keys, artist_ids = store.linked_artists(
-            connection, account_id, store.unmatched_artist_keys(connection, account_id),
-            [artist_id for artist_id, _name in added])
-        if keys:
-            songs, song_artists = store.read_songs(connection, library_id, artist_ids)
-            _match_and_store(connection, account_id, songs, song_artists,
-                             store.read_plays(connection, account_id, keys),
-                             store.read_loves(connection, account_id, keys), [], every_song=False)
+        rematch_artists(connection, account_id, library_id, store.unmatched_artist_keys(connection, account_id),
+                        [artist_id for artist_id, _name in added])
         store.save_state(connection, account_id, library_seen_at=started)
     apply_new_loves(connection, account_id, library_id)
     connection.commit()
+
+
+def rematch_artists(connection: Any, account_id: int, library_id: int, artist_keys: Sequence[str],
+                    artist_ids: Sequence[int] = ()) -> None:
+    """Matches again the plays of these artists, and of every name and artist tied to them, and counts their
+    songs' plays anew. Also for another source that settled some of their plays (see plays_settled_by_foobar).
+    The caller commits."""
+    keys, artist_ids = store.linked_artists(connection, account_id, artist_keys, artist_ids)
+    if keys:
+        songs, song_artists = store.read_songs(connection, library_id, artist_ids)
+        _match_and_store(connection, account_id, songs, song_artists,
+                         store.read_plays(connection, account_id, keys),
+                         store.read_loves(connection, account_id, keys), [], every_song=False)
 
 
 def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],
@@ -260,6 +267,10 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     heard = [play for _name_id, play in plays]
     matcher.learn_names(heard)
     matches = matcher.match_plays(heard)
+    settled, by_id = store.plays_settled_by_foobar(connection, account_id), {song.id: song for song in songs}
+    matches = [Match("foobar", song.id, song.album_id, match.candidates)
+               if (song := by_id.get(settled.get((play.timestamp, name_id)))) else match
+               for (name_id, play), match in zip(plays, matches)]
     store.write_matches(connection, account_id, [
         (play.timestamp, name_id, match.song_id, match.evidence) for (name_id, play), match in zip(plays, matches)])
     store.replace_track_plays(connection, account_id, matcher.count_plays(matches),

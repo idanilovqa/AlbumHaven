@@ -286,5 +286,4 @@ def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(ca
     found = track_numbers(catalogue.config, catalogue.account_id, catalogue.library_id,
                           [*paths.values(), "nowhere.flac"])
     # No history is imported for the account, so the song carries everyone's plays and none of its own.
-    assert {path: (row["counted"], row["listens"], row["listens_estimated"]) for path, row in found.items()} == {
-        paths[known]: (False, 900, False)}
+    assert found == {paths[known]: {"listens": 900, "listens_estimated": False}}

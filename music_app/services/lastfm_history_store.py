@@ -4,11 +4,13 @@ Every function runs on the caller's connection and leaves the commit to it."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
 from typing import Any
 
 from music_app.services.lastfm import LastfmScrobble
 from music_app.services.lastfm_play_matching import LocalSong, Play, SongPlays, artist_key
 from music_app.services.name_repair import repaired_names
+from music_app.services.lastfm_track_numbers import track_numbers_sql
 
 _NAME_IDENTITY = "md5({0}artist || chr(31) || {0}title || chr(31) || {0}album || chr(31) || {0}mbid)"
 _SONGS_SQL = """
@@ -129,6 +131,15 @@ def unmatched_artist_keys(connection: Any, account_id: int) -> list[str]:
     return [row["artist_key"] for row in rows]
 
 
+def plays_settled_by_foobar(connection: Any, account_id: int) -> dict[tuple[int, int], int]:
+    """Plays the history left undecided that a foobar2000 play settled, as (played_at, name_id) -> song. The
+    foobar import writes them (evidence 'foobar'); the matcher keeps them."""
+    rows = connection.execute(
+        """select played_at, name_id, track_id from integration.lastfm_plays
+           where account_id = %s and evidence = 'foobar' and track_id is not null""", (account_id,)).fetchall()
+    return {(row["played_at"], row["name_id"]): row["track_id"] for row in rows}
+
+
 def write_matches(connection: Any, account_id: int,
                   matches: Iterable[tuple[int, int, int | None, str]]) -> None:
     """Sets each play's song and evidence. A match is (played_at, name_id, track_id, evidence)."""
@@ -161,41 +172,25 @@ def replace_track_plays(connection: Any, account_id: int, counts: Mapping[int, S
 
 def read_track_plays(connection: Any, account_id: int, library_id: int,
                      track_refs: Sequence[str]) -> dict[str, tuple[int, bool, Any]]:
-    """These songs' plays for an account whose history is imported, by file path: the plays Last.fm had at the
-    last import plus the plays Album Haven sent since, each with whether part of it is an estimate and,
-    for a song whose love Last.fm no longer lists, the day that was found. Empty for an
-    account without a counted import; its songs keep Album Haven's own count."""
-    return {path: (row["plays"], row["estimated"], row["love_removed_on"])
-            for path, row in read_track_numbers(connection, account_id, library_id, track_refs).items()
-            if row["counted"]}
+    """These songs' plays for an account whose history is imported, by file path: the plays, whether part of
+    them is an estimate and, for a song whose love Last.fm no longer lists, the day that was found (see
+    track_numbers_sql). Empty for an account without a counted import; its songs keep Album Haven's own count."""
+    return {path: (numbers["plays"], numbers["estimated"],
+                   numbers["love_removed_on"] and date.fromisoformat(numbers["love_removed_on"]))
+            for path, numbers in read_track_numbers(connection, account_id, library_id, track_refs).items()
+            if "plays" in numbers}
 
 
 def read_track_numbers(connection: Any, account_id: int, library_id: int,
                        track_refs: Sequence[str]) -> dict[str, dict[str, Any]]:
-    """What a track list shows of these songs from Last.fm, by file path, in one read by the songs' keys: the
-    account's plays (see read_track_plays; `counted` says its history is imported) and everyone's plays, `listens`,
-    with whether that number is an estimate. `listens` is null for a song without a stored number: unknown, never
-    zero. A song with neither is left out."""
-    return {row["private_path"]: row for row in connection.execute(
-        """select f.private_path, s.account_id is not null as counted, coalesce(p.estimated, 0) > 0 as estimated,
-                  (select case when bool_and(loves.removed_at is not null and loves.listed_at is not null)
-                               then max(loves.removed_at)::date end
-                   from integration.lastfm_love_tracks ties
-                   join integration.lastfm_loves loves on loves.id = ties.love_id
-                   where ties.track_id = t.id and ties.removed_here_at is null
-                     and loves.account_id = s.account_id) as love_removed_on,
-                  coalesce(p.plays, 0) + coalesce(p.estimated, 0) + (
-                    select count(*) from integration.listen_history h
-                    where h.track_id = t.id and h.account_id = s.account_id
-                      and h.scrobble_status = 'scrobbled' and h.played_at > s.plays_counted_at)::int as plays,
-                  everyone.plays as listens, coalesce(everyone.estimated, false) as listens_estimated
-           from library.local_track_files f
-           join library.local_tracks t on t.id = f.track_id and t.library_id = %s
-           left join integration.lastfm_import_state s on s.account_id = %s and s.plays_counted_at is not null
-           left join integration.lastfm_track_plays p on p.account_id = s.account_id and p.track_id = t.id
-           left join integration.lastfm_popularity everyone on everyone.kind = 'track' and everyone.local_id = t.id
-           where f.private_path = any(%s) and (s.account_id is not null or everyone.local_id is not null)""",
-        (library_id, account_id, list(track_refs)))}
+    """These songs' Last.fm numbers by file path (track_numbers_sql), in one read by the songs' keys. A song
+    with none is left out."""
+    rows = connection.execute(
+        f"""select f.private_path, {track_numbers_sql("t.id", "%s::bigint")} as numbers
+            from library.local_track_files f
+            join library.local_tracks t on t.id = f.track_id and t.library_id = %s
+            where f.private_path = any(%s)""", (account_id, library_id, list(track_refs))).fetchall()
+    return {row["private_path"]: row["numbers"] for row in rows if row["numbers"]}
 
 
 def add_artist_links(connection: Any, account_id: int, links: Iterable[tuple[str, int]]) -> None:

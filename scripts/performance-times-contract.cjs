@@ -5,6 +5,10 @@ const DEFAULT_CONTRACT_PATH = path.join(__dirname, '..', 'tests', 'ci', 'perform
 const CONTRACT_NAMES = new Set(['local', 'ci']);
 const MIN_GRACE_MS = 200;
 const MAX_GRACE_MS = 400;
+// The "ci" contract's ceilings follow the recorded maxima (tests/ci/performance-limit-rules.json): a ceiling is at
+// most 1.5 times the slowest recorded value, and its target is that value. Its grace is whatever lies between the
+// two (far under 200 ms for a fast measure, over 400 ms for a slow one) and only has to exist.
+const MIN_CI_GRACE_MS = 1;
 // Owner-approved metrics whose grace may sit below the 200 ms floor.
 const MIN_GRACE_MS_BY_METRIC = Object.freeze({
   'search-preview.syntheticFirstVisibleMs': 100,
@@ -15,8 +19,12 @@ const METRIC_ID_ALIASES = Object.freeze({
   'artist-family.treeCosmicSelectionMs': 'artist-family-local-managed-chrome.treeCosmicSelectionMs',
 });
 
-function minimumGraceMs(metricId) {
-  return MIN_GRACE_MS_BY_METRIC[metricId] ?? MIN_GRACE_MS;
+function minimumGraceMs(metricId, contractName = 'local') {
+  return contractName === 'ci' ? MIN_CI_GRACE_MS : MIN_GRACE_MS_BY_METRIC[metricId] ?? MIN_GRACE_MS;
+}
+
+function maximumGraceMs(contractName = 'local') {
+  return contractName === 'ci' ? Number.POSITIVE_INFINITY : MAX_GRACE_MS;
 }
 
 function finiteNonNegative(value, label) {
@@ -37,9 +45,9 @@ function validateTriplet(metricId, contractName, value) {
     value.hardCeilingMs,
     `${metricId}.${contractName}.hardCeilingMs`,
   );
-  if (graceMs < minimumGraceMs(metricId) || graceMs > MAX_GRACE_MS) {
+  if (graceMs < minimumGraceMs(metricId, contractName) || graceMs > maximumGraceMs(contractName)) {
     throw new Error(
-      `${metricId}.${contractName} grace must be between ${minimumGraceMs(metricId)} and ${MAX_GRACE_MS} ms.`,
+      `${metricId}.${contractName} grace must be between ${minimumGraceMs(metricId, contractName)} and ${maximumGraceMs(contractName)} ms.`,
     );
   }
   if (targetMs + graceMs !== hardCeilingMs) {
@@ -109,6 +117,7 @@ module.exports = {
   MIN_GRACE_MS,
   listRequiredPerformanceTimingMetricIds,
   loadPerformanceTimesContract,
+  maximumGraceMs,
   minimumGraceMs,
   resolvePerformanceContractName,
   resolveTimingBudget,

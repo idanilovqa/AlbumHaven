@@ -435,6 +435,7 @@ function summarizeBenchmarkValidation(benchmarkValidation, processPassed) {
         const hardCeiling = resolveEffectiveCeiling(result).value;
         const classification = classifyPerformanceThreshold({
           metricId: result.metricId,
+          contractName: result.contractName,
           units: result.units,
           actual,
           targetMaximum,
@@ -569,6 +570,7 @@ function buildVerificationMetricSummary(entries = []) {
       const existing = resultMap.get(result.key) || {
         key: result.key || '',
         ...(result.metricId !== undefined ? { metricId: result.metricId } : {}),
+        ...(result.contractName !== undefined ? { contractName: result.contractName } : {}),
         checkpointKey: result.checkpointKey || '',
         description: result.description || '',
         units: result.units || '',
@@ -591,6 +593,7 @@ function buildVerificationMetricSummary(entries = []) {
       const effectiveCeiling = resolveEffectiveCeiling(result);
       existing.contractConsistent = existing.contractConsistent
         && existing.metricId === result.metricId
+        && existing.contractName === result.contractName
         && existing.units === (result.units || '')
         && existing.targetMaximum === resultTargetMaximum
         && existing.graceMs === resultGraceMs
@@ -607,6 +610,7 @@ function buildVerificationMetricSummary(entries = []) {
       }
       const rawClassification = classifyPerformanceThreshold({
         metricId: result.metricId,
+        contractName: result.contractName,
         units: result.units,
         actual,
         targetMaximum: result.targetMaximum,
@@ -636,6 +640,7 @@ function buildVerificationMetricSummary(entries = []) {
     const averageActual = average(metric.actuals);
     const medianClassification = classifyPerformanceThreshold({
       metricId: metric.metricId,
+      contractName: metric.contractName,
       units: metric.units,
       actual: medianActual,
       targetMaximum: metric.targetMaximum,

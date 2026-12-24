@@ -157,10 +157,12 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     account_id, library_id = source["account_id"], source["library_id"]
     if source["phase"] == REMOVING:
         foobar_taste.undo(connection, account_id)
+        _rematch_lastfm(connection, account_id, library_id, store.unsettle_lastfm_plays(connection, account_id))
         store.delete_source(connection, account_id)
         connection.commit()
         return None
-    writes_back = source["imported_at"] is not None and source["write_back_enabled"] and source["kind"] == "folder"
+    imported = source["imported_at"] is not None
+    writes_back = imported and source["write_back_enabled"] and source["kind"] == "folder"
     if writes_back:
         foobar_write_back.settle_interrupted(connection, account_id, Path(source["location"]))
     file, seen, quiet = _source_file(source)
@@ -202,14 +204,14 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if changed_tracks is None or (lastfm_changed and (
             None in (counted_at, known_counted) or matched_at != source["lastfm_matched_at"])):
         # The first read, or Last.fm matched its whole history again: every song foobar2000 knows is compared.
-        totals = _reconcile(connection, account_id, library_id, None)
+        totals = _reconcile(connection, account_id, library_id, None, settle=imported)
     else:
         touched = [*changed_tracks]
         if lastfm_changed:
             # A Last.fm update matches again the artists it heard since; a scrobble can arrive two weeks late.
             touched += store.tracks_of_artists_heard_since(
                 connection, account_id, int(known_counted.timestamp()) - LATE_SCROBBLE_SECONDS)
-        change = _reconcile(connection, account_id, library_id, touched)
+        change = _reconcile(connection, account_id, library_id, touched, settle=imported)
         totals = {name: (source["preview"] or {}).get(name, 0) + change.get(name, 0) for name in _TOTALS}
     if read_now or lastfm_changed:
         preview = {**(source["preview"] or {}), **totals}
@@ -223,7 +225,10 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if read_now:
         foobar_taste.observe(
             connection, account_id, library_id, None if changed_tracks is None else [*changed_tracks, *love_tracks])
-    if source["imported_at"] is not None and (read_now or source["phase"] != "ready"):
+    if imported and source["phase"] != "ready":
+        # The preview was just accepted: the pairs found while it was a preview settle their Last.fm plays now.
+        _rematch_lastfm(connection, account_id, library_id, store.settle_lastfm_plays(connection, account_id, None))
+    if imported and (read_now or source["phase"] != "ready"):
         # After a read, and once when the preview is accepted.
         foobar_taste.apply(connection, account_id, library_id)
     phase = "ready" if source["imported_at"] else "preview"
@@ -349,10 +354,20 @@ def _match_records(connection: Any, source: dict[str, Any], every_file: bool) ->
     store.write_record_matches(connection, [(record_id, *match) for record_id, match in matches.items()])
 
 
-def _reconcile(connection: Any, account_id: int, library_id: int, track_ids: Sequence[int] | None) -> dict[str, int]:
+def _rematch_lastfm(connection: Any, account_id: int, library_id: int, artist_keys: Sequence[str]) -> None:
+    """Has the Last.fm history count these artists' plays again after foobar2000 settled or returned some."""
+    if artist_keys:
+        from music_app.services.lastfm_history_import import rematch_artists
+
+        rematch_artists(connection, account_id, library_id, artist_keys)
+
+
+def _reconcile(connection: Any, account_id: int, library_id: int, track_ids: Sequence[int] | None, *,
+               settle: bool = False) -> dict[str, int]:
     """Decides again which plays of these songs (or of every song) other sources also saw, and stores each
     song's foobar2000 plays. Copies of one recording are counted together and carry the same numbers. Says the
-    totals of every song, or for some songs by how much their totals changed."""
+    totals of every song, or for some songs by how much their totals changed. With `settle` (an accepted
+    import), a Last.fm play left undecided between songs takes the song of the foobar2000 play it pairs with."""
     if track_ids is None:
         songs, song_artists = lastfm_store.read_songs(connection, library_id)
         artist_keys = None
@@ -438,6 +453,9 @@ def _reconcile(connection: Any, account_id: int, library_id: int, track_ids: Seq
             pairs.append((record_id, stored_at, *(scrobble.other if scrobble else (None, None)),
                           listen.other if listen else None, bool((scrobble or listen) and (scrobble or listen).uncertain)))
     store.write_pairs(connection, pairs)
+    if settle:
+        _rematch_lastfm(connection, account_id, library_id, store.settle_lastfm_plays(
+            connection, account_id, None if track_ids is None else every_track))
     totals = {name: sum(getattr(result, name) for result in results.values()) for name in _TOTALS}
     if track_ids is not None:
         before = store.track_plays(connection, account_id, every_track)
@@ -472,9 +490,9 @@ def source_status(config: Any, account_id: int) -> dict[str, object]:
 
 
 def combined_track_plays(config: Any, account_id: int, library_id: int, track_refs: Sequence[str],
-                         lastfm_refs: Sequence[str] = ()) -> dict[str, dict[str, object]]:
-    """The listed songs' imported numbers, by file path (one read by the songs' keys, and one more for
-    `lastfm_refs`, the songs whose rows do not carry their Last.fm plays yet).
+                         ) -> dict[str, dict[str, object]]:
+    """The listed songs' imported numbers, by file path, for rows whose own query did not carry them (two
+    reads by the songs' keys).
 
     `lastfm`: the song's plays from an imported Last.fm history, and whether part of them is an estimate.
     `foobar`: the song's foobar2000 numbers. `taste`: where foobar2000's rating or love differs from the song's.
@@ -483,7 +501,7 @@ def combined_track_plays(config: Any, account_id: int, library_id: int, track_re
     from music_app.worker import database_url
 
     with leased_connection(database_url(config)) as connection:
-        lastfm = lastfm_store.read_track_plays(connection, account_id, library_id, lastfm_refs) if lastfm_refs else {}
+        lastfm = lastfm_store.read_track_plays(connection, account_id, library_id, track_refs)
         foobar, taste = store.read_track_numbers(connection, account_id, library_id, track_refs)
     return {path: {"lastfm": lastfm.get(path), "foobar": foobar.get(path), "taste": taste.get(path)}
             for path in {*lastfm, *foobar, *taste}}

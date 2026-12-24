@@ -46,7 +46,7 @@ def _attach_album_detail_track_rows(
             track_refs,
         )
         tracks = [
-            {**track, "track_lastfm": lastfm_lookup[normalize_track_ref(track.get("path"))]}
+            {**track, **lastfm_lookup[normalize_track_ref(track.get("path"))]}
             if isinstance(track, dict) and normalize_track_ref(track.get("path")) in lastfm_lookup else track
             for track in tracks
         ]

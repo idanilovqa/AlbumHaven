@@ -142,7 +142,8 @@ def test_nothing_is_shown_before_the_preview_is_accepted_and_the_plays_count_aft
 
     accept(foobar)
 
-    assert shown(foobar)[0]["foobar"] == {"foobar_plays": 3, "undated": 1, "only_foobar": 3, "uncertain": 0}
+    assert shown(foobar)[0]["foobar"] == {
+        "foobar_plays": 3, "undated": 1, "only_foobar": 3, "uncertain": 0, "own_plays": 0}
     assert shown(foobar)[1]["foobar"]["only_foobar"] == 1 and 2 not in shown(foobar)
     assert preference(foobar, 0)["rating"] == 4
 
@@ -173,6 +174,36 @@ def test_a_play_last_fm_also_saw_is_one_play_in_either_import_order_and_when_imp
     assert paired["lastfm_played_at"] == int(SUMMER.timestamp())
 
 
+def test_a_foobar_play_settles_a_last_fm_play_left_between_two_albums_and_removal_hands_it_back(foobar):
+    # The same title on a second album: Last.fm's play without an album could be either song.
+    _add_album(foobar.library, "Northern Lights", "Dusk", ["Arrival"])
+    heard = LastfmScrobble(timestamp=int(SUMMER.timestamp()), artist="Northern Lights", track="Arrival", album="")
+    add_song(foobar, 0, 1, [SUMMER + MINUTE])
+    import_lastfm(foobar, heard)
+
+    def placed() -> list[tuple]:
+        return [(row["track_id"], row["evidence"]) for row in rows(
+            foobar, "select track_id, evidence from integration.lastfm_plays where account_id = %s")]
+
+    assert placed() == [(None, "ambiguous")]
+    choose(foobar)
+    assert placed() == [(None, "ambiguous")], "a preview changes nothing"
+
+    accept(foobar)
+
+    # foobar2000 played the Dawn file at that minute, so the play is Dawn's: one exact play, no estimate.
+    assert placed() == [(foobar.tracks[0], "foobar")]
+    plays = shown(foobar)[0]
+    assert plays["lastfm"][:2] == (1, False) and plays["foobar"]["only_foobar"] == 0
+    import_lastfm(foobar, heard)
+    run(foobar)
+    assert placed() == [(foobar.tracks[0], "foobar")], "a later Last.fm import keeps it"
+
+    remove(foobar)
+
+    assert placed() == [(None, "ambiguous")]
+
+
 def test_winter_times_stored_an_hour_early_are_corrected_before_they_are_compared(foobar):
     winter = [datetime(2025, 1, day, 18, 0, 0, tzinfo=timezone.utc) for day in range(5, 9)]
     hour = timedelta(hours=1)
@@ -199,7 +230,7 @@ def test_plays_without_a_time_use_the_larger_number_inside_their_range(foobar):
     plays = shown(foobar)[0]
     # Five undated plays and two scrobbles inside their range: three are foobar2000's alone. Total 3 + 3.
     assert plays["lastfm"][0] == 3 and plays["foobar"] == {
-        "foobar_plays": 5, "undated": 5, "only_foobar": 3, "uncertain": 0}
+        "foobar_plays": 5, "undated": 5, "only_foobar": 3, "uncertain": 0, "own_plays": 0}
 
 
 def test_a_second_read_stores_only_what_changed(foobar, monkeypatch):
@@ -334,7 +365,8 @@ def test_a_text_export_matches_by_name_and_counts_listed_copies_once(foobar):
     accept(foobar)
     status = foobar_import.source_status(foobar.library.config, foobar.library.account_id)
     assert (status["kind"], status["preview"]["songs"], status["preview"]["matched"]) == ("text", 3, 2)
-    assert shown(foobar)[0]["foobar"] == {"foobar_plays": 1, "undated": 0, "only_foobar": 1, "uncertain": 0}
+    assert shown(foobar)[0]["foobar"] == {
+        "foobar_plays": 1, "undated": 0, "only_foobar": 1, "uncertain": 0, "own_plays": 0}
 
 
 def test_a_synced_export_folder_reads_a_newer_file_once(foobar, monkeypatch):
@@ -410,7 +442,8 @@ def test_backward_sync_writes_each_listen_once_and_it_comes_back_as_the_same_pla
     states = {row["state"] for row in rows(foobar, "select state from integration.foobar_write_back where account_id = %s")}
     assert states == {"written", "skipped"}
     # foobar2000's counter says two, but one is Album Haven's own listen: one foobar2000 play, nothing added twice.
-    assert shown(foobar)[0]["foobar"] == {"foobar_plays": 1, "undated": 0, "only_foobar": 1, "uncertain": 0}
+    assert {**shown(foobar)[0]["foobar"], "own_plays": None} == {
+        "foobar_plays": 1, "undated": 0, "only_foobar": 1, "uncertain": 0, "own_plays": None}
     assert len(list((foobar.folder / foobar_write_back.BACKUP_FOLDER).iterdir())) == 1
 
 
@@ -500,8 +533,8 @@ def test_a_later_last_fm_update_compares_only_the_songs_of_the_artists_it_heard(
     run_lastfm(foobar.library)
     compared = []
     original = foobar_import._reconcile
-    monkeypatch.setattr(foobar_import, "_reconcile", lambda connection, account, library_, tracks: (
-        compared.append(tracks), original(connection, account, library_, tracks))[1])
+    monkeypatch.setattr(foobar_import, "_reconcile", lambda connection, account, library_, tracks, **how: (
+        compared.append(tracks), original(connection, account, library_, tracks, **how))[1])
     run(foobar)
     run(foobar)
 

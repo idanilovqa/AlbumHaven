@@ -7,6 +7,8 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from music_app.services.foobar_track_numbers import plays_and_taste, track_numbers_sql
+
 _RECORD_COLUMNS = ("record_key", "fingerprint", "play_count", "first_played", "last_played", "rating", "loved")
 
 
@@ -163,6 +165,41 @@ def unplaced_lastfm_plays(connection: Any, account_id: int, artist_keys: Sequenc
         (account_id, list(artist_keys))).fetchall()
 
 
+def settle_lastfm_plays(connection: Any, account_id: int, track_ids: Sequence[int] | None) -> list[str]:
+    """Gives a play Last.fm could not place on one song the song of the foobar2000 play it is the same as
+    (evidence 'foobar'; owner, 2026-12-24), for the plays of these songs' records, or of every record at the
+    import. A pair matched by a looser time settles nothing. Says the artists whose plays changed."""
+    return [row["artist_key"] for row in connection.execute(
+        f"""with settled as (
+              update integration.lastfm_plays plays
+              set track_id = records.track_id, evidence = 'foobar'
+              from integration.foobar_records records
+              join integration.foobar_plays seen on seen.record_id = records.id
+              where records.account_id = %s and records.track_id is not null
+                {"" if track_ids is None else "and records.track_id = any(%s)"}
+                and seen.lastfm_name_id is not null and not seen.uncertain and not seen.written_back
+                and plays.account_id = records.account_id and plays.played_at = seen.lastfm_played_at
+                and plays.name_id = seen.lastfm_name_id
+                and plays.track_id is null and plays.evidence = 'ambiguous'
+              returning plays.name_id)
+            select distinct names.artist_key
+            from settled join integration.lastfm_play_names names on names.id = settled.name_id""",
+        (account_id,) if track_ids is None else (account_id, list(track_ids)))]
+
+
+def unsettle_lastfm_plays(connection: Any, account_id: int) -> list[str]:
+    """Hands the plays a foobar2000 play settled back to the Last.fm matcher, when the import is removed. Says
+    their artists, whose plays are then matched again."""
+    return [row["artist_key"] for row in connection.execute(
+        """with returned as (
+             update integration.lastfm_plays set track_id = null, evidence = null
+             where account_id = %s and evidence = 'foobar'
+             returning name_id)
+           select distinct names.artist_key
+           from returned join integration.lastfm_play_names names on names.id = returned.name_id""",
+        (account_id,))]
+
+
 def listens_of_tracks(connection: Any, account_id: int, track_ids: Sequence[int]) -> list[dict[str, Any]]:
     """Album Haven's own listens of these songs that count as plays."""
     return connection.execute(
@@ -242,43 +279,22 @@ def replace_track_plays(connection: Any, account_id: int, track_ids: Sequence[in
 
 
 def read_track_numbers(connection: Any, account_id: int, library_id: int, track_refs: Sequence[str],
-                       ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, object]]]:
-    """These songs' foobar2000 plays (with `own_plays`, the listens Album Haven itself counted), and where
-    foobar2000's rating or love says something else than the song shows here, each by file path; for an account
-    that accepted its import (one read by the songs' keys)."""
-    plays: dict[str, dict[str, int]] = {}
+                       ) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
+    """These songs' foobar2000 plays, and where foobar2000's rating or love says something else than the song
+    shows here, each by file path (one read by the songs' keys; the value the track queries carry)."""
+    plays: dict[str, dict[str, object]] = {}
     taste: dict[str, dict[str, object]] = {}
     for row in connection.execute(
-            """select files.private_path, plays.foobar_plays, plays.undated, plays.only_foobar, plays.uncertain,
-                      (select count(*) from integration.listen_history listens
-                       where plays.track_id is not null and listens.track_id = tracks.id
-                         and listens.account_id = sources.account_id
-                         and listens.scrobble_status = 'scrobbled') as own_plays,
-                      taste.rating,
-                      taste.rating is not null and preferences.rating is distinct from taste.rating
-                        and (taste.rating_applied is not null or preferences.rating is not null) as rating_differs,
-                      taste.loved and taste.love_applied
-                        and coalesce(preferences.love_tier, 'off') = 'off' as love_differs
-               from integration.foobar_sources sources
-               join library.local_track_files files on files.private_path = any(%s)
-               join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = %s
-               left join integration.foobar_track_plays plays
-                 on plays.account_id = sources.account_id and plays.track_id = tracks.id
-               left join integration.foobar_track_taste taste
-                 on taste.account_id = sources.account_id and taste.track_id = tracks.id
-               left join app.track_preferences preferences
-                 on taste.track_id is not null
-                and preferences.account_id = sources.account_id and preferences.track_key = files.private_path
-               where sources.account_id = %s and sources.imported_at is not null
-                 and (plays.track_id is not null or taste.track_id is not null)""",
-            (list(track_refs), library_id, account_id)):
-        path = row["private_path"]
-        if row["foobar_plays"] is not None:
-            plays[path] = {name: row[name] for name in ("foobar_plays", "undated", "only_foobar", "uncertain", "own_plays")}
-        differs = {**({"rating": row["rating"]} if row["rating_differs"] else {}),
-                   **({"loved": True} if row["love_differs"] else {})}
+            f"""select files.private_path, {track_numbers_sql("tracks.id", "%s::bigint", "files.private_path")} as numbers
+                from library.local_track_files files
+                join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = %s
+                where files.private_path = any(%s)""",
+            (account_id, library_id, list(track_refs))):
+        counted, differs = plays_and_taste(row["numbers"])
+        if counted:
+            plays[row["private_path"]] = counted
         if differs:
-            taste[path] = differs
+            taste[row["private_path"]] = differs
     return plays, taste
 
 

@@ -31,7 +31,8 @@ def build_track_play_numbers(
     track_refs: Iterable[object],
 ) -> tuple[dict[str, int], dict[str, dict[str, object]]]:
     """build_scrobbled_play_count_lookup, and from the same statement the tracks' Last.fm numbers once the
-    owner's history is imported (lastfm_track_numbers)."""
+    owner's history is imported (lastfm_track_numbers) and their foobar2000 numbers (foobar_track_numbers),
+    as the row fields `track_lastfm` and `track_foobar`."""
     if not is_listen_history_postgres_available(config):
         return build_scrobbled_play_count_lookup(config, track_refs), {}
     return PostgresListenHistoryAdapter(config).load_track_play_numbers(

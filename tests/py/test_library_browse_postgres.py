@@ -19461,7 +19461,8 @@ def test_live_an_artist_deleted_while_referenced_journals_the_album_by_id_and_le
                 for table in _ARTIST_LISTINGS}
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        assert sum(listings(connection).values()), 'listed while referenced'
+        # A track's own artist is listed nowhere by itself; an album's artist and a credit are.
+        assert reference == 'track' or sum(listings(connection).values()), 'listed while referenced'
         connection.execute("delete from library.local_relation_dirty_albums")
         connection.execute("delete from library.local_artists where id = %s", (artist_id,))
         assert [row['album_id'] for row in connection.execute(

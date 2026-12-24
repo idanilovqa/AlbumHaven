@@ -371,7 +371,8 @@ def test_live_a_split_by_edit_tags_stays_two_albums_in_the_gallery_through_the_p
         elif step == "the separation pass":
             _separate(fixture)
         shown, artists = state()
-        assert shown == {"Solenium": (3, True), "Solenium Two": (4, True)}, step
+        published = step != "the save"  # the save journals the new album; the drain lists it
+        assert shown == {"Solenium": (3, True), "Solenium Two": (4, published)}, step
         assert len(artists) == 1, step
 
 

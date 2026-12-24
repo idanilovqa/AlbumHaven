@@ -7,6 +7,12 @@ param(
     # separated by commas or new lines. It runs just those, to reproduce or verify one failure quickly.
     [string]$Cases = '',
     [string]$Targets = '',
+    # Focused gate only: repeat one functional job of a PR Gates run from that run's ci-plan artifact
+    # (dispatch-heavy-gates.cjs --plan <run> --job <name>): each of its lanes, with its cases, order and neighbours in
+    # the lane. The lanes run one after another, not side by side as in the original job: the same cases, not the same
+    # load, so a failure that needed the other lane's load may not repeat.
+    [string]$Plan = '',
+    [string]$PlanJob = '',
     [switch]$ListFixtureProfiles,
     [string]$FixtureDistribution = $env:ALBUM_HAVEN_FIXTURE_DISTRIBUTION,
     [string]$PythonPath = $env:PLAYWRIGHT_PYTHON,
@@ -42,7 +48,7 @@ $gates = @{
             'tests/js/runtime/utility-problematic-focused-track-render.test.js',
             'tests/js/runtime/problem-exclusion-mutations.test.js', 'tests/js/problematic-payload-evidence.test.js',
             'tests/js/performance-change-impact.test.js', 'tests/js/e2e-performance-helper-guards.test.js')
-        Components = @('problematicFilesVirtualFocus.spec.js', 'problemFilterMenuScroll.spec.js', 'problematicListSelectionLeaves.spec.js')
+        Components = @('problematicFilesVirtualFocus.spec.js', 'problemFilterMenuScroll.spec.js', 'problematicListSelectionLeaves.spec.js', 'problematicFilteredAnswerDraws.spec.js')
         FunctionalArea = 'problematic-files'
         Performance = @{ Profile = 'utility-problematic-files'; Targets = 'utility-problematic-files,problematic-files-focused' }
     }
@@ -78,8 +84,9 @@ $focusedTargets = @()
 if ($Gate -eq 'focused') {
     $focusedCases = Split-FocusedSelection $Cases
     $focusedTargets = Split-FocusedSelection $Targets
-    if ($focusedCases.Count -eq 0 -and $focusedTargets.Count -eq 0) {
-        throw 'The focused gate needs -Cases, -Targets, or both.'
+    if ([bool]$Plan -ne [bool]$PlanJob) { throw '-Plan and -PlanJob go together.' }
+    if ($focusedCases.Count -eq 0 -and $focusedTargets.Count -eq 0 -and -not $PlanJob) {
+        throw 'The focused gate needs -Cases, -Targets, -Plan with -PlanJob, or a mix of them.'
     }
     # A case naming a pytest node id (tests/py/...) runs in one Python stage on the gate's isolated
     # databases, with the gates' skip policy; the others are functional cases.
@@ -99,16 +106,18 @@ if ($Gate -eq 'focused') {
     # As in PR Gates, a generated-isolated target seeds its covers from its shard's download profile.
     $seedByTarget = @{}
     $shardScript = Join-Path $dataRoot 'scripts\ci\resolve-ci-shard.cjs'
-    $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_SHARDS;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
+    $seedJson = & node -e "const s=require(process.argv[1]).PERFORMANCE_PROFILES;const o={};for(const c of Object.values(s))for(const t of c.targets)o[t]=c.fixtureDownloadProfile||c.fixtureProfile;process.stdout.write(JSON.stringify(o))" $shardScript
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the performance shard seed profiles.' }
     $shardTargets = @(($seedJson | ConvertFrom-Json).PSObject.Properties)
     $shardTargets | ForEach-Object { $seedByTarget[$_.Name] = [string]$_.Value }
     # Targets run in PR Gates' shard order (the dispatch helper sorts them), so shared-app batches form as they do there.
     $shardOrder = @($shardTargets | ForEach-Object { $_.Name })
-    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_) })
+    # A piece of a split target (<target>#<group>+<group>, run-performance-playwright.cjs) runs under its target.
+    $focusedTargets = @($focusedTargets | Sort-Object { $shardOrder.IndexOf($_.Split('#')[0]) })
     $targetSeedProfiles = [ordered]@{}
     foreach ($targetName in $focusedTargets) {
-        $target = @($registry.targets | Where-Object { $_.name -ceq $targetName })
+        $baseName = $targetName.Split('#')[0]
+        $target = @($registry.targets | Where-Object { $_.name -ceq $baseName })
         if ($target.Count -ne 1) { throw "Unknown measured target: $targetName" }
         $targetProfiles[$targetName] = if ($target[0].fixtureScale -eq 'production-calibration') {
             'synthetic-production-library'
@@ -116,9 +125,9 @@ if ($Gate -eq 'focused') {
             [string]$target[0].fixtureProfile
         }
         $targetModes[$targetName] = [string]$target[0].fixtureMode
-        $targetSeedProfiles[$targetName] = if ($targetModes[$targetName] -eq 'generated-isolated') { $seedByTarget[$targetName] } else { '' }
+        $targetSeedProfiles[$targetName] = if ($targetModes[$targetName] -eq 'generated-isolated') { $seedByTarget[$baseName] } else { '' }
     }
-    $definition.FixtureProfiles = @(@($(if ($focusedCases.Count) { 'functional-core' })) + @($targetProfiles.Values) + @($targetSeedProfiles.Values) |
+    $definition.FixtureProfiles = @(@($(if ($focusedCases.Count -or $PlanJob) { 'functional-core' })) + @($targetProfiles.Values) + @($targetSeedProfiles.Values) |
         Where-Object { $_ } | Select-Object -Unique)
 }
 
@@ -296,13 +305,9 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
 }
 
 if ($Gate -eq 'focused') {
-    # Each case runs in the shard that owns it, with that shard's isolated setup, exactly as in a full gate.
+    # The selected cases of the registry, planned into lanes by the runner, each with its isolated setup.
     $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
-    $owned = @(foreach ($shard in $contract.shards) {
-        foreach ($ownedCase in @($shard.invocations | ForEach-Object { $_.cases })) {
-            [pscustomobject]@{ Shard = $shard.name; Title = [string]$ownedCase.case }
-        }
-    })
+    $owned = @(foreach ($ownedCase in @($contract.cases)) { [pscustomobject]@{ Title = [string]$ownedCase.case } })
     # A case id selects every title that carries it, also one naming several ids ("FTC-A, FTC-B, and FTC-C ...").
     # Any other selector is an exact title or its leading words. Same rule as selectFocusedCases in
     # scripts/ci/dispatch-heavy-gates.cjs.
@@ -314,9 +319,20 @@ if ($Gate -eq 'focused') {
         if ($found.Count -eq 0) { throw "No approved functional case matches: $selector" }
         $found
     })
-    foreach ($group in @($selected | Group-Object Shard)) {
-        $titles = @($group.Group | ForEach-Object { $_.Title } | Select-Object -Unique)
-        Invoke-Checked { & $functionalRunner -Shard $group.Name -Cases $titles @functionalCommon } "Functional cases in $($group.Name)"
+    if ($selected.Count) {
+        $titles = @($selected | ForEach-Object { $_.Title } | Select-Object -Unique)
+        Invoke-Checked { & $functionalRunner -Cases $titles @functionalCommon } "Functional cases ($($titles.Count))"
+    }
+    if ($PlanJob) {
+        $replayed = Get-Content -Raw -Encoding UTF8 -LiteralPath $Plan | ConvertFrom-Json
+        $job = @($replayed.jobs | Where-Object { $_.suite -ceq 'functional' -and $_.name -ceq $PlanJob })
+        if ($job.Count -ne 1) {
+            $names = @($replayed.jobs | Where-Object { $_.suite -ceq 'functional' } | ForEach-Object { $_.name }) -join ', '
+            throw "The plan has no functional job $PlanJob; it has $names"
+        }
+        foreach ($replayedLane in @($job[0].lanes)) {
+            Invoke-Checked { & $functionalRunner -Plan $Plan -Lane $replayedLane.name @functionalCommon } "Functional $PlanJob lane $($replayedLane.name)"
+        }
     }
     # One performance shard per fixture profile and mode, each run the way PR Gates runs that kind of target.
     # Shard names are numbered: they also name the shard's databases, whose suffix is capped at 39 characters.
@@ -328,22 +344,12 @@ if ($Gate -eq 'focused') {
     Complete-Gate
 }
 
-# A suite or an area runs wherever the measured assignment places its cases, each shard's share
-# with that shard's own isolated setup.
-if ($definition.FunctionalSuite -or $definition.FunctionalArea) {
-    $contract = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $repositoryRoot 'tests\ci\functional-shards.json') | ConvertFrom-Json
-    $selection = if ($definition.FunctionalSuite) { "suite $($definition.FunctionalSuite)" } else { $definition.FunctionalArea }
-    foreach ($shard in $contract.shards) {
-        # Not $cases: variable names ignore case, so that would assign to the [string]$Cases parameter.
-        $shardCases = @($shard.invocations | ForEach-Object { $_.cases } | Where-Object {
-            if ($definition.FunctionalSuite) { $_.suite -ceq $definition.FunctionalSuite }
-            else { @($_.areas) + @($_.area) -contains $definition.FunctionalArea }
-        } | ForEach-Object { $_.case })
-        if ($shardCases.Count -eq 0) { continue }
-        Invoke-Checked {
-            & $functionalRunner -Shard $shard.name -Cases $shardCases @functionalCommon
-        } "Functional $selection cases in $($shard.name)"
-    }
+# A suite or an area: every case of the registry it names, planned into lanes by the runner, each lane with its own
+# isolated setup; the runner proves every one ran exactly once (plan-ci.cjs local-verify).
+if ($definition.FunctionalSuite) {
+    Invoke-Checked { & $functionalRunner -Suite $definition.FunctionalSuite @functionalCommon } "Functional suite $($definition.FunctionalSuite)"
+} elseif ($definition.FunctionalArea) {
+    Invoke-Checked { & $functionalRunner -Area $definition.FunctionalArea @functionalCommon } "Functional area $($definition.FunctionalArea)"
 }
 
 if ($definition.Performance) {

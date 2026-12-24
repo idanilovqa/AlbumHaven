@@ -506,10 +506,25 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
           from active_tracks
           where album_id = any(array(select id from paired_albums))
           group by album_id
+        ), possible_strays as materialized (
+          -- The albums the two branches below can fold: at most two tracks, or a twin of the same title,
+          -- artist, year and size. Pairing every same-title album with every other grew with the square
+          -- of the albums sharing a title (1,000 of them: 773 ms a save); a stray's sources stay all of them.
+          select sized.id, sized.title_identity, sized.artist_identity, sized.release_year from (
+            select paired_albums.id, paired_albums.title_identity, paired_albums.artist_identity,
+              paired_albums.release_year, album_sizes.track_count,
+              count(*) over (
+                partition by paired_albums.title_identity, paired_albums.artist_identity,
+                  paired_albums.release_year, album_sizes.track_count
+              ) as same_size_twins
+            from paired_albums
+            join album_sizes on album_sizes.album_id=paired_albums.id
+          ) sized
+          where sized.track_count <= 2 or sized.same_size_twins > 1
         ), candidate_sources as materialized (
           select small.id as stray_album_id, source.id as source_album_id,
             source.album_key as source_album_key, source_sizes.track_count
-          from paired_albums small
+          from possible_strays small
             join album_sizes small_sizes on small_sizes.album_id=small.id
           join paired_albums source on source.id <> small.id
             and source.title_identity=small.title_identity

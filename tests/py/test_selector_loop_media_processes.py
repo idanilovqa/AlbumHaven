@@ -447,34 +447,35 @@ def test_a_cancelled_build_on_a_started_decoder_reaps_it(media, children):
 
 
 def test_the_playing_songs_progressive_waveform_streams_on_a_started_decoder(
-    playback_app, library_track, monkeypatch, children
+    playback_app, library_track, children
 ):
     path = library_track("m4a")
 
-    async def stays_connected(_request):
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(playback_stream_asgi, "_wait_for_http_disconnect", stays_connected)
-
     async def scenario():
         pool = WaveformDecoderPool(size=1)
-        playback_app.state.waveform_peaks_registry = WaveformPeaksRegistry(decoder_pool=pool)
+        registry = WaveformPeaksRegistry(decoder_pool=pool)
+        playback_app.state.waveform_peaks_registry = registry
         pool.fill()
         while not pool._idle:
             await asyncio.sleep(0.01)
         try:
+            # The playing song's client reads the whole answer: a client that left would end the stream
+            # after its first line and leave the build to linger for a rejoin.
             return await run_asgi_request_async(
                 playback_app, "GET", "/playback/waveform",
                 query={"path": str(path), "bins": "720", "priority": "current", "progressive": "1"},
+                stays_connected=True,
             )
         finally:
-            await pool.close()
+            # As the app stops: every build ends, then the pool closes.
+            await registry.shutdown()
 
     status, _headers, body = on_selector_loop(scenario())
 
     assert status == 200
     # A finished build answers as one JSON document, a running one as NDJSON ending in the full one.
     final = [json.loads(line) for line in body.splitlines() if line.strip()][-1]
+    assert final.get("complete", True) is True, f"the answer ends with the whole waveform: {final.get('complete')}"
     assert final["sampleCount"] == len(final["left"]) == 720
     assert max(final["left"]) > 0
     assert all(child.poll() is not None for child in children)

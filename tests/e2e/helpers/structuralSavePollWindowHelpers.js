@@ -6,6 +6,8 @@ import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.
 import { resolvePreferredPsqlCommand } from './postgresClientCommand.js';
 
 const READY_MARKER = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_READY';
+const PREPARED_MARKER = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_PREPARED';
+const COMMITTED_AT = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_COMMITTED_AT';
 const EXIT_TIMEOUT_MS = 15000;
 const TERMINATION_TIMEOUT_MS = 5000;
 
@@ -63,7 +65,7 @@ async function terminateAndVerifyExit(child, exitPromise, operation) {
   );
 }
 
-function waitForReady(child, output) {
+function waitForReady(child, output, marker = READY_MARKER) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (error = null) => {
@@ -77,7 +79,7 @@ function waitForReady(child, output) {
       else resolve();
     };
     const onStdout = () => {
-      if (output.stdout.includes(READY_MARKER)) finish();
+      if (output.stdout.includes(marker)) finish();
     };
     const onExit = (code, signal) => finish(new Error(
       `Structural save gate exited before readiness (code=${code}, signal=${signal}). `
@@ -150,19 +152,23 @@ export function holdFoldDecision(options = {}) {
   });
 }
 
-// Another writer commits while the decision is being made, so its answer is outdated.
+// Another writer commits while the decision is being made, so its answer is outdated. The writer's change is made
+// by prepare(), inside the open transaction and before the test starts its clock, so release() is only the COMMIT
+// on a connection already open; it answers with Postgres's clock right after the commit, for failure messages.
 export function holdFoldDecisionThenOutdateIt(options = {}) {
   return holdStructuralSavePersistence({
     ...options,
     lockSql: 'LOCK TABLE library.separate_releases IN ACCESS EXCLUSIVE MODE;',
-    releaseSql: `UPDATE library.libraries SET metadata = metadata || jsonb_build_object('inventory_mutation_revision',
+    prepareSql: `UPDATE library.libraries SET metadata = metadata || jsonb_build_object('inventory_mutation_revision',
       coalesce(nullif(metadata ->> 'inventory_mutation_revision', '')::bigint, 0) + 1)
-      WHERE name = 'Local Library' AND library_kind = 'local';\nCOMMIT;`,
+      WHERE name = 'Local Library' AND library_kind = 'local';`,
+    releaseSql: `COMMIT;\nSELECT '${COMMITTED_AT} ' || to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');`,
   });
 }
 
 export async function holdStructuralSavePersistence({
   lockSql = 'LOCK TABLE library.local_albums IN SHARE MODE;',
+  prepareSql = null,
   releaseSql = 'COMMIT;',
   env = process.env,
   platform = process.platform,
@@ -217,8 +223,16 @@ export async function holdStructuralSavePersistence({
   };
 
   return {
+    // Runs prepareSql in the held transaction and returns once Postgres has run it.
+    async prepare() {
+      if (!prepareSql || closed) throw new Error('This structural save gate has nothing to prepare.');
+      child.stdin.write(`${prepareSql}\n\\echo ${PREPARED_MARKER}\n`);
+      await waitForReady(child, output, PREPARED_MARKER);
+    },
     async release() {
       await close(releaseSql, 'release');
+      const committedAt = new RegExp(`${COMMITTED_AT} (\\S+)`, 'u').exec(output.stdout);
+      return { committedAt: committedAt ? committedAt[1] : null };
     },
     async dispose() {
       await close('ROLLBACK;', 'dispose');

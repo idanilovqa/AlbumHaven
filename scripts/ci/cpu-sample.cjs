@@ -10,6 +10,12 @@ const HASH_BLOCK = Buffer.alloc(16 * 1024 * 1024, 7);
 const HASH_ROUNDS = 4;
 const LOOP_STEPS = 25_000_000;
 
+// The machine's CPU model, as each time report records it (scripts/ci/ci-times.cjs): the same hosted job runs
+// on several models of different speed.
+function cpuModel() {
+  return os.cpus()[0]?.model?.trim() || 'unknown';
+}
+
 function sample() {
   let started = process.hrtime.bigint();
   for (let round = 0; round < HASH_ROUNDS; round += 1) crypto.createHash('sha256').update(HASH_BLOCK).digest();
@@ -24,11 +30,11 @@ function sample() {
     hashMs: Math.round(hashMs),
     loopMs: Math.round(loopMs),
     cpus: cpus.length,
-    model: cpus[0]?.model?.trim() || 'unknown',
+    model: cpuModel(),
     checksum: value,
   };
 }
 
 if (require.main === module) process.stdout.write(`[cpu-sample] ${JSON.stringify(sample())}\n`);
 
-module.exports = { sample };
+module.exports = { cpuModel, sample };

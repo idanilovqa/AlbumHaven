@@ -20,7 +20,8 @@ test('continuous mobile pinch uses the existing production-calibration navigatio
   assert.match('mobile continuous gallery pinch on the production-calibration library', new RegExp(target.grep));
   assert.match('mobile continuous gallery pinch on the production-calibration library', new RegExp(target.casePattern));
   for (const view of ['cards', 'covers']) {
-    assert.ok(target.casePatterns.includes(`${view}: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete`));
+    // The target's cases are the registry's full titles (run-performance-playwright.cjs splitGroupCases).
+    assert.ok(target.casePatterns.includes(`mobile continuous gallery pinch on the production-calibration library › ${view}: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete`));
   }
 });
 

@@ -389,6 +389,34 @@ def test_a_tests_requests_share_one_loop_and_reuse_threadpool_workers_like_a_ser
     assert not worker.is_alive()
 
 
+def test_a_tests_first_calls_to_asyncio_to_thread_start_no_thread_on_the_loop(monkeypatch):
+    """A test's loop is new, so its default executor was too: the first `asyncio.to_thread`
+    of each test, and one right after it, started a thread and waited on the loop for the
+    operating system to run it (run 51309807004, 381 ms on a busy runner). A server's loop
+    has long kept those threads; so does the test's loop now, from its start."""
+    from tests.py.asgi_testing import close_server_loop
+
+    close_server_loop()
+    started_from_the_loop = []
+    original_start = threading.Thread.start
+
+    def counting_start(thread):
+        started_from_the_loop.append(thread.name)
+        return original_start(thread)
+
+    async def offloading_app(_scope, _receive, send):
+        monkeypatch.setattr(threading.Thread, "start", counting_start)
+        try:
+            await asyncio.to_thread(os.getpid)
+            await asyncio.to_thread(os.getpid)
+        finally:
+            monkeypatch.setattr(threading.Thread, "start", original_start)
+        await _respond(send)
+
+    assert run_asgi_request(offloading_app, "GET", "/offloaded")[0] == 204
+    assert [name for name in started_from_the_loop if name.startswith("asyncio")] == []
+
+
 def test_a_request_runs_in_a_copy_of_the_callers_context():
     import contextvars
 

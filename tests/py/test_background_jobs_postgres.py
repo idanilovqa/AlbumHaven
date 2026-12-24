@@ -385,7 +385,18 @@ def test_prune_deletes_only_expired_finished_rows_in_bounded_batches(store, pref
     assert all(_row(connect, job_id) is None for job_id in finished)
 
 
-def test_the_worker_process_registers_runs_and_stops_on_ctrl_break(store, prefix, connect, runtime_url):
+@pytest.fixture
+def own_baseline(monkeypatch):
+    """This worker's database to itself, at the prepared baseline (an empty library), whatever earlier tests left.
+
+    The real process runs the startup gate: a library with albums is refused while the duplicate results its cards
+    read are not ready, and conftest switches the Problematic Files index off for every test. Albums an earlier test
+    left would make the worker refuse to start."""
+    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, _runtime_url)
+
+
+def test_the_worker_process_registers_runs_and_stops_on_ctrl_break(own_baseline, store, prefix, connect, runtime_url):
     if sys.platform != "win32":
         pytest.skip("The launcher stops the worker with CTRL_BREAK on Windows.")
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,

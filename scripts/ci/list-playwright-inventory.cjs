@@ -72,13 +72,11 @@ for (const surface of discovered) {
 }
 
 const matrix = readJson('tests/ci/test-data-matrix.json');
-const functionalShards = readJson('tests/ci/functional-shards.json');
+const functionalRegistry = readJson('tests/ci/functional-shards.json');
 const performanceTargets = readJson('tests/ci/performance-targets.json');
 const ownership = {
   testDataMatrix: matrix.length,
-  functionalShards: functionalShards.shards
-    .flatMap((shard) => shard.invocations)
-    .flatMap((invocation) => invocation.cases).length,
+  functionalCases: functionalRegistry.cases.length,
   performanceTargets: performanceTargets.targets.flatMap((target) => target.cases).length,
 };
 
@@ -98,5 +96,5 @@ if (process.argv.includes('--json')) {
     process.stdout.write(`${surface.config}: ${surface.cases} cases (${projects})\n`);
   }
   process.stdout.write(`total: ${categories.total} cases\n`);
-  process.stdout.write(`ownership: matrix=${ownership.testDataMatrix}, functional=${ownership.functionalShards}, performance=${ownership.performanceTargets}\n`);
+  process.stdout.write(`ownership: matrix=${ownership.testDataMatrix}, functional=${ownership.functionalCases}, performance=${ownership.performanceTargets}\n`);
 }

@@ -1,10 +1,20 @@
-[CmdletBinding(DefaultParameterSetName = 'All')]
+# Runs functional cases locally the way CI runs them: each lane of a plan with its own isolated setup
+# (scripts/ci/validate-functional-shards.cjs --run-shard). The plan is planned here from the fallback times
+# (scripts/ci/plan-ci.cjs local) for every case, a suite, an area or exact titles, or it is a given plan, such
+# as a red hosted job's ci-plan artifact (its lanes' cases, order and neighbours, though not the load of two lanes on
+# one runner). Afterwards every planned case must have run once.
+[CmdletBinding()]
 param(
-    [Parameter(ParameterSetName = 'List', Mandatory = $true)][switch]$List,
-    [Parameter(ParameterSetName = 'All')][switch]$All,
-    [Parameter(ParameterSetName = 'Shard', Mandatory = $true)][string]$Shard,
-    [Parameter(ParameterSetName = 'All')][Parameter(ParameterSetName = 'Shard')][string]$Case,
-    [Parameter(ParameterSetName = 'All')][Parameter(ParameterSetName = 'Shard')][string[]]$Cases,
+    [switch]$List,
+    [switch]$All,
+    [string[]]$Suite,
+    [string[]]$Area,
+    [string]$Case,
+    [string[]]$Cases,
+    [string]$Plan,
+    [string]$Lane,
+    # The fixed shard assignment is gone; an old -Shard command stops and says what to use instead.
+    [string]$Shard,
     [string]$FixtureDistribution,
     [string]$PythonPath = $env:PLAYWRIGHT_PYTHON,
     # GitHub's runner owns port 5432; on any other machine that is the installed server, possibly
@@ -30,81 +40,23 @@ function Assert-ThrowawayPostgresPort {
 }
 $fixtureProfile = 'functional-core'
 $repositoryRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$contractPath = Join-Path $repositoryRoot 'tests\ci\functional-shards.json'
-$contract = Get-Content -Raw -Encoding UTF8 -LiteralPath $contractPath | ConvertFrom-Json
-
-function Get-OwnedCases([object]$OwnedShard) {
-    return @($OwnedShard.invocations | ForEach-Object { $_.cases } | ForEach-Object { $_ })
+if ($PSBoundParameters.ContainsKey('Shard')) {
+    throw "-Shard $Shard names a shard of the old fixed assignment, which no longer exists: use -Suite <suite>, -Cases <exact titles> or -Plan <plan file> [-Lane <lane>] instead."
 }
-
-if ($List) {
-    foreach ($ownedShard in $contract.shards) {
-        Write-Output $ownedShard.name
-        foreach ($ownedCase in (Get-OwnedCases $ownedShard)) {
-            Write-Output "  $($ownedCase.case)"
-        }
-    }
-    exit 0
+$caseSpecified = $PSBoundParameters.ContainsKey('Case')
+$casesSpecified = $PSBoundParameters.ContainsKey('Cases')
+if (($caseSpecified -and $casesSpecified) -or ($All -and ($caseSpecified -or $casesSpecified -or $Suite -or $Area -or $Plan))) {
+    throw '-Case, -Cases, and -All are mutually exclusive.'
+}
+$requestedCases = @()
+if ($caseSpecified) { $requestedCases = @($Case) }
+if ($casesSpecified) { $requestedCases = @($Cases) }
+if (($caseSpecified -or $casesSpecified) -and ($requestedCases.Count -eq 0 -or
+    @($requestedCases | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0)) {
+    throw 'Focused selection requires at least one nonempty exact approved title.'
 }
 
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
-
-function Resolve-FunctionalSelection {
-    param([object]$Contract, [string]$Case, [string[]]$Cases, [string]$Shard,
-        [switch]$All, [switch]$CaseSpecified, [switch]$CasesSpecified)
-    if (($CaseSpecified -and $CasesSpecified) -or ($All -and ($CaseSpecified -or $CasesSpecified))) {
-        throw '-Case, -Cases, and -All are mutually exclusive.'
-    }
-    $requestedCases = @()
-    if ($CaseSpecified) { $requestedCases = @($Case) }
-    if ($CasesSpecified) { $requestedCases = @($Cases) }
-    if (($CaseSpecified -or $CasesSpecified) -and ($requestedCases.Count -eq 0 -or
-        @($requestedCases | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0)) {
-        throw 'Focused selection requires at least one nonempty exact approved title.'
-    }
-    $resolvedCases = @()
-    $resolvedShards = @()
-    foreach ($requestedCase in $requestedCases) {
-        if ($resolvedCases -ccontains $requestedCase) {
-            throw "Duplicate functional case: $requestedCase"
-        }
-        $caseMatches = @(
-            foreach ($ownedShard in $Contract.shards) {
-                foreach ($ownedCase in (Get-OwnedCases $ownedShard)) {
-                    if ([string]$ownedCase.case -ceq $requestedCase) {
-                        [pscustomobject]@{ Shard = $ownedShard; Case = $ownedCase }
-                    }
-                }
-            }
-        )
-        if ($caseMatches.Count -ne 1) {
-            throw "Functional case must match one exact approved title; found $($caseMatches.Count): $requestedCase"
-        }
-        $owner = $caseMatches[0].Shard
-        if (-not [string]::IsNullOrWhiteSpace($Shard) -and $owner.name -cne $Shard) {
-            throw "Functional case is owned by shard $($owner.name), not $Shard."
-        }
-        if ($resolvedShards.Count -gt 0 -and $resolvedShards[0].name -cne $owner.name) {
-            throw '-Cases must belong to one functional shard; run other shards separately.'
-        }
-        $resolvedCases += $requestedCase
-        $resolvedShards = @($owner)
-    }
-    if ($resolvedCases.Count -eq 0) {
-        if (-not [string]::IsNullOrWhiteSpace($Shard)) {
-            $resolvedShards = @($Contract.shards | Where-Object { $_.name -ceq $Shard })
-            if ($resolvedShards.Count -ne 1) { throw "Unknown functional shard: $Shard" }
-        } else {
-            $resolvedShards = @($Contract.shards)
-        }
-    }
-    return [pscustomobject]@{ Shards = @($resolvedShards); Cases = @($resolvedCases) }
-}
-
-$selection = Resolve-FunctionalSelection -Contract $contract -Case $Case -Cases $Cases -Shard $Shard -All:$All `
-    -CaseSpecified:($PSBoundParameters.ContainsKey('Case')) -CasesSpecified:($PSBoundParameters.ContainsKey('Cases'))
-$selectedShards = @($selection.Shards)
-$selectedCases = @($selection.Cases)
 
 function Resolve-Executable([string]$Requested, [string[]]$Fallbacks, [string]$Label) {
     if (-not [string]::IsNullOrWhiteSpace($Requested)) {
@@ -180,7 +132,9 @@ function Get-PostgresAdminPassword([string]$PgpassPath) {
 }
 
 function Assert-OwnedTempRoot([string]$Candidate) {
-    $systemTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
+    # The listing also runs on Linux (the portable JavaScript tests), where the separator is '/'.
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $systemTemp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd($separator) + $separator
     $resolved = [IO.Path]::GetFullPath($Candidate)
     $prefix = $systemTemp + 'album-haven-functional-local-'
     if (-not $resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -189,7 +143,42 @@ function Assert-OwnedTempRoot([string]$Candidate) {
     return $resolved
 }
 
-$node = Resolve-Executable '' @('node.exe', 'C:\Program Files\nodejs\node.exe') 'Node.js'
+$node = Resolve-Executable '' @('node.exe', 'node', 'C:\Program Files\nodejs\node.exe') 'Node.js'
+# The run's plan: planned from the fallback times, or the given one; the run's own copy stays in its root.
+$runRoot = Assert-OwnedTempRoot (Join-Path ([IO.Path]::GetTempPath()) "album-haven-functional-local-$([guid]::NewGuid().ToString('N').Substring(0, 12))-run")
+New-Item -ItemType Directory -Force -Path $runRoot | Out-Null
+$planFile = Join-Path $runRoot 'ci-plan.json'
+$planArguments = @((Join-Path $repositoryRoot 'scripts/ci/plan-ci.cjs'), 'local', '--out', $planFile)
+if ($Plan) { $planArguments += @('--plan', [IO.Path]::GetFullPath($Plan)) }
+if ($Lane) { $planArguments += @('--lane', $Lane) }
+foreach ($selected in @($Suite)) { if ($selected) { $planArguments += @('--suite', $selected) } }
+foreach ($selected in @($Area)) { if ($selected) { $planArguments += @('--area', $selected) } }
+foreach ($selected in $requestedCases) { $planArguments += @('--case', $selected) }
+$planned = & $node @planArguments
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item -LiteralPath $runRoot -Recurse -Force
+    throw 'The functional selection could not be planned; the message above says why.'
+}
+$planned = $planned | ConvertFrom-Json
+$planLanes = @((Get-Content -Raw -Encoding UTF8 -LiteralPath $planFile | ConvertFrom-Json).jobs |
+    Where-Object { $_.suite -ceq 'functional' } | ForEach-Object { $_.lanes })
+$selectedLanes = @($planLanes | Where-Object { @($planned.lanes) -ccontains $_.name })
+# Only a focused run of a given plan names cases inside its lanes; a planned selection holds just its cases.
+$selectedCases = @()
+if ($planned.partial) { $selectedCases = @($requestedCases) }
+
+if ($List) {
+    foreach ($selectedLane in $selectedLanes) {
+        Write-Output $selectedLane.name
+        foreach ($ownedCase in @($selectedLane.invocations | ForEach-Object { $_.cases } | ForEach-Object { $_ })) {
+            if ($selectedCases.Count -eq 0 -or $selectedCases -ccontains $ownedCase.case) { Write-Output "  $($ownedCase.case)" }
+        }
+    }
+    Remove-Item -LiteralPath $runRoot -Recurse -Force
+    exit 0
+}
+Write-Host "Plan $planFile ($($planned.sha256)): $($planned.cases) cases in $($selectedLanes.Count) lanes."
+
 $python = Resolve-Executable $PythonPath @('python.exe', 'python') 'Python'
 $postgresBin = $Pgbin
 foreach ($executable in @('psql.exe', 'pg_isready.exe', 'postgres.exe')) {
@@ -317,16 +306,19 @@ $overallFailed = $false
 # Matches PROCESS_CLEANUP_FAILURE_EXIT_CODE in playwright-exit-codes.cjs.
 $processCleanupFailureExitCode = 2
 $processCleanupFailed = $false
-foreach ($selectedShard in $selectedShards) {
+foreach ($selectedLane in $selectedLanes) {
     $invocationId = [guid]::NewGuid().ToString('N').Substring(0, 12)
-    $safeShard = ([string]$selectedShard.name).Replace('-', '_')
+    $safeShard = ([string]$selectedLane.name).Replace('-', '_')
     $databaseSuffix = "local_$($invocationId)"
     $runnerTemp = Assert-OwnedTempRoot (Join-Path ([IO.Path]::GetTempPath()) "album-haven-functional-local-$invocationId-$safeShard")
     $fixtureWorkRoot = Join-Path $runnerTemp 'fixture-work'
     $writableFixtureRoot = Join-Path $fixtureWorkRoot 'shared'
     $immutableFixtureRoot = Join-Path $runnerTemp 'source-fixture'
     $outputRoot = Join-Path $runnerTemp 'output'
-    $blobRoot = Join-Path $runnerTemp 'blob'
+    # Inside the lane's temp root, as the validator requires (and as a CI lane's functional-blobs); the finally block
+    # moves them to $laneBlobs before that root is removed, since the run's proof reads every lane's blobs.
+    $blobRoot = Join-Path $runnerTemp 'functional-blobs'
+    $laneBlobs = Join-Path $runRoot "blobs\$($selectedLane.name)"
     $githubEnv = Join-Path $runnerTemp 'postgres.env'
     $statePath = Join-Path $runnerTemp 'postgres.state.json'
     $portBase = Get-FreePortBase
@@ -339,7 +331,7 @@ foreach ($selectedShard in $selectedShards) {
     $teardownFailed = $false
     try {
         New-Item -ItemType Directory -Path $runnerTemp -Force | Out-Null
-        Write-Host "Preparing $expectedRelease/$fixtureProfile for shard $($selectedShard.name)..."
+        Write-Host "Preparing $expectedRelease/$fixtureProfile for lane $($selectedLane.name)..."
         Copy-FixtureProfile $profileRoot $manifestPath $immutableFixtureRoot
         Copy-FixtureProfile $profileRoot $manifestPath $writableFixtureRoot
 
@@ -380,18 +372,18 @@ foreach ($selectedShard in $selectedShards) {
             --replace-existing
         if ($LASTEXITCODE -ne 0) { throw 'Functional fixture loading failed.' }
 
-        $validatorArguments = @($validator, "--run-shard=$($selectedShard.name)")
+        $validatorArguments = @($validator, "--run-shard=$($selectedLane.name)", "--plan=$planFile", "--plan-sha256=$($planned.sha256)")
         foreach ($selectedCase in $selectedCases) {
             $validatorArguments += "--run-case=$selectedCase"
         }
-        Write-Host "Running shard $($selectedShard.name) on ports $portBase/$($portBase + 2)..."
+        Write-Host "Running lane $($selectedLane.name) on ports $portBase/$($portBase + 2)..."
         & $node @validatorArguments
         $shardExitCode = $LASTEXITCODE
         if ($shardExitCode -eq $processCleanupFailureExitCode) {
             $processCleanupFailed = $true
-            throw "Process cleanup is unproven for shard $($selectedShard.name); stopping remaining shards."
+            throw "Process cleanup is unproven for lane $($selectedLane.name); stopping remaining lanes."
         }
-        if ($shardExitCode -ne 0) { throw "Functional shard failed: $($selectedShard.name)" }
+        if ($shardExitCode -ne 0) { throw "Functional lane failed: $($selectedLane.name)" }
     } catch {
         $runFailed = $true
         $overallFailed = $true
@@ -420,6 +412,18 @@ foreach ($selectedShard in $selectedShards) {
             [Environment]::SetEnvironmentVariable($key, $savedEnvironment[$key], 'Process')
         }
 
+        # A passed or a failed lane's blobs; after a process cleanup failure everything stays where it is.
+        if (-not $processCleanupFailed -and (Test-Path -LiteralPath $blobRoot)) {
+            try {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $laneBlobs) | Out-Null
+                Move-Item -LiteralPath $blobRoot -Destination $laneBlobs
+            } catch {
+                # The blobs stay in the lane's temp root, which a failed lane keeps.
+                $runFailed = $true
+                $overallFailed = $true
+                Write-Host "Could not move the lane's blobs: $($_.Exception.Message)" -ForegroundColor Red
+            }
+        }
         $ownedRoot = Assert-OwnedTempRoot $runnerTemp
         if ($processCleanupFailed) {
             Write-Host "Database, fixtures, and failure artifacts retained until process shutdown is verified: $ownedRoot"
@@ -440,5 +444,16 @@ foreach ($selectedShard in $selectedShards) {
 }
 
 if ($processCleanupFailed) { exit $processCleanupFailureExitCode }
-if ($overallFailed) { exit 1 }
+# Every planned case of the lanes run (or each named case of a focused run) ran exactly once (plan-ci.cjs local-verify).
+$verifyArguments = @((Join-Path $repositoryRoot 'scripts\ci\plan-ci.cjs'), 'local-verify', '--plan', $planFile, '--blobs', (Join-Path $runRoot 'blobs'))
+foreach ($selectedLane in $selectedLanes) { $verifyArguments += @('--lane', $selectedLane.name) }
+foreach ($selectedCase in $selectedCases) { $verifyArguments += @('--case', $selectedCase) }
+& $node @verifyArguments
+if ($LASTEXITCODE -ne 0) { $overallFailed = $true }
+if ($overallFailed) {
+    Write-Host "The plan and the lanes' blobs are kept at: $runRoot"
+    exit 1
+}
+Remove-Item -LiteralPath (Join-Path $runRoot 'blobs') -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host "Every planned case ran exactly once; the plan stays at $planFile to repeat this run (-Plan)."
 exit 0

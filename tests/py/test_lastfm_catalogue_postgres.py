@@ -142,7 +142,7 @@ def test_without_a_key_nothing_is_read_or_queued(catalogue):
 def test_a_page_read_stores_its_numbers_and_the_local_popularity(catalogue):
     band, other = catalogue.named("Band"), catalogue.named("Other Band")
     first = _add_album(catalogue, band, "First", ["Harbour", "Tide"])
-    copy = _add_album(catalogue, band, "Collected", ["Harbour"])
+    copy = _add_album(catalogue, band, "Collected", ["Harbour"], lengths_of="First")
     unlisted = _add_album(catalogue, band, "Unlisted", ["Shore"])
     _schedule(catalogue)
     pages = catalogue.pages

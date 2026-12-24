@@ -3918,3 +3918,159 @@ test('FTC-UTIL-PROBLEMS-010: a filter answered before its albums went missing is
     await assertOrderEndsListedAndDrawn(order, answeredBefore);
   }
 });
+
+// A later page of the list (albums or Artist rows) that fails left "Loading more results…" under the last row
+// with nothing loading. It now says what a failed first page says, with that failure's toast, and nothing asks
+// again until the list's end is scrolled to.
+const FAILED_PAGE_TOAST = ['Unable to load problematic files.', 'error', 3200];
+
+function loadListWithPagesToCome(answer) {
+  const requested = [];
+  const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
+  const loaded = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    async fetch(url) {
+      requested.push(String(url));
+      return answer({ url: String(url), attempt: requested.length, json });
+    },
+  });
+  Object.assign(loaded.context.state.utility, {
+    loaded: true,
+    problematicFiles: [{ key: 'a', name: 'A', detail_loaded: false }],
+    problematicHasMore: true,
+    problematicNextCursor: 'next',
+    problematicArtistItems: [{ key: 'artist-a', name: 'Artist A', detail_loaded: false }],
+    problematicArtistHasMore: true,
+    problematicArtistNextCursor: 'artist-next',
+  });
+  return { ...loaded, requested };
+}
+
+const PAGE_LOADERS = [
+  { name: 'Artist', load: (context) => context.loadNextProblematicArtistPage(), more: 'problematicArtistHasMore',
+    rows: 'problematicArtistItems', known: 'artist-a', url: '/utilities/problematic-files?artists=true&limit=50&cursor=artist-next' },
+  { name: 'album', load: (context) => context.loadNextProblematicFilesPage(), more: 'problematicHasMore',
+    rows: 'problematicFiles', known: 'a', url: '/utilities/problematic-files?limit=50&cursor=next' },
+];
+
+for (const page of PAGE_LOADERS) {
+  for (const [failure, answer] of [
+    ['the server refuses it', () => ({ ok: false, status: 503 })],
+    ['the request never arrives', () => { throw new Error('offline'); }],
+    ['its answer is not a list page', ({ json }) => json({ items: 'none' })],
+  ]) {
+    test(`a failed ${page.name} page (${failure}) says so once and asks for nothing more`, async () => {
+      const { context, calls, requested } = loadListWithPagesToCome(answer);
+
+      await page.load(context);
+
+      assert.equal(context.state.utility.problematicPageLoadFailed, true, 'the list knows its next page failed');
+      assert.equal(context.state.utility[page.more], true, 'rows are still missing');
+      assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'one toast for the one failed request');
+      assert.equal(calls.renders, 1, 'the list is drawn once with the failure under its last row');
+      assert.deepEqual(requested, [page.url]);
+
+      // Draws that follow (a selection, a status poll) neither toast nor ask again.
+      context.renderProblematicFilesTab();
+      context.renderProblematicFilesTab();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST]);
+      assert.deepEqual(requested, [page.url]);
+    });
+  }
+
+  test(`the ${page.name} page asked for again after a failure says Loading again, then adds its rows once`, async () => {
+    const { context, calls, requested } = loadListWithPagesToCome(({ attempt, json }) => (attempt === 1
+      ? { ok: false, status: 503 }
+      : json({ has_more: false, next_cursor: '', items: [
+        { key: page.known, name: 'Known', detail_loaded: false },
+        { key: 'new', name: 'New', detail_loaded: false },
+      ] })));
+    await page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, true);
+    const rendersAfterFailure = calls.renders;
+
+    // The user scrolls to the list's end: one request, and the list says it is loading while that is in flight.
+    const retry = page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, false, 'the failure text goes as the request starts');
+    assert.equal(calls.renders, rendersAfterFailure + 1, 'and the list is drawn without it');
+    await retry;
+
+    assert.deepEqual(requested, [page.url, page.url], 'the same page, once');
+    assert.equal(context.state.utility.problematicPageLoadFailed, false);
+    assert.equal(context.state.utility[page.more], false);
+    assert.deepEqual(Array.from(context.state.utility[page.rows], (item) => item.key), [page.known, 'new'],
+      'the new row is added and the known one is not added twice');
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'no second toast');
+    assert.ok(calls.renders > rendersAfterFailure + 1, 'the added rows are drawn');
+  });
+}
+
+// The text under the last row is the standing signal; a toast for every failed scroll would bury it.
+for (const page of PAGE_LOADERS) {
+  test(`${page.name} pages failing one after another toast once, and again only after a success or a reread`, async () => {
+    let inFlight = 0;
+    let mostInFlight = 0;
+    let fails = true;
+    const { context, calls, requested } = loadListWithPagesToCome(async ({ json }) => {
+      inFlight += 1;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      return fails ? { ok: false, status: 503 }
+        : json({ has_more: true, next_cursor: 'later', items: [{ key: `new-${requested.length}`, name: 'New', detail_loaded: false }] });
+    });
+
+    // Three scrolls to the list's end, each asking twice while its request is in flight.
+    for (let nearEnd = 0; nearEnd < 3; nearEnd += 1) {
+      const asked = page.load(context);
+      void page.load(context);
+      await asked;
+      assert.equal(context.state.utility.problematicPageLoadFailed, true, `failure ${nearEnd + 1} is shown`);
+    }
+    assert.equal(requested.length, 3, 'one request per scroll to the end');
+    assert.equal(mostInFlight, 1, 'never two at a time');
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST], 'one toast for the streak');
+
+    // A page that arrives ends the streak: the next failure is news again.
+    fails = false;
+    await page.load(context);
+    assert.equal(context.state.utility.problematicPageLoadFailed, false);
+    fails = true;
+    await page.load(context);
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST, FAILED_PAGE_TOAST], 'a failure after a success toasts');
+
+    // So does reading the list again.
+    fails = false;
+    await context.loadProblematicFiles(true, { preserveSelectedDetail: true });
+    Object.assign(context.state.utility, { [page.more]: true });
+    fails = true;
+    await page.load(context);
+    assert.deepEqual(calls.toasts, [FAILED_PAGE_TOAST, FAILED_PAGE_TOAST, FAILED_PAGE_TOAST], 'a failure after a reread toasts');
+  });
+}
+
+test('a page that fails after the list was read again is not that list\'s failure', async () => {
+  let release = null;
+  const { context, calls } = loadListWithPagesToCome(() => new Promise((resolve) => {
+    release = () => resolve({ ok: false, status: 503 });
+  }));
+  context.state.utility.problematicSummaryRequestToken = 4;
+  const page = context.loadNextProblematicArtistPage();
+  await new Promise((resolve) => setImmediate(resolve));
+  context.state.utility.problematicSummaryRequestToken = 5;
+  release();
+  await page;
+
+  assert.notEqual(context.state.utility.problematicPageLoadFailed, true);
+  assert.deepEqual(calls.toasts, []);
+});
+
+test('reading the list again clears a failed page', async () => {
+  const { context } = loadListWithPagesToCome(({ json }) => json({ items: [{ key: 'a', name: 'A', detail_loaded: false }] }));
+  context.state.utility.problematicPageLoadFailed = true;
+
+  await context.loadProblematicFiles(true, { preserveSelectedDetail: true });
+
+  assert.equal(context.state.utility.problematicPageLoadFailed, false);
+});

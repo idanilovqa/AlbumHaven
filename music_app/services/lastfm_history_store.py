@@ -165,8 +165,19 @@ def read_track_plays(connection: Any, account_id: int, library_id: int,
     last import plus the plays Album Haven sent since, each with whether part of it is an estimate and,
     for a song whose love Last.fm no longer lists, the day that was found. Empty for an
     account without a counted import; its songs keep Album Haven's own count."""
-    return {row["private_path"]: (row["plays"], row["estimated"], row["love_removed_on"]) for row in connection.execute(
-        """select f.private_path, coalesce(p.estimated, 0) > 0 as estimated,
+    return {path: (row["plays"], row["estimated"], row["love_removed_on"])
+            for path, row in read_track_numbers(connection, account_id, library_id, track_refs).items()
+            if row["counted"]}
+
+
+def read_track_numbers(connection: Any, account_id: int, library_id: int,
+                       track_refs: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """What a track list shows of these songs from Last.fm, by file path, in one read by the songs' keys: the
+    account's plays (see read_track_plays; `counted` says its history is imported) and everyone's plays, `listens`,
+    with whether that number is an estimate. `listens` is null for a song without a stored number: unknown, never
+    zero. A song with neither is left out."""
+    return {row["private_path"]: row for row in connection.execute(
+        """select f.private_path, s.account_id is not null as counted, coalesce(p.estimated, 0) > 0 as estimated,
                   (select case when bool_and(loves.removed_at is not null and loves.listed_at is not null)
                                then max(loves.removed_at)::date end
                    from integration.lastfm_love_tracks ties
@@ -176,13 +187,15 @@ def read_track_plays(connection: Any, account_id: int, library_id: int,
                   coalesce(p.plays, 0) + coalesce(p.estimated, 0) + (
                     select count(*) from integration.listen_history h
                     where h.track_id = t.id and h.account_id = s.account_id
-                      and h.scrobble_status = 'scrobbled' and h.played_at > s.plays_counted_at)::int as plays
-           from integration.lastfm_import_state s
-           join library.local_track_files f on f.private_path = any(%s)
+                      and h.scrobble_status = 'scrobbled' and h.played_at > s.plays_counted_at)::int as plays,
+                  everyone.plays as listens, coalesce(everyone.estimated, false) as listens_estimated
+           from library.local_track_files f
            join library.local_tracks t on t.id = f.track_id and t.library_id = %s
+           left join integration.lastfm_import_state s on s.account_id = %s and s.plays_counted_at is not null
            left join integration.lastfm_track_plays p on p.account_id = s.account_id and p.track_id = t.id
-           where s.account_id = %s and s.plays_counted_at is not null""",
-        (list(track_refs), library_id, account_id))}
+           left join integration.lastfm_popularity everyone on everyone.kind = 'track' and everyone.local_id = t.id
+           where f.private_path = any(%s) and (s.account_id is not null or everyone.local_id is not null)""",
+        (library_id, account_id, list(track_refs)))}
 
 
 def add_artist_links(connection: Any, account_id: int, links: Iterable[tuple[str, int]]) -> None:

@@ -187,21 +187,6 @@ def _store(connection: Any, kind: str, local_ids: Sequence[int], found: Mapping[
          [score(kind, item.plays) for item in found.values()]))
 
 
-def track_listens(config: Any, library_id: int, track_refs: Sequence[str]) -> dict[str, tuple[int, bool]]:
-    """Everyone's Last.fm plays of the listed songs, by file path, with whether the number is an estimate (one read by
-    the songs' keys). A song without a stored number is left out: unknown, never zero."""
-    from music_app.services.postgres_connections import leased_connection
-    from music_app.worker import database_url
-
-    with leased_connection(database_url(config)) as connection:
-        return {row["private_path"]: (row["plays"], row["estimated"]) for row in connection.execute(
-            """select f.private_path, p.plays, p.estimated
-               from library.local_track_files f
-               join library.local_tracks t on t.id = f.track_id and t.library_id = %s
-               join integration.lastfm_popularity p on p.kind = 'track' and p.local_id = t.id
-               where f.private_path = any(%s)""", (library_id, list(track_refs)))}
-
-
 def read_popularity(connection: Any, kind: str, local_ids: Sequence[int]) -> dict[int, dict[str, Any]]:
     """The listed items' stored numbers (one read by primary key); items without a row are unknown."""
     rows = connection.execute(

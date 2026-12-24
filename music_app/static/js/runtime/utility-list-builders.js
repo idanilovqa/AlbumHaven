@@ -225,7 +225,7 @@ function buildLastfmHistoryImportSection() {
       label,
       disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
       attributes: { 'data-lastfm-history-import': '1' },
-    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-show-listens="1"${showsTrackListens() ? ' checked' : ''}> <span>Show Last.fm listens in track lists on this device</span></label></section>`;
+    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
 }
 
 function buildUtilityIntegrationDetail(item) {
@@ -276,7 +276,8 @@ function buildUtilityIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
       <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
-      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
+      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}
+      <label class="lastfm-history-choice"><input type="checkbox" data-lastfm-show-listens="1"${showsTrackListens() ? ' checked' : ''}> <span>Show Last.fm listens in track lists on this device</span></label></div>`;
 }
 
 // The last known Last.fm total stays on screen while a fresher one is fetched.

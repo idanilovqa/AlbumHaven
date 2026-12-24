@@ -244,34 +244,29 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
     refs.discard("")
     if not refs:
         return payload
-    from music_app.services.lastfm_history_import import imported_track_plays
+    from music_app.services.lastfm_history_import import track_numbers
 
     actor = request.state.current_actor
     try:
-        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, sorted(refs))
+        numbers = track_numbers(_app_config(request), actor.account_id, actor.current_library_id, sorted(refs))
     except Exception:
-        # Missing plays never block a page.
-        logging.getLogger(__name__).exception("Could not load the imported plays.")
-        plays = {}
-    try:
-        from music_app.services.lastfm_popularity import track_listens
-
-        listens = track_listens(_app_config(request), actor.current_library_id, sorted(refs))
-    except Exception:
-        logging.getLogger(__name__).exception("Could not load the Last.fm listens.")
-        listens = {}
-    if not plays and not listens:
+        # Missing numbers never block a page.
+        logging.getLogger(__name__).exception("Could not load the Last.fm plays.")
+        return payload
+    if not numbers:
         return payload
 
     def with_numbers(row: dict) -> dict:
+        found = numbers[row["path"]]
         stats = dict(row.get("track_stats") or {})
         changed = dict(row)
-        if row["path"] in plays:
-            stats["scrobble_count"], stats["estimated"], removed_on = plays[row["path"]]
+        if found["counted"]:
+            stats["scrobble_count"], stats["estimated"] = found["plays"], found["estimated"]
             # The day a love of the song was found removed on Last.fm, while it is still loved here.
+            removed_on = found["love_removed_on"]
             changed["lastfm_love_removed_on"] = removed_on and removed_on.isoformat()
-        if row["path"] in listens:
-            stats["listens"], stats["listens_estimated"] = listens[row["path"]]
+        if found["listens"] is not None:
+            stats["listens"], stats["listens_estimated"] = found["listens"], found["listens_estimated"]
         return {**changed, "track_stats": stats}
 
     def project(value: object) -> object:
@@ -284,7 +279,7 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         for key, item in value.items():
             if key in track_list_keys and isinstance(item, list):
                 changes[key] = [
-                    with_numbers(row) if isinstance(row, dict) and (row.get("path") in plays or row.get("path") in listens)
+                    with_numbers(row) if isinstance(row, dict) and row.get("path") in numbers
                     else row for row in item]
             elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
                 changes[key] = projected

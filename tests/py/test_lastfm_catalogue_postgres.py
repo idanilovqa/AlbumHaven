@@ -268,7 +268,7 @@ def test_requests_of_every_process_share_one_pace(catalogue, monkeypatch):
 
 
 def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(catalogue):
-    from music_app.services.lastfm_popularity import track_listens
+    from music_app.services.lastfm_history_import import track_numbers
 
     band = catalogue.named("Band")
     known, unknown = _add_album(catalogue, band, "First", ["Harbour", "Shore"])
@@ -283,5 +283,8 @@ def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(ca
     catalogue.pages.tracks[band] = [PageItem("Harbour", 900, 90)]
     _read(catalogue, band)
 
-    assert track_listens(catalogue.config, catalogue.library_id, [*paths.values(), "nowhere.flac"]) == {
-        paths[known]: (900, False)}
+    found = track_numbers(catalogue.config, catalogue.account_id, catalogue.library_id,
+                          [*paths.values(), "nowhere.flac"])
+    # No history is imported for the account, so the song carries everyone's plays and none of its own.
+    assert {path: (row["counted"], row["listens"], row["listens_estimated"]) for path, row in found.items()} == {
+        paths[known]: (False, 900, False)}

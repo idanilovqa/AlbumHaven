@@ -440,14 +440,12 @@ const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['listens', 'Last.fm listens'
 // Last.fm's listens of each song show in track lists unless this device switched them off.
 const TRACK_LISTENS_STORAGE_KEY = 'albumhaven.trackTableListens.v1';
 
-// The page carries the choice (read from storage once, at start), so drawing a table or the settings reads no storage.
 function showsTrackListens() {
-  return document.documentElement.getAttribute('data-track-listens') !== 'off';
+  return getLocalStorageItem(TRACK_LISTENS_STORAGE_KEY) !== 'off';
 }
 
 function setTrackListensShown(shown) {
   setLocalStorageItem(TRACK_LISTENS_STORAGE_KEY, shown ? 'on' : 'off');
-  document.documentElement.setAttribute('data-track-listens', shown ? 'on' : 'off');
   document.querySelectorAll('.album-track-table[data-track-preference-columns]').forEach((table) => {
     table.toggleAttribute('data-track-listens', shown);
   });
@@ -551,7 +549,6 @@ function handlePreferenceKeydown(event) {
 }
 
 function initRatingsAndLove() {
-  document.documentElement.setAttribute('data-track-listens', getLocalStorageItem(TRACK_LISTENS_STORAGE_KEY) === 'off' ? 'off' : 'on');
   document.addEventListener('click', handlePreferenceClick, true);
   document.addEventListener('dblclick', handlePreferenceDoubleClick, true);
   document.addEventListener('keydown', handlePreferenceKeydown, true);

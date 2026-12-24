@@ -6094,13 +6094,15 @@ def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_c
         "view": {"non_album_tracks": [{"path": "b.flac"}, {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]},
     }
     reads = []
+    mine = {"counted": True, "plays": 9, "estimated": False, "love_removed_on": None}
+    nobodys = {"counted": False, "plays": 0, "estimated": False, "love_removed_on": None}
     monkeypatch.setattr(
-        "music_app.services.lastfm_history_import.imported_track_plays",
+        "music_app.services.lastfm_history_import.track_numbers",
         lambda _config, account_id, library_id, refs: reads.append((account_id, library_id, refs)) or {
-            "a.flac": (9, False, None), "b.flac": (3, True, date(2026, 12, 20))})
-    monkeypatch.setattr(
-        "music_app.services.lastfm_popularity.track_listens",
-        lambda _config, library_id, refs: {"a.flac": (120000, False), "c.flac": (7000, True)})
+            "a.flac": {**mine, "listens": 120000, "listens_estimated": False},
+            "b.flac": {**mine, "plays": 3, "estimated": True, "love_removed_on": date(2026, 12, 20),
+                       "listens": None, "listens_estimated": False},
+            "c.flac": {**nobodys, "listens": 7000, "listens_estimated": True}})
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config={})),
         state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7, current_library_id=2)))

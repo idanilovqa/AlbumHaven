@@ -114,9 +114,19 @@ function resolveRuntimeFlags(argv = rawArgv, env = process.env) {
   };
 }
 
+// Full Chrome opens a hidden window for every headless page, and Windows often draws its blank frame over
+// whatever the person at the computer is doing. A local headless run keeps those windows off the screen.
+function offscreenHeadlessArgs({ argv = rawArgv, env = process.env, platform = process.platform } = {}) {
+  // Workers load the config again without the command line, so a headed run is passed on to them.
+  if (argv.includes('--headed')) env.PLAYWRIGHT_HEADLESS = 'false';
+  const isHeaded = resolveRuntimeFlags(argv, env).headlessOverride === false || Boolean(env.PWDEBUG);
+  return platform === 'win32' && !env.CI && !isHeaded ? ['--window-position=-32000,-32000'] : [];
+}
+
 module.exports = {
   DEFAULT_PLAYWRIGHT_BROWSER,
   normalizeBrowserSelection,
+  offscreenHeadlessArgs,
   resolveBrowserProjectUse,
   resolveRuntimeFlags,
 };

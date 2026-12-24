@@ -41,7 +41,8 @@ SEARCH_VERSION = 4
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
 # searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
-# or decided only to a release group, of a matched artist, one it is unsure of or a split name's (per_album)
+# or decided only to a release group, of a matched artist, one it is unsure of, a split name's (per_album) or a
+# collaboration's whose credit names no MusicBrainz artist
 # (``musicbrainz_unresolved``); a decided release
 # credited to another artist (``credit_disagrees``); a release decided for an artist MusicBrainz is
 # unsure of (``artist_unsure``). An album without a local artist (0403) is asked only when
@@ -105,7 +106,7 @@ _DUE_ALBUMS = f"""
           case when decision.diagnostic in ('budget_exhausted', 'duplicate') then null
                when remote.mbid is not null and decision.diagnostic = any(%(diagnostics)s::text[])
                  then decision.diagnostic
-               when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state = 'per_album'
+               when remote.mbid is not null or {_UNSURE_ARTIST} or matches.state in ('per_album', 'collaboration')
                  then 'musicbrainz_unresolved' end
         when artists.id is null then null
         when 'artist_differs' = any(decision.signals) then 'credit_disagrees'

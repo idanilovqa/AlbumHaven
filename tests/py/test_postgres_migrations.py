@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-184:] == [
+    assert migration_names[-185:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -662,7 +662,29 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0462_vacuum_media_write_reservations_after_each_release.sql",
         "0482_read_cover_task_album_after_its_key_matches.sql",
         "0486_analyze_tables_during_bulk_scan_saves.sql",
+        "0491_keep_relation_indexes_without_pending_lists.sql",
     ]
+
+
+def test_relation_index_migration_only_drops_nine_pending_lists():
+    """0491: a publication looks each name and connection key up in these GIN indexes of the tables it rewrites;
+    with pending lists every lookup read all that was written since the last vacuum."""
+    sql = " ".join(_normalized_sql((MIGRATIONS_DIR / "0491_keep_relation_indexes_without_pending_lists.sql").read_text(
+        encoding="utf-8")).split()).strip()
+    indexes = (
+        "local_relation_connections_idx",
+        "local_relation_low_value_idx",
+        "local_relation_entry_artists_idx",
+        "local_relation_entry_connections_idx",
+        "local_relation_entry_low_values_idx",
+        "local_relation_alias_names_folded_trgm_idx",
+        "local_relation_compatibility_entries_artist_names_idx",
+        "local_relation_compatibility_entries_connection_keys_idx",
+        "local_relation_compatibility_entries_low_value_keys_idx",
+    )
+    assert sql == " ".join(
+        [f"alter index library.{index} set (fastupdate = off);" for index in indexes]
+        + [f"select gin_clean_pending_list('library.{index}'::regclass);" for index in indexes])
 
 
 def test_bulk_scan_save_statistics_function_only_analyzes_seven_tables_for_the_app_role():

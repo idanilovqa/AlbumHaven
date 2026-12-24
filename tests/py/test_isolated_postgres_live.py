@@ -2861,6 +2861,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
 
     from music_app.services import scoped_relation_projection as scoped
     from music_app.services.relation_projection_postgres import (
+        _connect as relations_connect,
         build_relation_views_from_postgres_rows,
         inventory_publication_advisory_lock_sql,
         load_relation_source_rows_sql,
@@ -2921,6 +2922,43 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
         except Exception as error:  # raised by the test below: a thread's own error would only be a warning
             noting_failed.append(error)
 
+    # Per batch: the rows its transaction read by table, and the blocks of the library's tables and indexes read
+    # while it ran (the server's count, so a vacuum's are in it) by relation.
+    batch_reads = []
+
+    def blocks_read(connection):
+        connection.execute("select pg_stat_force_next_flush()")
+        connection.commit.__wrapped__()  # the statistics of this connection reach the view as it goes idle
+        read = {row["relation"]: int(row["blocks"]) for row in connection.execute(
+            """select relname as relation, heap_blks_read + heap_blks_hit as blocks
+               from pg_statio_user_tables where schemaname = 'library'
+               union all
+               select indexrelname, idx_blks_read + idx_blks_hit
+               from pg_statio_user_indexes where schemaname = 'library'""").fetchall()}
+        connection.commit.__wrapped__()
+        return read
+
+    def the_replay_counts_its_reads(database_url):
+        connection = relations_connect(database_url)
+        commit, before = connection.commit, {}
+
+        def counted_commit():
+            rows = {row["relname"]: int(row["rows"]) for row in connection.execute(
+                """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows
+                   from pg_stat_xact_user_tables where schemaname = 'library'
+                     and coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) > 0""").fetchall()}
+            commit()
+            after = blocks_read(connection)
+            batch_reads.append((rows, {relation: blocks - before.get(relation, 0) for relation, blocks in after.items()
+                                       if blocks > before.get(relation, 0)}))
+            before.clear()
+            before.update(after)
+
+        counted_commit.__wrapped__ = commit
+        connection.commit = counted_commit
+        before.update(blocks_read(connection))
+        return connection
+
     saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
     noted = Thread(target=the_servers_maintenance_is_noted, daemon=True)
     saves.start()
@@ -2929,7 +2967,8 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     wall_offset = time.time() - started  # maps monotonic times to Postgres timestamps for the stall diagnostic
     try:
         result = scoped.ensure_pending_relation_projection_ready(
-            fixture.config, keyed_only=True, progress=lambda update: batches.append((time.monotonic(), update)))
+            fixture.config, keyed_only=True, connect=the_replay_counts_its_reads,
+            progress=lambda update: batches.append((time.monotonic(), update)))
     finally:
         replaying.clear()
         saves.join(30)
@@ -2950,8 +2989,34 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     record_property("replay_batch_maintenance", str({
         number: tables for number, (began, ended) in enumerate(zip([wall_offset + started, *ends], ends), start=1)
         if (tables := sorted(f"{kind} {table}" for table, kind, at in maintenance_seen if began <= at <= ended))}))
+    batch_reads = batch_reads[:len(batches)]  # the connection's closing commit is no batch
+    batch_blocks = [sum(blocks.values()) for _, blocks in batch_reads]
+    record_property("replay_batch_rows_read", str([sum(rows.values()) for rows, _ in batch_reads]))
+    record_property("replay_batch_blocks_read", str(batch_blocks))
+    most = max(range(len(batch_blocks)), key=batch_blocks.__getitem__)
+    for name, number in (("first", 0), ("most_blocks", most), ("last_but_one", max(len(batch_reads) - 2, 0))):
+        for what, read in zip(("rows_by_table", "blocks_by_relation"), batch_reads[number]):
+            record_property(f"replay_{what}_{name}_batch", f"batch {number + 1}: " + str(
+                sorted(read.items(), key=lambda item: -item[1])[:8]))
+    # A publication looks names and connection keys up in the GIN indexes of the tables it rewrites, a lookup
+    # per value. With a pending list each lookup reads everything written since the last vacuum (migration 0491).
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        value_indexes = {row["relname"] for row in connection.execute(
+            """select index.relname from pg_index
+               join pg_class index on index.oid = pg_index.indexrelid
+               join pg_am on pg_am.oid = index.relam and pg_am.amname = 'gin'
+               where pg_index.indrelid = any(array[
+                 'library.local_relation_album_facts', 'library.local_relation_projection_entries',
+                 'library.local_relation_compatibility_entries']::regclass[])""").fetchall()}
+    value_index_blocks = [sum(read for relation, read in blocks.items() if relation in value_indexes)
+                          for _, blocks in batch_reads]
+    record_property("replay_batch_value_index_blocks_read", str(value_index_blocks))
 
     assert result["replayed"]["albums"] >= albums
+    assert len(value_indexes) == 9
+    # With pending lists a batch read up to 9.1 times the first batch's blocks of these indexes before a vacuum
+    # emptied them (3,000 albums, twelve batches); without, 1.9 times, as the indexes fill from empty.
+    assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {

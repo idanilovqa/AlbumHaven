@@ -286,7 +286,7 @@ function argument(args, name) {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function main(args = process.argv.slice(2)) {
+function main(args = process.argv.slice(2), { warn = (text) => process.stdout.write(text) } = {}) {
   const [command, ...rest] = args;
   if (command !== 'merge') throw new Error('Usage: ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir> ...');
   // --reused-jobs: the plan's job ids main reused (plan-ci.cjs reused); their reports come from the reused run.
@@ -314,9 +314,19 @@ function main(args = process.argv.slice(2)) {
     // --run-jobs: the run's jobs from the Actions API, one JSON object a line, for the run against the model.
     const runJobs = argument(rest, '--run-jobs');
     if (runJobs && fs.existsSync(runJobs)) {
-      const jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
-      const { formatRunAgainstModel } = require('./plan-run-model.cjs');
-      fs.appendFileSync(summary, `\n${formatRunAgainstModel(JSON.parse(fs.readFileSync(runPlan, 'utf8')), jobs, reports)}`, 'utf8');
+      let jobs;
+      try {
+        jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
+      } catch (error) {
+        // An unanswered API call (a 502 leaves part of a page) costs only this table, never the run or the store's save.
+        const why = `The run against the model is left out: the run's job list from the GitHub API could not be read (${error.name}: ${error.message})`;
+        fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
+        warn(`::warning::${why}\n`);
+      }
+      if (jobs) {
+        const { formatRunAgainstModel } = require('./plan-run-model.cjs');
+        fs.appendFileSync(summary, `\n${formatRunAgainstModel(JSON.parse(fs.readFileSync(runPlan, 'utf8')), jobs, reports)}`, 'utf8');
+      }
     }
   }
   return 0;

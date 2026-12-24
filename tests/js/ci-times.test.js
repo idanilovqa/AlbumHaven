@@ -163,6 +163,29 @@ test('the merge command takes this run\'s reports and, on main, the reused jobs\
   }
 });
 
+test('a job list the GitHub API did not answer leaves the run against the model out and says so; the merge still succeeds', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-run-jobs-'));
+  try {
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    // What `gh api --paginate` left behind when GitHub answered 502 (run 51432945934, CI Times).
+    fs.writeFileSync(path.join(directory, 'run-jobs.jsonl'), '{\n');
+    const out = path.join(directory, 'store.json');
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    const status = times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '2',
+      '--reports', path.join(directory, 'none'), '--run-plan', path.join(directory, 'plan.json'), '--summary', summary,
+      '--run-jobs', path.join(directory, 'run-jobs.jsonl')], { warn: (text) => warnings.push(text) });
+    assert.equal(status, 0);
+    assert.ok(fs.existsSync(out));
+    const written = fs.readFileSync(summary, 'utf8');
+    assert.match(written, /The run against the model is left out: the run's job list from the GitHub API could not be read \(SyntaxError: /);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*\)/, '(SyntaxError)')),
+      ["::warning::The run against the model is left out: the run's job list from the GitHub API could not be read (SyntaxError)\n"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('a report written with a byte order mark is read', () => {
   const fs = require('node:fs');
   const os = require('node:os');

@@ -2621,8 +2621,11 @@ def _stub_one_time_passes(monkeypatch, calls=None, *, retirement=True, grouping=
         if calls is not None:
             calls.append(("grouping passes", runner._config))
         if grouping and finished is not None:
-            for name, seconds, changed in (("regroup", 4.25, 3), ("carry", 0.5, 0), ("copy_labels", 0.125, 0)):
+            for name, seconds, changed in (("regroup", 4.25, 3), ("carry", 0.5, 0)):
                 finished(name, seconds, {"ready": True, "done": 10000, "total": 10000, "changed": changed})
+            # The copy label pass reports the albums it read as a set, not a count.
+            finished("copy_labels", 0.125, {"ready": True, "done": 40, "total": 40, "cleared": 2,
+                                            "read_albums": {"album-a", "album-b", "album-c"}})
         return grouping
 
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)  # a test never writes into a real job summary
@@ -2671,7 +2674,8 @@ def test_the_ready_preparation_runs_the_one_time_passes_and_records_what_each_co
     passes = printed["one_time_passes"]
     assert list(passes) == ["empty_album_retirement", "regroup", "carry", "copy_labels"]
     assert passes["regroup"] == {"seconds": 4.25, "done": 10000, "total": 10000, "changed": 3}
-    assert passes["copy_labels"]["seconds"] == 0.125
+    assert passes["copy_labels"] == {"seconds": 0.125, "done": 40, "total": 40, "cleared": 2, "read_albums": 3}
+    assert "| copy_labels | 0.125 | done 40, total 40, cleared 2, read_albums 3 |" in rows
     assert passes["empty_album_retirement"]["seconds"] >= 0
 
 

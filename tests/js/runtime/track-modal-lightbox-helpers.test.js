@@ -895,6 +895,54 @@ test('FTC-ALBUM-DETAILS-029 a card opened after the regroup, its details still l
   assert.deepEqual(run.context.showToastCalls, []);
 });
 
+// The stale card of a page that lost its status connection opens at once from details it loaded before the change:
+// no request of its own is out. The page had not heard of the change when it opened, so it gives way too.
+function openStaleCardAtOnce({ connectionLost }) {
+  const open = {
+    album_id: 17, key: 'artist::old', request_key: 'artist::old', name: 'Old Album', preview_only: false,
+    tracks: [{ path: 'one' }],
+  };
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const urls = [];
+  const { context } = loadHelper({
+    initialAlbums: [open],
+    onFetchAlbumDetails: async ({ url }) => {
+      urls.push(url);
+      return url.includes('resolve_lineage=1')
+        ? { ok: false, status: 409, json: async () => ({ ok: false, resolution_kind: 'album_split', current_releases: releases }) }
+        : { ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) };
+    },
+  });
+  const asked = [];
+  context.chooseCurrentAlbumRelease = async (choices) => { asked.push(choices.length); return null; };
+  context.state.status = { ...context.state.status, status_connection_lost: connectionLost };
+  context.openTrackModal(open);
+  assert.equal(context.getTrackModalElements().overlay.hidden, false, 'Album Details opened at once');
+  assert.equal(context.state.ui.pendingTrackModalLoadAlbumKey, '', 'no request of its own is out');
+  return { context, urls, asked };
+}
+
+test('FTC-ALBUM-DETAILS-029 a card opened at once while the status connection was lost is never asked which album to open', async () => {
+  const run = openStaleCardAtOnce({ connectionLost: true });
+  // The connection is back and the next status answer brings the change.
+  run.context.state.status = { ...run.context.state.status, status_connection_lost: false };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), false);
+
+  assert.deepEqual(run.asked, []);
+  assert.ok(run.urls.every((url) => !url.includes('resolve_lineage=1')), 'no lineage is asked for');
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true, 'it gives way to the gallery');
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('Album Details opened at once with the status connection up is asked which album to open', async () => {
+  const run = openStaleCardAtOnce({ connectionLost: false });
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+
+  assert.deepEqual(run.asked, [2]);
+});
+
 test('closing the regroup chooser leaves Album Details closed on the refreshed gallery', async () => {
   const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
   const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({

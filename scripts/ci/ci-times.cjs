@@ -373,6 +373,11 @@ function main(args = process.argv.slice(2), { warn = (text) => process.stdout.wr
     if (summary) fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
     warn(`::warning::${why}\n`);
   }
+  if (reusedRunJobs?.error) {
+    const { error } = reusedRunJobs;
+    warn(`::warning::The reused jobs' minutes are left out: run ${argument(rest, '--claimed-run')}'s job list from the GitHub API could not be read `
+      + `(${error.name}: ${error.message}). The store keeps the samples it had\n`);
+  }
   if (summary && runPlan && fs.existsSync(runPlan)) {
     const reports = readReports(argument(rest, '--reports'));
     fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), reports), 'utf8');

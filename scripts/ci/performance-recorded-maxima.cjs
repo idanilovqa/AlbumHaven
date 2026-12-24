@@ -2,7 +2,8 @@
 
 // The recorded maxima of the measured performance budgets (tests/ci/performance-recorded-maxima.json) and the rule
 // that ties each hard ceiling to them (tests/ci/performance-limit-rules.json): a ceiling is at most `margin` times
-// the slowest value of its measure in the recorded runs, is never raised, and comes down when the app gets faster.
+// the slowest value of its measure in the recorded runs, so it comes down when the app gets faster. The rule judges
+// a measure with enough recorded runs and no listed exception; the others keep the ceiling they have.
 //
 // The maxima file is generated, never typed. This script is its source:
 //   node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...> [--artifacts <dir>]
@@ -93,7 +94,7 @@ function formatLeftTargetMet(rows, maxima) {
   const ms = (value) => `${round(value)} ms`;
   const lastRun = maxima.runs.at(-1);
   return `${[
-    `${heading}${left.length} of ${measures.size} measured times are above their target. A target is at most the slowest value of the `
+    `${heading}${left.length} of ${measures.size} measured times are above their target. A target is about the slowest value of the `
       + 'recorded runs (tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
       + 'a measure over its hard ceiling fails in its own job.',
     '',

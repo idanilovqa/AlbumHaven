@@ -1,5 +1,5 @@
 {
- "purpose": "The rule that ties each hard time ceiling of the \"ci\" contract (tests/ci/performance-times.json) to the recorded maxima (tests/ci/performance-recorded-maxima.json). scripts/ci/performance-recorded-maxima.cjs reads it; tests/js/performance-recorded-maxima.test.js enforces it. A ceiling only moves down.",
+ "purpose": "The rule that ties each hard time ceiling of the \"ci\" contract (tests/ci/performance-times.json) to the recorded maxima (tests/ci/performance-recorded-maxima.json). scripts/ci/performance-recorded-maxima.cjs reads it; tests/js/performance-recorded-maxima.test.js enforces it for every measure with enough recorded runs and no listed exception; lowering never moves a budget up.",
  "margin": 1.5,
  "minimumRoomMs": 50,
  "minimumRoomReason": "A ceiling is at least this far above its recorded maximum, so a measure of a few milliseconds is not failed by one slow frame. 0 makes the rule 1.5 times exactly.",

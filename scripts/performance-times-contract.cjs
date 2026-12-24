@@ -6,8 +6,9 @@ const CONTRACT_NAMES = new Set(['local', 'ci']);
 const MIN_GRACE_MS = 200;
 const MAX_GRACE_MS = 400;
 // The "ci" contract's ceilings follow the recorded maxima (tests/ci/performance-limit-rules.json): a ceiling is at
-// most 1.5 times the slowest recorded value, and its target is that value. Its grace is whatever lies between the
-// two (far under 200 ms for a fast measure, over 400 ms for a slow one) and only has to exist.
+// most 1.5 times the slowest recorded value (and at least 50 ms above it), and its target is that value rounded up
+// to a readable step, or the target it had when that was lower. Its grace is whatever lies between the two (far
+// under 200 ms for a fast measure, over 400 ms for a slow one) and only has to exist.
 const MIN_CI_GRACE_MS = 1;
 // Owner-approved metrics whose grace may sit below the 200 ms floor.
 const MIN_GRACE_MS_BY_METRIC = Object.freeze({

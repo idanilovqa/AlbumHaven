@@ -123,7 +123,7 @@ test('the report lists each measure that left TARGET MET with the last recorded 
     assert.equal(recorded.formatLeftTargetMet(recorded.runRows(directory), maxima), [
       '## Measures that left TARGET MET',
       '',
-      '3 of 4 measured times are above their target. A target is at most the slowest value of the recorded runs '
+      '3 of 4 measured times are above their target. A target is about the slowest value of the recorded runs '
         + '(tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
         + 'a measure over its hard ceiling fails in its own job.',
       '',

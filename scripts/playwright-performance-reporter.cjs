@@ -454,6 +454,8 @@ function summarizeBenchmarkValidation(benchmarkValidation, processPassed) {
         return {
         key: result.key || '',
         ...(result.metricId !== undefined ? { metricId: result.metricId } : {}),
+        // The contract decides the grace rule: without it a stored "ci" row would be judged again by the local band.
+        ...(result.contractName !== undefined ? { contractName: result.contractName } : {}),
         checkpointKey: String(result.checkpointKey),
         description: result.description || '',
         units: result.units || '',

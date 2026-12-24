@@ -370,6 +370,14 @@ test('a ci result with a grace under 200 ms keeps its classification through eva
     (rows) => runner.buildAggregatedThresholdEvaluation(rows.map((result) => ({ status: 0, validationResults: [result] }))),
     (rows) => reporter.buildVerificationMetricSummary(rows.map((result) => ({ status: 'passed', benchmarkValidation: { results: [result] } }))),
   ];
+  // The reporter stores summarized rows on its manifest entries and aggregates and re-summarizes those, so a
+  // summarized row still names its contract.
+  const stored = summarized.results[0];
+  assert.equal(stored.contractName, 'ci');
+  assert.equal(reporter.summarizeBenchmarkValidation({ results: [stored] }, true).results[0].performanceStatus, 'grace-used');
+  const fromStored = aggregators[1]([stored, stored, stored]);
+  assert.equal(fromStored.passed, true);
+  assert.equal(fromStored.metrics[0].performanceStatus, 'grace-used');
   for (const aggregate of aggregators) {
     const result = aggregate([row, row, row]);
     assert.equal(result.passed, true);

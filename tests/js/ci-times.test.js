@@ -389,6 +389,15 @@ test('the merge stores the job minutes from --run-jobs and --reused-run-jobs, wi
       '--run-jobs', path.join(directory, 'run.jsonl')], { warn: () => {} }), 0);
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
       { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
+    // The reused run's list too, and the run says which list it could not read.
+    const warnings = [];
+    assert.equal(times.main(['merge', '--store', out, '--out', out, '--run', '22', '--reports', path.join(directory, 'none'),
+      '--claimed-run', '19', '--reused-run-jobs', path.join(directory, 'run.jsonl')], { warn: (text) => warnings.push(text) }), 0);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*?\)\. /, '(SyntaxError). ')),
+      ["::warning::The reused jobs' minutes are left out: run 19's job list from the GitHub API could not be read (SyntaxError). "
+        + 'The store keeps the samples it had\n']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
+      { 'Python Tests: 1/8': [[15.5, '19']], 'Python Tests: 2/8': [[9.1, '20']] });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

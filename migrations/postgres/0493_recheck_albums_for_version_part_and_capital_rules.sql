@@ -9,6 +9,8 @@
 --    writes, no tag loses an accent, and a known release group's original year applies. Only an album with a stored
 --    row that breaks one of these is marked to be compared again, as one run per library (0456), so the Edits Queue
 --    shows how far it is.
+-- Texts are read under one Unicode collation, so words and capitals beyond ASCII are recognised whatever the
+-- database's locale.
 -- Data only: jobs, marks and run rows are inserted; no decision, correction row or tag is changed here.
 
 create temporary table rechecked_albums on commit drop as
@@ -18,24 +20,24 @@ join library.local_albums albums
   on albums.library_id = decision.library_id and albums.album_key = decision.album_key
 left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
 where decision.decision_source = 'automatic' and decision.state = 'release'
-  and (concat_ws(' ', albums.title, releases.title, releases.disambiguation, releases.media::text)
+  and (concat_ws(' ', albums.title, releases.title, releases.disambiguation, releases.media::text) collate "und-x-icu"
          ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M'
        or exists (select 1 from library.local_tracks tracks
                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-                    and tracks.title ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M')
-       or (lower(regexp_replace(albums.title, '[^[:alnum:]]+', '', 'g'))
-             <> lower(regexp_replace(coalesce(releases.title, ''), '[^[:alnum:]]+', '', 'g'))
-           and albums.title ~* ('\m(vol|volume|part|pt|chapter|book|episode|act|season|том|часть|ч|выпуск)\M'
+                    and tracks.title collate "und-x-icu" ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M')
+       or (lower(regexp_replace(albums.title collate "und-x-icu", '[^[:alnum:]]+', '', 'g'))
+             <> lower(regexp_replace(coalesce(releases.title, '') collate "und-x-icu", '[^[:alnum:]]+', '', 'g'))
+           and albums.title collate "und-x-icu" ~* ('\m(vol|volume|part|pt|chapter|book|episode|act|season|том|часть|ч|выпуск)\M'
              || '|\m([0-9]{1,2}|[ivx]{2,5}|one|two|three|four|five|six|seven|eight|nine|ten)\M\s*($|[:(\[]|\s[-–—]\s)'))
        -- Live, remixed, demo or acoustic versions: an album of them decided without agreeing lengths, or a song whose
        -- length differs from the one it is paired with.
        or ((not 'durations' = any(decision.signals)
             or exists (select 1 from jsonb_array_elements(decision.track_pairing) pairs(pair)
                        where abs((pairs.pair ->> 'length_delta_s')::numeric) > 3))
-           and (concat_ws(' ', albums.title, releases.media::text)
+           and (concat_ws(' ', albums.title, releases.media::text) collate "und-x-icu"
                   ~* '\m(live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged|концерт\w*|ремикс\w*|демо|акуст\w*)\M'
                 or exists (select 1 from library.local_tracks tracks
-                           where tracks.library_id = albums.library_id and tracks.album_id = albums.id and tracks.title
+                           where tracks.library_id = albums.library_id and tracks.album_id = albums.id and tracks.title collate "und-x-icu"
                              ~* '\m(live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged|концерт\w*|ремикс\w*|демо|акуст\w*)\M')))
        -- One disc whose title's year the release may lack.
        or (decision.disc_position is not null and albums.title ~ '\m(19|20)[0-9]{2}\M'));
@@ -68,7 +70,10 @@ begin
     values (library, 'rules-13') returning id into run;
     insert into library.musicbrainz_correction_refresh_marks (album_id, run_id)
     select distinct albums.id, run
-    from library.local_album_musicbrainz_correction_rows stored
+    from (select raw.library_id, raw.album_key, raw.field, raw.mode, raw.kind,
+                 raw.current_value collate "und-x-icu" as current_value,
+                 raw.proposed_value collate "und-x-icu" as proposed_value
+          from library.local_album_musicbrainz_correction_rows raw) stored
     join library.local_album_musicbrainz_corrections corrections
       on corrections.library_id = stored.library_id and corrections.album_key = stored.album_key
     join library.local_albums albums

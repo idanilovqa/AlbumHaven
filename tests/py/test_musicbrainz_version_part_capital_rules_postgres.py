@@ -43,6 +43,7 @@ def _run(setup_url, *statements):
     ("update library.local_albums set title = 'Amber Cedar, Vol. 2' where album_key = 'rel-cedar'", 1),
     ("update library.local_albums set title = 'Amber Cedar II' where album_key = 'rel-cedar'", 1),
     ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-cedar-1'", 1),
+    ("update library.local_tracks set title = 'Песня (ИНСТРУМЕНТАЛ)' where track_key = 'rel-cedar-1'", 1),
     ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-harbor-1'", 0),
     ("update integration.musicbrainz_releases set disambiguation = 'instrumental'", 1),
     ("update library.local_albums set title = 'Amber Cedar (Live)' where album_key = 'rel-cedar'", 1),
@@ -76,8 +77,10 @@ def test_only_an_album_with_a_row_against_the_rules_is_marked(decided, source, f
         decided,
         (f"delete from library.local_album_musicbrainz_correction_rows {key}",),
         ("insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature, correction_count,"
-         f" computed_at, source) select library_id, album_key, 's', 1, now(), %s from library.local_albums {key}"
-         " on conflict (library_id, album_key) do update set source = excluded.source", (source,)),
+         f" computed_at, source, discogs_release_id) select library_id, album_key, 's', 1, now(), %s, %s::bigint"
+         f" from library.local_albums {key} on conflict (library_id, album_key)"
+         " do update set source = excluded.source, discogs_release_id = excluded.discogs_release_id",
+         (source, 77 if source == "discogs" else None)),
         ("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, current_value,"
          " proposed_value, kind, mode) select library_id, album_key, %s, %s, %s, %s, 'auto'"
          f" from library.local_albums {key}", (field, current, proposed, kind)))
@@ -90,7 +93,8 @@ def test_a_waiting_original_year_is_marked_only_for_a_release_group_alone(decide
     assert _run(
         decided,
         (f"update library.local_album_musicbrainz_releases set state = %s, release_mbid = case when %s = 'release'"
-         f" then release_mbid end {key}", (state, state)),
+         " then release_mbid end, match_quality = case when %s = 'release' then match_quality end,"
+         f" track_order_differs = %s = 'release' and track_order_differs {key}", (state,) * 4),
         (f"delete from library.local_album_musicbrainz_correction_rows {key}",),
         ("insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature, correction_count,"
          f" computed_at) select library_id, album_key, 's', 1, now() from library.local_albums {key}"

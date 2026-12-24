@@ -6018,13 +6018,27 @@ def _store_edited_track_credits(connection, album_key, paths, albums, artists, f
             "synchronized_sources": _SYNCHRONIZED_FEATURED_ARTIST_SOURCES,
             "affected_album_keys": [album_key],
         })
-    connection.execute("""
-        update library.local_tracks tracks set artist_id = artists.id
-        from library.local_track_files files, library.local_artists artists,
-          jsonb_each_text(%s::jsonb) as edited(private_path, artist_key)
-        where files.track_id = tracks.id and files.private_path = edited.private_path
-          and artists.library_id = tracks.library_id and artists.artist_key = edited.artist_key
-    """, (_jsonb(track_artists),))
+    # Ids first, then rows by primary key: each edited path finds its file and its artist through their own
+    # unique indexes (a lateral read with a limit stays one lookup per path, whatever the statistics), and the
+    # update names its tracks by id, so neither statement reads the library's artists or tracks.
+    pairs = [_row_mapping(row) for row in connection.execute("""
+        select file.track_id, artist.id as artist_id
+        from jsonb_each_text(%s::jsonb) as edited(private_path, artist_key)
+        cross join lateral (
+          select files.track_id, tracks.library_id from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          where files.private_path = edited.private_path limit 1) file
+        cross join lateral (
+          select artists.id from library.local_artists artists
+          where artists.library_id = file.library_id and artists.artist_key = edited.artist_key limit 1) artist
+    """, (_jsonb(track_artists),)).fetchall()]
+    if pairs:
+        track_ids = [int(row["track_id"]) for row in pairs]
+        connection.execute("""
+            update library.local_tracks tracks set artist_id = edited.artist_id
+            from unnest(%s::bigint[], %s::bigint[]) as edited(track_id, artist_id)
+            where tracks.id = any(%s::bigint[]) and tracks.id = edited.track_id
+        """, (track_ids, [int(row["artist_id"]) for row in pairs], track_ids))
 
 
 def _structural_destination_album_projection(

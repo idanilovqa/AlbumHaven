@@ -455,8 +455,11 @@ def test_live_a_blank_album_save_leaves_a_stale_file_row_alone(numbered_library,
                 from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
                 where files.private_path = %s"""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute(
-            "update library.local_track_files set scan_cache_stale = true where private_path = %s", (path,))
+        # The flag is generated from the stored scan-cache state.
+        connection.execute("""update library.local_track_files
+            set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true') where private_path = %s""", (path,))
+        assert connection.execute("select scan_cache_stale from library.local_track_files where private_path = %s",
+                                  (path,)).fetchone()["scan_cache_stale"] is True
     before = _rows(fixture, stored, (path,))
 
     with pytest.raises(RuntimeError):

@@ -13,7 +13,7 @@ from psycopg.rows import tuple_row
 
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_library_route_scanned_rows_postgres as routes
-from tests.py.rows_probe_support import Report, believes, set_autovacuum, spent_minutes
+from tests.py.rows_probe_support import Report, believes, countable, set_autovacuum, spent_minutes, uncountable
 from tests.py.test_library_route_scanned_rows_postgres import published_library  # noqa: F401
 
 CASES = [tuple(case.split(":")) for case in """
@@ -27,7 +27,7 @@ READS = """select relname, coalesce(seq_tup_read,0) + coalesce(idx_tup_fetch,0) 
 
 
 def reads(connection):
-    if connection.closed or connection.info.transaction_status not in (1, 2):
+    if not countable(connection):
         return {}
     return dict(EXECUTE(connection.cursor(row_factory=tuple_row), READS).fetchall())
 
@@ -52,7 +52,7 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
         step["name"] = following
 
     def measured(self, sql, params=None, **options):
-        if not isinstance(sql, str) or step["name"] == "template":
+        if not isinstance(sql, str) or step["name"] == "template" or uncountable(sql):
             return EXECUTE(self, sql, params, **options)
         connection, name = self.connection, step["name"]
         before, began = reads(connection), time.perf_counter()
@@ -63,7 +63,8 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
             record[0] += 1
             record[1] += took
             record[2] += max(self.rowcount, 0)
-            record[4] += connection.info.transaction_status == 0  # autocommit: Postgres kept no counters to read
+            # Outside a transaction the server may report and clear its counters in between: then too few are seen.
+            record[4] += connection.info.transaction_status == 0 and any(after.get(t, 0) < n for t, n in before.items())
             for table, n in after.items():
                 if n > before.get(table, 0):
                     record[3][table] += n - before.get(table, 0)
@@ -93,6 +94,7 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
     monkeypatch.setattr(psycopg.Cursor, "execute", measured)
     if state == "none":  # the fixture vacuums and analyzes everything at its end; the pass is measured without that
         monkeypatch.setattr(isolatedPostgres, "settle_maintenance", lambda _url: None)
+    failure = None
     try:
         app = published_library(albums=tracks // 16, tracks_per_album=16)
         mark("loose tracks and maintenance", "problematic pass")
@@ -101,8 +103,9 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
         problematic_index.wait_for_background_work()
         problematic_index.prepare_for_serving(repository)
         mark("problematic pass", "template")
-    except psycopg.errors.QueryCanceled:
-        out(f"  STOPPED: one statement ran for 15 minutes in step {step['name']}")
+    except Exception as error:  # its counts so far are printed first
+        failure = error
+        out(f"  STOPPED in step {step['name']}: {type(error).__name__}")
         mark("stopped", "template")
 
     last = marks[0][1]
@@ -116,9 +119,11 @@ def publication_case(published_library, monkeypatch, capfd, case, limit_minutes)
         chosen |= {key for key, _ in sorted(rows, key=lambda r: -r[1][1])[:4]}
         for key, (calls, took, returned, read, blind) in sorted(rows, key=lambda r: -sum(r[1][3].values())):
             if key in chosen:
-                out(f"    {sum(read.values()):>10} rows read, {returned} returned, {calls} calls ({blind} uncounted), {took:.2f} s, "
+                out(f"    {sum(read.values()):>10} rows read, {returned} returned, {calls} calls ({blind} undercounted), {took:.2f} s, "
                     f"{key[1]}: {key[2][:80]} ... {key[2][-90:]}")
                 out(f"               {dict(read.most_common(4))}")
+    if failure:
+        raise failure
 
 
 @pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])

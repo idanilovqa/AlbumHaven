@@ -25,7 +25,7 @@ from psycopg.rows import tuple_row
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as edits
 from tests.py.test_edits_always_save_postgres import library  # noqa: F401
-from tests.py.rows_probe_support import Report, believes, set_autovacuum, spent_minutes
+from tests.py.rows_probe_support import Report, believes, countable, set_autovacuum, spent_minutes, uncountable
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 # The main question first (old against new read, without statistics, small against large), so a cancelled run answers it.
@@ -35,7 +35,7 @@ as-test:1000:before as-test:1000:now as-test:4000:before as-test:4000:now
 untouched:14000:before:steps untouched:14000:now:steps
 stale:1000:before stale:1000:now stale:4000:before stale:4000:now
 stale-all:1000:before stale-all:1000:now stale-all:4000:before stale-all:4000:now
-as-test:1000:now:notrigger as-test:4000:now:notrigger fresh:1000:before fresh:4000:before
+as-test:1000:now:notrigger as-test:4000:now:notrigger none:1000:now:notrigger none:4000:now:notrigger fresh:1000:before fresh:4000:before
 untouched:4000:before:steps untouched:4000:now:steps as-test:14000:before as-test:14000:now
 """.split()]
 LIMIT_MINUTES = 110
@@ -52,7 +52,7 @@ def short(sql):
 
 
 def reads(connection):
-    if connection.info.transaction_status not in (1, 2):
+    if not countable(connection):
         return {}
     return {name: (seq, idx) for name, seq, idx in EXECUTE(connection.cursor(row_factory=tuple_row), READS).fetchall()}
 
@@ -105,13 +105,13 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
     def measured(self, sql, params=None, **options):
         text = sql if isinstance(sql, str) else None
         connection = self.connection
-        if phase["name"] is None or text is None or threading.get_ident() != main:
+        if phase["name"] is None or text is None or uncountable(text) or threading.get_ident() != main:
             return EXECUTE(self, sql, params, **options)
         flat = short(text)
         if phase["name"] == "insert" and flat.startswith("insert into library.local_"):
             before, began = reads(connection), time.perf_counter()
             lines = [row[0] for row in EXECUTE(psycopg.ClientCursor(connection, row_factory=tuple_row),
-                                               "explain (analyze, buffers, timing off) " + text, params).fetchall()]
+                                               "explain (analyze, buffers) " + text, params).fetchall()]
             took, after = time.perf_counter() - began, reads(connection)
             table = flat.split()[2]
             delta = {k: (v[0] - before.get(k, (0, 0))[0], v[1] - before.get(k, (0, 0))[1]) for k, v in after.items()}

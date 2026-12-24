@@ -28,6 +28,17 @@ class Report:
             print(text, flush=True)
 
 
+def uncountable(sql):
+    """Statements that open, set up or end a transaction: a counting query beside them would change it. They read no rows."""
+    return sql.lstrip().lower().startswith(("set ", "begin", "start transaction", "commit", "rollback"))
+
+
+def countable(connection):
+    """Counters are read also before a transaction's first statement: a backend keeps the counts of its earlier
+    transactions for up to a second, and they would be booked to that statement."""
+    return not connection.closed and connection.info.transaction_status in (0, 1, 2)
+
+
 def spent_minutes():
     return (time.monotonic() - STARTED) / 60
 

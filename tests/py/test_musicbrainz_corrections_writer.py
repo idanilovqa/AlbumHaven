@@ -269,8 +269,19 @@ def saves(monkeypatch):
     return calls
 
 
+class _NoOpenSteps:
+    def recover(self, **_options):
+        return []
+
+
+_STORED_FILE_STEPS = writer_module._file_steps
+
+
 def _writer(monkeypatch, repository, *, enabled=True, now=NOW):
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
+    if writer_module._file_steps is _STORED_FILE_STEPS:
+        # A test that names no file steps has none open: the writer's retry never reaches a database here.
+        monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _NoOpenSteps())
     return MusicBrainzCorrectionsWriter(_app(enabled=enabled), now=lambda: now)
 
 

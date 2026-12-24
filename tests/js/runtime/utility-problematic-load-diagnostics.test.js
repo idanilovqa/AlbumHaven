@@ -56,11 +56,12 @@ test('an empty filtered window advances the bounded owner before declaring no ma
 });
 
 test('virtual paging advances server, album, and Artist owners for settled searches', () => {
-  const nearEndStart = rendererSource.indexOf('onNearEnd: () => {');
-  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 500);
+  const nearEndStart = rendererSource.indexOf('onNearEnd: (');
+  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 700);
+  // Between the search's page and the list's pages stands only the failed-page rule: a render does not ask again.
   assert.match(
     nearEndSource,
-    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
+    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*(?:\/\/[^\n]*\s*)*if \(state\.utility\.problematicPageLoadFailed === true && !scrolled\) return;\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
   );
   assert.doesNotMatch(
     rendererSource,

@@ -180,7 +180,7 @@ class OrderedCoverSourceIdentityOwner:
             return self._connect()
         from music_app.services.postgres_connections import leased_connection
 
-        # One background-pool lease for the owner's life, never a request connection.
+        # A background-pool lease for one pass, never a request connection.
         return leased_connection(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""), workload="background")
 
     def run_pass(self, connection: Any) -> None:
@@ -201,10 +201,12 @@ class OrderedCoverSourceIdentityOwner:
             self._progress(progress_fields())
 
     def _run(self) -> None:
-        try:
-            with self._connection() as connection:
-                wait = 0.0
-                while not self._stop.wait(wait):
+        wait, leased = 0.0, False
+        while not self._stop.wait(wait):
+            try:
+                # Leased per pass and returned before the idle wait: the job platform shares this pool.
+                with self._connection() as connection:
+                    leased = True
                     try:
                         self.run_pass(connection)
                         wait = IDLE_SECONDS
@@ -212,8 +214,12 @@ class OrderedCoverSourceIdentityOwner:
                         connection.rollback()
                         self._logger.exception("Cover source identities were not recorded; retrying later.")
                         wait = FAILED_RETRY_SECONDS
-        except Exception:
-            self._logger.exception("Cover source identity owner stopped: the database was unavailable.")
+            except Exception:
+                if not leased:
+                    self._logger.exception("Cover source identity owner stopped: the database was unavailable.")
+                    return
+                self._logger.exception("Cover source identities could not lease a connection; retrying later.")
+                wait = FAILED_RETRY_SECONDS
 
     def start(self) -> None:
         if self._config.get("SHARED_LIBRARY_BROWSE_ONLY") or self._thread is not None:

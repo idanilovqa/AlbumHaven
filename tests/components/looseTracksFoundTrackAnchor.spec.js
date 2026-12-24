@@ -82,6 +82,36 @@ test('a cleared search leaves the found loose track whole inside the list, every
   expect(errors).toEqual([]);
 });
 
+// The late layout, forced: the browser does not move the list itself when content above the found track changes
+// height (overflow-anchor: none, which is how an engine without scroll anchoring behaves), and every row is drawn
+// at its real height once the found track has been revealed and flashes. At least forty of the seventy rows above
+// it still have their estimated height then, 16 px more each: far more than the half list between the track and
+// the list's top edge.
+test('rows above the found track drawn after its reveal leave it whole inside the list', async ({ page }) => {
+  const errors = await mount(page);
+  await page.addStyleTag({ content: '#non-album-modal .non-album-modal-table-wrap { overflow-anchor: none; }' });
+  const rows = page.locator('#non-album-modal [data-track-row-path]');
+  const found = page.locator(`#non-album-modal [data-track-row-path="${FOUND.path}"]`);
+  await page.evaluate(title => showLooseTracks(title), FOUND.title);
+  await expect(rows).toHaveCount(1);
+  await settledLayout(page);
+  await page.evaluate(() => showLooseTracks(''));
+  await expect(rows).toHaveCount(TRACKS.length);
+  await expect(found).toHaveClass(/album-track-table__row--found/);
+  await page.addStyleTag({ content: '[data-track-row-path] { content-visibility: visible !important; }' });
+  const seen = await settledLayout(page);
+  const where = JSON.stringify(seen);
+
+  await expect(page.locator('#non-album-modal-header'), where).toContainText('Loose Tracks');
+  await expect(found.locator('.album-track-table__title'), where).toContainText(FOUND.title);
+  await expect(found, where).toBeInViewport({ ratio: 1 });
+  expect(seen.rowTop, `the row starts at or below the list's top edge, ${where}`).toBeGreaterThanOrEqual(seen.listTop);
+  expect(seen.rowBottom, `the row ends at or above the list's bottom edge, ${where}`).toBeLessThanOrEqual(seen.listBottom);
+  expect(seen.topEdgeShows, `nothing covers the row's top edge, ${where}`).toBe(true);
+  expect(seen.bottomEdgeShows, `nothing covers the row's bottom edge, ${where}`).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('the user scrolling away from the found track is not brought back when the list is laid out later', async ({ page }) => {
   const errors = await mount(page);
   const found = page.locator(`#non-album-modal [data-track-row-path="${FOUND.path}"]`);

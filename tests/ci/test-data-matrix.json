@@ -118843,6 +118843,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/looseTracksFoundTrackAnchor.spec.js",
+    "case": "rows above the found track drawn after its reveal leave it whole inside the list",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "rows-above-the-found-track-drawn-after-its-reveal-leave-it-whole-inside-the-list"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/smallAlertOverlay.spec.js",
     "case": "Cover Look Up LOCAL heading: a 1-line SmallAlert overlays the page and opens straight to its final size",
     "profile": null,

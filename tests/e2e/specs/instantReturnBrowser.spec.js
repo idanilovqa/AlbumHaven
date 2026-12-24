@@ -7,8 +7,8 @@ import { GalleryActions } from '../actions/index.js';
 import { GalleryPage, NavigationPanel } from '../poms/index.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
-  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, recordOfflineLine,
-  requestedAlbumKeys, slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
+  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, readAppliedViewEvidence,
+  recordOfflineLine, requestedAlbumKeys, slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
@@ -232,7 +232,14 @@ test(`FTC-IAR-W10 offline, reloading an artist opened online shows that artist's
     await target.goto(unseenUrl.href, { waitUntil: 'load' });
     expectTimingBudget(expect, Date.now() - targetStarted, UNREACHABLE_VIEW_BUDGET, `page load of ${unseen} offline`);
     const targetGallery = new GalleryPage(target, testInfo);
-    await expect(targetGallery.unreachable).toBeVisible();
+    // On failure only: what put another view on screen (run 51597427765 kept nothing that says).
+    await expect(targetGallery.unreachable).toBeVisible().catch(async (error) => {
+      await testInfo.attach('ftc-iar-w10-applied-view-evidence', {
+        body: JSON.stringify(await readAppliedViewEvidence(targetGallery), null, 2),
+        contentType: 'application/json',
+      });
+      throw error;
+    });
     await expect(targetGallery.galleryContextName).toHaveText(unseen);
     await expect(targetGallery.unreachableTitle).toHaveText('Offline');
     await expect(targetGallery.unreachableDetail).toHaveText(`Can't load ${unseen}, check your network or try again later`);

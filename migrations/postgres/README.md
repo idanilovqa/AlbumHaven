@@ -1071,3 +1071,13 @@ attempts at a failed root. Normal saves keep the table to a few small rows, so
 the visits are short, and vacuum never blocks a reservation. The migration
 changes settings only and no rows. Rollback: reset the two settings on the
 table.
+
+Migration `0491_keep_relation_indexes_without_pending_lists.sql` turns GIN fast update off for the eight array
+GIN indexes of `library.local_relation_album_facts`, `library.local_relation_projection_entries` and
+`library.local_relation_compatibility_entries` (0108, 0111) and flushes their pending lists once. The trigram
+index `local_relation_alias_names_folded_trgm_idx` (0341) keeps its pending list: a publication never looks
+values up through it, and its writes cost more without one. A
+relation publication looks each name and connection key up through these indexes and rewrites the rows of
+the albums it publishes; with fast update, every lookup also read all that was written since the last
+vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
+exclusively until the migration commits. For rollback, the setting can stay.

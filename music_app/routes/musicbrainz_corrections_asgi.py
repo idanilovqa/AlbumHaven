@@ -30,6 +30,7 @@ from music_app.services.musicbrainz_corrections import (
     build_musicbrainz_correction_service,
 )
 from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
+from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
 from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
 from music_app.services.move_planner import safe_path_name
@@ -247,6 +248,10 @@ async def decide_rows(action: str, request: Request):
     if action == "approve" and rows and any(row["field"] == SPLIT_FIELD for row in rows) \
             and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
         raise HTTPException(403, "Splitting files is not allowed here.")
+    # A conversion replaces files with new ones, as a split does.
+    if action == "approve" and rows and any(row["field"] == CONVERT_FIELD for row in rows) \
+            and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        raise HTTPException(403, "Converting files is not allowed here.")
     if action == "approve" and rows and any(row["field"] in (CUE_FIELD, CUE_REPLACE_FIELD) for row in rows) \
             and not allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES):
         raise HTTPException(403, "Writing files is not allowed here.")
@@ -264,6 +269,19 @@ async def get_split_plan(album_key: str, request: Request, part: int = 0):
     plan = await _call(request, "split_plan", album_key=album_key, part=part)
     if not isinstance(plan, Mapping):
         raise HTTPException(404, "This album has no file to split.")
+    return plan
+
+
+@router.get("/convert-plan")
+async def get_convert_plan(album_key: str, request: Request):
+    """The files a file-by-file conversion of the album makes ({formats, format, dsd, files: [{name, new_name,
+    length_seconds}]}), for its Convert dialog."""
+    await _require_current_library_owner(request)
+    if not 0 < len(album_key.strip()) <= 1024 or "\x00" in album_key:
+        raise HTTPException(400, "Invalid data correction request.")
+    plan = await _call(request, "conversion_plan", album_key=album_key)
+    if not isinstance(plan, Mapping):
+        raise HTTPException(404, "This album has no file to convert.")
     return plan
 
 

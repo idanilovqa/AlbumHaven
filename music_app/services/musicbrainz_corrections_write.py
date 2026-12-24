@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 
 from music_app.services.cue_corrections import EDITABLE_METADATA_FIELDS as CUE_TRACK_FIELDS
 # An album in one file: its CUE sheet and split rows are file steps of their own (musicbrainz_one_file_steps).
+from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
 
 # A correction row's field as the Edit Tags field it writes.
@@ -53,7 +54,7 @@ def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, obj
     # a found track's folder row its own move.
     rows = [row for row in album.get("rows") or ()
             if (wanted is None or row_identity(row) in wanted) and row.get("kind") != "broken_file"
-            and row["field"] not in (BONUS_DISC_FIELD, "folder", *ONE_FILE_FIELDS)]
+            and row["field"] not in (BONUS_DISC_FIELD, "folder", CONVERT_FIELD, *ONE_FILE_FIELDS)]
     tracks = list(album.get("tracks") or ())
     updates: dict[str, dict[str, object]] = {}
     for row in rows:

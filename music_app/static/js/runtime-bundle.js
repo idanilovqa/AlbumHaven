@@ -59143,6 +59143,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
   // An album held as one file of its whole release, approved from its Split: a split (MP3, disc image), else a CUE sheet.
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
+  // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
+  files_convert: 'Album in a rare lossless format: conversion suggested',
   whole_album: 'Whole albums to review',
   other_tags: 'Other tags',
 });
@@ -59277,7 +59279,7 @@ const editsQueueRowId = (row) => JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) =
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', bonus_disc: 'Bonus disc' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
 const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
@@ -59343,20 +59345,26 @@ function editsQueueSelectedRows() {
 function editsQueueAllApproved() {
   const pages = (editsQueue.sections.review || []).map((group) => [group, editsQueue.pages[`review:${group.kind}`]]);
   if (!pages.every(([group, page]) => page && page.nextAfter === null && page.rows.length === group.rows)) return false;
-  // An album in one file is approved from its Split dialog, never by Approve all.
-  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOneFileRow(row));
+  // A row with a dialog of its own (a split, a conversion) is approved there, never by Approve all.
+  const approvable = pages.flatMap(([, page]) => page.rows).filter((row) => !isOwnDialogRow(row));
   return approvable.length > 0 && approvable.every((row) => row.state === 'approved');
 }
 
-// Whether Approve all has a row to approve: a waiting kind other than an album in one file.
+// Whether Approve all has a row to approve: a waiting kind other than one approved from its own dialog.
 function editsQueueHasApprovable() {
-  return (editsQueue.sections.review || []).some((group) => !EDITS_QUEUE_ONE_FILE_KINDS.has(group.kind));
+  return (editsQueue.sections.review || []).some((group) => !isOwnDialogRow(group));
 }
 
 // An album held as one file: split into files, or (a file the app does not cut) given a CUE sheet.
 const EDITS_QUEUE_ONE_FILE_KINDS = new Set(['one_file_split', 'one_file_cue']);
 function isOneFileRow(row) {
   return EDITS_QUEUE_ONE_FILE_KINDS.has(row.kind);
+}
+// An album's files in a rare lossless format, converted file by file.
+const EDITS_QUEUE_CONVERT_KIND = 'files_convert';
+// A row (or a group, by its kind) decided in a dialog of its own: Split, or Convert.
+function isOwnDialogRow(row) {
+  return isOneFileRow(row) || row.kind === EDITS_QUEUE_CONVERT_KIND;
 }
 
 function buildEditsQueueApproveHtml(label, approved, attributes) {
@@ -59391,10 +59399,12 @@ function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') return buildStatusBadgeHtml({ label: 'Undone', size: 'small' });
   // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
   // files, a CUE sheet writes one.
+  // A conversion replaces files with new ones, as a split does.
+  const converts = row.kind === EDITS_QUEUE_CONVERT_KIND;
   const oneFile = isOneFileRow(row);
-  const needed = row.kind === 'one_file_split' ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
-  const decide = oneFile && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
-    : buildEditsQueueApproveHtml(oneFile ? 'Split' : 'Approve', row.state === 'approved',
+  const needed = row.kind === 'one_file_split' || converts ? EDITS_QUEUE_MOVE_ACTION : 'library.files.edit_tags';
+  const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
+    : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id });
   const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
   // Undoing a written CUE sheet removes a file: only where writing files is allowed.
@@ -59457,6 +59467,18 @@ function buildOneFileChangeHtml(row) {
   const change = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
     to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` });
   return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
+}
+
+// The format a conversion makes, as its row and dialog name it: the library's "Convert rare lossless formats to".
+function editsQueueConvertedFormat(format = editsQueue.settings?.rare_lossless_format) {
+  return format === 'mp3' ? 'MP3' : 'FLAC';
+}
+
+// An album's files in a rare lossless format: how many become files in the library's chosen format.
+function buildConvertChangeHtml(row) {
+  const count = Number(row.proposed_value);
+  return window.AlertComponent.buildAlertLabelChangeHtml({ from: `${count} ${count === 1 ? 'file' : 'files'}`,
+    to: editsQueueConvertedFormat() });
 }
 
 // A found track's folder change: from the shared folder to a new one (its track column shows its release place).
@@ -59551,7 +59573,8 @@ function editsQueueTableRow(row, { moves = false } = {}) {
       : row.kind === 'release_folder' ? buildFolderChangeHtml('In a shared folder')
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
-            : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
+            : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
+              : window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value, to: row.proposed_value });
   // The user's own Edit Tags save says so after its change.
   const mark = row.save_id ? 'Manual edit' : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
@@ -60302,7 +60325,8 @@ async function sendEditsQueueChange(url, options, failure) {
 async function setEditsQueueAutoSubmit(on) {
   const payload = await sendEditsQueueChange('/api/musicbrainz/corrections/settings',
     { method: 'PUT', body: JSON.stringify({ auto_submit_bulks: on }) }, 'Auto submit bulks could not be saved.');
-  if (payload?.settings) editsQueue.settings = payload.settings;
+  // A saved setting answers with its own fields: the rest (the library's conversion format) stay as read.
+  if (payload?.settings) editsQueue.settings = { ...editsQueue.settings, ...payload.settings };
   renderUtilityEditsQueue();
 }
 
@@ -60477,6 +60501,57 @@ async function confirmEditsQueueSplit(row) {
   }
 }
 
+// How a conversion makes its new files, as its dialog says: in the library's "Convert rare lossless formats to"
+// choice. DSD has no PCM form to keep exactly: its FLAC files are 24-bit PCM.
+const EDITS_QUEUE_CONVERT_FORMATS = {
+  flac: ['FLAC files, without quality loss', 'a FLAC file, without quality loss'],
+  dsd: ['24-bit FLAC files', 'a 24-bit FLAC file'],
+  mp3: ['MP3 files (320 kbps), with some quality loss', 'an MP3 file (320 kbps), with some quality loss'],
+};
+
+// A conversion is decided in its own dialog, each file listed with its new file: Approve (the next Write to files
+// converts them), or on an approved conversion Unapprove (it is a suggestion again). Cancel leaves the row as it was.
+async function confirmEditsQueueConversion(row) {
+  let plan;
+  try {
+    plan = await readEditsQueueJson(`/api/musicbrainz/corrections/convert-plan?album_key=${encodeURIComponent(row.album_key)}`);
+    if (!Array.isArray(plan?.files) || !plan.files.length) throw new Error('This album has no file to convert.');
+  } catch (error) {
+    showToast(error?.message || 'The conversion could not be read.', 'error', 3200);
+    return;
+  }
+  const length = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const table = buildCompactDataTable({
+    id: 'edits-queue-convert-files', ariaLabel: 'Files',
+    columns: '40px minmax(0,1fr) minmax(0,1fr) 70px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'file', label: 'File' }, { key: 'made', label: 'New file' },
+      { key: 'length', label: 'Length' }],
+    // On a phone the columns narrow so the names wrap within the dialog instead of scrolling it sideways.
+    headers: 'visible', density: 'compact', overflow: 'local', frame: 'none', mobile: 'grouped',
+    mobileColumns: '28px minmax(0,1fr) minmax(0,1fr) 44px',
+    rows: plan.files.map((file, index) => ({ key: String(index + 1), cells: { number: escapeHtml(String(index + 1)),
+      file: escapeHtml(file.name), made: escapeHtml(file.new_name),
+      length: escapeHtml(length(Number(file.length_seconds) || 0)) } })) });
+  const approved = row.state === 'approved';
+  const count = plan.files.length;
+  const one = count === 1;
+  const made = EDITS_QUEUE_CONVERT_FORMATS[plan.dsd && plan.format === 'flac' ? 'dsd' : plan.format]
+    || EDITS_QUEUE_CONVERT_FORMATS.flac;
+  const description = one
+    ? `1 ${plan.formats} file is converted to ${made[1]}. The new file keeps its track's tags and cover. `
+      + 'The original file is removed only after the new file is written and checked.'
+    : `${count} ${plan.formats} files are converted to ${made[0]}. Each new file keeps its track's tags and cover. `
+      + 'Each original file is removed only after every new file is written and checked.';
+  const decided = await showAppFormDialog({
+    title: `Convert ${count} ${one ? 'file' : 'files'} to ${editsQueueConvertedFormat(plan.format)}?`,
+    submitLabel: approved ? 'Unapprove' : 'Approve', submitVariant: approved ? 'tonal' : 'primary', buttonSize: 'small',
+    description, contentHtml: table });
+  if (!decided) return;
+  // An approval keeps the format this dialog named, not whatever the setting is later.
+  await decideEditsQueueRows(approved ? 'unapprove' : 'approve', row.members || [row],
+    { splitFormat: !approved && ['flac', 'mp3'].includes(plan.format) ? plan.format : null });
+}
+
 // Undo of a CUE sheet the app wrote: the sheet is removed while it is as written, and the album is one file again.
 async function undoEditsQueueWrittenCue(row) {
   const undone = await sendEditsQueueChange('/api/musicbrainz/corrections/written-cue/undo', { method: 'POST',
@@ -60615,6 +60690,7 @@ function handleMusicBrainzCorrectionEvent(event) {
       if (!row || node.disabled) return;
       if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
       else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
+      else if (action === 'approve' && row.kind === EDITS_QUEUE_CONVERT_KIND) void confirmEditsQueueConversion(row);
       else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
     }],
     ['[data-remove-edits-queue-lookup]', (node) => { if (!node.disabled) void removeEditsQueueLookup(node.getAttribute('data-edits-queue-lookup')); }],

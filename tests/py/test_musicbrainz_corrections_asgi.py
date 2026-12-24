@@ -31,6 +31,7 @@ ROUTES = [
     ("/api/musicbrainz/corrections/settings", "PUT", "library.metadata_matches.review"),
     ("/api/musicbrainz/corrections/move-target", "PUT", "library.files.move"),
     ("/api/musicbrainz/corrections/split-plan", "GET", "library.problems.read"),
+    ("/api/musicbrainz/corrections/convert-plan", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/written-cue/undo", "POST", "library.files.edit_tags"),
     ("/api/musicbrainz/corrections/history/undo", "GET", "library.problems.read"),
     ("/api/musicbrainz/corrections/history/undo", "POST", "library.metadata_matches.review"),
@@ -132,6 +133,12 @@ class Corrections:
         return {"file_name": "Harbor Lights.mp3", "parts": [{"name": "01 - Harbor Gate.mp3", "length_seconds": 185}]} \
             if album_key == "harbor" else None
 
+    def conversion_plan(self, *, album_key):
+        self.calls.append(("conversion_plan", {"album_key": album_key}))
+        return {"formats": "WavPack", "format": "flac", "dsd": False,
+                "files": [{"name": "01 - Tide.wv", "new_name": "01 - Tide.flac", "length_seconds": 185}]} \
+            if album_key == "tide" else None
+
     def save_queue_settings(self, *, auto_submit_bulks, actor_account_id):
         self.calls.append(("save_queue_settings", {"auto_submit_bulks": auto_submit_bulks,
                                              "actor_account_id": actor_account_id}))
@@ -175,6 +182,7 @@ def test_routes_are_registered_with_the_musicbrainz_owner_capabilities():
     ("POST", "/api/musicbrainz/corrections/write/r1/dismiss", None),
     ("POST", "/api/musicbrainz/corrections/notice/dismiss", None),
     ("GET", "/api/musicbrainz/corrections/split-plan?album_key=harbor", None),
+    ("GET", "/api/musicbrainz/corrections/convert-plan?album_key=tide", None),
     ("POST", "/api/musicbrainz/corrections/written-cue/undo", {"album_key": "harbor"}),
     ("GET", "/api/musicbrainz/corrections/history/undo?undo_ref=tags:12", None),
     ("POST", "/api/musicbrainz/corrections/history/undo", {"undo_ref": "tags:12"}),
@@ -716,6 +724,21 @@ def test_approving_a_cue_sheet_needs_the_write_files_capability(field):
     status, _payload = request(app(writer, corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
                                json_body={"section": "review", "rows": [row]})
     assert status == 200
+
+
+def test_the_convert_dialog_reads_the_new_files_of_that_album_alone():
+    corrections = Corrections()
+    status, payload = request(app(corrections=corrections), "GET",
+                              "/api/musicbrainz/corrections/convert-plan?album_key=tide")
+    assert status == 200
+    assert payload["files"] == [{"name": "01 - Tide.wv", "new_name": "01 - Tide.flac", "length_seconds": 185}]
+    assert corrections.calls == [("conversion_plan", {"album_key": "tide"})]
+    status, _payload = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/convert-plan?album_key=lumor")
+    assert status == 404
+    status, _payload = request(app(corrections=corrections), "GET",
+                               "/api/musicbrainz/corrections/convert-plan?album_key=%20")
+    assert status == 400
 
 
 def test_the_split_dialog_reads_the_new_files_of_that_album_alone():

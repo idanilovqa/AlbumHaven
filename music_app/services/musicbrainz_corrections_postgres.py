@@ -30,6 +30,7 @@ from music_app.services.musicbrainz_correction_kinds import (
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
     SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
+from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import release_folder_name
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
@@ -231,7 +232,8 @@ _NOT_LEFT_BEHIND_SQL = """(not exists (select 1 from library.local_track_files l
 _TRACK_FOLDER_JOINS = """
     left join lateral (
       select library.local_file_folder_key(file.private_path) as folder_key,
-             regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id
+             regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id,
+             regexp_replace(file.private_path, '^.*[\\\\/]', '') as file_name
       from library.local_track_files file where file.track_id = tracks.id and file.scan_cache_stale is false
       order by file.id limit 1
     ) track_file on true
@@ -504,7 +506,9 @@ _COMPARE_SQL = f"""
                        -- Its file's folder and that folder's stored audio count, each read by key.
                        'folder_key', track_file.folder_key, 'folder_audio_files', folder_counts.audio_file_count,
                        -- Its folder and that folder's root kind, for an album in more than one folder.
-                       'folder', track_file.folder, 'root_kind', track_root.root_kind)
+                       'folder', track_file.folder, 'root_kind', track_root.root_kind,
+                       -- Its file's name: a rare lossless format is suggested for conversion.
+                       'file_name', track_file.file_name)
                        order by tracks.disc_number, tracks.track_number, tracks.id)
                      from library.local_tracks tracks
                      left join library.local_artists track_artists on track_artists.id = tracks.artist_id
@@ -1177,6 +1181,33 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
       and albums.album_key = %(album_key)s
 """
 
+# What a file-by-file conversion of one album reads (musicbrainz_file_conversion), by the album's key: each song's own
+# file, in album order, the library's format choice and the format its approval kept.
+_CONVERSION_PLAN_SQL = _active_library_cte() + f"""
+    select albums.library_id, albums.album_key, albums.id as album_id,
+           (select settings.settings_payload ->> 'rare_lossless_format' from library.library_root_settings settings
+            where settings.library_id = albums.library_id) as setting_format,
+           (select decision.split_format from library.local_album_musicbrainz_correction_decisions decision
+            where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+              and decision.field = '{CONVERT_FIELD}' and decision.decision = 'approved'
+            order by decision.decided_at desc limit 1) as approved_format,
+           coalesce((select json_agg(json_build_object(
+                       'track_id', tracks.id, 'path', file.private_path,
+                       'duration_seconds', tracks.duration_seconds)
+                       order by tracks.disc_number, tracks.track_number, tracks.id)
+                     from library.local_tracks tracks
+                     join lateral (
+                       select file.private_path from library.local_track_files file
+                       where file.track_id = tracks.id and file.scan_cache_stale is false
+                       order by file.id limit 1
+                     ) file on true
+                     where tracks.album_id = albums.id
+                       and tracks.evidence_source is distinct from 'cue_program'), '[]'::json) as files
+    from library.local_albums albums
+    where albums.library_id = coalesce(%(library_id)s, (select library_id from active_library))
+      and albums.album_key = %(album_key)s
+"""
+
 # How many rows were decided, and their albums.
 _DECIDED_SQL = """
     select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{}'::text[]) as album_keys
@@ -1297,7 +1328,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
                    select library_id, album_key from named where kind = 'track_order')))
         and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
-        and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}')
+        and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)
 """
 # Every row of one Edits Queue section in one of the given states: the albums come from the page index.
@@ -1313,7 +1344,7 @@ _CHOSEN_SECTION_SQL = _active_library_cte() + f"""
         on correction.library_id = queued.library_id and correction.album_key = queued.album_key
       where ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and not {_CLEARED_SQL}
         -- Approve all (and its unapprove) never decides an album in one file: each is decided from its Split dialog.
-        and not (%(approval)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}'))
+        and not (%(approval)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}'))
 """
 
 # Write the shown values (applied or waiting for approval) beside the tag-derived ones
@@ -1410,7 +1441,10 @@ _SYNC_SQL = _active_library_cte() + f"""
 _SETTINGS_SQL = _active_library_cte() + """
     select coalesce(settings.auto_submit_bulks, false) as auto_submit_bulks, settings.changed_at,
            refresh.checked_albums as refresh_checked, refresh.total_albums as refresh_total,
-           measuring.checked as measuring_checked, measuring.total as measuring_total
+           measuring.checked as measuring_checked, measuring.total as measuring_total,
+           -- The library's "Convert rare lossless formats to", as a conversion's row names it.
+           (select chosen.settings_payload ->> 'rare_lossless_format' from library.library_root_settings chosen
+            where chosen.library_id = active_library.library_id) as rare_lossless_format
     from active_library
     left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id
     left join lateral (
@@ -1778,6 +1812,21 @@ class MusicBrainzCorrectionsPostgresRepository:
                 if found.get("file_size_bytes") is not None else None,
                 "album_artist": credited_album_artist(list(_json(found.get("artist_credit")) or [])),
                 "part": int(part), "tracks": tracks, "written": written}
+
+    def conversion_plan(self, *, library_id: int | None, album_key: str) -> dict[str, object] | None:
+        """What a file-by-file conversion of the album reads, or None without the album: its songs' own files in
+        album order ({track_id, path, duration_seconds}; with no ``library_id``, the active library's album) and
+        ``format``, its approval's or else the library's choice."""
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(_CONVERSION_PLAN_SQL, {"library_id": library_id,
+                                                            "album_key": str(album_key)}).fetchone()
+        found = _row_mapping(row) if row is not None else None
+        if not found:
+            return None
+        return {"library_id": int(found["library_id"]), "album_key": str(found["album_key"]),
+                "album_id": int(found["album_id"]),
+                "format": found.get("approved_format") or found.get("setting_format"),
+                "files": list(_json(found.get("files")) or [])}
 
     def bonus_disc_item(self, *, album_key: str, bonus_key: str, value: str) -> dict[str, object] | None:
         """The bonus-disc item of ``album_key`` for ``bonus_key`` (its row's proposed ``value``), as

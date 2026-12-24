@@ -618,3 +618,60 @@ def test_a_stored_album_without_a_release_holds_a_rename_row_for_each_track_unde
         # The rename alone: no broken-file or folder row for an album compared against no release.
         assert [(item["field"], item["disc_number"], item["track_number"], item["current_value"]) for item in rows] == [
             ("album_artist", 0, 0, "Old Name"), ("artist", 1, 1, "Old Name")], state
+
+
+class _CountedCard(dict):
+    """An album card that counts how often its fields are walked."""
+
+    walks = 0
+
+    def items(self):
+        _CountedCard.walks += 1
+        return super().items()
+
+    def values(self):
+        _CountedCard.walks += 1
+        return super().values()
+
+
+class _UnreadList(list):
+    def __iter__(self):
+        raise AssertionError("a list of songs or tree rows holds no album card and is not read")
+
+
+def test_a_gallery_response_reads_its_album_cards_alone_wherever_they_are(monkeypatch):
+    from music_app.services import musicbrainz_correction_display as display
+
+    def card(key):
+        return _CountedCard(key=key, name=key, album_artist="Band", cover={"key": "c", "sizes": [1, 2]})
+
+    primary, family, plain = card("a"), card("b"), card("c")
+    connection = _Connection([{"album_key": key, "corrected_title": f"New {key}"} for key in "abc"])
+    leases = []
+    monkeypatch.setattr(display, "pooled_connection", lambda *args, **kwargs: leases.append((args, kwargs)) or connection)
+    monkeypatch.setattr(display, "_connect", lambda _url: pytest.fail("background work's connections are not used"))
+    songs = _UnreadList([{"key": "t", "name": "Song", "album_artist": "Band"}])
+    payload = {
+        "artist_groups": [{"artist": "Band", "albums": [primary]}, {"artist": "Kin", "albums": [family]}],
+        "primary_artist_groups": [{"artist": "Band", "albums": [primary]}],
+        "family_artist_groups": [{"artist": "Kin", "albums": [family]}],
+        "albums": [plain], "query": "band",
+        "artists_sidebar": songs, "non_album_tracks": songs, "library_non_album_tracks": songs,
+    }
+    _CountedCard.walks = 0
+
+    display.project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, payload)
+
+    assert [entry["display_title"] for entry in (primary, family, plain)] == ["New a", "New b", "New c"]
+    assert connection.queries == [{"album_keys": ["a", "b", "c"]}], "one read per response"
+    assert leases == [(("postgresql://x",), {})], "the request pool, as every request repository"
+    assert _CountedCard.walks == 0, "a card's own fields are not walked"
+
+
+def test_a_list_of_albums_offered_as_choices_gets_its_display_fields():
+    from music_app.services.musicbrainz_correction_display import project_correction_display
+
+    choices = [{"key": "a", "name": "A", "album_artist": "Band"}, {"key": "b", "name": "B", "album_artist": "Band"}]
+    project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://x"}, choices,
+                               connect=lambda _url: _Connection([{"album_key": "b", "corrected_title": "Bee"}]))
+    assert "display_title" not in choices[0] and choices[1]["display_title"] == "Bee"

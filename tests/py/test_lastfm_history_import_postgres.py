@@ -596,3 +596,32 @@ def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothi
     library.queued.clear()
     send()
     assert _waiting(library) == [("Northern Lights", "Overture", False)] and library.queued == []
+
+
+def test_a_play_another_source_settled_keeps_its_song_and_leaves_the_estimate(library):
+    first_overture, _first_other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    second_overture, _second_other = _add_album(library, "Northern Lights", "Dusk", ["Overture", "Harbour"])
+    library.lastfm.plays = [
+        _play(0, "Northern Lights", "Arrival", "Dawn"),
+        *(_play(day, "Northern Lights", "Overture") for day in range(2, 6))]
+    _start(library)
+    _run(library)
+    assert _track_plays(library)[first_overture] == (0, 4)
+
+    with library.owner_connect() as connection:
+        connection.execute(
+            """update integration.lastfm_plays set track_id = %s, evidence = 'foobar'
+               where account_id = %s and evidence = 'ambiguous'
+                 and played_at = (select min(played_at) from integration.lastfm_plays
+                                  where account_id = %s and evidence = 'ambiguous')""",
+            (second_overture, library.account_id, library.account_id))
+        history.rematch_artists(connection, library.account_id, library.library_id,
+                                [history.store.sent_artist_key("Northern Lights")])
+        connection.commit()
+
+    plays = _track_plays(library)
+    assert plays[second_overture] == (1, 0) and plays[first_overture] == (0, 3)
+    # Matching everything again keeps it.
+    _start(library)
+    _run(library)
+    assert _track_plays(library)[second_overture] == (1, 0)

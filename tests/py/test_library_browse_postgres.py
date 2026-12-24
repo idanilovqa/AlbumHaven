@@ -9789,7 +9789,7 @@ def test_postgres_album_detail_payload_loads_tracks_for_album_key(monkeypatch):
         },
         connect=connect,
     )
-    album_details_module.build_scrobbled_play_count_lookup = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+    album_details_module.build_track_play_numbers = lambda *_args, **_kwargs: (_ for _ in ()).throw(
         AssertionError("Postgres album detail payload should use prehydrated scrobble counts.")
     )
     album_details_module.build_track_preference_overlay_lookup = lambda *_args, **_kwargs: (_ for _ in ()).throw(
@@ -10502,7 +10502,7 @@ def test_postgres_album_projections_mark_full_scope_for_incomplete_track_order(m
         "_load_problematic_file_rows",
         lambda **_kwargs: projection_rows,
     )
-    monkeypatch.setattr(album_details_module, "build_scrobbled_play_count_lookup", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(album_details_module, "build_track_play_numbers", lambda *_args, **_kwargs: ({}, {}))
     monkeypatch.setattr(album_details_module, "build_track_preference_overlay_lookup", lambda *_args, **_kwargs: {})
 
     payload = repository.build_album_detail_payload("neal-morse::neal-morse-plays-pink-floyd")
@@ -10647,8 +10647,8 @@ def test_postgres_album_detail_preserves_raw_featured_title_and_projects_track_a
     )
     monkeypatch.setattr(
         album_details_module,
-        "build_scrobbled_play_count_lookup",
-        lambda *_args, **_kwargs: {},
+        "build_track_play_numbers",
+        lambda *_args, **_kwargs: ({}, {}),
     )
     monkeypatch.setattr(
         album_details_module,
@@ -17848,8 +17848,8 @@ def test_postgres_album_detail_batch_loads_private_rating_and_keeps_tag_rating(m
     )
     monkeypatch.setattr(
         album_details_module,
-        "build_scrobbled_play_count_lookup",
-        lambda *_args, **_kwargs: {},
+        "build_track_play_numbers",
+        lambda *_args, **_kwargs: ({}, {}),
     )
     monkeypatch.setattr(
         album_details_module,

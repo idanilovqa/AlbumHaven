@@ -16,6 +16,31 @@ import {
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 
 const CASE_ID = 'FTC-SEARCH-NAV-005A';
+
+// Closing Album Details has two speeds on unchanged code (about 40-60 ms and 135-155 ms across twelve runs).
+// Each timed close prints where its time went: the click and the wait for the hidden dialog as the test saw
+// them, and the page's own input events, the moment the dialog was hidden, its long tasks and long frames.
+// The timed action and its ready check are the same calls as before; the observation starts before the
+// timing and is read after it.
+async function observeAlbumDetailsClose(page, trackModalActions) {
+  const breakdown = await observeInteractionBreakdown(page, { hiddenSelector: trackModalActions.trackModal.dialogSelector });
+  const click = {};
+  return {
+    async clickClose() {
+      click.startedAt = Date.now();
+      await trackModalActions.clickClose();
+      click.endedAt = Date.now();
+    },
+    async print(metric, closeMs) {
+      const timeline = await breakdown.stop();
+      console.log(`[album-close-breakdown] ${metric} ${closeMs} ms ${JSON.stringify({
+        clickStartMs: click.startedAt - timeline.startedAtEpochMs,
+        clickMs: click.endedAt - click.startedAt,
+        ...timeline,
+      })}`);
+    },
+  };
+}
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
 const SEARCH_QUERY = 'Neal Morse';
 const RESONANCE_ALBUM = 'No Hill For A Climber';
@@ -685,11 +710,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: firstAlbumOpenMs,
     });
 
+    const firstAlbumCloseObserved = await observeAlbumDetailsClose(page, trackModalActions);
     const firstAlbumCloseMs = await stepLogger.step('Close the first Neal Morse album details', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        firstAlbumCloseObserved.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -700,6 +724,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the first visible Neal Morse album details',
       timingMs: firstAlbumCloseMs,
     });
+    await firstAlbumCloseObserved.print('nealFirstAlbumCloseMs', firstAlbumCloseMs);
 
     await galleryActions.prepareAlbumDetailsByHeadingAndIndex(EXPECTED_FAMILY.primary, 6);
     const secondAlbumOpenMs = await stepLogger.step('Open the seventh Neal Morse album details view', async () => (
@@ -719,11 +744,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: secondAlbumOpenMs,
     });
 
+    const secondAlbumCloseObserved = await observeAlbumDetailsClose(page, trackModalActions);
     const secondAlbumCloseMs = await stepLogger.step('Close the second Neal Morse album details view', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        secondAlbumCloseObserved.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -734,6 +758,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the second visible Neal Morse album details view',
       timingMs: secondAlbumCloseMs,
     });
+    await secondAlbumCloseObserved.print('nealSecondAlbumCloseMs', secondAlbumCloseMs);
 
     await stepLogger.step('Sample idle memory after the Neal Morse album-details cycle', async () => {
       await artistFamilyLocalReport.recordPeakMemoryCheckpoint({

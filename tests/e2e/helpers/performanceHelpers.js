@@ -41,9 +41,11 @@ export async function collectJsonResponsesDuringAction(page, matchesRequest, act
  * arrived, when its handlers ran, and `durationMs` up to the next paint after them; the browser reports none
  * for an event painted within 16 ms), when each press and click reached the page (`pointerEvents`) and, for
  * `hiddenSelector`, the moments that element's `hidden` changed, so a slow close shows whether the click, the
- * page or the wait was late.
+ * page or the wait was late. For `controlSelector` it notes, frame by frame, each change of that control: another
+ * element in its place, a moved or resized box, or something else under its centre. Those are what Playwright's
+ * click waits for (attached, stable, receives events), so a click that pressed late shows which one it waited on.
  */
-export async function observeInteractionBreakdown(page, { hiddenSelector = '' } = {}) {
+export async function observeInteractionBreakdown(page, { hiddenSelector = '', controlSelector = '' } = {}) {
   const startedAt = Date.now();
   const requests = [];
   const record = (request, failure = '') => {
@@ -65,7 +67,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
   page.on('requestfinished', onFinished);
   page.on('requestfailed', onFailed);
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
-  const browser = await page.evaluateHandle((watchedSelector) => {
+  const browser = await page.evaluateHandle(({ watchedSelector, controlSelector: control }) => {
     const observe = (type, sink, options = {}) => {
       if (typeof PerformanceObserver !== 'function' || !PerformanceObserver.supportedEntryTypes?.includes(type)) return null;
       const observer = new PerformanceObserver((list) => sink.push(...list.getEntries()));
@@ -85,6 +87,28 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
     const onPointerEvent = (event) => pointerEvents.push({ type: event.type, sentAt: event.timeStamp, at: performance.now() });
     const pointerEventTypes = ['mousedown', 'click'];
     pointerEventTypes.forEach((type) => window.addEventListener(type, onPointerEvent, { capture: true, passive: true }));
+    const controlFrames = [];
+    const controlWatch = { frame: 0, node: null, seen: '', frames: 0, longestGap: 0, lastAt: 0 };
+    const readControl = (at) => {
+      const node = document.querySelector(control);
+      const box = node?.getBoundingClientRect();
+      const shown = Boolean(box && box.width > 0 && box.height > 0);
+      const under = shown ? document.elementFromPoint(box.left + (box.width / 2), box.top + (box.height / 2)) : null;
+      const now = {
+        replaced: controlWatch.frames > 0 && node !== controlWatch.node,
+        box: shown ? [box.left, box.top, box.width, box.height].map((value) => Math.round(value * 100) / 100) : null,
+        receivesEvents: Boolean(under && node.contains(under)),
+      };
+      if (controlWatch.lastAt) controlWatch.longestGap = Math.max(controlWatch.longestGap, at - controlWatch.lastAt);
+      controlWatch.lastAt = at;
+      controlWatch.node = node;
+      controlWatch.frames += 1;
+      const seen = JSON.stringify(now);
+      if (seen !== controlWatch.seen && controlFrames.length < 40) controlFrames.push({ at, ...now });
+      controlWatch.seen = seen;
+      controlWatch.frame = controlWatch.frames < 240 ? requestAnimationFrame(readControl) : 0;
+    };
+    if (control) controlWatch.frame = requestAnimationFrame(readControl);
     return {
       tasks,
       frames,
@@ -93,6 +117,8 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
       hiddenObserver,
       pointerEvents,
       stopPointerEvents: () => pointerEventTypes.forEach((type) => window.removeEventListener(type, onPointerEvent, { capture: true })),
+      controlFrames,
+      controlWatch,
       taskObserver: observe('longtask', tasks),
       frameObserver: observe('long-animation-frame', frames),
       // 16 ms is the shortest duration the browser reports for an event.
@@ -100,7 +126,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
       startedAt: performance.now(),
       startedAtEpochMs: performance.timeOrigin + performance.now(),
     };
-  }, hiddenSelector);
+  }, { watchedSelector: hiddenSelector, controlSelector });
   return {
     async stop() {
       page.off('requestfinished', onFinished);
@@ -117,6 +143,7 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
           sample.inputObserver?.disconnect();
           sample.hiddenObserver?.disconnect();
           sample.stopPointerEvents();
+          cancelAnimationFrame(sample.controlWatch.frame);
           return {
             startedAtEpochMs: Math.round(sample.startedAtEpochMs),
             durationMs: since(performance.now()),
@@ -131,6 +158,9 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
               })),
             pointerEvents: sample.pointerEvents.map((event) => ({ type: event.type, sentMs: since(event.sentAt), atMs: since(event.at) })),
             hiddenChanges: sample.hiddenChanges.map((change) => ({ atMs: since(change.at), hidden: change.hidden })),
+            controlFrames: sample.controlFrames.map(({ at, ...frame }) => ({ atMs: since(at), ...frame })),
+            controlFramesSeen: sample.controlWatch.frames,
+            controlLongestFrameGapMs: Math.round(sample.controlWatch.longestGap),
             longTasks: tasks.map((task) => ({ startMs: since(task.startTime), durationMs: Math.round(task.duration) })),
             longFrames: frames.sort((a, b) => b.duration - a.duration).slice(0, 5).map((frame) => ({
               startMs: since(frame.startTime),
@@ -153,6 +183,39 @@ export async function observeInteractionBreakdown(page, { hiddenSelector = '' } 
       } finally {
         await browser.dispose();
       }
+    },
+  };
+}
+
+/**
+ * The page's image requests, from here on. `idle()` resolves once none is in flight, `pending()` counts those in
+ * flight and `started()` all that began. Observes only; nothing is intercepted.
+ */
+export function watchImageRequests(page) {
+  const inFlight = new Set();
+  let waiting = [];
+  let startedCount = 0;
+  const started = (request) => {
+    if (request.resourceType() !== 'image') return;
+    startedCount += 1;
+    inFlight.add(request);
+  };
+  const ended = (request) => {
+    if (!inFlight.delete(request) || inFlight.size) return;
+    waiting.forEach((resolve) => resolve());
+    waiting = [];
+  };
+  page.on('request', started);
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  return {
+    pending: () => inFlight.size,
+    started: () => startedCount,
+    idle: () => (inFlight.size ? new Promise((resolve) => { waiting.push(resolve); }) : Promise.resolve()),
+    stop() {
+      page.off('request', started);
+      page.off('requestfinished', ended);
+      page.off('requestfailed', ended);
     },
   };
 }

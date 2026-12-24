@@ -134,15 +134,19 @@ def _move_switch(assignment):
                       if item.get('type') == 'checkbox' and item['value'] == 'capability.move')
 
 
-def test_move_comes_with_the_owner_role_and_a_saved_direct_grant_stays_granted():
-    """Move music is implemented and in the owner preset alone: the owner role includes it (locked on), a saved direct
-    grant stays checked and editable, and any other role leaves it off."""
+def test_move_comes_with_the_owner_role_alone_and_is_no_switch_of_its_own():
+    """Move music is in the owner preset alone: the owner role includes it (locked on); with any other role it is off
+    and locked, with the reason; a direct grant stored before is shown off and is not sent with the next save."""
+    from music_app.services.capability_assignments import CapabilityAssignment
+
     html, owner = _move_switch(build_assignment(['owner'], []))
     assert 'checked' in owner and 'disabled' in owner and owner['data-explicit-grant'] == 'false'
-    _html, direct = _move_switch(build_assignment([], ['capability.move']))
-    assert 'checked' in direct and 'disabled' not in direct and direct['data-explicit-grant'] == 'true'
-    _html, admin = _move_switch(build_assignment(['admin'], []))
-    assert 'checked' not in admin and 'disabled' not in admin
+    for assignment in (build_assignment(['admin'], []),
+                       CapabilityAssignment((), ('capability.move', 'capability.view'))):
+        other_html, other = _move_switch(assignment)
+        assert 'checked' not in other and 'disabled' in other and other['data-explicit-grant'] == 'false'
+        assert other['data-preset-only-reason'] == other['title'] == 'Comes with the Owner role only.'
+        assert 'Comes with the Owner role only.' in other_html
     assert 'data-unavailable-reason' not in owner and 'Not implemented. Moving music is unavailable.' not in html
 
 

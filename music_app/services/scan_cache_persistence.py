@@ -8582,17 +8582,20 @@ def _persist_blank_album_tag_edit_sql() -> str:
             min(selected_track_files.source_album_id) as source_album_id
           from selected_track_files
         ),
+        -- The album's tracks come by album id alone: materialized, so the library check below is applied to
+        -- these rows and never chooses the index that reads every track of the library.
+        source_album_tracks as materialized (
+          select library.local_tracks.id, library.local_tracks.library_id
+          from library.local_tracks
+          where library.local_tracks.album_id = (select source_album_id from selection_scope)
+        ),
         source_album_track_files as materialized (
-          -- The album's tracks come by album id alone ("offset 0" keeps the library check out of the index
-          -- choice), then each track's files by track id.
           select library.local_track_files.id
           from bootstrap_context
-          join (
-            select tracks.id, tracks.library_id from library.local_tracks tracks
-            where tracks.album_id = (select source_album_id from selection_scope) offset 0
-          ) album_tracks on album_tracks.library_id = bootstrap_context.library_id
+          join source_album_tracks
+            on source_album_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
-            on library.local_track_files.track_id = album_tracks.id
+            on library.local_track_files.track_id = source_album_tracks.id
            and library.local_track_files.scan_cache_stale is false
         ),
         updated_tracks as (

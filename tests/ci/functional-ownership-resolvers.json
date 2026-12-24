@@ -885,6 +885,46 @@
           "track"
         ]
       ]
+    },
+    "integration.lastfm_artist_pages": {
+      "kind": "global"
+    },
+    "integration.lastfm_page_items": {
+      "kind": "global"
+    },
+    "integration.lastfm_similar_artists": {
+      "kind": "global"
+    },
+    "integration.lastfm_artist_tags": {
+      "kind": "global"
+    },
+    "integration.lastfm_refresh_reasons": {
+      "kind": "global"
+    },
+    "integration.lastfm_refresh_lists": {
+      "kind": "global"
+    },
+    "integration.lastfm_request_limit": {
+      "kind": "global"
+    },
+    "integration.lastfm_popularity": {
+      "kind": "aggregate"
+    },
+    "integration.lastfm_artist_page_links": {
+      "owner": [
+        [
+          "artist_id",
+          "artist"
+        ]
+      ]
+    },
+    "integration.lastfm_play_transfers": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
     }
   }
 }

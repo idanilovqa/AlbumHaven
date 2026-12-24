@@ -17,12 +17,14 @@ REQUEST_GAP_SECONDS = 0.25
 
 def take_request_slot(connection: Any) -> float:
     """Reserves the next moment a request may start, for every process sharing the key, and says how many seconds
-    to wait for it (one keyed update)."""
+    to wait for it (one keyed statement; the first request adds the row)."""
     row = connection.execute(
-        """update integration.lastfm_request_limit
-           set next_request_at = greatest(next_request_at, clock_timestamp()) + make_interval(secs => %s)
+        """insert into integration.lastfm_request_limit as pace (only_row, next_request_at)
+           values (true, clock_timestamp() + make_interval(secs => %s))
+           on conflict (only_row) do update
+             set next_request_at = greatest(pace.next_request_at, clock_timestamp()) + make_interval(secs => %s)
            returning extract(epoch from next_request_at - clock_timestamp()) - %s as wait""",
-        (REQUEST_GAP_SECONDS, REQUEST_GAP_SECONDS)).fetchone()
+        (REQUEST_GAP_SECONDS, REQUEST_GAP_SECONDS, REQUEST_GAP_SECONDS)).fetchone()
     connection.commit()
     return max(0.0, float(row["wait"]))
 

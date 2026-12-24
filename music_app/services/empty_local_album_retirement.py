@@ -36,6 +36,8 @@ ALBUM_OWNED_CHILD_TABLES = frozenset(
         "library.album_cover_save_orders",
         # Derived from the album's own saved cover selection (0381); it goes with the album.
         "library.ordered_cover_sources",
+        # Last.fm plays an album's credit moves between two artists (0732): derived, it goes with the album.
+        "integration.lastfm_play_transfers",
     }
 )
 # Tables whose foreign key to library.local_albums may hold a user decision;

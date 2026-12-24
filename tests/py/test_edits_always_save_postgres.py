@@ -24,6 +24,17 @@ ALBUM = "Saved Album"
 
 @pytest.fixture
 def library(watcher_repair_inventory):
+    yield from _library(watcher_repair_inventory, numbered=False)
+
+
+@pytest.fixture
+def numbered_library(watcher_repair_inventory):
+    """``library`` with its tracks numbered 1, 2 and 3, so a blank-Album track has numbered neighbours and keeps
+    its album (infer_blank_album_membership); ``library``'s tracks all carry the entry default, 1."""
+    yield from _library(watcher_repair_inventory, numbered=True)
+
+
+def _library(watcher_repair_inventory, *, numbered):
     """The save leases from the app's connection pool, as production's adapter does, so the drain it queues
     inherits pooled connections, not a fresh connection per call. R4 polls over one connection opened here,
     before any save, so neither a connection opened after the commit nor one per poll counts as gap
@@ -34,6 +45,9 @@ def library(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     fixture.adapter = PostgresScanCacheAdapter(fixture.config)
     fixture.tracks = [fixture.entry(f"Owner/{ALBUM}/{number:02}.flac", album=ALBUM) for number in (1, 2, 3)]
+    if numbered:
+        for number, track in enumerate(fixture.tracks, start=1):
+            track["track_number"] = number
     fixture.seed(*fixture.tracks)
     with isolatedPostgres._connect(fixture.setup_url) as poll_connection:
         poll_connection.autocommit = True
@@ -397,12 +411,32 @@ def _assert_blank_album_track_saved(fixture, guest):
     assert dict(row) == {"title": ALBUM, "album": "", "artist": f"Owner feat. {guest}"}, row
 
 
+def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_track(library, monkeypatch):
+    """A blank Album on a track whose siblings all carry the same number gives no sibling evidence (the owner's
+    rule, infer_blank_album_membership): the save leaves it loose, as a complete build would. Its entry keeps the
+    edit, and the album keeps its other tracks."""
+    fixture = library
+    _hold_background_owners(monkeypatch)
+    edited = fixture.tracks[1]["path"]
+    _blank_album_joint_artist(fixture, "Wick Guest")
+    rows = {row["private_path"]: dict(row) for row in _rows(fixture, """
+        select files.private_path, tracks.album_id, albums.title,
+               files.metadata #>> '{scan_cache,file_entry,album}' as album,
+               files.metadata #>> '{scan_cache,file_entry,artist}' as artist
+        from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+        left join library.local_albums albums on albums.id = tracks.album_id""")}
+    loose = rows.pop(edited)
+    assert (loose["album_id"], loose["album"], loose["artist"]) == (None, "", "Owner feat. Wick Guest"), loose
+    assert {(row["title"], row["album"], row["artist"]) for row in rows.values()} == {(ALBUM, ALBUM, "Owner")}, rows
+    assert len(rows) == 2, rows
+
+
 @pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
-        library, analysed, monkeypatch):
-    """(d)'s edit, a blank Album and a joint credit on a track its siblings keep: the statements stay the same
-    and the rows read stay flat from 1 to 6,001 albums."""
-    fixture = library
+        numbered_library, analysed, monkeypatch):
+    """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
+    same and the rows read stay flat from 1 to 6,001 albums."""
+    fixture = numbered_library
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)
     if not analysed:

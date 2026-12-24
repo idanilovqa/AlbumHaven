@@ -67,7 +67,9 @@ BUILDER_VERSION = "17"
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
 # stored Artist Family. 5: copies at their disc and track number, and incomplete copies linked
 # to their fuller album (copy_folder_links); its backfill first classifies every folder and link.
-DUPLICATE_RESULTS_VERSION = "5"
+# 6: a copy linked to its album (a stray or incomplete copy) keeps its own duplicate mark; results stored by
+# version 5 could lack it.
+DUPLICATE_RESULTS_VERSION = "6"
 # What fills the duplicate results, and the migration that creates them: named by the
 # startup refusal.
 PREPARE_COMMAND = "python scripts/prepare_duplicate_results.py"

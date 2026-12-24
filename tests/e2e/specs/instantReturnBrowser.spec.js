@@ -102,7 +102,7 @@ test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and rec
     expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
 
     // Back online with the server down behind its tunnel: the line says so once a check finds it, and changes
-    // stay off. Not on main until what ended read-only here in 2 of 6 attempts is explained (run 51331017328).
+    // stay off.
     await context.setOffline(true);
     await page.goto(`${relay.origin}${LIBRARY_PATH}`);
     await galleryActions.waitForGalleryReady();

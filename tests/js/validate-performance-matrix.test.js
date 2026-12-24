@@ -52,10 +52,10 @@ test('Edit Tags post-edit target uses the production synthetic-large application
   assert.equal(contractTarget.fixtureProfile, 'synthetic-large-library');
   assert.equal(contractTarget.fixtureMode, 'preloaded-release');
   assert.equal(contractTarget.runnerClass, 'synthetic');
-  assert.deepEqual(performanceTimes['edit-tags-post-edit.tagEditorOpenMs'], {
-    local: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
-    ci: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
-  });
+  // The "ci" budget follows the recorded maximum (tests/js/performance-recorded-maxima.test.js): never more than local.
+  const tagEditorOpen = performanceTimes['edit-tags-post-edit.tagEditorOpenMs'];
+  assert.deepEqual(tagEditorOpen.local, { targetMs: 260, graceMs: 200, hardCeilingMs: 460 });
+  assert.ok(tagEditorOpen.ci.targetMs <= 260 && tagEditorOpen.ci.hardCeilingMs <= 460);
 });
 
 test('Cover Lookup and exact title searches are isolated production synthetic-large targets', () => {
@@ -101,10 +101,8 @@ test('Cover Lookup and exact title searches are isolated production synthetic-la
     'track-title-search.albumVisibleMs',
     'track-title-search.matchingTrackVisibleMs',
   ]) {
-    assert.deepEqual(performanceTimes[metricId], {
-      local: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-      ci: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-    });
+    assert.deepEqual(performanceTimes[metricId].local, { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 });
+    assert.ok(performanceTimes[metricId].ci.targetMs <= 800 && performanceTimes[metricId].ci.hardCeilingMs <= 1200, metricId);
   }
 });
 

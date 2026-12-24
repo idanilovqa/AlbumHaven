@@ -3,6 +3,7 @@
 // The browser suites' times for the CI planner (scripts/ci/plan-browser-suites.cjs). With CI_TIMES_PARTS_DIR set, a
 // suite's Playwright config adds this reporter (withTimesReporter), which writes <suite>.json there: each spec
 // file's summed test time, retries included, and whether every test in it passed (a flaky file gives no sample).
+// A suite a job runs in more than one pass (the component wall-clock specs run alone) adds each pass's files to its part.
 // The job's last step combines its parts into the one report the store merges and the gate verifies:
 //   node scripts/ci/playwright-times-reporter.cjs finish --parts <dir> --job <id> --started-at <iso> --out <file> [--partial]
 // --partial marks a focused (--grep) run: the gate accepts its files left out, and the store takes no sample from it.
@@ -36,7 +37,9 @@ class PlaywrightTimesReporter {
       passed: [...entry.tests.values()].every((outcome) => outcome === 'expected' || outcome === 'skipped'),
     }]));
     fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(path.join(directory, `${this.suite}.json`), `${JSON.stringify({ suite: this.suite, files })}\n`, 'utf8');
+    const part = path.join(directory, `${this.suite}.json`);
+    const earlier = fs.existsSync(part) ? JSON.parse(fs.readFileSync(part, 'utf8')).files : {};
+    fs.writeFileSync(part, `${JSON.stringify({ suite: this.suite, files: { ...earlier, ...files } })}\n`, 'utf8');
   }
 
   printsToStdio() {

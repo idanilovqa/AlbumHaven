@@ -135,3 +135,47 @@ test('every planned browser job calls Playwright\'s CLI with node, never passing
     }
   }
 });
+
+// The component specs that assert elapsed time run alone on one worker after the shared two-worker pass
+// (playwright.component.config.js, PLAYWRIGHT_COMPONENT_STAGE), so a job's time is its shared files spread over the
+// workers plus its alone files one after another.
+test('a job\'s alone files add their summed time after the shared files\' longest worker', () => {
+  const { predict } = require('../../scripts/ci/plan-browser-suites.cjs');
+  const units = ['components:a', 'components:b', 'components:c', 'components:d'];
+  const seconds = { 'components:a': 10, 'components:b': 10, 'components:c': 30, 'components:d': 5 };
+  const setup = { job: 100, switch: 0 };
+  assert.equal(predict(units, seconds, setup, { workers: 2, alone: new Set() }), 130);
+  assert.equal(predict(units, seconds, setup, { workers: 2, alone: new Set(['components:c', 'components:d']) }), 145);
+  assert.equal(predict(['components:c'], seconds, setup, { workers: 2, alone: new Set(['components:c']) }), 130);
+});
+
+test('the components group names its alone files, each a planned spec file, and the plan counts them serially', () => {
+  const { alone } = BROWSER_CONSTRAINTS.components;
+  assert.deepEqual(alone, ['tests/components/dropdownControl.spec.js', 'tests/components/looseTracksNavigationCycles.spec.js',
+    'tests/components/looseTracksPerformance.spec.js']);
+  for (const file of alone) assert.ok(browserSpecFiles('tests/components').includes(file), file);
+  const store = fallback();
+  const plan = planBrowser({ suites: ['components'], store });
+  const job = plan.jobs[0];
+  const measured = Object.keys(store.units).filter((key) => key.startsWith('components:'));
+  const own = (unit) => times.unitSeconds(store, unit, { suite: measured }).seconds;
+  const serial = alone.reduce((sum, file) => sum + own(`components:${file}`), 0);
+  const shared = job.units.filter((unit) => !alone.includes(unit.slice('components:'.length))).map(own);
+  const { lanesSeconds } = require('../../scripts/ci/plan-browser-suites.cjs');
+  assert.equal(job.predicted.usual, Math.round((times.setupSeconds(store, 'components:job') ?? 0) + lanesSeconds(shared, 2) + serial));
+});
+
+test('the component job runs the shared stage and then the alone stage, and fails when either failed', () => {
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
+  const start = workflow.indexOf('- name: Run component tests');
+  const step = workflow.slice(start, workflow.indexOf('- name: Write the job\'s time report', start));
+  const list = (name) => `$${name} = @(node scripts/ci/plan-ci.cjs files --job "components:\${{ matrix.shard }}" --suite components --stage ${name})`;
+  assert.ok(step.includes(list('shared')), 'the shared stage takes its files from the plan');
+  assert.ok(step.includes(list('alone')), 'the alone stage takes its files from the plan');
+  assert.ok(step.indexOf("PLAYWRIGHT_COMPONENT_STAGE = 'shared'") > 0);
+  assert.ok(step.indexOf("PLAYWRIGHT_COMPONENT_STAGE = 'shared'") < step.indexOf("PLAYWRIGHT_COMPONENT_STAGE = 'alone'"));
+  assert.equal(step.split('node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js').length - 1, 2);
+  // Both stages run before the step fails, so one stage's failure does not hide the other's.
+  assert.ok(step.includes('if ($failed.Count) { throw "Component stage failed: $($failed -join \', \')." }'));
+  assert.equal(step.split('throw "Component stage failed').length - 1, 1);
+});

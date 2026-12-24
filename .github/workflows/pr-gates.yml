@@ -816,9 +816,24 @@ jobs:
           BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
           CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
-          $files = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
-          node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @files
+          # Two passes (playwright.component.config.js): the job's files on two workers, then its specs that assert
+          # elapsed time alone on one worker. Both run before the step fails.
+          $shared = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage shared)
+          if ($LASTEXITCODE -ne 0) { throw "Component job ${{ matrix.shard }} has no plan." }
+          $alone = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage alone)
+          if ($LASTEXITCODE -ne 0 -or ($shared.Count + $alone.Count) -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
+          $failed = @()
+          if ($shared.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'shared'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @shared
+            if ($LASTEXITCODE -ne 0) { $failed += 'shared' }
+          }
+          if ($alone.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'alone'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @alone
+            if ($LASTEXITCODE -ne 0) { $failed += 'alone' }
+          }
+          if ($failed.Count) { throw "Component stage failed: $($failed -join ', ')." }
 
       # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
       # the runner's start of the job, for the gate's exactly-once check and the ci_times store.
@@ -4078,10 +4093,22 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
           --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-run-jobs.jsonl"
 
+      # A job main reused did not run here: its minutes come from the list of the run it ran in.
+      - name: List the reused run's jobs
+        if: ${{ steps.reused.outputs.claimed_run != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
+        run: >-
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CLAIMED_RUN/jobs?per_page=100"
+          --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+
       - name: Merge the measured times
         env:
           REUSED_JOBS: ${{ steps.reused.outputs.jobs }}
           REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -4094,6 +4121,8 @@ jobs:
           --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --summary "$GITHUB_STEP_SUMMARY"
           --run-jobs "$RUNNER_TEMP/ci-run-jobs.jsonl"
+          --reused-run-jobs "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+          --claimed-run "$CLAIMED_RUN"
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--plan "$RUNNER_TEMP/ci-plan/ci-plan.json"' || '' }}
 
       - name: Save the measured times
@@ -4498,6 +4527,19 @@ jobs:
           node scripts/ci/flake-report.cjs --artifacts="$reports" --history=tests/ci/flake-history.json \
             --output="$RUNNER_TEMP/flake-report" --run-id="$GITHUB_RUN_ID" --branch="$GITHUB_HEAD_REF" \
             --summary="$GITHUB_STEP_SUMMARY"
+
+      # Report only: this run's measured times that left TARGET MET, each beside its value in the last recorded run and
+      # its recorded maximum (tests/ci/performance-recorded-maxima.json), read from the performance results the flake
+      # report downloaded. It never changes this job's conclusion: a time over its hard ceiling fails in its own job.
+      - name: Report the measures that left TARGET MET
+        if: ${{ !cancelled() && steps.flake_report.conclusion != 'skipped' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: >-
+          node scripts/ci/performance-recorded-maxima.cjs report
+          --artifacts "$RUNNER_TEMP/flake-report-inputs"
+          --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Upload flake report
         if: ${{ !cancelled() && steps.flake_report.outcome == 'success' }}

@@ -56,6 +56,8 @@ async function loadProblematicFiles(force = false, options = {}) {
   }
   state.utility.problematicArtistHasMore = !refreshesShownList;
   state.utility.problematicArtistNextCursor = '';
+  state.utility.problematicPageLoadFailed = false;
+  state.utility.problematicPageFailureToasted = {};
   const requestToken = Number(state.utility.problematicSummaryRequestToken || 0) + 1;
   state.utility.problematicSummaryRequestToken = requestToken;
   if (shouldRender() && !navigationOwnsRendering()) renderProblematicFilesTab();
@@ -326,6 +328,38 @@ async function loadProblematicFiles(force = false, options = {}) {
 
 let problematicServerSearchTimer = 0;
 
+function renderProblematicFilesTabIfOpen() {
+  if (state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
+}
+
+// A later page of the list (albums or Artist rows) that could not be read. Its rows are missing and nothing is
+// loading, so the list's end says so in the words a failed first page uses, with that failure's toast, where it
+// said "Loading more results…". Nothing asks again by itself: the next scroll to the list's end does. The text
+// is the standing signal, so an owner ('albums' or 'artists') toasts for the first failure of a streak only; a
+// page of its own that arrives (endProblematicPageFailureStreak) or reading the list again ends the streak.
+function noteProblematicPageLoadFailed(owner) {
+  state.utility.problematicPageLoadFailed = true;
+  const toasted = state.utility.problematicPageFailureToasted || {};
+  if (!toasted[owner]) {
+    state.utility.problematicPageFailureToasted = { ...toasted, [owner]: true };
+    showToast('Unable to load problematic files.', 'error', 3200);
+  }
+  renderProblematicFilesTabIfOpen();
+}
+
+function endProblematicPageFailureStreak(owner) {
+  if (state.utility.problematicPageFailureToasted?.[owner]) {
+    state.utility.problematicPageFailureToasted = { ...state.utility.problematicPageFailureToasted, [owner]: false };
+  }
+}
+
+// A page request starting after such a failure: the list's end says "Loading more results…" again.
+function clearProblematicPageLoadFailure() {
+  if (!state.utility.problematicPageLoadFailed) return false;
+  state.utility.problematicPageLoadFailed = false;
+  return true;
+}
+
 async function loadNextProblematicArtistPage() {
   const summaryToken = Number(state.utility.problematicSummaryRequestToken || 0);
   const activeRequest = state.utility.problematicArtistLoadPromise;
@@ -335,15 +369,21 @@ async function loadNextProblematicArtistPage() {
   ) return activeRequest;
   if (state.utility.problematicArtistHasMore === false) return null;
   const cursor = String(state.utility.problematicArtistNextCursor || '');
+  const asksAgain = clearProblematicPageLoadFailure();
+  let failed = false;
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?artists=true&limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       if (Number(state.utility.problematicSummaryRequestToken || 0) !== summaryToken) return null;
       const { summaryItems } = validateProblematicSummaryPayload(data);
+      endProblematicPageFailureStreak('artists');
       const known = new Set((state.utility.problematicArtistItems || []).map((item) => String(item?.key || '')));
       const additions = summaryItems.filter((item) => item?.key && !known.has(String(item.key)));
       const changed = additions.length > 0 || data.cursor_restarted === true;
@@ -364,13 +404,17 @@ async function loadNextProblematicArtistPage() {
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files artist page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicArtistLoadPromise === request) state.utility.problematicArtistLoadPromise = null;
+      // A list read again since owns its own pages; this page's failure is not its failure.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === summaryToken) noteProblematicPageLoadFailed('artists');
     }
   })();
   request.problematicSummaryRequestToken = summaryToken;
   state.utility.problematicArtistLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 
@@ -391,12 +435,17 @@ async function loadNextProblematicFilesPage() {
   const cursor = String(state.utility.problematicNextCursor || '');
   let answered = false;
   let dropped = false;
+  let failed = false;
+  const asksAgain = clearProblematicPageLoadFailure();
   const request = (async () => {
     try {
       const response = await fetch(`/utilities/problematic-files?limit=50&cursor=${encodeURIComponent(cursor)}`, {
         headers: { Accept: 'application/json' },
       });
-      if (!response.ok) return null;
+      if (!response.ok) {
+        failed = true;
+        return null;
+      }
       const data = await response.json();
       // A refresh started since (a new token) or committed since (a new cursor) owns the list now: rows read
       // after this page's cursor would skip the rows between the refreshed list's end and it (FTC-UTIL-PROBLEMS-009).
@@ -423,18 +472,24 @@ async function loadNextProblematicFilesPage() {
         ]));
       }
       answered = true;
+      endProblematicPageFailureStreak('albums');
       return additions;
     } catch (error) {
       console.warn('[AlbumHaven][Utilities] Problematic Files page failed.', error);
+      failed = true;
       return null;
     } finally {
       if (state.utility.problematicPageLoadPromise === request) state.utility.problematicPageLoadPromise = null;
+      // As for a dropped answer: a list read again since, or already past this cursor, owns its own pages.
+      if (failed && Number(state.utility.problematicSummaryRequestToken || 0) === requestToken
+          && String(state.utility.problematicNextCursor || '') === cursor) noteProblematicPageLoadFailed('albums');
       // Rendered once the page is no longer in flight, so a list still at its end asks for the next one,
       // from the current cursor when this answer was dropped (a refresh still loading renders when it lands).
       if ((answered || (dropped && !state.utility.loading)) && state.utility.activeTab === 'problematic-files' && isUtilityModalOpen()) renderProblematicFilesTab();
     }
   })();
   state.utility.problematicPageLoadPromise = request;
+  if (asksAgain) renderProblematicFilesTabIfOpen();
   return request;
 }
 

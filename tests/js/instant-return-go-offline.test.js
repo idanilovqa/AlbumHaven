@@ -33,3 +33,41 @@ test('FTC-IAR-W12 opens its offline tab only after the worker is offline', () =>
   const tab = source.indexOf('await page.context().newPage();');
   assert.ok(offline > 0 && tab > offline);
 });
+
+// FTC-IAR-W10's failure-only read, run against a stand-in document: what it reports, and that a read that fails
+// (a closed tab) is reported instead of replacing the failure being explained.
+test('the applied-view evidence names the copy mark, the applied views and the view answers', async () => {
+  const { readAppliedViewEvidence } = await import('../e2e/helpers/instantReturnHelpers.js');
+  const marker = { content: 'cache', 'data-view-missing': '1' };
+  const document = { body: { hasAttribute: () => false } };
+  const resources = [
+    { name: 'http://localhost:5000/static/app.js', startTime: 3, duration: 4 },
+    { name: 'http://localhost:5000/view-data?artist=Kept', startTime: 41.6, duration: 9.2, responseStatus: 200, transferSize: 0, workerStart: 40 },
+  ];
+  const sandbox = {
+    document,
+    window: { location: { href: 'http://localhost:5000/albums?artist=Unseen' }, AlbumHavenAppCopy: { viewMissing: true } },
+    state: { ui: { viewStateRevision: 2 } },
+    performance: { getEntriesByType: (type) => (type === 'resource' ? resources : []) },
+  };
+  const galleryPage = {
+    appCopyMarker: { evaluateAll: async (read) => read([{ getAttribute: (name) => marker[name] ?? null }]) },
+    page: { evaluate: async (read) => require('node:vm').runInNewContext(`(${read})()`, sandbox) },
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(await readAppliedViewEvidence(galleryPage))), {
+    appCopyMarker: { content: 'cache', viewMissing: '1', unanswered: null },
+    address: 'http://localhost:5000/albums?artist=Unseen',
+    viewMissingAtBoot: true,
+    unreachableViewApplied: false,
+    viewStateRevision: 2,
+    viewAnswers: [{
+      url: 'http://localhost:5000/view-data?artist=Kept', startMs: 42, durationMs: 9, status: 200, transferSize: 0, throughWorker: true,
+    }],
+  });
+
+  const closed = async () => { throw new Error('Target page, context or browser has been closed'); };
+  assert.deepEqual(await readAppliedViewEvidence({ appCopyMarker: { evaluateAll: closed }, page: { evaluate: closed } }), {
+    appCopyMarker: { readFailed: 'Target page, context or browser has been closed' },
+    readFailed: 'Target page, context or browser has been closed',
+  });
+});

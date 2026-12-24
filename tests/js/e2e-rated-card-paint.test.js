@@ -52,7 +52,7 @@ test('a rating found before its card is drawn again has no card to be read again
 }));
 
 test('the first rated card and its rating are read together, from the cards as they are drawn now', async () => {
-  const { readFirstRatedCardPaint } = await import('../e2e/helpers/ratedCardPaint.js');
+  const { readFirstRatedCardPaint } = await import('../e2e/poms/mobilePolishPage.js');
   withPageGlobals(() => {
     const unrated = card(ratingRow(0, 'rgb(1, 1, 1)'));
     const rated = card(ratingRow(0, 'rgb(2, 2, 2)'), ratingRow(8, 'rgb(255, 255, 255)'));

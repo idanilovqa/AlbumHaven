@@ -61,8 +61,8 @@ def _entries(fixture, albums, title="Title", tracks=1):
     return entries
 
 
-def _save(fixture, entries, *, before_commit=None, by_table=None, **options):
-    """A full scan's save on a connection of its own; the rows its transaction read (into `by_table`, per table)."""
+def _save(fixture, entries, *, before_commit=None, **options):
+    """A full scan's save on a connection of its own; the rows its transaction read."""
     from music_app.services import postgres_connections
 
     postgres_connections.close_pools()
@@ -72,10 +72,6 @@ def _save(fixture, entries, *, before_commit=None, by_table=None, **options):
         rows.append(int(connection.execute(
             """select sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)) as read
                from pg_stat_xact_user_tables where schemaname = 'library'""").fetchone()["read"]))
-        if by_table is not None:
-            by_table.update({row["relname"]: int(row["read"]) for row in connection.execute(
-                """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
-                   from pg_stat_xact_user_tables where schemaname = 'library'""").fetchall()})
         if before_commit is not None:
             before_commit(connection)
 
@@ -122,7 +118,7 @@ def _start_over(fixture):
 
 
 @pytest.mark.parametrize("state", ["never analyzed", "analyzed at one album"])
-def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library, state):
+def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library, state, record_property):
     """2,000 albums read 8.2 million rows (never analyzed) and 74 million (analyzed at one album) before 0486."""
     _know_one_album(still_library, state)
     before = _analyzes(still_library)
@@ -137,6 +133,7 @@ def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library,
     larger_refreshes = {table: count - before[table] for table, count in _analyzes(still_library).items()}
 
     print(f"first scan, {state}: {smaller} rows read at 1,000 albums, {larger} at 2,000; refreshes {refreshes}")
+    record_property("rows_read_at_1000_and_2000_albums", f"{smaller} {larger}")
     assert smaller <= 1_500_000
     assert larger - smaller <= 200 * 1_000, "each further album costs a fixed number of rows"
     assert set(refreshes.values()) == {MOST_REFRESHES}
@@ -145,7 +142,8 @@ def test_live_a_first_scan_reads_a_fixed_number_of_rows_per_album(still_library,
 
 
 @pytest.mark.parametrize("first_save", ["refreshed", "could not refresh"])
-def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_per_album(still_library, first_save):
+def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_per_album(
+        still_library, first_save, record_property):
     """1,000 albums read a billion rows in 97 s before 0486: the gallery statement met tables without statistics.
     A library saved by a refreshing save is known to the planner; one saved without (an older version's, or a save
     that lacked the right) is refreshed by its rescan."""
@@ -162,6 +160,7 @@ def test_live_a_rescan_before_the_servers_analyze_reads_a_fixed_number_of_rows_p
 
     refreshes = {count - before[table] for table, count in _analyzes(still_library).items()}
     print(f"rescan before the server's analyze, first save {first_save}: {rows} rows read at 1,000 albums")
+    record_property("rows_read_at_1000_albums", str(rows))
     assert rows <= 400 * 1_000
     assert refreshes == ({0} if first_save == "refreshed" else {MOST_REFRESHES})
 
@@ -207,23 +206,19 @@ def test_live_a_bulk_save_without_the_right_succeeds_with_one_logged_line(still_
     assert len([record for record in caplog.records if record.name == statistics.__name__]) == 1
 
 
-def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_function(still_library):
-    """A save of one named file, the watcher's save of one file and a tag edit, beside 600 other albums."""
+def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_function(still_library, record_property):
+    """A save of one named file, the watcher's save of one file and a tag edit, beside 600 other albums: the same
+    rows with the function and without it. Each is measured in the second round of edits of a library built the same
+    way, because a later round reads more: the named-file save 88 rows more of gallery_membership_entries per round
+    (runs 51516711178 and 51537035752)."""
     library = still_library  # noqa: F811
-    _save(library, _entries(library, 600))
-    edits._finish_live_reconciliation(library.config)
-    isolatedPostgres.settle_maintenance(library.setup_url)
-    others = _entries(library, 600)[3:]
-    before = _analyzes(library)
-
-    by_table = {}
+    first_tracks = list(library.tracks)
 
     def read(round_number):
-        rows, tables = {}, by_table.setdefault(round_number, {})
+        rows = {}
         changed = {**library.tracks[0], "title": f"Title {round_number}"}
         library.tracks = [changed, *library.tracks[1:]]
-        rows["one named file"] = _save(library, [*library.tracks, *others], publish_paths={changed["path"]},
-                                       by_table=tables.setdefault("one named file", {}))
+        rows["one named file"] = _save(library, [*library.tracks, *others], publish_paths={changed["path"]})
         edits._finish_live_reconciliation(library.config)
         for what, act in (
             ("watcher", lambda: library.adapter.persist_targeted_inventory_mutation(
@@ -232,32 +227,34 @@ def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_fu
         ):
             earlier = edits._rows_read(library)
             act()
-            now = edits._rows_read(library)
-            tables[what] = {table: count - earlier.get(table, 0) for table, count in now.items()}
-            rows[what] = sum(now.values()) - sum(earlier.values())
+            rows[what] = sum(edits._rows_read(library).values()) - sum(earlier.values())
             edits._finish_live_reconciliation(library.config)
         return rows
 
-    read(1)  # the first edit of a fresh library also writes what later ones find
-    # Each round reads a few rows more than the one before it (88, 4 and 6 of 67,251, 2,020 and 715 before any save
-    # called the function), so the round without the function is compared with the rounds on both sides of it.
-    earlier = read(2)
-    away, back = _without_function(library, "function missing")
-    _run(library, *away)
-    try:
-        without = read(3)
-    finally:
-        _run(library, *back)
-    later = read(4)
+    def second_round(right):
+        _save(library, _entries(library, 600))
+        edits._finish_live_reconciliation(library.config)
+        isolatedPostgres.settle_maintenance(library.setup_url)
+        before = _analyzes(library)
+        away, back = _without_function(library, right) if right else ((), ())
+        _run(library, *away)
+        try:
+            read(1)  # the first edit of a fresh library also writes what later ones find
+            rows = read(2)
+        finally:
+            _run(library, *back)
+        assert _analyzes(library) == before
+        return rows
 
-    print(f"small saves, rows read: {earlier}, then {without} without the function, then {later}")
-    for what in without:  # which tables a later round reads more of
-        print(f"  {what}, rows more in round 4 than in round 2, by table:", {
-            table: count - by_table[2][what].get(table, 0) for table, count in sorted(by_table[4][what].items())
-            if count != by_table[2][what].get(table, 0)})
-    assert _analyzes(library) == before
-    for what, rows in without.items():
-        assert earlier[what] <= rows <= later[what], f"{what}: the function changes what a small save reads"
+    others = _entries(library, 600)[3:]
+    with_function = second_round(None)
+    library.tracks = first_tracks
+    _start_over(library)
+    without = second_round("function missing")
+
+    print(f"small saves, rows read: {without} without the function, {with_function} with it")
+    record_property("small_saves_rows_read", str(with_function))
+    assert with_function == without
 
 
 def test_live_a_bulk_save_neither_waits_for_nor_blocks_other_sessions(still_library):

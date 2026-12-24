@@ -4563,6 +4563,10 @@ def test_isolated_fixture_lastfm_target_survives_alias_fixture_reordering(tmp_pa
 
 
 def test_held_musicbrainz_hydration_keeps_the_client_connection_alive(monkeypatch, tmp_path):
+    # The hold outlasts the client's socket timeout, so only the heartbeats keep the read alive. The timeout
+    # is 200 heartbeats long: a 50 ms timeout against a 10 ms heartbeat failed when a busy runner stalled the
+    # fixture's thread for one gap (PR Gates 51656370980, Python 3/8).
+    client_timeout_seconds = 2.0
     monkeypatch.setenv("ALBUM_HAVEN_E2E_MUSICBRAINZ_HYDRATION_HOLD", "1")
     monkeypatch.setattr(
         isolatedLibraryApp,
@@ -4589,7 +4593,7 @@ def test_held_musicbrainz_hydration_keeps_the_client_connection_alive(monkeypatc
     outcome = []
 
     def request_artist():
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.05)
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=client_timeout_seconds)
         try:
             connection.request(
                 "GET",
@@ -4605,11 +4609,11 @@ def test_held_musicbrainz_hydration_keeps_the_client_connection_alive(monkeypatc
     request = threading.Thread(target=request_artist)
     request.start()
     try:
-        assert service._server.musicbrainz_hydration_started.wait(1)
-        time.sleep(0.12)
-        assert request.is_alive(), "the held provider response exceeded the client's socket timeout"
+        assert service._server.musicbrainz_hydration_started.wait(5)
+        request.join(client_timeout_seconds * 1.25)
+        assert request.is_alive(), f"the held provider response did not outlast the client's socket timeout: {outcome}"
         service._server.release_musicbrainz_hydration()
-        request.join(1)
+        request.join(5)
         assert not request.is_alive()
         assert outcome[0]["country"] == "FI"
         assert [genre["name"] for genre in outcome[0]["genres"]] == [

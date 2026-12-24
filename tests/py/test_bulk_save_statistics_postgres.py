@@ -61,8 +61,8 @@ def _entries(fixture, albums, title="Title", tracks=1):
     return entries
 
 
-def _save(fixture, entries, *, before_commit=None, **options):
-    """A full scan's save on a connection of its own; the rows its transaction read."""
+def _save(fixture, entries, *, before_commit=None, by_table=None, **options):
+    """A full scan's save on a connection of its own; the rows its transaction read (into `by_table`, per table)."""
     from music_app.services import postgres_connections
 
     postgres_connections.close_pools()
@@ -72,6 +72,10 @@ def _save(fixture, entries, *, before_commit=None, **options):
         rows.append(int(connection.execute(
             """select sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)) as read
                from pg_stat_xact_user_tables where schemaname = 'library'""").fetchone()["read"]))
+        if by_table is not None:
+            by_table.update({row["relname"]: int(row["read"]) for row in connection.execute(
+                """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
+                   from pg_stat_xact_user_tables where schemaname = 'library'""").fetchall()})
         if before_commit is not None:
             before_commit(connection)
 
@@ -212,11 +216,14 @@ def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_fu
     others = _entries(library, 600)[3:]
     before = _analyzes(library)
 
+    by_table = {}
+
     def read(round_number):
-        rows = {}
+        rows, tables = {}, by_table.setdefault(round_number, {})
         changed = {**library.tracks[0], "title": f"Title {round_number}"}
         library.tracks = [changed, *library.tracks[1:]]
-        rows["one named file"] = _save(library, [*library.tracks, *others], publish_paths={changed["path"]})
+        rows["one named file"] = _save(library, [*library.tracks, *others], publish_paths={changed["path"]},
+                                       by_table=tables.setdefault("one named file", {}))
         edits._finish_live_reconciliation(library.config)
         for what, act in (
             ("watcher", lambda: library.adapter.persist_targeted_inventory_mutation(
@@ -225,7 +232,9 @@ def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_fu
         ):
             earlier = edits._rows_read(library)
             act()
-            rows[what] = sum(edits._rows_read(library).values()) - sum(earlier.values())
+            now = edits._rows_read(library)
+            tables[what] = {table: count - earlier.get(table, 0) for table, count in now.items()}
+            rows[what] = sum(now.values()) - sum(earlier.values())
             edits._finish_live_reconciliation(library.config)
         return rows
 
@@ -242,6 +251,10 @@ def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_fu
     later = read(4)
 
     print(f"small saves, rows read: {earlier}, then {without} without the function, then {later}")
+    for what in without:  # which tables a later round reads more of
+        print(f"  {what}, rows more in round 4 than in round 2, by table:", {
+            table: count - by_table[2][what].get(table, 0) for table, count in sorted(by_table[4][what].items())
+            if count != by_table[2][what].get(table, 0)})
     assert _analyzes(library) == before
     for what, rows in without.items():
         assert earlier[what] <= rows <= later[what], f"{what}: the function changes what a small save reads"

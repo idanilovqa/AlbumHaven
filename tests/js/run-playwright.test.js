@@ -4363,6 +4363,98 @@ test('stopManagedIsolatedApp stops a started app cleanly, with one process snaps
   assert.equal(timing.exitMs + timing.snapshotMs, timing.processesMs);
 });
 
+test('a clean stop checks its ports while the one process snapshot is taken', async () => {
+  const child = createFakeChildProcess(5703);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const events = [];
+  let portsStarted;
+  const bothPortsStarted = new Promise((resolve) => { portsStarted = resolve; });
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    async readProcessTreeIdentitiesFn() {
+      events.push('snapshot begins');
+      // Sequential code would wait here for ever: the ports are only checked after the snapshot.
+      await bothPortsStarted;
+      events.push('snapshot ends');
+      return [];
+    },
+    async waitForPortReleasedFn(port, options) {
+      events.push(`port ${port}`);
+      assert.deepEqual(options.readPortOwningProcessesFn(), []);
+      if (events.filter((event) => event.startsWith('port ')).length === 2) portsStarted();
+      return true;
+    },
+    timingWriteFn() {},
+  });
+  assert.equal(stop, 'clean');
+  assert.deepEqual(events, ['port 4322', 'port 4324', 'snapshot begins', 'snapshot ends']);
+});
+
+test('with a survivor, the ports are checked again only after it has exited and the first check has ended', async () => {
+  const child = createFakeChildProcess(5704);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const created = _private.creationTicksAt(Date.now() - 30000).toString();
+  const events = [];
+  let survivorExited;
+  const exited = new Promise((resolve) => { survivorExited = resolve; });
+  const rounds = new Map();
+  const stop = await _private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() {
+      return [
+        { pid: 5704, parentPid: 0, depth: 0, creationIdentity: child.albumHavenCreationIdentity, processName: 'python' },
+        { pid: 7801, parentPid: 5704, depth: 1, creationIdentity: created, processName: 'ffmpeg' },
+      ];
+    },
+    stopProcessTreeFn(pid) { events.push(`kill ${pid}`); return [pid]; },
+    async waitForReclaimedProcessesExitedFn() {
+      events.push('survivor exited');
+      survivorExited();
+    },
+    async waitForPortReleasedFn(port) {
+      const round = (rounds.get(port) || 0) + 1;
+      rounds.set(port, round);
+      events.push(`port ${port} check ${round} begins`);
+      if (round === 1) {
+        // The survivor held the port: the first check ends only once it has gone, and says the port was busy.
+        await exited;
+        events.push(`port ${port} check 1 ends`);
+        return false;
+      }
+      return true;
+    },
+    timingWriteFn() {},
+    stopLogFn() {},
+  });
+  assert.equal(stop, 'clean-with-survivors');
+  assert.deepEqual(events, [
+    'port 4322 check 1 begins', 'port 4324 check 1 begins',
+    'kill 7801', 'survivor exited',
+    'port 4322 check 1 ends', 'port 4324 check 1 ends',
+    'port 4322 check 2 begins', 'port 4324 check 2 begins',
+  ]);
+});
+
+test('a failed process snapshot fails the stop only after the port checks it started have ended', async () => {
+  const child = createFakeChildProcess(5705);
+  child.albumHavenCreationIdentity = _private.creationTicksAt(Date.now() - 60000).toString();
+  const events = [];
+  let failSnapshot;
+  const snapshotFailure = new Promise((_resolve, reject) => { failSnapshot = reject; });
+  await assert.rejects(_private.stopManagedIsolatedApp(child, [4322, 4324], {
+    async requestManagedIsolatedAppShutdownFn() { return true; },
+    readProcessTreeIdentitiesFn() { return snapshotFailure; },
+    async waitForPortReleasedFn(port) {
+      if (port === 4324) failSnapshot(new Error('Process tree exceeds 256 processes.'));
+      await new Promise((resolve) => { setImmediate(resolve); });
+      events.push(`port ${port} check ends`);
+      return true;
+    },
+    timingWriteFn() { events.push('timing'); },
+  }), /Process tree exceeds 256 processes/);
+  assert.deepEqual(events, ['port 4322 check ends', 'port 4324 check ends']);
+});
+
 test('stopManagedIsolatedApp stops only descendants created while the app ran, never an older or later process', async () => {
   const child = createFakeChildProcess(5702);
   const bootTime = _private.creationTicksAt(Date.now() - 3600000).toString();

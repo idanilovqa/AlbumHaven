@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.212 - 2026-12-24
+
+- No change to the app. This release changes the pull-request pipeline and tests only.
+- CI limits: the hosted ("ci") performance ceilings follow the values recorded in eleven full runs instead of the local budgets: 116 time ceilings come down (a ceiling is 1.5 times the slowest recorded value, or that value plus 50 ms), and 13 memory and response-size ceilings get hosted values of their own. A check fails any hosted ceiling above its limit; a replay keeps every recorded value under its ceiling and shows how often runner variation alone would break one (four values in four of the eleven runs). The local budgets do not change.
+- CI: the Cloud Verification Gate lists the measured times that left their target, with the recorded maximum beside each. The run model places the Python, Android and JavaScript jobs by minutes it measures itself. On main, a GitHub read answered with a server error is asked again before the run gives up reusing the pull request's jobs. The component job runs its three specs that assert elapsed time alone, after the shared pass. Two manual workflows measure the tests: coverage with the tests that run each line, and mutation testing for five named owners.
+- Tests: bounded-interaction evidence carries the measured counts at both sizes; a functional lane compiles its test files and Node modules once; a worker's browser sign-in is marked in the invocation timings; the notification-history performance case reports a slow value with its number instead of a wait timeout; a slow Python seed skips the marks its albums already made, and the Python shard weights follow it.
+
 ## 0.12.211 - 2026-12-24
 
 - Status: the status poll no longer waits while a library change catch-up publishes. Reading the watcher's health takes a lock of its own; in one test run, five polls had waited 5 to 16 s.

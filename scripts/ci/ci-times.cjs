@@ -8,9 +8,14 @@
 //   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
 //     [--reused-reports <dir> --reused-run <id> --reused-jobs <json list of shards>] [--plan <file>]
 //     [--run-plan <file> --summary <file>]
-//     [--run-jobs <file>]
+//     [--run-jobs <file>] [--reused-run-jobs <file> --claimed-run <id>]
 // On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
 // it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
+//
+// The jobs outside the plan (tests/ci/ci-run-model.json unplannedJobs: Python, Android, JavaScript, the checks) have
+// no report. The store keeps how long each really ran (jobMinutes), from the run's job list (--run-jobs, and on main
+// --reused-run-jobs for the jobs it reused from run --claimed-run); plan-run-model.cjs places them in their waves by
+// that.
 //
 // Each unit keeps its last SAMPLES_KEPT passing samples. The planner uses their median, leaving out a
 // sample above OUTLIER_FACTOR times the median of all samples, so one slow runner does not move a plan.
@@ -36,6 +41,7 @@ const OUTLIER_FACTOR = 3;
 const MERGED_KEPT = 400;
 const FALLBACK_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-times-fallback.json');
 const CPU_FACTORS_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-cpu-factors.json');
+const RUN_MODEL_PATH = path.join(__dirname, '..', '..', 'tests', 'ci', 'ci-run-model.json');
 const CPU_FACTORS = JSON.parse(fs.readFileSync(CPU_FACTORS_PATH, 'utf8'));
 const FACTOR_BY_MODEL = new Map(CPU_FACTORS.models.map(({ model, factor }) => [model, factor]));
 
@@ -89,6 +95,11 @@ function validateStore(store) {
         || pair[0] < 0 || (pair[1] !== null && typeof pair[1] !== 'string'))) {
         throw new Error(`ci times store raw ${field} ${key} needs [seconds, model or null] samples`);
       }
+    }
+  }
+  for (const [name, pairs] of Object.entries(store.jobMinutes || {})) {
+    if (!Array.isArray(pairs) || pairs.some((pair) => !Array.isArray(pair) || !Number.isFinite(pair[0]) || pair[0] < 0 || typeof pair[1] !== 'string')) {
+      throw new Error(`ci times store jobMinutes ${name} needs [minutes, run] samples`);
     }
   }
   if (store.merged !== undefined && (!Array.isArray(store.merged) || store.merged.some((id) => typeof id !== 'string'))) {
@@ -167,9 +178,47 @@ function mergeMeasurements(store, measurements, { savedBy = null, plan } = {}) {
     units: {},
     setups: {},
     raw,
+    ...(store.jobMinutes ? { jobMinutes: store.jobMinutes } : {}),
     plan: plan === undefined ? store.plan : plan,
     merged: [...(store.merged || [])],
   });
+}
+
+// The jobs outside the plan, by name: the ones whose minutes the store keeps.
+const unplannedJobNames = () => Object.keys(JSON.parse(fs.readFileSync(RUN_MODEL_PATH, 'utf8')).unplannedJobs);
+
+// Each unplanned job's started-to-completed minutes as [minutes, run] pairs: the last SAMPLES_KEPT runs it passed
+// in, one sample a run (a run merged again replaces its sample). `lists` are job lists as the Actions API gives
+// them, { run, jobs }: the run's own first, then the run main reused, which counts for a job the first did not pass.
+function mergeJobMinutes(store, lists, names = unplannedJobNames()) {
+  const jobMinutes = { ...(store.jobMinutes || {}) };
+  for (const name of names) {
+    for (const { run, jobs } of lists) {
+      const job = jobs.find((line) => line?.name === name && line.conclusion === 'success');
+      const minutes = job ? (Date.parse(job.completed_at) - Date.parse(job.started_at)) / 60000 : Number.NaN;
+      if (!Number.isFinite(minutes) || minutes < 0) continue;
+      jobMinutes[name] = [...(jobMinutes[name] || []).filter(([, sampleRun]) => sampleRun !== String(run)),
+        [Math.round(minutes * 100) / 100, String(run)]].slice(-SAMPLES_KEPT);
+      break;
+    }
+  }
+  return { ...store, jobMinutes };
+}
+
+// The stored job minutes as plain samples, oldest first: { name: [minutes, ...] }.
+function jobMinutes(store) {
+  return Object.fromEntries(Object.entries(store.jobMinutes || {}).map(([name, pairs]) => [name, pairs.map(([minutes]) => minutes)]));
+}
+
+// A job list as `gh api .../jobs --jq '.jobs[]'` wrote it, one JSON object a line: { jobs } or { error }; null when
+// there is no file. An unanswered API call (a 502 leaves part of a page) is an error to name, never an empty list.
+function readJobList(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    return { jobs: fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line)) };
+  } catch (error) {
+    return { error };
+  }
 }
 
 // A report's identity in the store's merged list: one per run, job and attempt.
@@ -295,10 +344,17 @@ function main(args = process.argv.slice(2), { warn = (text) => process.stdout.wr
   const reused = readReports(argument(rest, '--reused-reports')).filter((report) => reusedJobs.includes(report.job));
   const planFile = argument(rest, '--plan');
   const restored = readStore(argument(rest, '--store')).store;
-  const merged = mergeReports(restored, [...readReports(argument(rest, '--reports')), ...reused], {
-    savedBy: { run: String(argument(rest, '--run') || ''), ...(reusedJobs.length ? { reusedJobs } : {}) },
+  const run = String(argument(rest, '--run') || '');
+  // --run-jobs: the run's jobs from the Actions API; --reused-run-jobs: those of the run main reused (--claimed-run).
+  const runJobs = readJobList(argument(rest, '--run-jobs'));
+  const reusedRunJobs = readJobList(argument(rest, '--reused-run-jobs'));
+  const merged = mergeJobMinutes(mergeReports(restored, [...readReports(argument(rest, '--reports')), ...reused], {
+    savedBy: { run, ...(reusedJobs.length ? { reusedJobs } : {}) },
     plan: planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : undefined,
-  });
+  }), [
+    ...(runJobs?.jobs ? [{ run, jobs: runJobs.jobs }] : []),
+    ...(reusedRunJobs?.jobs ? [{ run: String(argument(rest, '--claimed-run') || ''), jobs: reusedRunJobs.jobs }] : []),
+  ]);
   const out = argument(rest, '--out');
   // Written beside the store and moved over it, so a failed merge leaves the restored store as it was. The
   // workflow saves the path it restored: actions/cache versions an entry by its path, so another path never restores.
@@ -317,19 +373,20 @@ function main(args = process.argv.slice(2), { warn = (text) => process.stdout.wr
     if (summary) fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
     warn(`::warning::${why}\n`);
   }
+  if (reusedRunJobs?.error) {
+    const { error } = reusedRunJobs;
+    warn(`::warning::The reused jobs' minutes are left out: run ${argument(rest, '--claimed-run')}'s job list from the GitHub API could not be read `
+      + `(${error.name}: ${error.message}). The store keeps the samples it had\n`);
+  }
   if (summary && runPlan && fs.existsSync(runPlan)) {
     const reports = readReports(argument(rest, '--reports'));
     fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), reports), 'utf8');
     fs.appendFileSync(summary, `\n${formatCpuFactors(restored, reports)}`, 'utf8');
-    // --run-jobs: the run's jobs from the Actions API, one JSON object a line, for the run against the model.
-    const runJobs = argument(rest, '--run-jobs');
-    if (runJobs && fs.existsSync(runJobs)) {
-      let jobs;
-      try {
-        jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
-      } catch (error) {
-        // An unanswered API call (a 502 leaves part of a page) costs only this table, never the run or the store's save.
-        const run = argument(rest, '--run');
+    // The run against the model, from the run's job list.
+    if (runJobs) {
+      const { jobs, error } = runJobs;
+      if (error) {
+        // An unanswered API call costs only this table and the run's job minutes, never the run or the store's save.
         const why = `The run against the model is left out: the run's job list from the GitHub API could not be read (${error.name}: ${error.message}). `
           + `Run ${run}'s call GET actions/runs/${run}/attempts/<attempt>/jobs (step "List the run's jobs") got no readable answer, `
           + 'so the table is missing, not empty';
@@ -366,7 +423,9 @@ module.exports = {
   emptyStore,
   formatCpuFactors,
   formatDrift,
+  jobMinutes,
   median,
+  mergeJobMinutes,
   mergeMeasurements,
   mergeReports,
   main,

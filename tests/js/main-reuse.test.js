@@ -349,3 +349,29 @@ test('the Python, phone and Android unit jobs are reused by their units\' names,
   const functional = provenSelection(run(), executions, { selectedJobs: ['e2e_functional'], functionalLegs: legs, performanceShards: [], plan, reusedPlan: plan });
   assert.deepEqual(functional.reuse?.functionalLegs, legs);
 });
+
+// GitHub answers a read with a 5xx now and then (main's run of 0.12.211 lost its whole reuse to one HTTP 502 on the
+// reused run's job list). The same read is asked again before the run gives up and runs everything.
+test('a read GitHub answers with a 5xx is asked again; any other refusal, or a third 5xx, ends it', async () => {
+  const { githubApi } = require('../../scripts/ci/main-reuse.cjs');
+  const answers = (statuses) => {
+    const calls = [];
+    const waits = [];
+    const fetchFn = async (url) => {
+      const status = statuses[calls.length] ?? 200;
+      calls.push(url);
+      return { ok: status === 200, status, json: async () => ({ jobs: [{ name: 'a' }] }) };
+    };
+    return { calls, waits, api: githubApi({ repository: 'o/r', fetchFn, wait: async (ms) => { waits.push(ms); } }) };
+  };
+  const twice = answers([502, 503]);
+  assert.deepEqual(await twice.api.listJobs(7), [{ name: 'a' }]);
+  assert.equal(twice.calls.length, 3);
+  assert.deepEqual(twice.waits, [2000, 4000]);
+  const always = answers([502, 502, 502]);
+  await assert.rejects(always.api.listJobs(7), /GitHub API \/actions\/runs\/7\/jobs: HTTP 502/);
+  assert.equal(always.calls.length, 3);
+  const refused = answers([404]);
+  await assert.rejects(refused.api.listJobs(7), /HTTP 404/);
+  assert.equal(refused.calls.length, 1);
+});

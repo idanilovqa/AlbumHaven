@@ -2146,6 +2146,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const entry = resultMap.get(result.key) || {
         key: result.key,
         ...(result.metricId !== undefined ? { metricId: result.metricId } : {}),
+        ...(result.contractName !== undefined ? { contractName: result.contractName } : {}),
         checkpointKey: result.checkpointKey || '',
         description: result.description || '',
         units: result.units || '',
@@ -2169,6 +2170,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       const effectiveCeiling = resolveEffectiveCeiling(result);
       entry.contractConsistent = entry.contractConsistent
         && entry.metricId === result.metricId
+        && entry.contractName === result.contractName
         && entry.units === (result.units || '')
         && entry.targetMaximum === resultTargetMaximum
         && entry.graceMs === resultGraceMs
@@ -2189,6 +2191,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
       }
       const rawClassification = classifyPerformanceThreshold({
         metricId: result.metricId,
+        contractName: result.contractName,
         units: result.units,
         actual,
         targetMaximum: result.targetMaximum,
@@ -2222,6 +2225,7 @@ function buildAggregatedThresholdEvaluation(attemptRecords = []) {
     const meanActual = mean(entry.actuals);
     const medianClassification = classifyPerformanceThreshold({
       metricId: entry.metricId,
+      contractName: entry.contractName,
       units: entry.units,
       actual: medianActual,
       targetMaximum: entry.targetMaximum,

@@ -90,10 +90,10 @@ const SEARCH_POPULATED_BUDGET = Object.freeze(
   performanceTimingBudget('search-browse.searchPopulatedReadyMs'),
 );
 const SEARCH_AUTO_SELECTION_BUDGET = Object.freeze(
-  performanceTimingBudget('search-all-artists-local-managed-chrome.searchAutoSelectionMs'),
+  performanceTimingBudget('search-browse.searchAutoSelectionMs'),
 );
 const SEARCH_GALLERY_BUDGET = Object.freeze(
-  performanceTimingBudget('search-all-artists-local-managed-chrome.searchGalleryReadyMs'),
+  performanceTimingBudget('search-browse.searchGalleryReadyMs'),
 );
 
 test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {

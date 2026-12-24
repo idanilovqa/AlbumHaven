@@ -246,13 +246,25 @@ function gitContains(cwd) {
   };
 }
 
-function githubApi({ token, repository, fetchFn = fetch }) {
-  const get = async (path) => {
+const READ_ATTEMPTS = 3;
+const RETRY_WAIT_MS = 2000;
+
+function githubApi({ token, repository, fetchFn = fetch, wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }) }) {
+  const ask = async (path) => {
     const response = await fetchFn(`https://api.github.com/repos/${repository}${path}`, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
     });
-    if (!response.ok) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
-    return response.json();
+    return response;
+  };
+  // GitHub answers a read with a 5xx now and then; the same read a few seconds later is answered. Any other
+  // refusal, or a 5xx on the last try, ends the read (and main then runs everything).
+  const get = async (path) => {
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await ask(path);
+      if (response.ok) return response.json();
+      if (response.status < 500 || attempt === READ_ATTEMPTS) throw new Error(`GitHub API ${path.split('?')[0]}: HTTP ${response.status}`);
+      await wait(RETRY_WAIT_MS * attempt);
+    }
   };
   const pages = async (path, key) => {
     const items = [];

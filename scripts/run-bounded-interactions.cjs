@@ -72,8 +72,19 @@ function selectedTests(entries, changedPaths) {
 
 const evidencePath = reportDir => path.join(reportDir, EVIDENCE_FILE);
 
+// The first budgeted operation of an entry that a line gives no count for, as "<operation> at <cardinality>".
+function missingCount(entry, counts) {
+  for (const cardinality of [entry.cardinalities?.small, entry.cardinalities?.production]) {
+    for (const operation of Object.keys(entry.budgets || {})) {
+      if (typeof counts?.[cardinality]?.[operation] !== 'number') return `${operation} at ${cardinality}`;
+    }
+  }
+  return null;
+}
+
 // Each selected entry's own test must have measured the entry's id, or every id
-// in its explicit `measures` list.
+// in its explicit `measures` list. A line that measured the entry's own id also
+// carries the count of every budgeted operation at both cardinalities.
 function evidenceErrors(entries, file) {
   let lines = [];
   try {
@@ -81,10 +92,13 @@ function evidenceErrors(entries, file) {
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-  const measured = new Set(lines.map(({ id, test }) => JSON.stringify([id, test])));
-  return entries.flatMap(entry => (entry.measures || [entry.id])
-    .filter(id => !measured.has(JSON.stringify([id, entry.testIdentity])))
-    .map(id => `${entry.id}: its test "${entry.testIdentity}" did not measure ${id}`));
+  return entries.flatMap(entry => (entry.measures || [entry.id]).flatMap((id) => {
+    const measured = lines.filter(line => line.id === id && line.test === entry.testIdentity);
+    if (!measured.length) return [`${entry.id}: its test "${entry.testIdentity}" did not measure ${id}`];
+    if (id !== entry.id) return [];
+    const missing = measured.map(line => missingCount(entry, line.counts));
+    return missing.includes(null) ? [] : [`${entry.id}: its test "${entry.testIdentity}" recorded no count of ${missing[0]}`];
+  }));
 }
 
 const XML_ENTITIES ={ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };

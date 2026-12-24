@@ -54,16 +54,18 @@ function plannedDefinition(job) {
 
 // Every job of a run: the plan's (predicted minutes on the reference machine) and the measured ones outside it.
 // A job outside the plan counts by its slowest sample: the waves place it by that, since a long job started late ends
-// the run late. A draw still takes one of its samples.
+// the run late. A draw still takes one of its samples. Its samples are the CI Times store's measured job minutes
+// (plan.times.jobMinutes, ci-times.cjs mergeJobMinutes) when the store has any, else the model's checked-in ones.
 function runJobs(plan, model = MODEL) {
   const level = plan.times?.source === 'fallback' ? model.fallbackLevel : 1;
   const planned = plan.jobs.map((job) => ({
     id: job.id, suite: job.suite, planned: true, ...plannedDefinition(job),
     minutes: level * (job.predicted.usual ?? job.predicted.prepared) / 60,
   }));
-  const unplanned = Object.entries(model.unplannedJobs).map(([id, { definition, unit = null, minutes }]) => ({
-    id, suite: 'unplanned', planned: false, definition, unit, samples: minutes, minutes: Math.max(...minutes),
-  }));
+  const unplanned = Object.entries(model.unplannedJobs).map(([id, { definition, unit = null, minutes }]) => {
+    const samples = plan.times?.jobMinutes?.[id]?.length ? plan.times.jobMinutes[id] : minutes;
+    return { id, suite: 'unplanned', planned: false, definition, unit, samples, minutes: Math.max(...samples) };
+  });
   return [...planned, ...unplanned];
 }
 
@@ -152,11 +154,14 @@ function summarize(waves, { draws = MODEL.draws, seed = MODEL.seed, model = MODE
 function predictRun(plan, model = MODEL) {
   const jobs = runJobs(plan, model);
   const waves = wavesOf(jobs);
+  const fromStore = Object.keys(model.unplannedJobs).filter((id) => plan.times?.jobMinutes?.[id]?.length).length;
   return {
     ...summarize(waves, { model }),
     jobs: jobs.length,
     waves: waves.map((wave) => wave.map((job) => job.id)),
     lists: splitLists(waves),
+    // How many unplanned jobs each source placed.
+    unplannedPlacedBy: { store: fromStore, fallback: Object.keys(model.unplannedJobs).length - fromStore },
   };
 }
 

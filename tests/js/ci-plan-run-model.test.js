@@ -97,6 +97,37 @@ test('no unplanned job is placed by minutes far below the last recorded run', ()
   for (const [id, { minutes }] of Object.entries(unplannedJobs)) assert.equal(placed[id], Math.max(...minutes), id);
 });
 
+// The measured source: the CI Times store's job minutes (ci-times.cjs mergeJobMinutes), which every run's job list
+// keeps current. The checked-in minutes above are only the fallback for a job the store has no sample of.
+test('an unplanned job is placed by the store\'s measured minutes when the store has them, else by the checked-in ones', () => {
+  const { unplannedJobs } = require('../../tests/ci/ci-run-model.json');
+  const plan = { ...planAt(780), times: { source: 'store', jobMinutes: { 'Python Tests: 1/8': [21.5, 19], 'Python Tests: 2/8': [3.1] } } };
+  const placed = Object.fromEntries(model.runJobs(plan).filter((job) => !job.planned).map((job) => [job.id, job]));
+  assert.equal(placed['Python Tests: 1/8'].minutes, 21.5);
+  assert.deepEqual(placed['Python Tests: 1/8'].samples, [21.5, 19]);
+  assert.equal(placed['Python Tests: 2/8'].minutes, 3.1);
+  assert.equal(placed['Python Tests: 3/8'].minutes, Math.max(...unplannedJobs['Python Tests: 3/8'].minutes));
+  // A job the model does not name is not added, and the prediction names how many jobs each source placed.
+  const predicted = model.predictRun({ ...plan, times: { ...plan.times, jobMinutes: { ...plan.times.jobMinutes, 'Some Other Job': [99] } } });
+  assert.deepEqual(predicted.unplannedPlacedBy, { store: 2, fallback: Object.keys(unplannedJobs).length - 2 });
+  assert.equal(model.predictRun(planAt(780)).unplannedPlacedBy.store, 0);
+  // The slowest job measured long is in wave one, whatever the checked-in minutes say.
+  assert.ok(predicted.waves[0].includes('Python Tests: 1/8'));
+});
+
+test('the CI Times job hands the merge this run\'s job list and, on main, the reused run\'s', () => {
+  const workflow = readPrGates();
+  const merge = workflow.slice(workflow.indexOf('- name: Merge the measured times'), workflow.indexOf('- name: Save the measured times'));
+  assert.match(merge, /--run-jobs "\$RUNNER_TEMP\/ci-run-jobs\.jsonl"/);
+  assert.match(merge, /--reused-run-jobs "\$RUNNER_TEMP\/ci-reused-run-jobs\.jsonl"/);
+  assert.match(merge, /--claimed-run "\$CLAIMED_RUN"/);
+  assert.match(merge, /CLAIMED_RUN: \$\{\{ steps\.reused\.outputs\.claimed_run \}\}/);
+  const list = workflow.slice(workflow.indexOf("- name: List the reused run's jobs"), workflow.indexOf('- name: Merge the measured times'));
+  assert.match(list, /if: \$\{\{ steps\.reused\.outputs\.claimed_run != '' \}\}/);
+  assert.match(list, /continue-on-error: true/);
+  assert.match(list, /actions\/runs\/\$CLAIMED_RUN\/jobs\?per_page=100"\s+--jq '\.jobs\[\] \| \{name, created_at, started_at, completed_at, conclusion\}' > "\$RUNNER_TEMP\/ci-reused-run-jobs\.jsonl"/);
+});
+
 // The review_scope outputs of the lists (plan-ci.cjs wave-lists): the plan decides them, a list whose units a run input
 // holds keeps only the units the run still runs, each unit goes as the matrix takes it, and without the plan's lists
 // every unit runs in its original's wave.

@@ -318,7 +318,13 @@ test('under the gate a checked-in measurement records the test that measured it'
     ], { env: { ...env, BOUNDED_INTERACTION_EVIDENCE: evidence }, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const lines = fs.readFileSync(evidence, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.deepEqual(lines, [{ id: contract.id, test: 'probe measures its contract' }]);
+    // The line names the measured operations and their counts at each cardinality.
+    const zero = Object.fromEntries([...Object.keys(contract.budgets), ...(contract.growth ? [contract.growth.metric] : [])].map(metric => [metric, 0]));
+    assert.deepEqual(lines, [{
+      id: contract.id,
+      test: 'probe measures its contract',
+      counts: { [contract.cardinalities.small]: zero, [contract.cardinalities.production]: zero },
+    }]);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

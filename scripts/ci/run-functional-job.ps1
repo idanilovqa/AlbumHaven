@@ -41,8 +41,9 @@ function Invoke-BoundedStep([string]$Step, [string]$File, [string[]]$Arguments, 
     }
 }
 
-# A lane server listens on localhost (::1 and 127.0.0.1) like the service: the app connects to "localhost", and
-# on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than its 1 s pool timeout.
+# A lane server listens on localhost (::1 and 127.0.0.1) like the service, so a client that connects to "localhost" is
+# answered on ::1: on Windows a refused ::1 connection costs about 2 s before the IPv4 fallback, longer than the app's
+# 1 s pool timeout. This job itself connects to 127.0.0.1 (-HostName below).
 # Its port sits below the runner's expanded dynamic range (10000 and up), so no outgoing connection can hold it.
 $servers = @(for ($lane = 1; $lane -le $Lanes.Count; $lane++) {
     if ($lane -eq 1) { [pscustomobject]@{ Port = 5432; DataDirectory = '' }; continue }

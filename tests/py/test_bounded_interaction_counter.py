@@ -330,9 +330,13 @@ def test_checked_in_measurement_records_the_measuring_test_under_the_gate(tmp_pa
     )
     # A measurement against an explicit registry is never evidence.
     _registered_pair()
-    assert [json.loads(line) for line in evidence.read_text(encoding="utf-8").splitlines()] == [
-        {"id": contract["id"], "test": "test_checked_in_measurement_records_the_measuring_test_under_the_gate"},
-    ]
+    # The line names the measured operations and their counts at each cardinality.
+    zero = {metric: 0 for metric in dict.fromkeys([*contract["budgets"], growth["metric"]])}
+    assert [json.loads(line) for line in evidence.read_text(encoding="utf-8").splitlines()] == [{
+        "id": contract["id"],
+        "test": "test_checked_in_measurement_records_the_measuring_test_under_the_gate",
+        "counts": {str(contract["cardinalities"]["small"]): zero, str(contract["cardinalities"]["production"]): zero},
+    }]
 
 
 def test_scale_pair_uses_the_checked_in_registry_by_default():

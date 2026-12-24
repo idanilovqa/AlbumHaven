@@ -1825,13 +1825,16 @@ async function requestManagedIsolatedAppShutdown(child, providerPort, options = 
 // A survivor is a descendant created while the app ran: not before it, and not after it exited. The walk,
 // measured from the app's own start, already drops an older process that lists the app's reused PID as its
 // parent; this window also drops a later process that took a dead child's PID.
-function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
-  const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn || readProcessTreeIdentities;
+// The snapshot does not block the wrapper: the stop checks its ports while PowerShell lists the processes. It has
+// no time limit of its own, as when it blocked.
+async function survivingManagedIsolatedAppProcesses(child, exitedAtMs, options = {}) {
+  const readProcessTreeIdentitiesFn = options.readProcessTreeIdentitiesFn
+    || ((pid, snapshotOptions) => readProcessTreeIdentitiesAsync(pid, { ...snapshotOptions, timeoutMs: 0 }));
   const ticks = (value) => (/^\d+$/.test(String(value || '')) ? BigInt(value) : null);
   const startTicks = ticks(child.albumHavenCreationIdentity);
   if (startTicks === null) return [];
   const exitTicks = creationTicksAt(exitedAtMs);
-  const tree = readProcessTreeIdentitiesFn(child.pid, { rootCreationIdentity: child.albumHavenCreationIdentity });
+  const tree = await readProcessTreeIdentitiesFn(child.pid, { rootCreationIdentity: child.albumHavenCreationIdentity });
   const imageByPid = new Map(tree.map((identity) => [identity.pid, identity.processName]));
   return tree.filter((identity) => {
     const created = ticks(identity.creationIdentity);
@@ -1862,8 +1865,19 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   const timingWriteFn = options.timingWriteFn || ((line) => process.stdout.write(line));
   const stopLogFn = options.stopLogFn || ((line) => process.stderr.write(line));
   const uniquePorts = [...new Set(Array.isArray(ports) ? ports : [])];
+  // Both ports at once, each under the same stability rule.
+  const waitForPortsReleased = () => Promise.all(uniquePorts.map((port) => waitForPortReleasedFn(port, {
+    timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
+    pollIntervalMs: 250,
+    // The owned process tree has already exited with its creation identity
+    // verified. A stable exclusive bind proves that each loopback port is
+    // reusable, including when an unrelated process races to claim it,
+    // without repeatedly launching the expensive Windows TCP-owner probe.
+    readPortOwningProcessesFn: () => [],
+  })));
   let stop = 'aborted-startup';
   let exitedAt = null;
+  let portsReleased = null;
   if (!expectedCreationIdentity) {
     await (options.abortManagedIsolatedAppStartupFn || abortManagedIsolatedAppStartup)(child, options);
   } else if (await (options.requestManagedIsolatedAppShutdownFn || requestManagedIsolatedAppShutdown)(
@@ -1871,38 +1885,53 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
   )) {
     stop = 'clean';
     exitedAt = Date.now();
-    const survivors = survivingManagedIsolatedAppProcesses(child, exitedAt, options);
-    if (survivors.length) {
-      stop = 'clean-with-survivors';
-      // A refused kill is not a failure yet: the bounded wait below decides, by the survivor's own identity.
-      const refused = [];
-      for (const survivor of survivors) {
-        try {
-          const killedPids = stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
-          // The PIDs this lane really killed for each survivor (none when its PID was reused), so a kill reaching
-          // another lane's process can be proven or ruled out.
-          stopLogFn(`[managed-app-stop-killed] ${JSON.stringify({
-            ...survivorDetail(survivor),
-            killedPids: killedPids ?? [],
-          })}\n`);
-        } catch (error) {
-          if (error?.code !== 'EPERM') throw error;
-          const detail = survivorDetail(survivor);
-          refused.push(detail);
-          stopLogFn(`[managed-app-stop-refused] ${JSON.stringify(detail)}\n`);
-        }
-      }
+    // The app has exited, so its ports are checked while the one process snapshot is taken: run 51516459140
+    // spent 0.5 s on the snapshot and then 0.77 s on the ports, at every stop. The check and its rule are the
+    // same. Two checks never probe one port at once, so every path below waits for this one to end; a survivor
+    // may have held a port, so after one the ports are checked again once it has gone.
+    const firstPortsCheck = waitForPortsReleased();
+    const firstPortsCheckEnded = firstPortsCheck.then(() => {}, () => {});
+    const survivors = await survivingManagedIsolatedAppProcesses(child, exitedAt, options).catch(async (error) => {
+      await firstPortsCheckEnded;
+      throw error;
+    });
+    if (!survivors.length) {
+      portsReleased = firstPortsCheck;
+    } else {
       try {
-        await waitForReclaimedProcessesExitedFn(survivors, {
-          timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
-          pollIntervalMs: 250,
-        });
-      } catch (error) {
-        if (!refused.length) throw error;
-        const named = refused.map(({ pid, image, parentPid, parentImage }) => (
-          `pid=${pid} image=${image} parentPid=${parentPid} parentImage=${parentImage}`));
-        throw new Error(`A survivor refused its kill and was still running after ${RECLAIMED_PROCESS_EXIT_TIMEOUT_MS} ms: `
-          + `${named.join('; ')}. ${error.message}`);
+        stop = 'clean-with-survivors';
+        // A refused kill is not a failure yet: the bounded wait below decides, by the survivor's own identity.
+        const refused = [];
+        for (const survivor of survivors) {
+          try {
+            const killedPids = stopProcessTreeFn(survivor.pid, { expectedCreationIdentity: survivor.creationIdentity });
+            // The PIDs this lane really killed for each survivor (none when its PID was reused), so a kill reaching
+            // another lane's process can be proven or ruled out.
+            stopLogFn(`[managed-app-stop-killed] ${JSON.stringify({
+              ...survivorDetail(survivor),
+              killedPids: killedPids ?? [],
+            })}\n`);
+          } catch (error) {
+            if (error?.code !== 'EPERM') throw error;
+            const detail = survivorDetail(survivor);
+            refused.push(detail);
+            stopLogFn(`[managed-app-stop-refused] ${JSON.stringify(detail)}\n`);
+          }
+        }
+        try {
+          await waitForReclaimedProcessesExitedFn(survivors, {
+            timeoutMs: RECLAIMED_PROCESS_EXIT_TIMEOUT_MS,
+            pollIntervalMs: 250,
+          });
+        } catch (error) {
+          if (!refused.length) throw error;
+          const named = refused.map(({ pid, image, parentPid, parentImage }) => (
+            `pid=${pid} image=${image} parentPid=${parentPid} parentImage=${parentImage}`));
+          throw new Error(`A survivor refused its kill and was still running after ${RECLAIMED_PROCESS_EXIT_TIMEOUT_MS} ms: `
+            + `${named.join('; ')}. ${error.message}`);
+        }
+      } finally {
+        await firstPortsCheckEnded;
       }
     }
   } else {
@@ -1923,16 +1952,8 @@ async function stopManagedIsolatedApp(child, ports, options = {}) {
     }
   }
   const processesStoppedAt = Date.now();
-  // Both ports at once, each under the same stability rule.
-  const released = await Promise.all(uniquePorts.map((port) => waitForPortReleasedFn(port, {
-    timeoutMs: MANAGED_SUPPORT_APP_PORT_REUSE_TIMEOUT_MS,
-    pollIntervalMs: 250,
-    // The owned process tree has already exited with its creation identity
-    // verified. A stable exclusive bind proves that each loopback port is
-    // reusable, including when an unrelated process races to claim it,
-    // without repeatedly launching the expensive Windows TCP-owner probe.
-    readPortOwningProcessesFn: () => [],
-  })));
+  // portsMs is what the ports still took once the processes were known to be gone.
+  const released = await (portsReleased || waitForPortsReleased());
   const unreleased = uniquePorts.find((_port, index) => !released[index]);
   timingWriteFn(`[managed-app-stop-timing] ${JSON.stringify({
     stop,

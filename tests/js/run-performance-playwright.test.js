@@ -2061,17 +2061,21 @@ test('formatSuiteTerminalSummary prints overall pass counts and a flat failed-te
   assert.match(plainText, /- Utilities > Rules UI reports library_browse telemetry and timing/);
 });
 
+// A result row with its metric's checked-in budget: one over the hard ceiling unless the caller says otherwise.
 function validTimingValidation(overrides = {}) {
+  const metricId = overrides.metricId || 'artist-family.treeNealSelectionMs';
+  const contractName = overrides.contractName || 'ci';
+  const budget = require('../../scripts/performance-times-contract.cjs').resolveTimingBudget(metricId, contractName);
   return {
     key: 'treeNealSelectionMs',
-    metricId: 'artist-family.treeNealSelectionMs',
-    contractName: 'ci',
+    metricId,
+    contractName,
     units: 'ms',
-    actual: 301,
-    targetMaximum: 100,
-    graceMs: 200,
-    hardCeiling: 300,
-    allowedMaximum: 300,
+    actual: budget.hardCeiling + 1,
+    targetMaximum: budget.targetMaximum,
+    graceMs: budget.graceMs,
+    hardCeiling: budget.hardCeiling,
+    allowedMaximum: budget.hardCeiling,
     passed: false,
     performanceStatus: 'hard-fail',
     ...overrides,
@@ -2105,10 +2109,6 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
       validTimingValidation({
         key: 'treeCosmicSelectionMs',
         metricId: 'artist-family.treeCosmicSelectionMs',
-        actual: 301,
-        targetMaximum: 100,
-        hardCeiling: 300,
-        allowedMaximum: 300,
       }),
     ],
   }, 'ci'), {
@@ -2121,7 +2121,7 @@ test('classifyPerformanceAttempt permits recovery only for complete CI timing ha
 test('classifyPerformanceAttempt treats target-met and grace-used as terminal passes', () => {
   for (const timing of [
     validTimingValidation({ actual: 90, passed: true, performanceStatus: 'target-met' }),
-    validTimingValidation({ actual: 250, passed: true, performanceStatus: 'grace-used' }),
+    validTimingValidation({ actual: validTimingValidation().hardCeiling, passed: true, performanceStatus: 'grace-used' }),
   ]) {
     assert.deepEqual(_private.classifyPerformanceAttempt({
       status: 0,
@@ -2194,7 +2194,7 @@ test('local timing hard failures remain single-attempt failures', () => {
     functionalChecksComplete: true,
     nonTimingChecksComplete: true,
     validationResults: [validTimingValidation({
-      contractName: 'local', actual: 301, targetMaximum: 100, hardCeiling: 300,
+      contractName: 'local',
     })],
   }, 'local'), {
     outcome: 'hard-fail',
@@ -3422,8 +3422,9 @@ for (const recoversOnAttempt of [null, 2]) test(`a shared-app batch starts one a
       ? { finalStatus: 'passed', attemptCount: 2 }
       : { finalStatus: 'failed', attemptCount: 3 }],
   );
+  const { actual, hardCeiling } = validTimingValidation();
   assert.equal(readSummary(), recoversOnAttempt
-    ? '- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs 301 ms over its 300 ms hard ceiling); '
+    ? `- [performance-recovery] artist-family: attempt 1 failed (treeNealSelectionMs ${actual} ms over its ${hardCeiling} ms hard ceiling); `
       + 'passed on recovery attempt 2\n'
     : '', 'only a recovered pass is announced');
   assert.ok(fs.existsSync(path.join(

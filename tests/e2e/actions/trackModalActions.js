@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { observeInteractionBreakdown } from '../helpers/performanceHelpers.js';
 import { readActionButtonPresentation } from '../helpers/problematicDetailEvidence.js';
 
 const LASTFM_JOURNEY_PATHS = new Set([
@@ -188,6 +189,40 @@ export class TrackModalActions {
     await expect(this.trackModal.subtitle).not.toHaveText(
       'This album was split—choose the current release',
     );
+  }
+
+  // Before a timed Close of Album Details: brings the dialog to rest (no picture still downloading, by the caller's
+  // watchImageRequests, and the Close button settled), then starts watching the close. Returns the click to time,
+  // and finish(metric, closeMs), which prints where a close over targetMs spent its time.
+  async prepareTimedClose(imageRequests, { targetMs }) {
+    // Again whenever a picture started downloading while the dialog was coming to rest.
+    let started;
+    do {
+      started = imageRequests.started();
+      await imageRequests.idle();
+      await this.waitForCloseControlSettled();
+    } while (imageRequests.pending() || imageRequests.started() !== started);
+    const breakdown = await observeInteractionBreakdown(this.trackModal.page, {
+      hiddenSelector: this.trackModal.dialogSelector,
+      controlSelector: this.trackModal.closeButtonSelector,
+    });
+    const click = {};
+    return {
+      clickClose: async () => {
+        click.startedAt = Date.now();
+        await this.clickClose();
+        click.endedAt = Date.now();
+      },
+      async finish(metric, closeMs) {
+        const timeline = await breakdown.stop();
+        if (closeMs <= targetMs) return;
+        console.log(`[album-close-breakdown] ${metric} ${closeMs} ms ${JSON.stringify({
+          clickStartMs: click.startedAt - timeline.startedAtEpochMs,
+          clickMs: click.endedAt - click.startedAt,
+          ...timeline,
+        })}`);
+      },
+    };
   }
 
   // Album Details at rest before a timed Close: every picture in it has arrived, and for six frames in a row its

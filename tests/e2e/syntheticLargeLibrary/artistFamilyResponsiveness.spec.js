@@ -6,7 +6,6 @@ import {
   expectPostgresLibraryBrowseTelemetry,
   measureActionTime,
   logBenchmarkTimingResults,
-  observeInteractionBreakdown,
   watchImageRequests,
 } from '../helpers/index.js';
 import {
@@ -25,43 +24,12 @@ const CASE_ID = 'FTC-SEARCH-NAV-005A';
 // press reached the page 102-105 ms after the click was called instead of 17-48 ms, each time as the album's
 // full-size cover (downloaded ahead once the dialog is idle) arrived within 36 ms of the click being called. So
 // the dialog comes to rest first, outside the timing: no picture still downloading, and the Close button at rest
-// (waitForCloseControlSettled). The timed action and its ready check are the calls they always were.
+// (trackModalActions.prepareTimedClose). The timed action and its ready check are the calls they always were.
 //
 // A close over its 100 ms target (tests/ci/performance-times.json) prints where its time went: the click and the
 // wait as the test saw them, the page's input events, the moment the dialog was hidden, what the Close button did
 // frame by frame, long tasks and long frames.
 const ALBUM_CLOSE_TARGET_MS = 100;
-
-async function prepareTimedAlbumDetailsClose(page, trackModalActions, imageRequests) {
-  // Again whenever a picture started downloading while the dialog was coming to rest.
-  let started;
-  do {
-    started = imageRequests.started();
-    await imageRequests.idle();
-    await trackModalActions.waitForCloseControlSettled();
-  } while (imageRequests.pending() || imageRequests.started() !== started);
-  const breakdown = await observeInteractionBreakdown(page, {
-    hiddenSelector: trackModalActions.trackModal.dialogSelector,
-    controlSelector: trackModalActions.trackModal.closeButtonSelector,
-  });
-  const click = {};
-  return {
-    async clickClose() {
-      click.startedAt = Date.now();
-      await trackModalActions.clickClose();
-      click.endedAt = Date.now();
-    },
-    async finish(metric, closeMs) {
-      const timeline = await breakdown.stop();
-      if (closeMs <= ALBUM_CLOSE_TARGET_MS) return;
-      console.log(`[album-close-breakdown] ${metric} ${closeMs} ms ${JSON.stringify({
-        clickStartMs: click.startedAt - timeline.startedAtEpochMs,
-        clickMs: click.endedAt - click.startedAt,
-        ...timeline,
-      })}`);
-    },
-  };
-}
 const LONG_REAL_APP_TEST_TIMEOUT_MS = 420000;
 const SEARCH_QUERY = 'Neal Morse';
 const RESONANCE_ALBUM = 'No Hill For A Climber';
@@ -733,7 +701,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: firstAlbumOpenMs,
     });
 
-    const firstAlbumClose = await prepareTimedAlbumDetailsClose(page, trackModalActions, imageRequests);
+    const firstAlbumClose = await trackModalActions.prepareTimedClose(imageRequests, { targetMs: ALBUM_CLOSE_TARGET_MS });
     const firstAlbumCloseMs = await stepLogger.step('Close the first Neal Morse album details', async () => (
       measureActionTime(
         firstAlbumClose.clickClose,
@@ -767,7 +735,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: secondAlbumOpenMs,
     });
 
-    const secondAlbumClose = await prepareTimedAlbumDetailsClose(page, trackModalActions, imageRequests);
+    const secondAlbumClose = await trackModalActions.prepareTimedClose(imageRequests, { targetMs: ALBUM_CLOSE_TARGET_MS });
     const secondAlbumCloseMs = await stepLogger.step('Close the second Neal Morse album details view', async () => (
       measureActionTime(
         secondAlbumClose.clickClose,

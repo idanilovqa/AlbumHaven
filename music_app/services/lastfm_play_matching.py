@@ -596,7 +596,7 @@ class PlayMatcher:
             for song_id, share in self._divide(plays, song_ids, exact, album_songs, album_listens or {}).items():
                 estimated[self._recordings[song_id]] += share
         return {song_id: SongPlays(placed[recording], estimated[recording])
-                for song_id, recording in self._recordings.items() if recording in placed or recording in estimated}
+                for song_id, recording in self._recordings.items() if placed[recording] or estimated[recording]}
 
     def _divide(self, plays: int, song_ids: Sequence[int], exact: Counter[int],
                 album_songs: dict[int | None, list[int]], album_listens: Mapping[int, float]) -> dict[int, int]:

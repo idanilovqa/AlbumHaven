@@ -322,6 +322,7 @@ def test_asgi_wave_b_routes_register_natively(asgi_app):
         "/utilities/integrations/lastfm",
         "/utilities/integrations/lastfm/scrobbles",
         "/utilities/integrations/lastfm/scrobbles/submit",
+        "/utilities/integrations/lastfm/history-import",
         "/playback/session/now-playing",
         "/playback/session/scrobble",
         "/playback/session/complete",
@@ -493,6 +494,56 @@ def test_lastfm_scrobble_summary_is_scoped_and_provider_total_is_best_effort(app
         "ok": True, "scrobbled": 42, "pending": 3, "too_old": 2, "playback_statistics": statistics,
         "can_submit": True, "submission": {"state": "idle", "error": ""},
     }
+
+
+def test_lastfm_history_import_starts_for_the_signed_in_account_and_reports_its_state(app, monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    started = []
+    states = iter([
+        {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": ""},
+        {"phase": "reading", "plays_stored": 0, "plays_expected": 0, "error": ""},
+    ])
+    monkeypatch.setattr(routes, "lastfm_api_enabled", lambda config: True)
+    monkeypatch.setattr(routes, "get_saved_lastfm_session",
+                        lambda config, *, account_id: SimpleNamespace(username="listener"))
+    monkeypatch.setattr(routes, "history_import_status", lambda _config, account_id: next(states))
+    monkeypatch.setattr(routes, "request_history_import",
+                        lambda _config, *scope, rematch: started.append((*scope, rematch)))
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/utilities/integrations/lastfm/history-import")
+    assert (status, _decode_json(body)) == (200, {
+        "ok": True, "phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": "", "can_import": True,
+    })
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/integrations/lastfm/history-import", json_body={"rematch": True},
+    )
+
+    assert (status, _decode_json(body)["phase"]) == (200, "reading")
+    assert started == [(1, 1, "listener", True)]
+
+
+def test_lastfm_history_import_needs_a_connected_account(app, monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+
+    monkeypatch.setattr(routes, "lastfm_api_enabled", lambda config: True)
+    monkeypatch.setattr(routes, "get_saved_lastfm_session", lambda config, *, account_id: None)
+    monkeypatch.setattr(routes, "request_history_import", lambda *_args, **_kwargs: pytest.fail("nothing starts"))
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/integrations/lastfm/history-import", json_body={},
+    )
+
+    assert (status, _decode_json(body)) == (409, {"ok": False, "error": "Last.fm account is not connected."})
 
 
 def test_lastfm_scrobble_submit_queues_the_background_pass_for_the_exact_scope(app, monkeypatch):

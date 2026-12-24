@@ -119,6 +119,8 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
             if name.startswith(("lastfm.", "library.folder"))} == {
         "lastfm.submit": "integrations",
         "lastfm.check": "integrations",
+        "lastfm.history_import": "integrations",
+        "lastfm.love_send": "integrations",
         "library.folder-file-counts": "scan",
     }
 

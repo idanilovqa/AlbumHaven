@@ -1,0 +1,195 @@
+"""The import of an account's Last.fm history and loved songs, as a background job.
+
+The first run reads the whole history page by page and continues where it stopped; later runs read what is new.
+Every play is matched to a library song once and each song's plays are stored, so screens read a count by key.
+After the first full match, a run matches only the artists it touched: those newly played and those the library
+gained songs of."""
+from __future__ import annotations
+
+import time
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from music_app.services import lastfm_history_store as store
+from music_app.services.lastfm import (
+    LastfmSession, get_lastfm_loved_tracks, get_lastfm_scrobbles_between, get_lastfm_total_scrobbles,
+    load_saved_lastfm_sessions,
+)
+from music_app.services.lastfm_love_sync import apply_new_loves
+from music_app.services.lastfm_play_matching import LocalSong, Play, PlayMatcher
+
+IMPORT_JOB_KIND = "lastfm.history_import"
+# New plays are read this often, from a little before the newest one stored.
+REFRESH_SECONDS = 30 * 60
+OVERLAP_SECONDS = 10 * 60
+# Only a complete read of the loved list shows a love was removed; in between, the newest page shows new ones.
+COMPLETE_LOVES_EVERY = timedelta(days=1)
+# Between pages, so a long first read stays far below Last.fm's rate limit.
+PAGE_PAUSE_SECONDS = 0.25
+# The page shows this, never Last.fm's or the database's own error text.
+IMPORT_FAILED = "Album Haven could not finish reading your Last.fm history. It will try again."
+
+
+def request_history_import(config: Any, account_id: int, library_id: int, username: str, *,
+                           rematch: bool = False) -> None:
+    """Starts the account's import, or has the next run match every play again (one keyed upsert each)."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue
+
+    with leased_connection(database_url(config), workload=DATABASE_WORKLOAD) as connection:
+        store.start_import(connection, account_id, library_id, username)
+        if rematch:
+            store.save_state(connection, account_id, matched_at=None)
+        connection.commit()
+    enqueue(config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
+
+
+def history_import_status(config: Any, account_id: int) -> dict[str, object]:
+    """Where the account's import stands, from its state row (one read by key)."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url
+
+    with leased_connection(database_url(config)) as connection:
+        state = store.load_state(connection, account_id)
+    if state is None:
+        return {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": ""}
+    phase = "reading" if not state["history_complete"] else "matching" if state["matched_at"] is None else "ready"
+    return {"phase": phase, "plays_stored": state["plays_stored"],
+            "plays_expected": max(state["plays_expected"], state["plays_stored"]),
+            "error": IMPORT_FAILED if state["last_error"] else ""}
+
+
+def run_import_job(context) -> None:
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue
+
+    account_id = int(context.payload["account_id"])
+    with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
+        state = store.load_state(connection, account_id)
+        session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+        # A disconnected account, or one connected to another Last.fm user, imports nothing until it asks again.
+        if state is None or session is None or session.username != state["provider_username"]:
+            return
+        try:
+            _read_history(context, connection, state, session)
+            _read_loves(context, connection, state, session)
+            _match(context, connection, account_id)
+            store.save_state(connection, account_id, last_error=None)
+            connection.commit()
+        except Exception as error:
+            connection.rollback()
+            store.save_state(connection, account_id, last_error=str(error)[:500])
+            connection.commit()
+            raise
+    enqueue(context.config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id},
+            delay_seconds=REFRESH_SECONDS)
+
+
+def _read_history(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:
+    account_id = state["account_id"]
+    newest = state["newest_played_at"]
+    if not state["history_complete"]:
+        expected = state["plays_expected"] or get_lastfm_total_scrobbles(context.config, session=session)
+        before = state["history_before"] or int(time.time()) + 1
+        while True:
+            context.checkpoint()
+            page, _pages = get_lastfm_scrobbles_between(context.config, session=session, after=0, before=before)
+            if not page:
+                break
+            stored = state["plays_stored"] = state["plays_stored"] + store.add_plays(connection, account_id, page)
+            oldest = min(scrobble.timestamp for scrobble in page)
+            # The next page starts at the oldest second read, so plays sharing that second are not lost.
+            before = oldest + 1 if oldest + 1 < before else oldest
+            newest = max(newest, max(scrobble.timestamp for scrobble in page))
+            store.save_state(connection, account_id, history_before=before, newest_played_at=newest,
+                             plays_expected=expected)
+            connection.commit()
+            context.progress(phase="history", plays_done=stored, plays_total=expected)
+            context.wait(PAGE_PAUSE_SECONDS)
+        store.save_state(connection, account_id, history_complete=True)
+        connection.commit()
+    page_number, pages = 1, 1
+    after, before = max(0, newest - OVERLAP_SECONDS), int(time.time()) + 1
+    while page_number <= pages:
+        context.checkpoint()
+        page, pages = get_lastfm_scrobbles_between(
+            context.config, session=session, after=after, before=before, page=page_number)
+        store.add_plays(connection, account_id, page)
+        newest = max([newest, *(scrobble.timestamp for scrobble in page)])
+        page_number += 1
+    store.save_state(connection, account_id, newest_played_at=newest)
+    connection.commit()
+
+
+def _read_loves(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:
+    account_id = state["account_id"]
+    started = datetime.now(timezone.utc)
+    complete = state["loves_read_at"] is None or started - state["loves_read_at"] >= COMPLETE_LOVES_EVERY
+    page_number, pages = 1, 1
+    while page_number <= (pages if complete else 1):
+        context.checkpoint()
+        page, pages = get_lastfm_loved_tracks(context.config, username=session.username, page=page_number)
+        store.add_loves(connection, account_id, page)
+        page_number += 1
+        context.progress(phase="loves", pages_done=page_number - 1, pages_total=pages)
+    if complete:
+        # One transaction: a read that fails part way marks nothing removed.
+        store.mark_loves_removed(connection, account_id, started)
+        store.save_state(connection, account_id, loves_read_at=started)
+    connection.commit()
+
+
+def _match(context, connection: Any, account_id: int) -> None:
+    state = store.load_state(connection, account_id)
+    library_id, started = state["library_id"], datetime.now(timezone.utc)
+    if state["matched_at"] is None:
+        context.progress(phase="matching")
+        songs, song_artists = store.read_songs(connection, library_id)
+        plays = store.read_plays(connection, account_id)
+        # Every library artist answers to its own name, so a later play of it finds its songs.
+        own_names = [(store.sent_artist_key(name), artist_id) for song in songs
+                     for name, artist_id in zip(song.artists, song_artists[song.id])]
+        _match_and_store(connection, account_id, songs, song_artists, plays,
+                         store.read_loves(connection, account_id), own_names, every_song=True)
+        store.save_state(connection, account_id, matched_at=started, library_seen_at=started)
+    else:
+        added = store.artists_added_since(connection, library_id, state["library_seen_at"])
+        store.add_artist_links(connection, account_id, [(store.sent_artist_key(name), artist_id)
+                                                        for artist_id, name in added])
+        keys, artist_ids = store.linked_artists(
+            connection, account_id, store.unmatched_artist_keys(connection, account_id),
+            [artist_id for artist_id, _name in added])
+        if keys:
+            songs, song_artists = store.read_songs(connection, library_id, artist_ids)
+            _match_and_store(connection, account_id, songs, song_artists,
+                             store.read_plays(connection, account_id, keys),
+                             store.read_loves(connection, account_id, keys), [], every_song=False)
+        store.save_state(connection, account_id, library_seen_at=started)
+    apply_new_loves(connection, account_id, library_id)
+    connection.commit()
+
+
+def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong],
+                     song_artists: dict[int, tuple[int, ...]], plays: Sequence[tuple[int, Play]],
+                     loves: Sequence[dict[str, Any]], links: list[tuple[str, int]], *, every_song: bool) -> None:
+    """Matches these plays and loves against these songs and stores the answers, the songs' plays and the names
+    each artist was found under."""
+    matcher = PlayMatcher(songs)
+    heard = [play for _name_id, play in plays]
+    matcher.learn_names(heard)
+    matches = matcher.match_plays(heard)
+    store.write_matches(connection, account_id, [
+        (play.timestamp, name_id, match.song_id, match.evidence) for (name_id, play), match in zip(plays, matches)])
+    store.replace_track_plays(connection, account_id, matcher.count_plays(matches),
+                              None if every_song else [song.id for song in songs])
+    links = links + [(store.sent_artist_key(play.artist), artist_id)
+                     for play, match in zip(heard, matches) if match.song_id is not None
+                     for artist_id in song_artists[match.song_id]]
+    store.add_artist_links(connection, account_id, sorted(set(links)))
+    # A love set in Album Haven marks the song it was set on, also when Last.fm lists it under another spelling.
+    loved_here = {track_id for love in loves if love["loved_here"] for track_id in love["track_ids"]}
+    store.add_love_tracks(connection, sorted({
+        (love["id"], song_id) for love in loves if not love["loved_here"]
+        for song_ids in [matcher.loved_songs(love["artist"], love["title"])] if loved_here.isdisjoint(song_ids)
+        for song_id in song_ids}))

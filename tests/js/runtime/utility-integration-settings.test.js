@@ -13,7 +13,7 @@ function load(overrides = {}) {
     cloneRuntimeJson: value => JSON.parse(JSON.stringify(value)), renderUtilityModalContent(){},
     formatLogHistoryTimestamp: value => value, getDetectedBrowserTimeZone:()=> 'America/Denver',getSupportedBrowserTimeZones:()=>[],
     showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){},
-    getTagEditorElements: () => ({ form: null }), console, ...overrides };
+    getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), console, setTimeout, clearTimeout, ...overrides };
   context.window = context; vm.createContext(context);
   for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/utility-renderers-and-actions.js'])
     vm.runInContext(fs.readFileSync(path.join(root,'music_app/static/js',file),'utf8'),context);
@@ -54,6 +54,52 @@ test('a scrobble summary refresh updates the plays and Total listening time with
  assert.match(shown(),/Full plays<\/dt><dd>87</);assert.match(shown(),/Partial plays<\/dt><dd>82</);assert.match(shown(),/7 hours 25 minutes/);
 });
 
+test('the Last.fm history section follows the import from start to ready and offers Match again', async () => {
+ const lastfm={key:'lastfm',connected:true,api_configured:true,username:'listener'};
+ const answers=[
+  {ok:true,phase:'not_started',plays_stored:0,plays_expected:0,error:'',can_import:true},
+  {ok:true,phase:'reading',plays_stored:1200,plays_expected:225745,error:'',can_import:true},
+  {ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true},
+ ];
+ const requests=[],timers=[];
+ const c=loadLastfmActions({fetch:async(url,options={})=>{requests.push([url,options.method||'GET',options.body||'']);return {ok:true,json:async()=>answers.shift()};},
+  getUtilityModalElements:()=>({overlay:{hidden:false},detail:null}),setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
+  });
+ c.state.utility.activeTab='integrations';
+ const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
+ assert.match(shown(),/Listening history and loved songs/);
+ assert.match(shown(),/data-lastfm-history-import="1"[^>]*disabled/);
+
+ await c.loadLastfmHistoryImport();
+ assert.match(shown(),/have not been imported\.</);
+ assert.match(shown(),/>Import from Last\.fm</);
+ assert.doesNotMatch(shown(),/data-lastfm-history-import="1"[^>]*disabled/);
+
+ await c.loadLastfmHistoryImport({start:true});
+ assert.deepEqual(requests.at(-1),['/utilities/integrations/lastfm/history-import','POST','{"rematch":false}']);
+ assert.match(shown(),/Reading your history: 1,200 of 225,745 plays\.</);
+ assert.match(shown(),/>Importing\.\.\.<[\s\S]*|data-lastfm-history-import="1"[^>]*disabled/);
+ // A running import is read again a few seconds later; a finished one is not.
+ assert.equal(timers.length,1);assert.equal(timers[0][1],3000);
+
+ await timers[0][0]();
+ assert.match(shown(),/225,745 plays imported\. New plays are added about every 30 minutes\.</);
+ assert.match(shown(),/>Match again</);
+ assert.equal(timers.length,1);
+});
+
+test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
+ const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,phase:'reading',plays_stored:400,plays_expected:900,
+  error:'Album Haven could not finish reading your Last.fm history. It will try again.',can_import:true})}),
+  getUtilityModalElements:()=>({overlay:{hidden:false},detail:null}),setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
+ c.state.utility.activeTab='integrations';
+ await c.loadLastfmHistoryImport();
+ const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true});
+ assert.match(html,/data-lastfm-history-status[^>]*>Album Haven could not finish reading your Last\.fm history\. It will try again\.</);
+ assert.match(html,/>Import from Last\.fm</);
+ assert.doesNotMatch(c.buildUtilityIntegrationDetail({key:'lastfm',connected:false,api_configured:true}),/data-lastfm-history/);
+});
+
 test('LastFM Total distinguishes loading from provider unavailability',()=>{
  const c=load();c.state.utility.lastfmScrobbles.loading=true;
  let html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true,listen_history_count:4,pending_scrobble_count:0});
@@ -88,11 +134,13 @@ test('loading Integrations renders local data before the Last.fm provider summar
  let resolveProvider;const requests=[];const c=loadLastfmActions({fetch:async(url)=>{
   requests.push(url);
   if(url==='/utilities/integrations')return {ok:true,json:async()=>({ok:true,integrations:[{key:'lastfm',connected:true,api_configured:true,username:'listener',user_timezone:'America/Denver'}]})};
+  if(url==='/utilities/integrations/lastfm/history-import')return {ok:true,json:async()=>({ok:true,phase:'ready',plays_stored:5,plays_expected:5,error:'',can_import:true})};
   assert.equal(url,'/utilities/integrations/lastfm/scrobbles');
   return new Promise(resolve=>{resolveProvider=resolve;});
  }});
  await c.loadUtilityIntegrations(true);
- assert.deepEqual(requests,['/utilities/integrations','/utilities/integrations/lastfm/scrobbles']);
+ // The import's own state is read beside the summary, and waits for neither it nor Last.fm.
+ assert.deepEqual(requests,['/utilities/integrations','/utilities/integrations/lastfm/scrobbles','/utilities/integrations/lastfm/history-import']);
  assert.equal(c.state.utility.integrationsLoading,false);
  assert.equal(c.state.utility.lastfmScrobbles.loading,true);
  assert.match(c.buildUtilityIntegrationDetail(c.state.utility.integrations[0]),/LastFM Total: Loading\.\.\./);
@@ -396,7 +444,9 @@ test('bounded interaction: following a background Last.fm submission does consta
 });
 
 test('reopening loaded Integrations explicitly retries the Last.fm summary without erasing existing counts',async()=>{
- let resolveRefresh;const c=loadLastfmActions({fetch:async()=>new Promise(resolve=>{resolveRefresh=resolve;})});
+ let resolveRefresh;const c=loadLastfmActions({fetch:async(url)=>(url.endsWith('/history-import')
+  ? {ok:true,json:async()=>({ok:true,phase:'ready',plays_stored:5,plays_expected:5,error:'',can_import:true})}
+  : new Promise(resolve=>{resolveRefresh=resolve;}))});
  c.state.utility.integrationsLoaded=true;
  c.state.utility.integrations=[{key:'lastfm',connected:true,api_configured:true}];
  c.state.utility.lastfmScrobbles.summary={scrobbled:17,lastfm_total:12000,pending:1,can_submit:true};

@@ -84,6 +84,7 @@ _CAPABILITY_GROUPS = (
             ("library.loops.media.read", "Play saved loop media"),
             ("library.opinions.read", "View album opinions"),
             ("integration.lastfm.scrobbles.submit", "Submit pending Last.fm scrobbles"),
+            ("integration.lastfm.history.import", "Import Last.fm history and loved songs"),
         ),
     ),
     (

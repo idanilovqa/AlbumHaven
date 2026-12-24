@@ -329,12 +329,17 @@ def save_track_preference(
         "love_tier": normalized_overlay["love_tier"],
     }
     if scoped_write:
-        postgres_store.save_track_preference(
+        was_loved, is_loved = existing_overlay["love_tier"] != "off", stored_overlay["love_tier"] != "off"
+        if postgres_store.save_track_preference(
             normalized_track_ref,
             stored_overlay,
             account_id=account_id,
             library_id=library_id,
-        )
+            love_turned=None if was_loved == is_loved else is_loved,
+        ):
+            from music_app.services.lastfm_love_sync import request_love_send
+
+            request_love_send(config, account_id)
     elif normalized_overlay["rating"] is None and normalized_overlay["love_tier"] == "off":
         actor_track_preferences.pop(normalized_track_ref, None)
     else:

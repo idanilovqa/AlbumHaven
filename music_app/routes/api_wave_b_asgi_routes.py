@@ -58,6 +58,7 @@ from music_app.services.lastfm import (
     scrobble_track,
     update_now_playing,
 )
+from music_app.services.lastfm_history_import import history_import_status, request_history_import
 from music_app.services.lastfm_listen_sync import has_heard_scrobble_threshold
 from music_app.services.lastfm_retry import (
     lastfm_submission_status,
@@ -559,6 +560,36 @@ async def utilities_lastfm_scrobbles(request: Request) -> JSONResponse:
         # In worker mode a keyed read of the account's latest Submit job: off the event loop.
         "submission": await run_in_threadpool(lastfm_submission_status, scope.account_id, config=config),
     })
+
+
+@router.get("/utilities/integrations/lastfm/history-import")
+async def utilities_lastfm_history_import_status(request: Request) -> JSONResponse:
+    scope = await history_scope_for_request(request)
+    status = await run_in_threadpool(history_import_status, _app_config(request), scope.account_id)
+    can_import = allowed_actions_for_request(
+        request, ("integration.lastfm.history.import",),
+    ).allows("integration.lastfm.history.import")
+    return JSONResponse({"ok": True, **status, "can_import": can_import})
+
+
+@router.post("/utilities/integrations/lastfm/history-import")
+async def utilities_lastfm_history_import(request: Request) -> JSONResponse:
+    """Starts the import of the signed-in person's Last.fm history and loved songs, or with `rematch` has every
+    stored play matched to the library again."""
+    config = _app_config(request)
+    scope = await history_scope_for_request(request)
+    payload = await _json_payload(request) or {}
+    if not lastfm_api_enabled(config):
+        return _json_response(({"ok": False, "error": "Last.fm API credentials are not configured on the server."}, 503))
+    session = await run_in_threadpool(get_saved_lastfm_session, config, account_id=scope.account_id)
+    if session is None:
+        return _json_response(({"ok": False, "error": "Last.fm account is not connected."}, 409))
+    await run_in_threadpool(
+        request_history_import, config, scope.account_id, scope.library_id, session.username,
+        rematch=payload.get("rematch") is True,
+    )
+    status = await run_in_threadpool(history_import_status, config, scope.account_id)
+    return JSONResponse({"ok": True, **status, "can_import": True})
 
 
 @router.post("/utilities/integrations/lastfm/scrobbles/submit")

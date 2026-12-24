@@ -607,6 +607,13 @@ def get_lastfm_loved_tracks(
     return tracks, int(pages)
 
 
+def set_lastfm_love(config: dict[str, Any], *, session: LastfmSession, artist: str, title: str, loved: bool) -> None:
+    """Loves a track on the account, or removes its love. Last.fm keeps one love per artist and title."""
+    _post_lastfm(config, "track.love" if loved else "track.unlove", {
+        "sk": session.session_key, "artist": artist, "track": title,
+    })
+
+
 def get_lastfm_total_scrobbles(
     config: dict[str, Any], *, session: LastfmSession,
 ) -> int:

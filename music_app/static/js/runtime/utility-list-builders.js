@@ -206,6 +206,28 @@ function describeLastfmNumbers(item) {
   };
 }
 
+// The import of Last.fm history and loved songs as its section shows it: one status line and one button.
+function buildLastfmHistoryImportSection() {
+  const owner = state.utility.lastfmHistory || {};
+  const status = owner.status;
+  const count = value => Number(value || 0).toLocaleString('en-US');
+  const running = status?.phase === 'reading' || status?.phase === 'matching';
+  const text = !status ? 'Checking the import...' : status.error || ({
+    not_started: 'Your Last.fm plays and loved songs have not been imported.',
+    reading: `Reading your history: ${count(status.plays_stored)} of ${count(status.plays_expected)} plays.`,
+    matching: `Matching ${count(status.plays_stored)} plays to your library.`,
+    ready: `${count(status.plays_stored)} plays imported. New plays are added about every 30 minutes.`,
+  })[status.phase] || '';
+  const label = status?.phase === 'ready' ? 'Match again' : running && !status.error ? 'Importing...' : 'Import from Last.fm';
+  return `<section class="library-settings-section" data-lastfm-history>${buildUtilitySectionHeading('Listening history and loved songs')}
+    <p data-lastfm-history-status>${escapeHtml(text)}</p>
+    <div class="settings-integration-actions">${window.ButtonComponent.renderButton({
+      label,
+      disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
+      attributes: { 'data-lastfm-history-import': '1' },
+    })}</div></section>`;
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -254,7 +276,7 @@ function buildUtilityIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
       <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
-      ${submitScrobbles}</div>`;
+      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
 }
 
 // The last known Last.fm total stays on screen while a fresher one is fetched.

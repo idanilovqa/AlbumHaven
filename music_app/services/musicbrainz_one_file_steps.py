@@ -940,7 +940,7 @@ class OneFileSteps(FileConversion):
             elif not there[source]:
                 self._finish_split(step_id, move)  # Out already: only finished.
             else:
-                kept = (f"{file_name(missing)} of its split is missing." if missing is not None
+                kept = (f"{file_name(missing)} of its {_noun(move)} is missing." if missing is not None
                         else self._part_not_as_cut(move))
                 if kept:
                     # The original holds the only whole copy of that song.
@@ -975,11 +975,12 @@ class OneFileSteps(FileConversion):
                                                     action=_action(move), config=self._config)
             self._finish_split(step_id, move)
             return None
-        reason = (f"{file_name(source)} was gone before its split was published, and "
-                  f"{file_name(missing)} is missing, so the split was not finished.")
+        reason = (f"{file_name(source)} was gone before its {_noun(move)} was published, and "
+                  f"{file_name(missing)} is missing, so the {_noun(move)} was not finished.")
         with self._connect(self._database_url) as connection:
             self._file_changes.release_step(connection, library_id, step_id)
-            append_many(connection, library_id, [{"action": "Split not finished", "event_type": "file_change",
+            append_many(connection, library_id, [{"action": f"{_noun(move).capitalize()} not finished",
+                                                  "event_type": "file_change",
                                                   "source": "library", "level": "warning", "message": reason}])
             finish_step(connection, step_id, "failed", reason)
         return reason
@@ -992,7 +993,8 @@ class OneFileSteps(FileConversion):
             except Exception:
                 as_cut = False
             if not as_cut:
-                return f"{file_name(str(part['target']))} of its split does not play as cut."
+                return (f"{file_name(str(part['target']))} of its {_noun(move)} does not play as "
+                        f"{'cut' if _noun(move) == 'split' else 'converted'}.")
         return None
 
     def _under_reservation(self, move: Mapping[str, object], action: Callable[[], None]) -> None:
@@ -1090,6 +1092,12 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
 def _action(move: Mapping[str, object]) -> str:
     """The Log History action of a step's own lines: a split's, or the one its move names (a conversion's)."""
     return str(move.get("action") or "Split")
+
+
+def _noun(move: Mapping[str, object]) -> str:
+    """What a step's own lines call it: a split, or (a file converted whole, its move naming the action) a
+    conversion."""
+    return "split" if _action(move) == "Split" else "conversion"
 
 
 def _one_track_per_song(segments: list[Mapping[str, object]], tracks: list[Mapping[str, object]]) -> bool:

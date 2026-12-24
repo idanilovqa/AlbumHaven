@@ -8,7 +8,7 @@ import pytest
 
 from music_app.services.musicbrainz_file_conversion_steps import CONVERT_ACTION, file_tags
 from tests.py.lossless_formats_testing import write_tagged_track
-from tests.py.test_musicbrainz_one_file import _Changes, _Database, _pcm, _split_steps
+from tests.py.test_musicbrainz_one_file import _Changes, _Database, _messages, _pcm, _split_steps
 
 SONGS = (("01 - Low Water", 440), ("02 - Slack", 660))
 
@@ -148,3 +148,25 @@ def test_a_whole_file_keeps_every_text_tag_under_the_names_its_new_file_takes(ra
     # The APEv2 names of a song's own tags go under the names a FLAC or an MP3 holds.
     assert (tags["tracknumber"], tags["date"], tags["genre"]) == (["1"], ["2004"], ["Ambient"])
     assert not {"track", "year", "encoder", "cuesheet"} & set(tags)
+
+
+def test_a_conversions_own_lines_never_call_it_a_split():
+    from music_app.services.musicbrainz_one_file_steps import _action, _noun
+
+    converted, split = {"action": CONVERT_ACTION}, {}
+    assert (_action(converted), _noun(converted)) == ("Convert", "conversion")
+    assert (_action(split), _noun(split)) == ("Split", "split")
+
+
+def test_a_published_conversion_whose_new_file_went_missing_keeps_its_original_and_says_so(rare_album):
+    steps, database, removed = _converting(rare_album, _Changes([], playing=True))
+    assert steps.convert_files(_conversion(rare_album)) is None
+    (rare_album / "01 - Low Water.flac").unlink()
+    database.waiting, database.published = False, True
+    step = {"id": 1, "library_id": 4, "album_key": "tide", "kind": "split", "moves": database.steps[1]["moves"]}
+    assert steps.recover(step) is None
+    # The original holds the only whole copy: it stays, the step ends, and its line names the conversion.
+    assert (rare_album / "01 - Low Water.wv").exists() and removed == []
+    assert database.steps[1]["state"] == "done"
+    assert _messages(database) == [
+        "01 - Low Water.wv was kept in its folder: 01 - Low Water.flac of its conversion is missing."]

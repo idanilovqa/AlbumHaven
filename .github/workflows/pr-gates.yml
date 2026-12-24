@@ -4078,10 +4078,22 @@ jobs:
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
           --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-run-jobs.jsonl"
 
+      # A job main reused did not run here: its minutes come from the list of the run it ran in.
+      - name: List the reused run's jobs
+        if: ${{ steps.reused.outputs.claimed_run != '' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
+        run: >-
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$CLAIMED_RUN/jobs?per_page=100"
+          --jq '.jobs[] | {name, created_at, started_at, completed_at, conclusion}' > "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+
       - name: Merge the measured times
         env:
           REUSED_JOBS: ${{ steps.reused.outputs.jobs }}
           REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+          CLAIMED_RUN: ${{ steps.reused.outputs.claimed_run }}
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -4094,6 +4106,8 @@ jobs:
           --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --summary "$GITHUB_STEP_SUMMARY"
           --run-jobs "$RUNNER_TEMP/ci-run-jobs.jsonl"
+          --reused-run-jobs "$RUNNER_TEMP/ci-reused-run-jobs.jsonl"
+          --claimed-run "$CLAIMED_RUN"
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--plan "$RUNNER_TEMP/ci-plan/ci-plan.json"' || '' }}
 
       - name: Save the measured times

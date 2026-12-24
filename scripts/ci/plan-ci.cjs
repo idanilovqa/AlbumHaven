@@ -47,7 +47,14 @@ const { proveRegistry } = require('./prove-functional-registry.cjs');
 
 const SCHEMA_VERSION = 1;
 
+// The store's measured minutes of the jobs outside the plan (ci-times.cjs mergeJobMinutes), for the run model.
+function measuredJobMinutes(store) {
+  const measured = ciTimes.jobMinutes(store);
+  return Object.fromEntries(Object.keys(RUN_MODEL.unplannedJobs).filter((id) => measured[id]?.length).map((id) => [id, measured[id]]));
+}
+
 function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
+  const times = { source: timesSource, jobMinutes: measuredJobMinutes(store) };
   const profiles = {};
   for (const [profile, targets] of Object.entries(selection.performance || {})) {
     if (!PERFORMANCE_PROFILES[profile]) throw new Error(`unknown performance profile ${profile}`);
@@ -63,7 +70,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   const target = cases.length ? chooseFunctionalTarget((targetSeconds) => {
     try {
       return {
-        times: { source: timesSource },
+        times,
         jobs: [...others, ...planFunctional({ cases, store, registry, limits: { ...FUNCTIONAL_LIMITS, targetSeconds } }).jobs],
       };
     } catch (error) {
@@ -78,7 +85,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
   const suites = [performance, browser, functional];
   const planned = Object.fromEntries(['jobs', 'moves', 'warnings', 'estimated'].map((key) => [key, suites.flatMap((suite) => suite[key])]));
   if (target?.warning) planned.warnings.push(target.warning);
-  const predicted = predictRun({ times: { source: timesSource }, jobs: planned.jobs });
+  const predicted = predictRun({ times, jobs: planned.jobs });
   planned.run = {
     functionalTargetSeconds: target?.targetSeconds ?? null,
     candidates: target?.candidates ?? [],
@@ -87,6 +94,7 @@ function planSuites({ selection, store, previousPlan, timesSource = 'store' }) {
     waves: predicted.waves,
     // Each split definition's units, original and copy (tests/ci/ci-waves.json): the planner alone decides them.
     lists: predicted.lists,
+    unplannedPlacedBy: predicted.unplannedPlacedBy,
   };
   return planned;
 }
@@ -115,7 +123,9 @@ function planRun({ selection, store, storeSource, run = {} }) {
     headSha: run.headSha || null,
     // Seconds on the reference machine (ci-times.cjs); unconverted: the units still planned from samples without a CPU model.
     times: { source: storeSource.source, ...(storeSource.reason ? { reason: storeSource.reason } : {}),
-      reference: ciTimes.CPU_FACTORS.reference, unconverted: ciTimes.unmodelledCount(store) },
+      reference: ciTimes.CPU_FACTORS.reference, unconverted: ciTimes.unmodelledCount(store),
+      // The measured minutes the unplanned jobs were placed by; a job not named here was placed by the checked-in ones.
+      jobMinutes: measuredJobMinutes(store) },
     jobs: planned.jobs,
     moves: planned.moves,
     warnings: planned.warnings,
@@ -371,6 +381,10 @@ function formatSummary(plan) {
       `- waves (tests/ci/ci-waves.json): ${run.waves.map((wave) => wave.length).join(' / ')} jobs; `
         + Object.entries(run.lists || {}).map(([definition, units]) => `${definition} ${units.length}`).join(', '),
       `- whole run: median ${run.medianMinutes} min, p90 ${run.p90Minutes} min; slowest functional job p90 ${run.slowestFunctionalP90Minutes} min`);
+    if (run.unplannedPlacedBy) {
+      lines.push(`- unplanned jobs placed by measured minutes: ${run.unplannedPlacedBy.store} from the store, `
+        + `${run.unplannedPlacedBy.fallback} from the checked-in fallback (tests/ci/ci-run-model.json)`);
+    }
     if (run.candidates.length) {
       lines.push(`- functional target ${run.functionalTargetSeconds / 60} min: the shortest whole-run p90 of the targets whose `
         + `slowest functional job stays within ${RUN_MODEL.slowestFunctionalP90Seconds / 60} min at p90`, '',
@@ -549,10 +563,12 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     return 0;
   }
   if (command === 'reused') {
-    // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from.
+    // The plan's job ids main reused, for ci-times.cjs merge --reused-jobs, and the run they come from. claimed_run
+    // is the run main reused anything of, a job outside the plan included: its job list gives those jobs' minutes.
     const reuse = JSON.parse(argument(rest, '--reuse') || 'null');
     const ids = reusedJobIds(JSON.parse(fs.readFileSync(argument(rest, '--plan'), 'utf8')), reuse);
-    fs.appendFileSync(argument(rest, '--github-output'), `run_id=${ids.length ? reuse.runId : ''}\njobs=${JSON.stringify(ids)}\n`, 'utf8');
+    fs.appendFileSync(argument(rest, '--github-output'),
+      `run_id=${ids.length ? reuse.runId : ''}\njobs=${JSON.stringify(ids)}\nclaimed_run=${reuse?.runId ?? ''}\n`, 'utf8');
     return 0;
   }
   if (command === 'verify') {

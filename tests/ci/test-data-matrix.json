@@ -108412,6 +108412,96 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the field shown beside the title is picked above the 1280px table and remembered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-field-shown-beside-the-title-is-picked-above-the-1280px-table-and-remembered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the field shown beside the title is picked above the 390px table and remembered",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-field-shown-beside-the-title-is-picked-above-the-390px-table-and-remembered"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "a love removed on Last.fm shows a half heart whose clicks cycle and whose love is sent again when whole",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-love-removed-on-last-fm-shows-a-half-heart-whose-clicks-cycle-and-whose-love-is-sent-again-when-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "hovering the half heart explains it and \"Love back on Last.fm\" settles it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "hovering-the-half-heart-explains-it-and-love-back-on-last-fm-settles-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "hovering the half heart explains it and \"Unlove here\" settles it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "hovering-the-half-heart-explains-it-and-unlove-here-settles-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "the half heart's choices are reached and left with the keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-half-heart-s-choices-are-reached-and-left-with-the-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
     "case": "Last.fm listens show when picked on a phone, say when they are an estimate, and go when the device hides them",
     "profile": null,
     "setupScope": "suite",

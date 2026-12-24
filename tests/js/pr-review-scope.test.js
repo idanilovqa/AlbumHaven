@@ -856,8 +856,15 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   const both = values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-ANCHOR-JOIN-001"],"areas":["log-history"]} -->' });
   const logCases = readRegistry().cases.filter((ownedCase) => functionalCaseAreas(ownedCase).includes('log-history'));
   assert.equal(both.functional_case_count, String(new Set([...anchorCases, ...logCases]).size));
-  assert.throws(() => values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-NO-SUCH-CASE-999"]} -->' }),
-    /did not match any owned case|matched 0 owned cases/);
+  // A marker may name cases of other runners (Phase 7, performance) for the focused label's own flow. The
+  // intermediate tier runs the functional ones and leaves the others alone: it never fails the scope over them.
+  const foreign = values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-PERMISSIONS-009"]} -->' });
+  assert.equal(foreign.run_functional, 'false');
+  assert.deepEqual(JSON.parse(foreign.focused_exact_cases_json), []);
+  assert.deepEqual(JSON.parse(foreign.selected_jobs_json), jobs(values({})), 'as a draft without a marker');
+  const mixed = values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-PERMISSIONS-009","FTC-ANCHOR-JOIN-001"]} -->' });
+  assert.deepEqual(mixed.functionalCases, anchorCases.map(functionalUnit));
+  assert.deepEqual(JSON.parse(mixed.focused_exact_cases_json), ['FTC-ANCHOR-JOIN-001']);
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.

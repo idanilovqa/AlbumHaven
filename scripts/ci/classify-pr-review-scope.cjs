@@ -187,6 +187,14 @@ function normalizeLabels(labels) {
   return [...new Set(labels.map((label) => String(label || '').trim()).filter(Boolean))];
 }
 
+// The named case ids the functional registry owns. A marker may also name cases of other runners (Phase 7,
+// performance) for the focused label's own flow; the intermediate tier runs no job for those.
+function functionalCaseIds(caseIds) {
+  if (!caseIds.length) return [];
+  const titles = require('./plan-functional-suite.cjs').readRegistry().cases.map((ownedCase) => String(ownedCase.case));
+  return caseIds.filter((caseId) => titles.some((title) => title === caseId || title.startsWith(`${caseId} `)));
+}
+
 function parseFocusedE2eRequest(body) {
   const matches = [...String(body || '').matchAll(FOCUSED_REQUEST_PATTERN)];
   if (!matches.length) return {
@@ -390,7 +398,7 @@ function runCli(env = process.env) {
   }) === 'intermediate') {
     Object.assign(pipeline, {
       pipelineMode: 'intermediate', focusedStage: 'related', focusedAreas: focusedRequest.areas,
-      focusedExactCases: focusedRequest.exactCases,
+      focusedExactCases: functionalCaseIds(focusedRequest.exactCases),
     });
   }
   const testsRun = ['full', 'intermediate'].includes(pipeline.pipelineMode);

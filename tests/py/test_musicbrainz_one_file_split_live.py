@@ -129,7 +129,7 @@ def _rate_love_and_play(fixture, account_id: int, library_id: int, tracks: list[
                                      (track["id"],)).fetchone()["track_key"]
             connection.execute(
                 "insert into app.track_preferences (account_id, library_id, track_id, track_key, rating, love_tier)"
-                " values (%s, %s, %s, %s, %s, 'favorite')", (account_id, library_id, track["id"], key, rating))
+                " values (%s, %s, %s, %s, %s, 'loved')", (account_id, library_id, track["id"], key, rating))
             connection.execute(
                 "insert into integration.listen_history (library_id, account_id, track_id, track_key, played_at)"
                 " values (%s, %s, %s, %s, %s)", (library_id, account_id, track["id"], key, NOW))
@@ -259,7 +259,7 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
     parts = [fixture.folder / f"{number:02} - {song}{made}" for number, song in enumerate(SONGS, start=1)]
     assert [(track["id"], track["title"], track["file"], track["start_frame"]) for track in tracks] == [
         (song["id"], song["title"], str(part), None) for song, part in zip(sheet_songs, parts)]
-    assert _kept(fixture, account_id) == [(song["id"], rating, "favorite", 1)
+    assert _kept(fixture, account_id) == [(song["id"], rating, "loved", 1)
                                           for rating, song in enumerate(sheet_songs, start=3)]
 
     # The parts play the original's sound: sample for sample when lossless, its length otherwise.

@@ -619,6 +619,14 @@ def merged_suites(album: Mapping[str, object]) -> dict[int, int]:
                                                                             int(item["track_number"]))), start=1)}
 
 
+def several_song_files(album: Mapping[str, object]) -> set[int]:
+    """The local tracks whose file holds several songs of the release: a run of an album held as several files
+    (``several_files``), or a file the pairing splits over release tracks. No one song names such a file."""
+    return {int(part["local_track_id"]) for part in album.get("several_files") or ()
+            if part.get("local_track_id") and int(part["track_count"]) > 1} | {
+        track_id for track_id, entry in pairing_by_file(album).items() if entry.get("joined") == "split"}
+
+
 def shared_places(album: Mapping[str, object]) -> set[tuple[int, int]]:
     """The (disc, track) places two different local tracks hold, as paired_tracks addresses them."""
     disc_tags = [local.get("disc_number") for local in album.get("tracks") or ()]
@@ -683,6 +691,8 @@ _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "tra
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
                      "track_order": {"track_number", "disc_number"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
+# What one song says of the file it is in.
+_SONG_FIELDS = frozenset({"title", "artist", "track_number"})
 
 
 def _proposal_kind(proposal: Mapping[str, object]) -> str | None:
@@ -809,6 +819,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     shared = shared_places(album)
     untagged = untagged_disc([local.get("disc_number") for local in album.get("tracks") or ()])
 
+    # A file of several songs takes no song's title, artist or number: its songs come from its CUE sheet or split.
+    several = several_song_files(album)
+    several_places = {
+        place for local in album.get("tracks") or () if int(local.get("track_id") or 0) in several
+        for place in [(local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))]
+        if place not in shared} | {(disc, number) for disc, number, local, _remote in paired_tracks(album)
+                                   if int(local.get("track_id") or 0) in several}
+
     def own(local):
         """A track's id where its place is shared, so its row writes it alone."""
         place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
@@ -816,6 +834,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False):
         if kind is None and (field, disc, track) in proposed_places:
+            return
+        if field in _SONG_FIELDS and (int(track_id) in several if track_id else (disc, track) in several_places):
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
         if change not in approved and change not in exceptions:

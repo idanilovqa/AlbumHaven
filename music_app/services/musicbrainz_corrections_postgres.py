@@ -447,8 +447,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              {_ALBUM_FOLDERS_SQL},
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
              {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
-             -- Null unless the album is several files of its release, so other signatures hold.
-             {_SEVERAL_FILES_INPUT_SQL}::text,
+             -- Null unless a file holds several songs of the release, so other signatures hold. The words are part of
+             -- the rules: such a file's rows for one song (its title, artist or number) go at its next comparison.
+             'several-songs:' || {_SEVERAL_FILES_INPUT_SQL}::text,
+             case when decision.track_pairing @> '[{{"joined": "split"}}]'::jsonb then 'several-songs' end,
              -- Null unless the release's title ends with its group's (a heading before it), so other signatures hold.
              case when length(releases.title) > length({_RELEASE_GROUP_TITLE_SQL})
                    and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))

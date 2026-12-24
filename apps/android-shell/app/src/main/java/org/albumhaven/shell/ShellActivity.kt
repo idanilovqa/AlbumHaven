@@ -145,6 +145,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 },
                 picker?.let { ShellBuildPort(it) },
             )
+            bridge.pageShown = screenStarted
             traceUpdates(if (updater == null) "bridge without updates.manual.v1" else "bridge offers updates.manual.v1")
             service.attachEventListener(playbackEvents)
             updater?.addListener(updateEvents)
@@ -312,6 +313,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
 
     override fun onStart() {
         super.onStart()
+        showsPage(true)
         if (!::siteOrigin.isInitialized) return
         val reopen = page.onStart(siteOrigin)
         val front = reconnect.foreground(SystemClock.uptimeMillis())
@@ -323,8 +325,17 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         followNetwork()
     }
 
+    /** Between onStart and onStop the page's screen is in front (BridgeController.pageShown). */
+    private var screenStarted = false
+
+    private fun showsPage(shown: Boolean) {
+        screenStarted = shown
+        if (::bridge.isInitialized) bridge.pageShown = shown
+    }
+
     override fun onStop() {
         super.onStop()
+        showsPage(false)
         reconnect.background()
         mainHandler.removeCallbacks(reconnectWake)
         networkRegistration?.close()

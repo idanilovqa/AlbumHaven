@@ -109,6 +109,21 @@ operate, or contribute to the application.
 - Scroll and navigation regressions must also assert the requested target's
   visible identity in page chrome, its exact unobscured content boundary, and
   the absence of clipped leading content after layout settles.
+- A failing test means the app is broken until proven otherwise (owner rule,
+  restated 2026-12-23). Fix the app. Change a test's expectation only when an
+  intentional, owner-approved behavior change made it wrong, and never to make
+  a run pass.
+- Returning to the app (owner-locked, 2026-12-23): the Android app's page is
+  kept as it was left. A return shows it at once, takes taps at once, shows
+  the song playing now at its current time, and never loads the page again
+  because of what played or was sent while the app was away.
+  `apps/android-shell/app/src/androidTest/java/org/albumhaven/shell/ReturnWhilePlayingTest.kt`
+  (FTC-SHELL-028) and `ReturnToAppTest.kt` are the acceptance contract. Do not
+  remove, weaken, skip, retime or rewrite their expectations, limits or steps
+  without the owner's explicit approval of the exact change. The shell sends a
+  page that is not shown no periodic events, and the page asks for the current
+  state on return (`resyncAndroidNativePlayback`) instead of replaying what
+  waited.
 - Report security problems through the process in `SECURITY.md`.
 
 ## Mandatory pre-implementation data-volume gate

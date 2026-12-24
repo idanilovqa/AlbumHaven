@@ -2358,7 +2358,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: artwork-diversity-derivative
-          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements*.txt') }}
+          key: performance-artwork-diversity-derivative-v1-fixtures-v1.0.30-0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-${{ hashFiles('album-haven-app/scripts/ci/prepare-artwork-diversity-fixture.ps1', 'album-haven-app/requirements-runtime.txt') }}
 
       - name: Run sequential isolated performance shard
         env:
@@ -2406,8 +2406,9 @@ jobs:
           .\scripts\ci\run-performance-shard.ps1 @runnerArguments
 
       # The derive script writes the cache's marker last, after every check passed, so only a complete one is saved.
+      # Only main saves it: a cache over 500 MB saved on a pull request's ref serves that pull request alone.
       - name: Save the artwork-diversity derivative to the cache
-        if: ${{ always() && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
+        if: ${{ always() && github.ref == 'refs/heads/main' && steps.artwork_diversity_cache.outcome == 'success' && steps.artwork_diversity_cache.outputs.cache-hit != 'true' && hashFiles('artwork-diversity-derivative/derivative.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: artwork-diversity-derivative

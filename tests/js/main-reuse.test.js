@@ -165,9 +165,23 @@ test('a push that changes a main-only cache input runs the job that saves that c
   assert.ok(!lock.reuse.jobs.includes('test_js'));
   const gradle = await decideReuse(api(), input({ changedPaths: ['apps/android-shell/app/build.gradle.kts'] }));
   assert.ok(!gradle.reuse.jobs.includes('test_android'));
-  const artwork = await decideReuse(api(), input({ changedPaths: ['requirements.txt'] }));
-  assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library']);
-  assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'));
+  const { ARTWORK_DIVERSITY_CACHE_FILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.deepEqual(ARTWORK_DIVERSITY_CACHE_FILES, ['scripts/ci/prepare-artwork-diversity-fixture.ps1', 'requirements-runtime.txt']);
+  for (const file of ARTWORK_DIVERSITY_CACHE_FILES) {
+    const artwork = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library'], file);
+    assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'), file);
+  }
+});
+
+test('a requirements file the artwork-diversity generator never reads leaves its cached fixture and its leg alone', async () => {
+  const untouched = (await decideReuse(api(), input())).reuse;
+  // requirements.txt adds only the test runner to the runtime file; the performance job installs the runtime file.
+  for (const file of ['requirements.txt', 'requirements-coverage.txt', 'requirements-mutation.txt', 'requirements-new-tool.txt', 'docs/requirements-runtime.txt']) {
+    const { reuse } = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(reuse.performanceLegs, untouched.performanceLegs, file);
+    assert.deepEqual(reuse.jobs, untouched.jobs, file);
+  }
 });
 
 test('the gate re-reads the run and refuses a claim it no longer proves', async () => {

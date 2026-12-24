@@ -840,6 +840,24 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   assert.ok(areaCases.length > 0);
   assert.deepEqual(areas.functionalCases, areaCases.map(functionalUnit), 'the named area\'s cases, and no other case');
   assert.equal(areas.functional_case_count, String(areaCases.length));
+  // A draft that names exact cases runs just those: an id selects every title that carries it.
+  const named = values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-ANCHOR-JOIN-001"]} -->' });
+  assert.equal(named.run_functional, 'true');
+  const anchorCases = readRegistry().cases.filter((ownedCase) => ownedCase.case.startsWith('FTC-ANCHOR-JOIN-001 '));
+  assert.equal(anchorCases.length, 3, 'one title per display scale');
+  assert.deepEqual(named.functionalCases, anchorCases.map(functionalUnit), 'the named case\'s titles, and no other case');
+  assert.deepEqual(JSON.parse(named.focused_exact_cases_json), ['FTC-ANCHOR-JOIN-001']);
+  // An area of the registry that the old fixed list left out.
+  const settings = values({ focusedBody: '<!-- album-haven-focused-e2e:{"areas":["settings"]} -->' });
+  assert.equal(settings.run_functional, 'true');
+  const settingsCases = readRegistry().cases.filter((ownedCase) => functionalCaseAreas(ownedCase).includes('settings'));
+  assert.deepEqual(settings.functionalCases, settingsCases.map(functionalUnit));
+  // Cases and an area together: each selected case once.
+  const both = values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-ANCHOR-JOIN-001"],"areas":["log-history"]} -->' });
+  const logCases = readRegistry().cases.filter((ownedCase) => functionalCaseAreas(ownedCase).includes('log-history'));
+  assert.equal(both.functional_case_count, String(new Set([...anchorCases, ...logCases]).size));
+  assert.throws(() => values({ focusedBody: '<!-- album-haven-focused-e2e:{"exactCases":["FTC-NO-SUCH-CASE-999"]} -->' }),
+    /did not match any owned case|matched 0 owned cases/);
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.
@@ -879,4 +897,34 @@ test('the planner receives labelled profiles whole and exact focused targets alo
   // A label names a profile; the planner's job names are not labels.
   assert.throws(() => runScopeCli({ ...docs, labels: ['ci:focused-e2e', 'ci:e2e-performance:synthetic-production-library-3'] }),
     /Unsupported focused E2E target label/);
+});
+
+test('the focused marker takes every area of the functional registry, and only those', () => {
+  const { functionalCaseAreas } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const { readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const areas = [...new Set(readRegistry().cases.flatMap(functionalCaseAreas))];
+  assert.ok(areas.length >= 12);
+  for (const area of areas) {
+    assert.deepEqual(parseFocusedE2eRequest(`<!-- album-haven-focused-e2e:{"areas":["${area}"]} -->`).areas, [area]);
+  }
+  for (const area of ['utility-rules', 'unknown', 'Settings']) {
+    assert.throws(() => parseFocusedE2eRequest(`<!-- album-haven-focused-e2e:{"areas":["${area}"]} -->`),
+      new RegExp(`Unsupported focused E2E area: ${area}\\. The registry's areas are: .*settings`), area);
+  }
+});
+
+test('a case id selects every title that carries it; an exact title still selects exactly one', () => {
+  const { selectFunctionalCases } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const cases = [
+    { case: 'FTC-A-001 opens at scale 1', suite: 'playback-utilities' },
+    { case: 'FTC-A-001 opens at scale 1 and a half', suite: 'playback-utilities' },
+    { case: 'FTC-A-0011 is another case', suite: 'playback-utilities' },
+  ];
+  assert.deepEqual(selectFunctionalCases({ cases }, { exactCases: ['FTC-A-001'] }).selectedCases.map((owned) => owned.case),
+    ['FTC-A-001 opens at scale 1', 'FTC-A-001 opens at scale 1 and a half']);
+  assert.throws(() => selectFunctionalCases({ cases }, { exactCases: ['FTC-A-001 opens at scale 1'] }),
+    /matched 2 owned cases; expected exactly one/, 'a title that also begins another title is ambiguous, as before');
+  assert.deepEqual(selectFunctionalCases({ cases }, { exactCases: ['FTC-A-0011 is another case'] }).selectedCases.length, 1);
+  assert.throws(() => selectFunctionalCases({ cases }, { exactCases: ['FTC-A-002'] }), /did not match any owned case/);
+  assert.throws(() => selectFunctionalCases({ cases }, { exactCases: ['FTC-A-001', 'FTC-A-002'] }), /FTC-A-002 matched 0 owned cases/);
 });

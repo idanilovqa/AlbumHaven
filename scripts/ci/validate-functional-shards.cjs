@@ -1408,8 +1408,11 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
     const matches = selectedCases.filter((ownedCase) => (
       ownedCase.case === selector || ownedCase.case.startsWith(`${selector} `)
     ));
-    if (matches.length !== 1) {
-      throw new Error(`Focused case selector ${selector} matched ${matches.length} owned cases; expected exactly one.`);
+    // A case id selects every title that carries it (one case can have a title per variant), as the heavy-gates
+    // dispatch helper does; a title selects itself alone.
+    const caseId = /^FTC-[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(selector);
+    if (caseId ? matches.length === 0 : matches.length !== 1) {
+      throw new Error(`Focused case selector ${selector} matched ${matches.length} owned cases; expected ${caseId ? 'at least one' : 'exactly one'}.`);
     }
   }
   return { shards, selectedCases };

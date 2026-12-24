@@ -127,17 +127,27 @@ def _entry_table(compatibility):
             else 'library.local_relation_projection_entries')
 
 
+def _holding_sql(columns, table, column, values, library_id, conditions=''):
+    """Rows of ``table`` in library ``library_id`` whose array ``column`` holds any of ``values``, one GIN lookup
+    per value. The lookup is a lateral the planner cannot flatten (``offset 0``) and tests the library without
+    its btree (``library_id + 0``): a single ``&&`` test became a pass over every row of the library whenever
+    the table had no statistics yet or the value list was long. A row holding two values comes back twice."""
+    return f"""select held.* from unnest({values}) as wanted(value) cross join lateral (
+          select {columns} from {table}
+          where library_id + 0 = {library_id}{conditions} and {column} @> array[wanted.value] offset 0) held"""
+
+
 def _entries_naming_sql(columns, table, sections=''):
-    """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each branch
-    read through its own GIN index. One OR of the two `&&` tests costs the planner more than a sequential scan
-    up to thousands of entries, so a scoped publication read every entry of the library (audit 2026-12-09)."""
-    scope = f"library_id = (select library_id from searched){sections}"
+    """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each once
+    (``_holding_sql``)."""
+    searched = '(select {} from searched)'.format
     return f"""with searched as materialized (
           select %s::bigint as library_id, %s::text[] as names, %s::text[] as connections)
-        select {columns} from {table} where {scope} and artist_names && (select names from searched)
-        union all
-        select {columns} from {table} where {scope} and connection_keys && (select connections from searched)
-          and not artist_names && (select names from searched)"""
+        select distinct on (section, entry_key) {columns} from (
+          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'), sections)}
+          union all
+          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'), sections)}
+        ) entry"""
 
 
 def _upsert_entries(connection, library_id, entries, *, compatibility=False):
@@ -325,8 +335,13 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
         if not batch:
             break
         searched.update(batch)
-        related = connection.execute("""select * from library.local_relation_album_facts
-            where library_id=%s and connection_keys && %s::text[]""", (library_id, sorted(batch))).fetchall()
+        holding = _holding_sql('album_id', 'library.local_relation_album_facts', 'connection_keys',
+                               '(select keys from searched)', '(select library_id from searched)')
+        related = connection.execute(f"""with searched as materialized (
+              select %s::bigint as library_id, %s::text[] as keys)
+            select * from library.local_relation_album_facts
+            where library_id = (select library_id from searched) and album_id = any(array({holding}))""",
+            (library_id, sorted(batch))).fetchall()
         component.update((row['album_id'], row) for row in related)
         views = build_component_relation_views(
             [source for record in component.values() for source in record['source_rows']],
@@ -964,12 +979,11 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
         where library_id=%s and low_value_keys && %s::text[]""", (library_id, changed_low_keys)).fetchall() if changed_low_keys else []
     entries = _view_entries(views)
     affected_names.update(name for entry in entries for name in entry['artist_names'])
-    # One delete whose rows each GIN index finds on its own branch, for the reason _entries_naming_sql gives.
     table = _entry_table(compatibility)
     connection.execute(f"""with doomed as (
-          select section,entry_key from {table} where library_id=%(library_id)s and artist_names && %(names)s::text[]
+          {_holding_sql('section,entry_key', table, 'artist_names', '%(names)s::text[]', '%(library_id)s')}
           union
-          select section,entry_key from {table} where library_id=%(library_id)s and connection_keys && %(connections)s::text[])
+          {_holding_sql('section,entry_key', table, 'connection_keys', '%(connections)s::text[]', '%(library_id)s')})
         delete from {table} entry using doomed where entry.library_id=%(library_id)s
           and entry.section=doomed.section and entry.entry_key=doomed.entry_key""",
         {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})

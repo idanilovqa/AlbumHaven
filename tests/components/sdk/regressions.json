@@ -162,7 +162,7 @@
   {
     "id": "HR-11",
     "category": "stale state",
-    "regression": "Stepping the second artbox redraws the album cover.",
+    "regression": "Stepping the second artbox redrew the album cover, which blanked and loaded again. Put back into today's code, the step does nothing: the second artbox keeps showing its first picture.",
     "fix": "df5167abd",
     "origin": "acceptance report",
     "failure": "the second artbox steps",

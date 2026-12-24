@@ -14,7 +14,7 @@ _NAME_IDENTITY = "md5({0}artist || chr(31) || {0}title || chr(31) || {0}album ||
 _SONGS_SQL = """
     select t.id, t.album_id, t.artist_id, a.artist_id as album_artist_id, ta.name as artist, aa.name as album_artist,
            t.title, coalesce(a.title, '') as album, t.disc_number, t.track_number,
-           t.duration_seconds::float as duration, coalesce(t.mbid::text, '') as mbid
+           t.duration_seconds::float as duration, coalesce(t.mbid::text, '') as mbid, a.release_year
     from library.local_tracks t
     left join library.local_albums a on a.id = t.album_id
     left join library.local_artists ta on ta.id = t.artist_id
@@ -97,7 +97,7 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         id=row["id"], album_id=row["album_id"],
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
         title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
-        duration=row["duration"], mbid=row["mbid"]) for row in rows]
+        duration=row["duration"], mbid=row["mbid"], year=row["release_year"]) for row in rows]
     # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
     # compilation never ties its artists to each other.
     artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}

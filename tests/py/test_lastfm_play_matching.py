@@ -14,7 +14,8 @@ def _album(first_id, album_id, album, titles, *, artist="Artist", durations=None
 
 
 FIRST = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"])
-OTHER = _album(11, 20, "Other", ["Overture", "Road", "River"])
+# Another song of the same title: a different length.
+OTHER = _album(11, 20, "Other", ["Overture", "Road", "River"], durations={1: 410.0})
 # One title opens and closes this album as two songs of different length.
 FRAMED = _album(21, 30, "Framed", ["Frame", "Middle", "Late", "Frame"], durations={1: 180.0, 4: 540.0})
 
@@ -65,7 +66,7 @@ def test_a_title_used_twice_on_one_album_follows_its_placed_plays_or_is_halved()
 
 @pytest.mark.parametrize("plays", [1, 2, 7, 100])
 def test_estimated_shares_always_add_up_to_the_real_plays(plays):
-    third = _album(41, 40, "Third", ["Overture", "Last"])
+    third = _album(41, 40, "Third", ["Overture", "Last"], durations={1: 95.0})
     counts = PlayMatcher(FIRST + OTHER + third).count_plays(
         _placed(2, 3) + _placed(12, 2) + _placed(42, 1) + [Match("ambiguous", None, None, (1, 11, 41))] * plays)
     assert sum(song.estimated for song in counts.values()) == plays
@@ -75,8 +76,13 @@ def test_plays_from_an_album_not_in_the_library_are_not_divided():
     assert PlayMatcher(FIRST).count_plays([Match("other_album", None, None, (1,)), Match("not_in_library")]) == {}
 
 
-def test_a_play_from_an_album_not_in_the_library_is_not_given_to_another_albums_song():
-    [match] = _match(FIRST, (T, "Artist", "Overture", "A Third Album"))
+def test_the_artists_only_song_of_a_title_is_the_one_played_whatever_album_is_named():
+    [match] = _match(FIRST, (T, "Artist", "Overture", "First OST"))
+    assert (match.song_id, match.evidence) == (1, "only_song")
+
+
+def test_a_title_on_two_albums_is_not_given_to_either_when_another_album_is_named():
+    [match] = _match(FIRST + OTHER, (T, "Artist", "Overture", "A Third Album"))
     assert (match.song_id, match.album_id, match.evidence) == (None, None, "other_album")
 
 
@@ -258,10 +264,10 @@ def test_a_corrected_song_is_found_by_its_corrected_names_and_by_the_files(title
     assert (match.evidence, match.song_id) == ("album", 1)
 
 
-def test_another_part_is_another_album():
+def test_another_part_is_another_album_but_the_artists_only_song_of_a_title_is_found_there():
     songs = _album(1, 10, "The Return Part 1", ["Overture", "Second Song"])
     assert _learned(songs, _sent_as("Artist", ["Overture", "New", "Newer"], "The Return Part 2"))[0] == (
-        "other_album", None)
+        "only_song", 1)
 
 
 @pytest.mark.parametrize("sent, held, song_id", [
@@ -283,8 +289,9 @@ def test_library_songs_played_from_a_compilation_or_single_the_library_lacks_are
     assert _learned(FIRST, _sent_as("Artist", ["Second Song"], "Second Song - Single")) == [("repeated_song", 2)]
 
 
-@pytest.mark.parametrize("heard, song_id", [(200, 2), (205, 2), (260, None)])
-def test_the_heard_length_tells_a_repeat_from_another_recording(heard, song_id):
+# An album the library lacks that repeats its songs: the artist's only song of the title, whatever length was heard.
+@pytest.mark.parametrize("heard, song_id", [(200, 2), (205, 2), (260, 2)])
+def test_a_song_played_from_an_album_the_library_lacks_is_the_artists_only_song_of_that_title(heard, song_id):
     songs = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"], durations={1: 200.0, 2: 200.0, 3: 200.0})
     plays = [Play(T, "Artist", "Second Song", "Untold"), Play(T + heard, "Artist", "Third Song", "Untold")]
     assert _learned(songs, plays)[0][1] == song_id
@@ -293,7 +300,7 @@ def test_the_heard_length_tells_a_repeat_from_another_recording(heard, song_id):
 def test_a_live_album_or_an_album_with_one_shared_title_is_not_a_repeat():
     assert {song for _why, song in _learned(FIRST, _sent_as("Artist", ["Second Song", "Third Song"], "Live in Town"))
             } == {None}
-    assert _learned(FIRST, _sent_as("Artist", ["Overture", "Unknown", "Unheard"], "Missing Album"))[0] == (
+    assert _learned(FIRST + OTHER, _sent_as("Artist", ["Overture", "Unknown", "Unheard"], "Missing Album"))[0] == (
         "other_album", None)
 
 
@@ -467,3 +474,50 @@ def test_editions_of_one_album_share_a_key(left, right, same):
 def test_a_leading_article_does_not_make_another_artist():
     assert artist_key("The Lanterns") == artist_key("lanterns")
     assert artist_key("The The") == "the"
+
+
+def test_an_instrumental_version_whose_corrected_title_lost_the_word_keeps_its_own_plays():
+    # A second disc repeats the album without vocals; the correction named both songs alike.
+    songs = [LocalSong(1, 10, ("Artist",), "Harbour", "First", 1, 1, 240.0),
+             LocalSong(2, 10, ("Artist",), "Harbour", "First", 2, 1, 240.0, tag_title="Harbour (instrumental version)")]
+
+    sung, alone, instrumental = _match(
+        songs, (T, "Artist", "Harbour", "First"), (T + 9000, "Artist", "Harbour"),
+        (T + 18000, "Artist", "Harbour (Instrumental Version)", "First"))
+
+    assert [sung.song_id, alone.song_id, instrumental.song_id] == [1, 1, 2]
+
+
+def test_a_song_as_long_on_a_compilation_is_the_same_recording_and_a_longer_live_take_is_not():
+    songs = (_album(1, 10, "First", ["Harbour", "Second Song"], durations={1: 264.0})
+             + _album(11, 20, "Best Of", ["Road", "Harbour"], durations={2: 265.0})
+             + _album(21, 30, "On Stage", ["Harbour"], durations={1: 303.0}))
+    matcher = PlayMatcher(songs)
+
+    assert matcher.recording(12) == matcher.recording(1) != matcher.recording(21)
+
+
+def test_plays_naming_a_years_remix_go_to_that_years_copy_which_keeps_its_own_plays():
+    first = [LocalSong(1 + index, 10, ("Artist",), title, "First", 1, index + 1, 240.0 + index, year=2004)
+             for index, title in enumerate(["Harbour", "Road", "River"])]
+    remix = [LocalSong(11 + index, 20, ("Artist",), title, "First", 1, index + 1, 241.0 + index, year=2025)
+             for index, title in enumerate(["Harbour", "Road", "River"])]
+    plays = [Play(T, "Artist", "Harbour - 2025 Remixed & Remastered", "First (2025 Remixed & Remastered)"),
+             Play(T + 9000, "Artist", "Harbour", "First")]
+    matcher = PlayMatcher(first + remix)
+    matcher.learn_names(plays)
+
+    remixed, _other = matcher.match_plays(plays)
+    counts = matcher.count_plays([remixed])
+
+    assert remixed.song_id == 11
+    assert counts[11].total == 1 and 1 not in counts
+
+
+def test_a_play_older_than_a_later_copy_of_the_album_belongs_to_the_earlier_copy():
+    first = [LocalSong(1, 10, ("Artist",), "Harbour", "First", 1, 1, 240.0, year=2004)]
+    later = [LocalSong(11, 20, ("Artist",), "Harbour", "First", 1, 1, 300.0, year=2025)]
+    in_2010, in_2026 = _match(first + later, (1_275_000_000, "Artist", "Harbour", "First"),
+                              (1_790_000_000, "Artist", "Harbour", "First"))
+
+    assert (in_2010.song_id, in_2026.song_id, in_2026.evidence) == (1, None, "ambiguous")

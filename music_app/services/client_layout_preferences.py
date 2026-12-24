@@ -24,6 +24,7 @@ _DEFAULTS = {
     "combineSimilarArtists": {},
     "gallerySources": {"main_library": True, "new_arrivals": True, "hoard": True},
     "albumOpenMode": "modal",
+    "trackTableField": "rating",
     "compactPlayerMode": "expanded",
     "playerAppearance": {"seekbarMode": "default", "waveformFillColor": "#dadde2", "waveformEdgeColor": "#494950"},
 }
@@ -41,6 +42,7 @@ def default_preferences(profile: str) -> dict[str, object]:
         result["mobileGridColumns"] = 3
         result["galleryDisplayPreferences"]["defaultGalleryDisplayMode"] = "list"
         result["albumOpenMode"] = "page"
+        result["trackTableField"] = "plays"
         result["playerAppearance"]["seekbarMode"] = "thin"
     return result
 
@@ -128,6 +130,8 @@ def normalize_changes(value: object) -> dict[str, object]:
             result[key] = dict(item)
         elif key == "albumOpenMode":
             result[key] = _choice(candidate, ("modal", "page"))
+        elif key == "trackTableField":
+            result[key] = _choice(candidate, ("plays", "rating", "none"))
         elif key == "compactPlayerMode":
             result[key] = _choice(candidate, ("compact", "expanded"))
         elif key == "playerAppearance":

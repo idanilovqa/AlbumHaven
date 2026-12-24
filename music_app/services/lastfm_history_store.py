@@ -155,6 +155,25 @@ def replace_track_plays(connection: Any, account_id: int, counts: Mapping[int, S
          [count.estimated for count in counts.values()]))
 
 
+def read_track_plays(connection: Any, account_id: int, library_id: int,
+                     track_refs: Sequence[str]) -> dict[str, tuple[int, bool]]:
+    """These songs' plays for an account whose history is imported, by file path: the plays Last.fm had at the
+    last import plus the plays Album Haven sent since, each with whether part of it is an estimate. Empty for an
+    account without a counted import; its songs keep Album Haven's own count."""
+    return {row["private_path"]: (row["plays"], row["estimated"]) for row in connection.execute(
+        """select f.private_path, coalesce(p.estimated, 0) > 0 as estimated,
+                  coalesce(p.plays, 0) + coalesce(p.estimated, 0) + (
+                    select count(*) from integration.listen_history h
+                    where h.track_id = t.id and h.account_id = s.account_id
+                      and h.scrobble_status = 'scrobbled' and h.played_at > s.plays_counted_at)::int as plays
+           from integration.lastfm_import_state s
+           join library.local_track_files f on f.private_path = any(%s)
+           join library.local_tracks t on t.id = f.track_id and t.library_id = %s
+           left join integration.lastfm_track_plays p on p.account_id = s.account_id and p.track_id = t.id
+           where s.account_id = %s and s.plays_counted_at is not null""",
+        (list(track_refs), library_id, account_id))}
+
+
 def add_artist_links(connection: Any, account_id: int, links: Iterable[tuple[str, int]]) -> None:
     keys, artist_ids = zip(*links) if links else ((), ())
     connection.execute(

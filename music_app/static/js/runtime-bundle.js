@@ -3105,6 +3105,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableField.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
   {
@@ -7094,7 +7095,8 @@ function handleRatingSheetClose() {
 }
 
 // Phones have no room for stars a finger can hit, so a rating opens large ones at the bottom of the screen.
-function openRatingSheet(row) {
+// The same sheet offers the narrow track table's one extra field.
+function showRatingSheet(title, bodyHtml, kind) {
   let sheet = document.getElementById('rating-sheet');
   if (!sheet) {
     document.body.insertAdjacentHTML('beforeend', '<dialog class="rating-sheet" id="rating-sheet" tabindex="-1" aria-labelledby="rating-sheet-title"><h2 class="rating-sheet__title" id="rating-sheet-title"></h2><div class="rating-sheet__stars"></div><div class="rating-sheet__actions"></div></dialog>');
@@ -7104,19 +7106,62 @@ function openRatingSheet(row) {
       label: 'Clear rating', attributes: { 'data-clear-rating': '1' },
     }) + ButtonComponent.renderButton({ label: 'Close', attributes: { 'data-close-rating-sheet': '1' } });
   }
+  sheet.dataset.sheet = kind;
+  sheet.querySelector('.rating-sheet__title').textContent = title;
+  sheet.querySelector('.rating-sheet__stars').innerHTML = bodyHtml;
+  sheet.showModal();
+  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
+  ratingSheetHistoryOpen = true;
+  sheet.focus();
+}
+
+function openRatingSheet(row) {
   const { ratingAlbum, ratingTrack, ratingTitle } = row.dataset;
-  sheet.querySelector('.rating-sheet__title').textContent = ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating');
-  sheet.querySelector('.rating-sheet__stars').innerHTML = buildGalleryRatingHtml({
+  showRatingSheet(ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating'), buildGalleryRatingHtml({
     value: Number(row.dataset.ratingValue) || 0,
     maximum: Number(row.dataset.ratingMaximum),
     label: ratingAlbum ? 'Album rating' : 'Song rating',
     interactive: true,
     dataAttributes: ratingAlbum ? { 'rating-album': ratingAlbum } : { 'rating-track': ratingTrack },
+  }), 'rating');
+}
+
+// A narrow track table has room for one field between the title and Love; each person picks which.
+// Until they do, a phone shows their plays and a desktop album keeps its stars.
+const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+
+function trackTableField() {
+  const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
+  if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
+  return usesMobilePageLayout() ? 'plays' : 'rating';
+}
+
+function trackTableFieldLabel() {
+  return `Show: ${TRACK_TABLE_FIELDS.find(([field]) => field === trackTableField())[1]}`;
+}
+
+function buildTrackFieldButtonHtml() {
+  return `<div class="album-track-table__tools">${ButtonComponent.renderButton({
+    label: trackTableFieldLabel(), attributes: { 'data-open-track-field-sheet': '1' },
+  })}</div>`;
+}
+
+function openTrackFieldSheet() {
+  const chosen = trackTableField();
+  showRatingSheet('Show in the track list', TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+    label, attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
+  })).join(''), 'fields');
+}
+
+function chooseTrackTableField(field) {
+  setLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY, field);
+  document.querySelectorAll('.album-track-table[data-track-field]').forEach((table) => {
+    table.dataset.trackField = field;
   });
-  sheet.showModal();
-  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
-  ratingSheetHistoryOpen = true;
-  sheet.focus();
+  document.querySelectorAll('[data-open-track-field-sheet]').forEach((button) => {
+    button.querySelector('.ui-button__content').textContent = trackTableFieldLabel();
+  });
 }
 
 // Capture phase: a pick must not also open the album, play the song or select its row.
@@ -7127,11 +7172,17 @@ function handlePreferenceClick(event) {
   const open = target.closest?.('[data-open-rating-sheet]');
   const sheet = target.closest?.('#rating-sheet');
   const row = (star || open)?.closest('.rating-row');
-  if (!love && !row && !sheet) return;
+  const fields = target.closest?.('[data-open-track-field-sheet]');
+  if (!love && !row && !sheet && !fields) return;
   event.preventDefault();
   event.stopPropagation();
   if (love) {
     cycleTrackLove(love);
+  } else if (fields) {
+    openTrackFieldSheet();
+  } else if (target.closest('[data-track-field-choice]')) {
+    chooseTrackTableField(target.closest('[data-track-field-choice]').dataset.trackFieldChoice);
+    sheet.close();
   } else if (open || (star && !sheet && usesMobilePageLayout())) {
     openRatingSheet(row);
   } else if (star) {
@@ -33893,6 +33944,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   ]));
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
+    plays: { content: buildTrackPlaysHtml(track.trackStats) },
     love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference) }) },
   } : {};
   return {
@@ -33913,6 +33965,16 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       duration: { content: `<span class="track-duration" data-track-duration-path="${escapeHtml(trackIdentity)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
     },
   };
+}
+
+// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+function buildTrackPlaysHtml(stats) {
+  const plays = Number(stats?.scrobble_count) || 0;
+  if (!plays) return '';
+  const estimate = stats.estimated
+    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
+    : '';
+  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -33998,6 +34060,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'title', label: 'Track' },
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
+        { key: 'plays', label: 'Plays' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({
@@ -34121,7 +34184,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at
@@ -45697,7 +45760,7 @@ function showListenStatistics(utility, owner, data) {
 async function loadLastfmHistoryImport({ start = false } = {}) {
   const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
   const show = () => {
-    const section = getUtilityModalElements().detail?.querySelector('[data-lastfm-history]');
+    const section = document.querySelector('#utility-modal [data-lastfm-history]');
     if (section) section.outerHTML = buildLastfmHistoryImportSection();
   };
   clearTimeout(owner.timer);
@@ -59957,6 +60020,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
+        trackStats: trackRow?.track_stats || {},
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });

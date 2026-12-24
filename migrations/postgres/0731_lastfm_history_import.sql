@@ -8,7 +8,8 @@
 
 -- Where an account's import stands. history_before: plays older than this second are still to read (null before
 -- the first page). newest_played_at: later runs read from here. matched_at: the last time every play was matched.
--- plays_stored counts the plays as they are added, so progress is read from this row.
+-- plays_stored counts the plays as they are added, so progress is read from this row. plays_counted_at: the songs'
+-- stored plays include everything Last.fm had by then; Album Haven's own later plays are added when shown.
 create table if not exists integration.lastfm_import_state (
   account_id bigint primary key references app.accounts(id) on delete cascade,
   library_id bigint not null references library.libraries(id) on delete cascade,
@@ -20,6 +21,7 @@ create table if not exists integration.lastfm_import_state (
   plays_stored integer not null default 0,
   loves_read_at timestamptz,
   matched_at timestamptz,
+  plays_counted_at timestamptz,
   library_seen_at timestamptz,
   last_error text,
   updated_at timestamptz not null default now()

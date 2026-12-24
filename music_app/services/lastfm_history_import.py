@@ -60,6 +60,16 @@ def history_import_status(config: Any, account_id: int) -> dict[str, object]:
             "error": IMPORT_FAILED if state["last_error"] else ""}
 
 
+def imported_track_plays(config: Any, account_id: int, library_id: int,
+                         track_refs: Sequence[str]) -> dict[str, tuple[int, bool]]:
+    """The listed songs' plays for an account with an imported history (one read by the songs' keys)."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url
+
+    with leased_connection(database_url(config)) as connection:
+        return store.read_track_plays(connection, account_id, library_id, track_refs)
+
+
 def run_import_job(context) -> None:
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue
@@ -72,10 +82,10 @@ def run_import_job(context) -> None:
         if state is None or session is None or session.username != state["provider_username"]:
             return
         try:
-            _read_history(context, connection, state, session)
+            read_at = _read_history(context, connection, state, session)
             _read_loves(context, connection, state, session)
             _match(context, connection, account_id)
-            store.save_state(connection, account_id, last_error=None)
+            store.save_state(connection, account_id, last_error=None, plays_counted_at=read_at)
             connection.commit()
         except Exception as error:
             connection.rollback()
@@ -86,7 +96,8 @@ def run_import_job(context) -> None:
             delay_seconds=REFRESH_SECONDS)
 
 
-def _read_history(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:
+def _read_history(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> datetime:
+    """Reads the plays not stored yet and says when it asked Last.fm for the newest ones."""
     account_id = state["account_id"]
     newest = state["newest_played_at"]
     if not state["history_complete"]:
@@ -109,7 +120,7 @@ def _read_history(context, connection: Any, state: dict[str, Any], session: Last
             context.wait(PAGE_PAUSE_SECONDS)
         store.save_state(connection, account_id, history_complete=True)
         connection.commit()
-    page_number, pages = 1, 1
+    page_number, pages, read_at = 1, 1, datetime.now(timezone.utc)
     after, before = max(0, newest - OVERLAP_SECONDS), int(time.time()) + 1
     while page_number <= pages:
         context.checkpoint()
@@ -120,6 +131,7 @@ def _read_history(context, connection: Any, state: dict[str, Any], session: Last
         page_number += 1
     store.save_state(connection, account_id, newest_played_at=newest)
     connection.commit()
+    return read_at
 
 
 def _read_loves(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:

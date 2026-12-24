@@ -9934,6 +9934,29 @@
       "rollback": "Revert the queued Submit and its progress poller; Submit then waits for the request that sends every pending scrobble."
     },
     {
+      "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport",
+      "action": "Read or start the Last.fm history import and follow a running one every few seconds while the Integrations page is open",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport:request:fetch",
+        "js:music_app/static/js/runtime/utility-loaders-and-cover-lookup.js#loadLastfmHistoryImport:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/integrations/lastfm/history-import"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-loaders-and-cover-lookup.js#loadLastfmScrobbleSummary",
       "action": "fetch requests installed by loadLastfmScrobbleSummary",
       "entrypoints": [

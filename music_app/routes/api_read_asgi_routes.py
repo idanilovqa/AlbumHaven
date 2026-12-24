@@ -216,10 +216,37 @@ def _project_album_payload_for_request(
 ) -> object:
     payload = project_ordered_covers_for_request(request, payload)
     payload = _project_member_preferences_for_request(request, payload)
+    payload = _project_imported_plays_for_request(request, payload)
     payload = _project_non_album_tracks_for_request(request, payload)
     return _project_missing_album_actions_for_request(
         request, payload, include_duplicate_copy_review=include_duplicate_copy_review,
     )
+
+
+def _project_imported_plays_for_request(request: Request, payload: object) -> object:
+    """An open album's songs carry the reader's plays once their Last.fm history is imported: one read by the
+    songs' keys. The payload may be a shared cache entry, so the rows are copied."""
+    rows = payload.get("track_rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        return payload
+    refs = sorted({str(row.get("path") or "") for row in rows if isinstance(row, dict)} - {""})
+    if not refs:
+        return payload
+    from music_app.services.lastfm_history_import import imported_track_plays
+
+    actor = request.state.current_actor
+    try:
+        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, refs)
+    except Exception:
+        # Missing plays never block Album Details.
+        logging.getLogger(__name__).exception("Could not load the album's imported plays.")
+        return payload
+    if not plays:
+        return payload
+    return {**payload, "track_rows": [
+        {**row, "track_stats": {**(row.get("track_stats") or {}), "scrobble_count": plays[row["path"]][0],
+                                "estimated": plays[row["path"]][1]}}
+        if isinstance(row, dict) and row.get("path") in plays else row for row in rows]}
 
 
 # Projected separately, with their references, by _project_non_album_tracks_for_request.

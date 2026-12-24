@@ -210,6 +210,38 @@ def test_plays_that_fit_two_songs_are_divided_and_marked_as_estimated(library):
     assert plays[first_overture] == (0, 4) and second_overture not in plays
 
 
+def test_a_songs_shown_plays_add_the_plays_made_here_since_the_import_to_the_imported_ones(library):
+    dawn_overture, arrival = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    _add_album(library, "Northern Lights", "Dusk", ["Overture", "Harbour"])
+    overture_path, arrival_path = _add_files(library, [dawn_overture, arrival])
+    library.lastfm.plays = [_play(0, "Northern Lights", "Arrival", "Dawn"),
+                            *(_play(day, "Northern Lights", "Overture") for day in range(1, 4))]
+
+    def shown() -> dict[str, tuple[int, bool]]:
+        return history.imported_track_plays(library.config, library.account_id, library.library_id,
+                                            [overture_path, arrival_path, "/not/a/song.flac"])
+
+    def listen(played_at: str, status: str) -> None:
+        with library.owner_connect() as connection:
+            connection.execute(
+                "insert into integration.listen_history (library_id, account_id, track_id, track_key, played_at, "
+                f"scrobble_status) values (%s, %s, %s, %s, {played_at}, %s)",
+                (library.library_id, library.account_id, arrival, arrival_path, status))
+            connection.commit()
+
+    # Before an import the songs keep Album Haven's own count.
+    assert shown() == {}
+    # Already on Last.fm when the import reads it, so counted there.
+    listen("now() - interval '1 hour'", "scrobbled")
+    _start(library)
+    _run(library)
+    assert shown() == {overture_path: (3, True), arrival_path: (1, False)}
+
+    listen("now() + interval '1 minute'", "scrobbled")
+    listen("now() + interval '1 minute'", "pending")
+    assert shown()[arrival_path] == (2, False)
+
+
 def test_a_love_marks_every_song_of_its_title_and_a_complete_read_shows_a_removed_one(library):
     first, _other = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
     [second] = _add_album(library, "Northern Lights", "Dusk", ["Overture"])

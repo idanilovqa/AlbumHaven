@@ -13,7 +13,7 @@ function load(overrides = {}) {
     cloneRuntimeJson: value => JSON.parse(JSON.stringify(value)), renderUtilityModalContent(){},
     formatLogHistoryTimestamp: value => value, getDetectedBrowserTimeZone:()=> 'America/Denver',getSupportedBrowserTimeZones:()=>[],
     showRepairAlert(){}, showToast(){}, closeTagEditorExceptionMenu(){},
-    getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), console, setTimeout, clearTimeout, ...overrides };
+    getTagEditorElements: () => ({ form: null }), getUtilityModalElements: () => ({}), document: { querySelector: () => null }, console, setTimeout, clearTimeout, ...overrides };
   context.window = context; vm.createContext(context);
   for (const file of ['button-component.js','path-input.js','runtime/utility-loop-playback.js','runtime/library-settings.js','runtime/utility-list-builders.js','runtime/utility-renderers-and-actions.js'])
     vm.runInContext(fs.readFileSync(path.join(root,'music_app/static/js',file),'utf8'),context);
@@ -63,7 +63,7 @@ test('the Last.fm history section follows the import from start to ready and off
  ];
  const requests=[],timers=[];
  const c=loadLastfmActions({fetch:async(url,options={})=>{requests.push([url,options.method||'GET',options.body||'']);return {ok:true,json:async()=>answers.shift()};},
-  getUtilityModalElements:()=>({overlay:{hidden:false},detail:null}),setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
+  getUtilityModalElements:()=>({overlay:{hidden:false}}),document:{querySelector:()=>null},setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
   });
  c.state.utility.activeTab='integrations';
  const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
@@ -91,7 +91,7 @@ test('the Last.fm history section follows the import from start to ready and off
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
  const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,phase:'reading',plays_stored:400,plays_expected:900,
   error:'Album Haven could not finish reading your Last.fm history. It will try again.',can_import:true})}),
-  getUtilityModalElements:()=>({overlay:{hidden:false},detail:null}),setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
+  getUtilityModalElements:()=>({overlay:{hidden:false}}),document:{querySelector:()=>null},setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
  c.state.utility.activeTab='integrations';
  await c.loadLastfmHistoryImport();
  const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true});

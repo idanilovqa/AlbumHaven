@@ -1646,7 +1646,7 @@ function showListenStatistics(utility, owner, data) {
 async function loadLastfmHistoryImport({ start = false } = {}) {
   const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
   const show = () => {
-    const section = getUtilityModalElements().detail?.querySelector('[data-lastfm-history]');
+    const section = document.querySelector('#utility-modal [data-lastfm-history]');
     if (section) section.outerHTML = buildLastfmHistoryImportSection();
   };
   clearTimeout(owner.timer);

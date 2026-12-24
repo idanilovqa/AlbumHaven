@@ -840,6 +840,7 @@
     "js/runtime/ratings-and-love.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/browser-storage-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/markup-format-helpers.js",

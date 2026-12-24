@@ -304,7 +304,8 @@ function handleRatingSheetClose() {
 }
 
 // Phones have no room for stars a finger can hit, so a rating opens large ones at the bottom of the screen.
-function openRatingSheet(row) {
+// The same sheet offers the narrow track table's one extra field.
+function showRatingSheet(title, bodyHtml, kind) {
   let sheet = document.getElementById('rating-sheet');
   if (!sheet) {
     document.body.insertAdjacentHTML('beforeend', '<dialog class="rating-sheet" id="rating-sheet" tabindex="-1" aria-labelledby="rating-sheet-title"><h2 class="rating-sheet__title" id="rating-sheet-title"></h2><div class="rating-sheet__stars"></div><div class="rating-sheet__actions"></div></dialog>');
@@ -314,19 +315,62 @@ function openRatingSheet(row) {
       label: 'Clear rating', attributes: { 'data-clear-rating': '1' },
     }) + ButtonComponent.renderButton({ label: 'Close', attributes: { 'data-close-rating-sheet': '1' } });
   }
+  sheet.dataset.sheet = kind;
+  sheet.querySelector('.rating-sheet__title').textContent = title;
+  sheet.querySelector('.rating-sheet__stars').innerHTML = bodyHtml;
+  sheet.showModal();
+  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
+  ratingSheetHistoryOpen = true;
+  sheet.focus();
+}
+
+function openRatingSheet(row) {
   const { ratingAlbum, ratingTrack, ratingTitle } = row.dataset;
-  sheet.querySelector('.rating-sheet__title').textContent = ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating');
-  sheet.querySelector('.rating-sheet__stars').innerHTML = buildGalleryRatingHtml({
+  showRatingSheet(ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating'), buildGalleryRatingHtml({
     value: Number(row.dataset.ratingValue) || 0,
     maximum: Number(row.dataset.ratingMaximum),
     label: ratingAlbum ? 'Album rating' : 'Song rating',
     interactive: true,
     dataAttributes: ratingAlbum ? { 'rating-album': ratingAlbum } : { 'rating-track': ratingTrack },
+  }), 'rating');
+}
+
+// A narrow track table has room for one field between the title and Love; each person picks which.
+// Until they do, a phone shows their plays and a desktop album keeps its stars.
+const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+
+function trackTableField() {
+  const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
+  if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
+  return usesMobilePageLayout() ? 'plays' : 'rating';
+}
+
+function trackTableFieldLabel() {
+  return `Show: ${TRACK_TABLE_FIELDS.find(([field]) => field === trackTableField())[1]}`;
+}
+
+function buildTrackFieldButtonHtml() {
+  return `<div class="album-track-table__tools">${ButtonComponent.renderButton({
+    label: trackTableFieldLabel(), attributes: { 'data-open-track-field-sheet': '1' },
+  })}</div>`;
+}
+
+function openTrackFieldSheet() {
+  const chosen = trackTableField();
+  showRatingSheet('Show in the track list', TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+    label, attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
+  })).join(''), 'fields');
+}
+
+function chooseTrackTableField(field) {
+  setLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY, field);
+  document.querySelectorAll('.album-track-table[data-track-field]').forEach((table) => {
+    table.dataset.trackField = field;
   });
-  sheet.showModal();
-  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
-  ratingSheetHistoryOpen = true;
-  sheet.focus();
+  document.querySelectorAll('[data-open-track-field-sheet]').forEach((button) => {
+    button.querySelector('.ui-button__content').textContent = trackTableFieldLabel();
+  });
 }
 
 // Capture phase: a pick must not also open the album, play the song or select its row.
@@ -337,11 +381,17 @@ function handlePreferenceClick(event) {
   const open = target.closest?.('[data-open-rating-sheet]');
   const sheet = target.closest?.('#rating-sheet');
   const row = (star || open)?.closest('.rating-row');
-  if (!love && !row && !sheet) return;
+  const fields = target.closest?.('[data-open-track-field-sheet]');
+  if (!love && !row && !sheet && !fields) return;
   event.preventDefault();
   event.stopPropagation();
   if (love) {
     cycleTrackLove(love);
+  } else if (fields) {
+    openTrackFieldSheet();
+  } else if (target.closest('[data-track-field-choice]')) {
+    chooseTrackTableField(target.closest('[data-track-field-choice]').dataset.trackFieldChoice);
+    sheet.close();
   } else if (open || (star && !sheet && usesMobilePageLayout())) {
     openRatingSheet(row);
   } else if (star) {

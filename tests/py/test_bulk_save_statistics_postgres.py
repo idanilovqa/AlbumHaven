@@ -230,17 +230,21 @@ def test_live_small_saves_refresh_nothing_and_read_what_they_read_without_the_fu
         return rows
 
     read(1)  # the first edit of a fresh library also writes what later ones find
+    # Each round reads a few rows more than the one before it (88, 4 and 6 of 67,251, 2,020 and 715 before any save
+    # called the function), so the round without the function is compared with the rounds on both sides of it.
+    earlier = read(2)
     away, back = _without_function(library, "function missing")
     _run(library, *away)
     try:
-        without = read(2)
+        without = read(3)
     finally:
         _run(library, *back)
-    with_function = read(3)
+    later = read(4)
 
-    print(f"small saves, rows read: {without} without the function, {with_function} with it")
+    print(f"small saves, rows read: {earlier}, then {without} without the function, then {later}")
     assert _analyzes(library) == before
-    assert with_function == without
+    for what, rows in without.items():
+        assert earlier[what] <= rows <= later[what], f"{what}: the function changes what a small save reads"
 
 
 def test_live_a_bulk_save_neither_waits_for_nor_blocks_other_sessions(still_library):

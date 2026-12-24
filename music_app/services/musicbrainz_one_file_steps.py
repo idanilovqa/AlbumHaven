@@ -64,9 +64,22 @@ _WRITTEN_CUE_SQL = """
 """
 # Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
 # (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
+# The name its rows show is the one the page sent; only a request without it works the name out from the album's
+# other files (two more rows read). With the sheet comes its library root, the innermost around its path, so the
+# Undo reads the active library once.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
-           written.content, albums.id as album_id, {shown_file_name_sql("written.audio_path", "albums.id")} as shown,
+           written.content, albums.id as album_id,
+           (case when %(file)s::text is not null then %(file)s::text
+                 else {shown_file_name_sql("written.audio_path", "albums.id")} end) as shown,
+           (select jsonb_build_array(coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text),
+                                     roots.root_path)
+            from library.library_roots roots
+            where roots.library_id = written.library_id
+              and starts_with(replace(library.local_path_key(written.cue_path), E'\\\\', '/'),
+                              rtrim(replace(library.local_path_key(roots.root_path), E'\\\\', '/'), '/') || '/')
+            order by length(roots.root_path) desc
+            limit 1) as root,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -529,7 +542,8 @@ class OneFileSteps:
                 return str(error)
             except OSError:
                 return "The CUE sheet could not be removed." if previous is None else "The CUE sheet could not be put back."
-            root = self._root_of(cue_path)
+            # The root read with the sheet (undo_cue), else found among the configured roots.
+            root = written.get("root") or self._root_of(cue_path)
             read = None
             if root is not None:
                 # Indexed as a scan finds it now: gone, or the old sheet back with whatever problems it has.

@@ -486,8 +486,10 @@ def _written_cue(library) -> None:
 
 
 def _undo_cue(library) -> None:
+    # As the Edits Queue page sends it: with the name of the file its row shows.
     assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
-                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+                        json_body={"album_key": library.one_file_key, "part": 0,
+                                   "file": Path(library.one_file).name}) == {"undone": True}
     assert not Path(library.one_file).with_suffix(".cue").exists()
 
 
@@ -639,6 +641,20 @@ def _split_every_artist(library) -> None:
             "update library.local_artists set name = '星門', artist_key = '星門'"
             " where library_id = %(library_id)s and name = 'Artist 0000'", params)
     isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def test_an_undo_sent_without_its_rows_file_name_works_the_name_out_and_removes_the_sheet(library):
+    """A page loaded before the file name was sent names the album alone: the sheet still goes, and its row is
+    recorded undone under the file's name, worked out from the album's files."""
+    _written_cue(library)
+    assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
+                        json_body={"album_key": library.one_file_key}) == {"undone": True}
+    assert not Path(library.one_file).with_suffix(".cue").exists()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        undone = connection.execute(
+            "select current_value from library.local_album_musicbrainz_correction_decisions"
+            " where album_key = %s and decision = 'undone'", (library.one_file_key,)).fetchall()
+    assert [row["current_value"] for row in undone] == [Path(library.one_file).name]
 
 
 def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):

@@ -37,7 +37,9 @@ install() {
     if proved "$package"; then return 0; fi
     if [ "$attempt" = first ]; then
       echo "::warning::corrupt Android SDK download: $package (first attempt); downloading it once more"
-      rm -rf "$(folder "$package")"
+      # The package folder, and what sdkmanager keeps of a download it did not finish unpacking: it would pick the
+      # same corrupt file up again.
+      rm -rf "$(folder "$package")" "$sdk/.downloadIntermediates" "$sdk/.temp"
     fi
   done
   echo "::error::corrupt Android SDK download: $package (second attempt)"

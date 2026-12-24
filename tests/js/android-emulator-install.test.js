@@ -12,6 +12,8 @@ const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
 
 // A stand-in sdkmanager: each "--install <package>" call reads the next word of the package's plan (good or
 // corrupt) and unpacks a working or a broken package, printing the warning the real one prints and exiting 0.
+// Like the real one it keeps a download it did not finish unpacking and picks it up again: while that file is
+// there, every install of the package is the corrupt one.
 const FAKE_SDKMANAGER = `#!/usr/bin/env bash
 package="$2"
 name="\${package//[;]/_}"
@@ -19,6 +21,9 @@ count_file="$FAKE_STATE/$name.count"
 count=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
 echo "$count" > "$count_file"
 outcome=$(cut -d, -f"$count" <<<"$(cat "$FAKE_STATE/$name.plan")")
+kept="$ANDROID_HOME/.downloadIntermediates/$name"
+if [ -f "$kept" ]; then outcome=corrupt; fi
+if [ "$outcome" = corrupt ]; then mkdir -p "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp"; touch "$kept" "$ANDROID_HOME/.temp/$name"; fi
 if [ "$package" = emulator ]; then
   mkdir -p "$ANDROID_HOME/emulator"
   if [ "$outcome" = good ]; then printf '#!/usr/bin/env bash\\necho emulator 36.1\\n' > "$ANDROID_HOME/emulator/emulator"; chmod +x "$ANDROID_HOME/emulator/emulator"
@@ -43,6 +48,7 @@ function install(plans, api = '36') {
   const posix = (value) => value.replace(/\\/g, '/');
   const result = spawnSync('bash', [posix(script), api], {
     encoding: 'utf8',
+    timeout: 60000,
     env: { ...process.env, ANDROID_HOME: posix(sdk), FAKE_STATE: posix(state), PATH: `${bin}${path.delimiter}${process.env.PATH}` },
   });
   const calls = (name) => Number(fs.existsSync(path.join(state, `${name}.count`)) ? fs.readFileSync(path.join(state, `${name}.count`), 'utf8') : 0);

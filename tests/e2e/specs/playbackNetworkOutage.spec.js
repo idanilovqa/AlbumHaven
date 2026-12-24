@@ -2,7 +2,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { observeLastfmJourneyRequests } from '../actions/trackModalActions.js';
 import { startCpuLoad } from '../helpers/cpuLoad.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
-import { assertTitleFollowsSound, observeSwitchPresentation } from '../helpers/index.js';
+import { assertTitleFollowsSound, observeInteractionBreakdown, observeSwitchPresentation } from '../helpers/index.js';
 import { defineTimingBudget, expectTimingBudget } from '../helpers/timingBudget.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
 
@@ -28,13 +28,16 @@ const displayedSeconds = (text) => {
 
 // Every painted frame for [ms] from now: [locator]'s text and its painted seek progress (%), with the
 // browser's own timing of a press in that time (Event Timing: when the pointer went down, when the
-// click's handlers ended). Start it, press, then await it.
+// click's handlers ended). Start it, press, then await it. Its start is marked, so a breakdown observed over the
+// same press (observeInteractionBreakdown lists album-haven: marks) can place the press on its own clock.
+const PRESS_SAMPLER_MARK = 'album-haven:press-sampler-start';
+
 function samplePressPaint(locator, ms = 1500) {
   // parity-check: allow-read-only-measurement-evaluate -- frame-by-frame reading of the player after a press
-  return locator.evaluate((element, duration) => new Promise((resolve) => {
+  return locator.evaluate((element, { duration, mark }) => new Promise((resolve) => {
     const frames = [];
     const events = [];
-    const started = performance.now();
+    const started = performance.mark(mark).startTime;
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         if (['pointerdown', 'mousedown', 'click'].includes(entry.name)) {
@@ -55,15 +58,36 @@ function samplePressPaint(locator, ms = 1500) {
       resolve({ started, frames, events });
     };
     requestAnimationFrame(sample);
-  }), ms);
+  }), { duration: ms, mark: PRESS_SAMPLER_MARK });
 }
+
+// When the pointer went down, on the page's clock; the sampler's start when the browser timed no press.
+const pressedAtOf = ({ started, events }) => events.find(({ name }) => name !== 'click')?.startTime ?? started;
 
 // The frames painted after the press, timed from it.
 function framesAfterPress({ started, frames, events }) {
-  const pressedAt = events.find(({ name }) => name !== 'click')?.startTime ?? started;
+  const pressedAt = pressedAtOf({ started, events });
   const clickEnded = events.find(({ name }) => name === 'click')?.processingEnd ?? pressedAt;
   return frames.filter(({ at }) => at > pressedAt).map((frame) => ({ ...frame, afterMs: frame.at - pressedAt,
     afterClick: frame.at > clickEnded }));
+}
+
+// One line for every seek: which one, where to, and the frame that showed it. A seek over its target (or not shown
+// in the sampled frames) adds where the time went: the press and the first three frames, then the browser's long
+// tasks, long animation frames with the scripts that ran in them, and requests, in ms on the breakdown's clock.
+function printSeekPaint({ index, count, target, frames, painted, sample, timeline }) {
+  const shown = painted >= 0 ? `frame ${painted + 1} at ${Math.round(frames[painted].afterMs)} ms` : 'not in the sampled frames';
+  console.log(`[seek-paint] ${index + 1}/${count} to ${target}s: ${shown}`);
+  if (painted >= 0 && frames[painted].afterMs <= SEEK_PAINT_BUDGET.targetMaximum) return;
+  const samplerStartMs = timeline.marks.find(({ name }) => name === PRESS_SAMPLER_MARK)?.atMs ?? null;
+  console.log(`[seek-paint-breakdown] ${index + 1}/${count} to ${target}s ${JSON.stringify({
+    pressAtMs: samplerStartMs === null ? null : Math.round(samplerStartMs + pressedAtOf(sample) - sample.started),
+    pressTimedByBrowser: sample.events.some(({ name }) => name !== 'click'),
+    firstFrames: frames.slice(0, 3).map(({ afterMs, seconds, afterClick }) => ({
+      afterPressMs: Math.round(afterMs), seconds: Math.round(seconds), afterClick,
+    })),
+    ...timeline,
+  })}`);
 }
 
 // Opens the long song's album through [origin] and leaves its details open: the paths of TITLE and OTHER_TITLE.
@@ -746,13 +770,17 @@ test('FTC-PLAYBACK-SEEK-001 under full CPU load ten rapid seeks forward and back
     await stepLogger.step('Ten rapid seeks: each paints its place within two frames, never the start, and Play stays playing and enabled', async () => {
       const fractions = [0.8, 0.3, 0.65, 0.15, 0.9, 0.5, 0.7, 0.2, 0.85, 0.4];
       const bounds = await player.timeline.boundingBox();
-      for (const fraction of fractions) {
+      for (const [index, fraction] of fractions.entries()) {
         const target = Math.floor(durationSeconds * fraction);
+        const breakdown = await observeInteractionBreakdown(page);
         const paint = samplePressPaint(player.timeline);
         await player.timeline.click({ position: { x: bounds.width * fraction, y: bounds.height / 2 } });
-        const frames = framesAfterPress(await paint)
+        const sample = await paint;
+        const timeline = await breakdown.stop();
+        const frames = framesAfterPress(sample)
           .map((frame) => ({ ...frame, seconds: frame.progress / 100 * durationSeconds }));
         const painted = frames.findIndex(({ seconds }) => Math.abs(seconds - target) <= 2);
+        printSeekPaint({ index, count: fractions.length, target, frames, painted, sample, timeline });
         expect(painted, `the seek to ${target}s is on the bar in the first or second frame: ${JSON.stringify(frames.slice(0, 3))}`)
           .toBeGreaterThanOrEqual(0);
         expect(painted).toBeLessThanOrEqual(1);

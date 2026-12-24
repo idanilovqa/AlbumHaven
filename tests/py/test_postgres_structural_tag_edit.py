@@ -631,9 +631,8 @@ def test_postgres_blank_album_selected_track_files_exclude_stale_scan_cache_rows
         "selected_track_files as materialized (", 1
     )[1].split("), selection_scope as materialized", 1)[0]
     assert (
-        "join library.local_track_files "
-        "on library.local_track_files.private_path = input_rows.private_path "
-        "and library.local_track_files.scan_cache_stale is false"
+        "from library.local_track_files files "
+        "where files.private_path = input_rows.private_path and files.scan_cache_stale is false"
         in selected_track_files_sql
     )
 

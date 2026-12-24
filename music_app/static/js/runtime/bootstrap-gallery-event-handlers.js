@@ -1005,7 +1005,24 @@ function applyImmediateSidebarArtistSelection(sidebarArtistLink, artist) {
   return true;
 }
 
-function applyImmediateExactSearchArtistSelection(query) {
+// The root tree is held a window at a time, so the typed artist may be outside the rows the page holds. The
+// window around that exact name is then read once (loadSidebarArtistWindow, which never repeats a read on its
+// way) and the same check runs again over every row it returned. The route matches the name as typed: another
+// letter case finds nothing there and is selected when the search answer arrives. A window that arrives after
+// the search field changed, or after the search answer, is dropped.
+function loadExactSearchArtistWindow(query, sidebarList) {
+  const artist = String(query || '').trim();
+  if (typeof loadSidebarArtistWindow !== 'function' || !Array.isArray(state.view?.artists_sidebar)
+    || sidebarList?.albumHavenSidebarArtistsSource !== state.view.artists_sidebar) return;
+  const input = document.getElementById('search-input');
+  loadSidebarArtistWindow(0, 0, {
+    artist,
+    wanted: () => String(input?.value || '').trim() === artist,
+    shown: () => { applyImmediateExactSearchArtistSelection(artist, { loadWindow: false }); },
+  }).catch(() => {});
+}
+
+function applyImmediateExactSearchArtistSelection(query, { loadWindow = true } = {}) {
   const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
   if (!normalizedQuery) return false;
   const mountedMatches = Array.from(
@@ -1023,6 +1040,7 @@ function applyImmediateExactSearchArtistSelection(query) {
   const sourceMatches = sidebarArtists.filter((entry) => (
     String(entry?.artist || '').trim().toLocaleLowerCase() === normalizedQuery
   ));
+  if (!sourceMatches.length && loadWindow) loadExactSearchArtistWindow(query, sidebarList);
   if (sourceMatches.length !== 1) return false;
   const artist = String(sourceMatches[0]?.artist || '').trim();
   if (!artist) return false;

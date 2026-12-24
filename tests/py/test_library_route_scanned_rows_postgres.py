@@ -115,7 +115,8 @@ def published_library(monkeypatch, tmp_path):
     monkeypatch.setattr(covers, "queue_cover_display_variant_generation", lambda *_a, **_k: None)
     monkeypatch.setattr(ignored_repair_intents, "queue_drain", lambda _config: None)
 
-    def publish(albums: int, *, tracks_per_album: int = 1, artists: int | None = None, stored_loose: int = 1):
+    def publish(albums: int, *, tracks_per_album: int = 1, artists: int | None = None, stored_loose: int = 1,
+                extra_entries=None):
         artists = artists or max(1, albums // ALBUMS_PER_ARTIST)
         isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
         monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", runtime_url)
@@ -135,6 +136,8 @@ def published_library(monkeypatch, tmp_path):
         ]
         entries.append(_entry(music_dir, f"{FIRST_ARTIST}/Loose/Demo.flac", artist=FIRST_ARTIST, album="",
                               title="Demo"))
+        # Albums a test names itself, saved by the same scan (`extra_entries(music_dir)`).
+        entries.extend(extra_entries(music_dir) if extra_entries else ())
         PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
             {entry["path"]: entry for entry in entries}, "scanned-rows", 1.0, observed_library_root_ids={ROOT_ID})
         _finish_live_startup(config)
@@ -518,6 +521,115 @@ def test_live_an_artist_missing_from_the_tree_is_said_so_never_answered_with_its
     assert unpublished["artist_tree_revision"] != current_revision
     found = window({"artist": "Artist 00250", "before": "100", "size": "20"})
     assert (found["artist_found"], found["artist_rank"], found["start"]) == (True, 250, 150)
+
+
+# The window around a name (the exact search's early selection, FTC-SEARCH-NAV-003A): the name's own lookup, its
+# rank over the counted blocks and one window of 200. Each of the two tree reads is capped by the tree's shape
+# (under about 1,000 rows at any size, test_gallery_artist_tree_postgres.py's TREE_READ_BUDGET); the request
+# as a whole is held to that one cap. The name is found by key: a row or two at any size.
+ARTIST_TREE_BY_NAME_BUDGET = {"scanned_rows": 1100, "sql_statements": 8}
+ARTIST_NAME_LOOKUP_ROWS = 2
+ARTIST_TREE_ID = "py:routes/api_read_asgi_routes.py#library_artist_tree"
+
+
+def _artist_name_lookups(counts: OperationCounts) -> list[tuple[int, str]]:
+    """(rows read, plan) of each read that finds an artist of the tree by its name (gallery_artist_tree's
+    _ARTIST_BY_NAME_SQL); a statement's label and its plan are recorded together, in order."""
+    labels = getattr(counts, "scanned_by_statement", ())
+    plans = getattr(counts, "plan_by_statement", ())
+    return [(rows, plan) for (rows, plan), (_rows, label) in zip(plans, labels)
+            if label.startswith("select artist_id from library.gallery_membership_artists")]
+
+
+def test_live_artist_tree_window_around_a_name_finds_it_by_key_at_any_size(published_library, monkeypatch,
+                                                                             record_property):
+    """`/library/artist-tree?artist=<name>&before=100&size=200`, as an exact search outside the held window asks
+    it: the name is found through its index (gallery_membership_artist_name_idx, 0374), never by reading the
+    scope's artists in order until it turns up, and the request reads a bounded number of rows and statements at
+    20 and at 20,000 artists. A name in another letter case is not this artist: answered so, as cheaply. The
+    measured rows and statements are recorded as a property of the test in the run's JUnit XML."""
+    from tests.py.bounded_interactions import _checked_in_entries
+
+    cardinalities = _checked_in_entries()[ARTIST_TREE_ID]["cardinalities"]
+    small, production = cardinalities["small"], cardinalities["production"]
+    results: dict[str, dict[int, OperationCounts]] = {"found": {}, "other letter case": {}}
+    measured: list[dict[str, object]] = []
+    for size in (small, production):
+        app = published_library(albums=size, artists=size)
+        rank = size // 2
+        name = f"Artist {rank:05d}"
+
+        def found(_app, body, rank=rank, name=name):
+            payload = _json(body)
+            assert (payload["artist_found"], payload["artist_rank"]) == (True, rank)
+            assert payload["start"] == max(rank - 100, 0)
+            assert name in [row["artist"] for row in payload["artists"]]
+            assert len(payload["artists"]) == min(200, size - payload["start"])
+
+        def not_found(_app, body):
+            payload = _json(body)
+            assert (payload["artist_found"], payload["artist_rank"], payload["artists"]) == (False, None, [])
+
+        for case, artist, check in (("found", name, found), ("other letter case", name.upper(), not_found)):
+            counts = measure(monkeypatch, app, "/library/artist-tree",
+                             {"artist": artist, "before": "100", "size": "200"}, check=check)
+            lookups = _artist_name_lookups(counts)
+            print(f"artist tree around a name, {case}, at {size} artists: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements} unmeasured_reads={counts.unmeasured_reads}; "
+                  f"name lookups: {lookups}; largest reads: {largest_reads(counts)}")
+            assert lookups, "the read that finds the artist by its name was not counted"
+            for rows, plan in lookups:
+                # At twenty artists the table (every scope's rows, 80 measured) fits one page, which Postgres
+                # reads whole: the request's own budget holds that size. The index is the large size's proof.
+                if size == production:
+                    assert rows <= ARTIST_NAME_LOOKUP_ROWS, (case, size, rows, plan)
+                    assert "using gallery_membership_artist_name_idx" in plan, (case, size, plan)
+            results[case][size] = counts
+            measured.append({"case": case, "artists": size, "scanned_rows": counts.scanned_rows,
+                             "sql_statements": counts.sql_statements,
+                             "name_lookup_rows": [rows for rows, _plan in lookups]})
+    record_property("artist_tree_around_a_name", json.dumps(measured))
+
+    for case, by_size in results.items():
+        interaction_id = f"artist tree around a name, {case}"
+        measure_scale_pair(
+            interaction_id=interaction_id, small=small, large=production,
+            run=lambda size, by_size=by_size: by_size[size],
+            budgets=ARTIST_TREE_BY_NAME_BUDGET, growth=("scanned_rows", ARTIST_TREE_BY_NAME_BUDGET["scanned_rows"]),
+            registry={"interactions": [{
+                "id": interaction_id, "cardinalities": {"small": small, "production": production},
+                "budgets": ARTIST_TREE_BY_NAME_BUDGET,
+                "growth": {"metric": "scanned_rows",
+                           "largeMinusSmallMax": ARTIST_TREE_BY_NAME_BUDGET["scanned_rows"]}}]})
+
+
+def test_live_two_spellings_of_one_artist_are_one_tree_row_found_only_as_it_is_spelled(published_library):
+    """What the tree does with an artist tagged in two letter cases: its albums share one row (an artist is
+    identified by its name with case removed), named in one of the spellings. The window around a name matches
+    that row's spelling exactly; the other spelling is answered as not in the tree. The exact search's early
+    selection relies on neither: it checks every returned row and selects only a single match."""
+    spellings = ("Twin Spelling", "TWIN SPELLING")
+
+    def twins(music_dir):
+        # Folders that differ by more than case: a case-insensitive filesystem would merge them.
+        return [_entry(music_dir, f"Twin {number}/Album {number}/01.flac", artist=artist,
+                       album=f"Twin Album {number}", title="Song")
+                for number, artist in enumerate(spellings, start=1)]
+
+    app = published_library(1, extra_entries=twins)
+
+    def window(query):
+        return _json(_request(app, "/library/artist-tree", query)[1])
+
+    rows = [row for row in window({"start": "0"})["artists"] if row["artist"].casefold() == spellings[0].casefold()]
+    assert len(rows) == 1, rows
+    assert rows[0]["count"] == 2, "both spellings' albums are the one row's"
+    listed = rows[0]["artist"]
+    assert listed in spellings
+    other = next(spelling for spelling in spellings if spelling != listed)
+    assert window({"artist": listed, "before": "100", "size": "200"})["artist_found"] is True
+    unlisted = window({"artist": other, "before": "100", "size": "200"})
+    assert (unlisted["artist_found"], unlisted["artists"]) == (False, [])
 
 
 # ---- Library-wide Loose Tracks pages (0361) ---------------------------------------------------------------------

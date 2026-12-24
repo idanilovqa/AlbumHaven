@@ -7735,3 +7735,119 @@ test('the library Artists tree request is a root sidebar request the server acce
   assert.deepEqual([...url.searchParams.keys()].filter(key => !allowed.has(key)), []);
   assert.deepEqual(url.searchParams.getAll('category'), ['main_library', 'hoard', 'new_arrivals']);
 });
+
+// FTC-SEARCH-NAV-003A: the root tree is held a window at a time, so an exact artist search outside the held
+// rows reads the window around that name (loadSidebarArtistWindow, stubbed here) and checks its rows itself.
+function createWindowedExactSearch(searchInputValue, heldRows, { override = null } = {}) {
+  const { context, calls } = createContext({ searchInputValue, fetchAndRenderResult: new Promise(() => {}) });
+  const selection = createImmediateSidebarArtistEvent(override || heldRows, 'unused');
+  const getElementById = context.document.getElementById.bind(context.document);
+  context.document.getElementById = id => (id === 'sidebar-list' ? selection.sidebarList : getElementById(id));
+  context.document.querySelectorAll = () => [];
+  context.state.view = {
+    ...context.state.view, query: '', selected_artist: '', artists_sidebar: heldRows, artists_sidebar_start: 0,
+    artist_count: 6344,
+  };
+  const windowReads = [];
+  context.loadSidebarArtistWindow = async (from, to, options) => { windowReads.push({ from, to, ...options }); };
+  // What loadSidebarArtistWindow does with an answer: the rows become the sidebar's, then ``shown`` runs.
+  const showWindow = (rows) => {
+    context.state.view.artists_sidebar = rows;
+    selection.sidebarList.albumHavenSidebarArtistsSource = rows;
+    windowReads.at(-1).shown();
+  };
+  return { context, calls, windowReads, showWindow };
+}
+
+function windowedSidebarRows(start, names = {}) {
+  return Array.from({ length: 200 }, (_, offset) => ({
+    artist: names[start + offset] || `Artist ${String(start + offset).padStart(4, '0')}`, count: 1,
+  }));
+}
+
+test('exact artist search outside the held tree window selects the artist from the window read around its name', () => {
+  const { context, calls, windowReads, showWindow } = createWindowedExactSearch('Ария', windowedSidebarRows(0));
+
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+
+  assert.equal(windowReads.length, 1, 'one read of the window around the typed name');
+  assert.deepEqual([windowReads[0].from, windowReads[0].to, windowReads[0].artist], [0, 0, 'Ария']);
+  assert.equal(context.state.ui.pendingSidebarSelectedArtist || '', '', 'nothing is selected before the rows arrive');
+  assert.equal(calls.fetchAndRender.length, 1, 'the search itself is sent as before');
+
+  showWindow(windowedSidebarRows(4900, { 5000: 'Ария' }));
+  assert.equal(context.state.ui.pendingSidebarSelectedArtist, 'Ария');
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, false);
+  assert.equal(context.state.ui.pendingSidebarRevealArtist, 'Ария');
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(windowReads.length, 1, 'checking the returned rows asks nothing more');
+});
+
+test('exact artist search reads no tree window when the held rows already list the name, once or twice', () => {
+  const loaded = createWindowedExactSearch('Ария', windowedSidebarRows(0, { 150: 'Ария' }));
+  loaded.context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.equal(loaded.windowReads.length, 0);
+  assert.equal(loaded.context.state.ui.pendingSidebarSelectedArtist, 'Ария');
+
+  const twice = createWindowedExactSearch('Ария', windowedSidebarRows(0, { 150: 'Ария', 151: 'АРИЯ' }));
+  twice.context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.equal(twice.windowReads.length, 0);
+  assert.equal(twice.context.state.ui.pendingSidebarSelectedArtist || '', '');
+});
+
+test('exact artist search selects nothing early when the returned window lists the name in two letter cases', () => {
+  const { context, calls, windowReads, showWindow } = createWindowedExactSearch('Ария', windowedSidebarRows(0));
+
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  // The two spellings need not be neighbours: every returned row is checked.
+  showWindow(windowedSidebarRows(4900, { 4903: 'АРИЯ', 5000: 'Ария' }));
+
+  assert.equal(context.state.ui.pendingSidebarSelectedArtist || '', '');
+  assert.equal(context.state.ui.pendingSidebarRevealArtist || '', '');
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(windowReads.length, 1);
+});
+
+test('exact artist search in another letter case asks for the name as typed and its window is wanted only while the field names it', () => {
+  const { context, windowReads } = createWindowedExactSearch(' ария ', windowedSidebarRows(0));
+
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+
+  // The route matches the exact spelling: it finds no 'ария', so nothing is selected until the search answers.
+  assert.equal(windowReads.length, 1);
+  assert.equal(windowReads[0].artist, 'ария');
+  assert.equal(context.state.ui.pendingSidebarSelectedArtist || '', '');
+  assert.equal(windowReads[0].wanted(), true);
+  context.document.getElementById('search-input').value = 'ария 2';
+  assert.equal(windowReads[0].wanted(), false, 'a changed search field no longer wants the window');
+});
+
+test('exact artist search reads no tree window for a sidebar that is not showing the view\'s own rows', () => {
+  const pinned = windowedSidebarRows(200);
+  const { context, windowReads } = createWindowedExactSearch('Ария', windowedSidebarRows(0), { override: pinned });
+  context.state.gallery.sidebarArtistsOverride = pinned;
+
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+
+  assert.equal(windowReads.length, 0);
+});
+
+test('only a submitted search reads the tree window around its name: typing and an emptied field read none', () => {
+  const { context, windowReads } = createWindowedExactSearch('Ария', windowedSidebarRows(0));
+
+  // Each keystroke, and the debounced commit it schedules, selects nothing early and asks for no window.
+  for (const draft of ['А', 'Ар', 'Ари', 'Ария']) context.handleGalleryBootstrapSearchInput(draft);
+  assert.equal(windowReads.length, 0, 'typing asks for no window');
+
+  // A field emptied and left ends the search through the submit handler: an empty name asks for nothing.
+  context.state.view.query = 'Ария';
+  context.state.ui.pendingSearchClearOnBlur = true;
+  context.document.getElementById('search-input').value = '';
+  context.handleGalleryBootstrapSearchBlur({});
+  assert.equal(windowReads.length, 0, 'an emptied field asks for no window');
+
+  context.state.view.query = '';
+  context.document.getElementById('search-input').value = 'Ария';
+  context.handleGalleryBootstrapSearchSubmit(createSubmitEvent());
+  assert.equal(windowReads.length, 1, 'the submit asks once');
+});

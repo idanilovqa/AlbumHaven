@@ -18,6 +18,12 @@ from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_ski
 TABLES = ("local_track_files", "local_tracks", "local_albums", "local_artists", "local_album_featured_artists",
           "non_album_track_marks")
 _REMOVED = ("Rows Removed by Filter", "Rows Removed by Join Filter", "Rows Removed by Index Recheck")
+_BULK_SAVE_ANALYZE = "library.analyze_bulk_scan_save_tables()"
+
+
+def _run(setup_url, statement):
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(statement)
 
 
 def statistics_rows(setup_url):
@@ -93,8 +99,15 @@ def unanalyzed_library(monkeypatch, tmp_path):
         PostgresLibraryRootSettingsStore(config).save_settings({
             "main_library_roots": [{"id": "intents-main", "path": str(music_dir), "layout_mode": "artist"}],
             "hoarding_library_roots": [], "new_arrivals_roots": []})
-        PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
-            entries_for(music_dir), "unanalyzed-plans", 1.0, observed_library_root_ids={"intents-main"})
+        # A bulk save analyzes its tables through this function (0486). Without it the save writes the same rows and
+        # leaves them never analyzed, as a server does where the function is missing.
+        _run(setup_url, f"alter function {_BULK_SAVE_ANALYZE} rename to analyze_bulk_scan_save_tables_away")
+        try:
+            PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect).save_snapshot(
+                entries_for(music_dir), "unanalyzed-plans", 1.0, observed_library_root_ids={"intents-main"})
+        finally:
+            _run(setup_url, "alter function library.analyze_bulk_scan_save_tables_away() "
+                            "rename to analyze_bulk_scan_save_tables")
         if after is not None:
             with isolatedPostgres._connect(setup_url) as connection:
                 after(connection)

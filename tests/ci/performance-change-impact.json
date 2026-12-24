@@ -22,6 +22,7 @@
     "migrations/postgres/0312_retire_library_relation_views_copy.sql",
     "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
     "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
+    "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
     "migrations/postgres/0374_page_gallery_artist_tree.sql",
     "music_app/services/gallery_artist_tree.py",
     "music_app/services/runtime_asset_versions.py",
@@ -33,6 +34,7 @@
     "music_app/services/client_layout_preferences.py",
     "music_app/services/scan_cache_persistence.py",
     "music_app/services/moved_track_files.py",
+    "music_app/services/bulk_save_statistics.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
@@ -211,6 +213,7 @@
         "migrations/postgres/0312_retire_library_relation_views_copy.sql",
         "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
         "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
+        "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
         "music_app/services/gallery_artist_tree.py",
         "music_app/services/gallery_projection_postgres.py"
@@ -267,6 +270,7 @@
       "paths": [
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/empty_local_album_retirement.py",
         "music_app/services/missing_album_auto_removal.py",
         "music_app/services/deferred_missing_marks.py",
@@ -533,6 +537,7 @@
         "music_app/static/css/runtime/compact-data-table.css",
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
@@ -730,6 +735,7 @@
       "paths": [
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
+        "music_app/services/bulk_save_statistics.py",
         "music_app/services/scan_state.py",
         "music_app/services/progressive_scan_publication.py",
         "music_app/services/view_search.py",

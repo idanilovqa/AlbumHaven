@@ -645,6 +645,54 @@ def test_album_rename_prevalidation_rejects_conflict_before_media_write(config):
     assert media_writes == []
 
 
+def test_edit_of_a_track_without_a_current_file_row_is_refused_by_name_before_media_write(config):
+    """The prevalidation's refusal for a track the library no longer holds reads as the request's own check
+    does: 409, the code the failed-save alert shows the text for, the track by title and never by path, and no
+    file written."""
+    from music_app.services.scan_cache_persistence import StructuralTagEditTracksNotCurrent
+
+    folder = config["MUSIC_DIR"] / "Artist" / "Old Album"
+    kept_path, lost_path = (str((folder / name).resolve()) for name in ("kept.mp3", "lost.mp3"))
+    entries = {path: {"path": path, "album": "Old Album", "album_artist": "Artist", "title": title}
+               for path, title in ((kept_path, "Kept Song"), (lost_path, "Lost Song"))}
+    media_writes: list[str] = []
+    history: list[dict[str, object]] = []
+
+    payload, status_code = handle_edit_tags_request(
+        album={"name": "Old Album", "album_artist": "Artist",
+               "tracks": [{"path": path, "title": entry["title"]} for path, entry in entries.items()]},
+        updates={path: {"album": "New Album"} for path in entries},
+        requested_track_paths=set(entries),
+        config=config,
+        logger=_logger_stub(),
+        get_state=lambda: {"file_cache": entries, "separate_release_keys": set()},
+        create_save_task=lambda _kind: "must-not-create",
+        queue_finalize_save_task=lambda **_kwargs: None,
+        apply_repairs_worker=lambda raw_path, repairs: media_writes.append(raw_path)
+        or (raw_path, True, list(repairs)),
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs, "path": str(path)},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [],
+        load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=lambda value: str(value or "").strip(),
+        append_log_history=lambda _config, entry, **_kwargs: history.append(entry),
+        log_app_event=lambda *_args, **_kwargs: None,
+        structural_edit_fields={"album"},
+        edit_write_workers=1,
+        save_track_exception_override=lambda *_args: "",
+        prevalidate_structural_tag_edit=lambda **_kwargs: (_ for _ in ()).throw(
+            StructuralTagEditTracksNotCurrent([lost_path])),
+    )
+
+    expected_error = "These tracks are no longer in the library: Lost Song. Reload the album and try again."
+    assert status_code == 409
+    assert (payload["ok"], payload["code"], payload["error"]) == (False, "tracks_not_in_library", expected_error)
+    assert "lost.mp3" not in payload["error"]
+    assert payload["log_entry"]["action"] == "Tag edit failed"
+    assert payload["log_entry"]["error"] == expected_error
+    assert history == [payload["log_entry"]]
+    assert media_writes == []
+
+
 def test_album_rename_prevalidation_database_failure_is_server_error_before_media_write(
     config,
 ):

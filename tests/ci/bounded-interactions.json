@@ -1642,6 +1642,28 @@
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
     },
     {
+      "id": "js:runtime/album-track-table.js#keepAlbumTrackTableRowRevealed",
+      "action": "Hold the found loose track in view while it flashes: one row revealed again when the list's height changes; released by the user's wheel, touch, press or key, or by its timer",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:keydown",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:pointerdown",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:touchstart",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:event:wheel",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:observer:ResizeObserver",
+        "js:music_app/static/js/runtime/album-track-table.js#keepAlbumTrackTableRowRevealed:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03",
+        "BI-09"
+      ],
+      "workClass": "delta",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
       "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
       "entrypoints": [
@@ -5157,7 +5179,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow",
-      "action": "Read one window of the root artist tree by rank (or around an artist) that the scrolled sidebar shows but does not hold; a scope not yet published waits for its publication",
+      "action": "Read one window of the root artist tree by rank (or around an artist: a selection to reveal, or the name an exact search typed) that the sidebar shows or needs but does not hold; a scope not yet published waits for its publication",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow:request:fetchArtistTree"
       ],
@@ -19025,6 +19047,38 @@
       ],
       "owners": [
         "music_app/services/auth_welcome_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh",
+      "action": "Run refresh BulkSaveStatistics._may_refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics.refresh",
+      "action": "Run refresh BulkSaveStatistics.refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
       ],
       "rules": [
         "BI-07",

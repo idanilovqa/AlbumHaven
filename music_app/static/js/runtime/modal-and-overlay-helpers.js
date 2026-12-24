@@ -2009,7 +2009,11 @@ function restoreLooseTracksSearchContext(els) {
 function flashLooseTracksFoundRow() {
   const found = state.ui.looseTracksFoundRow;
   if (!found) return;
-  const flashing = flashAlbumTrackTableFoundRow(looseTracksRowFor(found.path), found.until, () => {
+  const row = looseTracksRowFor(found.path);
+  const left = found.until - Date.now();
+  // Rows above it drawn after its reveal change the list's height: it stays in view while it flashes.
+  if (row && left > 0) keepAlbumTrackTableRowRevealed(row, left + ALBUM_TRACK_TABLE_FOUND_FLASH_SETTLE_MS);
+  const flashing = flashAlbumTrackTableFoundRow(row, found.until, () => {
     if (state.ui.looseTracksFoundRow === found) state.ui.looseTracksFoundRow = null;
   });
   if (!flashing) state.ui.looseTracksFoundRow = null;

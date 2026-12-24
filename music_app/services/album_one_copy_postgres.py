@@ -23,11 +23,11 @@ from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TR
 
 LONGEST_WAIT = timedelta(days=1)
 
-_ALBUMS_SQL = f"""
-    with asked as materialized (
-      select albums.id, albums.library_id, albums.album_key, albums.title from library.local_albums albums
-      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
-    )
+
+def copies_sql(asked: str = "asked") -> str:
+    """Each album of ``asked`` (a relation named asked, or a subquery aliased so, of id, library_id, album_key and
+    title): whether its stored result is out of date, and its files. ``%(version)s`` is DUPLICATE_RESULTS_VERSION."""
+    return f"""
     select asked.id, asked.album_key, asked.title,
            exists (select 1 from library.problematic_index_dirty_albums marks
                    where marks.library_id = asked.library_id and marks.album_id = asked.id)
@@ -35,7 +35,7 @@ _ALBUMS_SQL = f"""
                           where state.library_id = asked.library_id and state.version = %(version)s and state.status = 'ready')
              as out_of_date,
            held.tracks
-    from asked
+    from {asked}
     left join library.album_duplicate_results results on results.library_id = asked.library_id and results.album_id = asked.id
     -- Which copy each listed file is of, by its path.
     cross join lateral (
@@ -71,6 +71,12 @@ _ALBUMS_SQL = f"""
       where tracks.library_id = asked.library_id and tracks.album_id = asked.id and {COMPARED_TRACK_SQL}
     ) held
 """
+_ALBUMS_SQL = """
+    with asked as materialized (
+      select albums.id, albums.library_id, albums.album_key, albums.title from library.local_albums albums
+      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+    )
+""" + copies_sql()
 
 
 def read_one_copy(connection: Any, library_id: int, album_ids: Iterable[int], *, now: datetime,
@@ -125,6 +131,12 @@ def mark_copies(connection: Any, job_id: int, albums: list[dict[str, object]], c
 
         problematic_index.queue_maintenance(PostgresLibraryBrowseRepository(dict(config)))
         raise CopiesOutOfDate
+    apply_copies(albums, rows)
+
+
+def apply_copies(albums: list[dict[str, object]], rows: Mapping[int, Mapping[str, object]]) -> None:
+    """``mark_copies`` from rows already read (``copies_sql``'s, by album id), for a caller that reads them
+    in a statement of its own and never waits."""
     for album in albums:
         row = rows.get(int(album["id"])) or {}
         files = {track["id"]: track for track in row.get("tracks") or []}

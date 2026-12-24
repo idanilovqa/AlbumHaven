@@ -14,7 +14,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 from config import Config
 from music_app.services.cover_provider_discogs import discogs_auth_headers
@@ -151,8 +152,21 @@ def _suite_part_title(suite: str, number: int, title: object) -> str:
 class DiscogsMetadataClient:
     def __init__(self, get_json: DiscogsGetter) -> None:
         self._get_json = get_json
+        self._counting = threading.local()
+
+    @contextmanager
+    def counting(self) -> Iterator[list[int]]:
+        """Within the block, the one-item list holds the number of requests this thread has sent: each lane of the
+        worker counts its own."""
+        self._counting.sent = sent = [0]
+        try:
+            yield sent
+        finally:
+            self._counting.sent = None
 
     def _get(self, path: str, **params: object) -> JsonDict:
+        if (sent := getattr(self._counting, "sent", None)) is not None:
+            sent[0] += 1
         payload = self._get_json(path, {key: value for key, value in params.items() if value is not None})
         if payload is None:
             return {"classification": "provider_unavailable"}

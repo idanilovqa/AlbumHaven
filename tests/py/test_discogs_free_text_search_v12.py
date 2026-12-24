@@ -80,5 +80,7 @@ def test_a_release_found_by_free_text_is_the_same_answer_the_fielded_search_give
     fielded_search = fielded.search_releases
     fielded.search_releases = lambda **kwargs: {"classification": "complete", "releases": [
         {"id": 804, "title": "Doctor Morrow's Twilight Voyage", "year": None}]} if kwargs.get("artist") else fielded_search(**kwargs)
-    assert by_free_text == lookup_album(_album(), discogs=fielded)
+    by_fields = lookup_album(_album(), discogs=fielded)
+    assert (by_free_text["search_step"], by_fields["search_step"]) == ("free_text", "first_name")
+    assert by_free_text["album"] == by_fields["album"]
     assert by_free_text["album"]["track_pairing"] and by_free_text["album"]["match_quality"] == "order_exact"

@@ -101,8 +101,13 @@ test('search items appear only for what has no MBID, and only on the menu still 
     status: 200, body: { target: { artist_has_mbid: artist, album_has_mbid: album } } } });
 
   let open = menu();
-  await loadContext({ responses: target(false, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
+  const loaded = loadContext({ responses: target(false, false) });
+  // The entries make the open menu taller: it is fitted again once they are in.
+  const refitted = [];
+  loaded.context.refitPointerMenu = (shown) => refitted.push([shown === open, shown.inserted.length]);
+  await loaded.context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);
   assert.match(open.inserted[0], />Search MusicBrainz for the artist<.*>Search MusicBrainz for the album</s);
+  assert.deepEqual(refitted, [[true, 1]]);
 
   open = menu();
   await loadContext({ responses: target(true, false) }).context.appendAlbumMenuMusicBrainzSearchItems(open, open.albumContext);

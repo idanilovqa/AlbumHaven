@@ -134,7 +134,7 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       }
     });
 
-    await stepLogger.step('MBD1-06: the sticky header keeps the artist, country and top genres together', async () => {
+    await stepLogger.step('MBD1-06: the sticky header keeps the artist, country and highest-ranked genre together', async () => {
       await openArtist({ galleryActions, searchToolbarActions }, LEAD);
       await galleryActions.scrollGalleryToMiddle();
       await expect.poll(async () => (
@@ -143,7 +143,8 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
       await galleryActions.waitForContextName(LEAD);
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: ['progressive rock', 'art rock', 'doom metal'],
+        // The header names the highest-ranked genre alone; the artist panel above lists them all.
+        genres: ['progressive rock'],
       });
       await expect.poll(() => galleryActions.readArtistContextLayout(), { timeout: 60000 }).toEqual({
         name: LEAD,
@@ -158,9 +159,10 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
 
     await stepLogger.step('MBD1-06: zero-vote MusicBrainz genres remain visible', async () => {
       await openArtist({ galleryActions, searchToolbarActions }, ZERO_VOTE);
+      // The header shows the first of them; the artist panel in the next step lists both.
       await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
         countries: ['Finland'],
-        genres: ['ambient', 'dark wave'],
+        genres: ['ambient'],
       });
     });
 
@@ -490,7 +492,9 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await utilityTabBarActions.openTab('problematic-files');
       await utilityProblematicFilesActions.waitForReady();
       await utilityProblematicFilesActions.search(UNCONFIRMED);
-      await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED);
+      // Its albums carry no other problem (a file rating tag that differs is none), so the answered search finds
+      // nothing at all: neither the artist row nor an album of its.
+      await utilityProblematicFilesActions.waitForNoSearchResults(UNCONFIRMED);
       expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
         expect.arrayContaining([expect.objectContaining({
           title: UNCONFIRMED,
@@ -559,7 +563,10 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
       await utilityProblematicFilesActions.assignMusicBrainzAlbumArtist(UNDECIDED_ALBUM);
       // A fresh page: nothing here depends on the gallery's own refresh after the assignment.
       await openArtist({ galleryActions, searchToolbarActions }, UNDECIDED);
-      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
+      // The album is now the third band's: its section is headed by the name, with or without the dimmed
+      // qualifier that tells the same-named bands apart.
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(
+        new RegExp(`^\\s*${UNDECIDED}(\\s*\\(Swedish trio\\))?\\s*$`, 'u'), UNDECIDED_ALBUM);
       await trackModalActions.waitForInteractiveSummary();
       const { title } = await trackModalActions.readSummary();
       expect(title).toContain(`${UNDECIDED} (Swedish trio)`);

@@ -1,0 +1,89 @@
+"""An album's own fields (its title, year and album artist) are corrected together: all of them apply, with Undo,
+when the album is certainly its release (a perfect match), and all of them wait otherwise. A song's small spelling
+fix is the song's own and keeps applying where its song is paired."""
+from __future__ import annotations
+
+import pytest
+
+from music_app.services.musicbrainz_correction_kinds import ALBUM_OWN_FIELDS, compare_album
+from tests.py.test_musicbrainz_correction_kinds import ORDER_EXACT, _album, _perfect, _proposal
+
+_YEAR = _proposal("year", "1994", "1977", "original_year")
+
+
+def _modes(album):
+    return {(row["field"], row["track_number"]): row["mode"] for row in compare_album(album)["rows"]}
+
+
+def _lantern(**extra):
+    """An album whose title, year and album artist all differ from its release, and one song by case alone."""
+    return _album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Sessions",
+                  release_title="Harbour Lantern", artist_name="Robin Example",
+                  release_credit="Robin Example & Sam Fixture", proposals=[_YEAR], **extra)
+
+
+def test_the_albums_own_fields_are_its_title_year_and_album_artist():
+    assert ALBUM_OWN_FIELDS == {"album", "year", "album_artist"}
+
+
+def test_a_certain_match_applies_every_album_field_together():
+    modes = _modes(_perfect(_lantern()))
+    assert {field: modes[(field, 0)] for field in ALBUM_OWN_FIELDS} == dict.fromkeys(ALBUM_OWN_FIELDS, "auto")
+
+
+def _uncertain_lengths(album):
+    album = _perfect(album)
+    album["tracks"][1]["duration_seconds"] = 900
+    return album
+
+
+def _extra_song(album):
+    album = _perfect(album)
+    album["tracks"].append({"disc_number": 1, "track_number": 3, "title": "Hidden Song", "artist": "Band",
+                            "duration_seconds": 200})
+    return album
+
+
+@pytest.mark.parametrize("uncertain", [
+    _uncertain_lengths,
+    _extra_song,
+    lambda album: _perfect({**album, "pairing": {"match_quality": "ambiguous"}}),
+    lambda album: _perfect({**album, "pairing": {}}),
+], ids=["a length disagrees", "a song the release lacks", "ambiguous pairing", "no pairing"])
+def test_an_uncertain_match_applies_no_album_field(uncertain):
+    modes = _modes(uncertain(_lantern()))
+    own = {field: mode for (field, _track), mode in modes.items() if field in ALBUM_OWN_FIELDS}
+    assert own and set(own.values()) == {"review"}, own
+    assert "year" in own, "the original year waits with the album's other fields"
+
+
+def test_an_album_title_spelled_differently_waits_on_an_uncertain_match():
+    album = _uncertain_lengths(_album(["Sail Out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT,
+                                      title="harbour lantern", release_title="Harbour Lantern"))
+    assert _modes(album) == {("album", 0): "review"}
+
+
+def test_a_songs_small_fix_still_applies_on_an_uncertain_match():
+    modes = _modes(_uncertain_lengths(_lantern()))
+    assert modes[("title", 1)] == "auto"
+
+
+def test_a_field_the_user_kept_stays_theirs_on_a_certain_match():
+    kept = {("year", 0, 0, "1994", "1977"): "kept"}
+    modes = _modes(_perfect(_lantern(exceptions=kept)))
+    assert modes[("year", 0)] == "review"
+    assert modes[("album", 0)] == "auto" and modes[("album_artist", 0)] == "auto"
+
+
+def test_an_album_whose_only_difference_is_its_year_applies_it_on_a_certain_match():
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, proposals=[_YEAR]))
+    assert _modes(album) == {("year", 0): "auto"}
+
+
+def test_the_matchers_stored_certainty_decides_the_album_fields_not_every_tracks_agreement():
+    # One length disagrees, so the tracks do not all agree; the matcher still holds the release certain.
+    certain = _modes({**_uncertain_lengths(_lantern()), "certain_match": True})
+    assert {certain[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"auto"}
+    # Every track agrees, and the matcher holds back on the release (it stored a certainty tier).
+    held_back = _modes({**_perfect(_lantern()), "certain_match": False})
+    assert {held_back[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"review"}

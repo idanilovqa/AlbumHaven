@@ -28,7 +28,7 @@ from datetime import date
 from uuid import uuid4
 
 from music_app.services.moved_cue_sheets import (
-    carry_moved_sheets, plan_moved_sheets, record_moved_sheets, refused, sheet_paths)
+    SHEETS_SQL, carry_moved_sheets, plan_sheet_rows, record_moved_sheets, refused, sheet_paths)
 from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
 from music_app.services.storage_devices import file_identity, own_new_name, same_file_name
 
@@ -305,6 +305,13 @@ _RECORD_SQL = """
     values (%(library_id)s, %(album_key)s, %(kind)s, %(moves)s::jsonb, %(request_id)s::uuid)
     returning id
 """
+# A step that moves files, recorded with the CUE sheets that go along read beside it (by the files' paths): one
+# statement, each row the step's id and one sheet, or no sheet.
+_RECORD_WITH_SHEETS_SQL = f"""
+    with step as ({_RECORD_SQL})
+    select step.id, sheets.* from step left join ({SHEETS_SQL}) sheets on true
+"""
+_PLANNED_SHEETS_SQL = "update library.musicbrainz_file_steps set moves = %(moves)s::jsonb where id = %(id)s"
 _FINISH_SQL = """
     update library.musicbrainz_file_steps set state = %(state)s, reason = %(reason)s, updated_at = now()
     where id = %(id)s and state = 'planned'
@@ -678,10 +685,18 @@ class FileStepsPostgres:
         """The step recorded; a step that moves files records, with them, the CUE sheets that go along
         (moved_cue_sheets), read in the same connection."""
         with self._connect(self._database_url) as connection:
-            if kind in _CARRIES_SHEETS:
-                plan_moved_sheets(connection, library_id, moves)
-            return record_step(connection, library_id=library_id, album_key=album_key, kind=kind, moves=moves,
-                               request_id=request_id)
+            if kind not in _CARRIES_SHEETS:
+                return record_step(connection, library_id=library_id, album_key=album_key, kind=kind, moves=moves,
+                                   request_id=request_id)
+            # One statement while no sheet goes along; the step's sheets are added to it in this transaction.
+            rows = [_mapping(row) for row in connection.execute(_RECORD_WITH_SHEETS_SQL, {
+                "library_id": int(library_id), "album_key": str(album_key), "kind": kind,
+                "moves": json.dumps(list(moves)), "request_id": request_id,
+                "paths": [str(move["source"]) for move in moves]}).fetchall()]
+            step = int(rows[0]["id"])
+            if plan_sheet_rows(rows, moves):
+                connection.execute(_PLANNED_SHEETS_SQL, {"id": step, "moves": json.dumps(list(moves))})
+            return step
 
     def finish(self, step_id: int, state: str, reason: str | None = None) -> bool:
         with self._connect(self._database_url) as connection:

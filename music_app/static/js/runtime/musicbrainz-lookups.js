@@ -102,7 +102,9 @@ async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
       target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
         target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
-    if (items) menu.insertAdjacentHTML('beforeend', items);
+    if (!items) return;
+    menu.insertAdjacentHTML('beforeend', items);
+    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
     // Without the status the menu keeps its queue items.
   }

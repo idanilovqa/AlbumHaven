@@ -297,9 +297,9 @@ def test_a_track_order_move_of_a_local_extra_keeps_its_extra_mark_and_every_othe
     assert marks[("track_number", 3, "track_order")] is True
     assert set(marks.values()) == {True, False} and list(marks.values()).count(True) == 1
 
-def test_an_original_year_proposal_applies_automatically():
-    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
-                   proposals=[_proposal("year", "", "1977", "original_year")])
+def test_an_original_year_proposal_applies_automatically_on_a_perfect_match():
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
+                            proposals=[_proposal("year", "", "1977", "original_year")]))
     assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
 
 
@@ -345,13 +345,14 @@ def test_a_tag_exception_covers_a_proposal_too():
     assert _rows(album) == []
 
 
-def test_an_album_sent_to_review_whole_still_gets_its_original_year_automatically():
-    # The year depends on the release group alone, not on how the tracks pair with the release.
+def test_an_ambiguous_album_s_original_year_waits_as_a_year_not_as_a_whole_album_review():
+    # The album is not certainly its release, so its year waits with its other album fields; the year depends on
+    # the release group alone, so by itself it never lists the album as needing a whole review.
     album = _album(["Sail Out"], ["Sail Out"], pairing={"match_quality": "ambiguous"},
                    proposals=[_proposal("year", "1994", "1977", "original_year")])
     result = compare_album(album)
-    assert _rows(album) == [("year", 0, "1977", "original_year", "auto")]
-    assert result["review_whole"] is False, "nothing waits for review, so the album is not listed as needing it"
+    assert _rows(album) == [("year", 0, "1977", "original_year", "review")]
+    assert result["review_whole"] is False
 
 
 def test_an_ambiguous_album_without_differences_waits_for_nothing():
@@ -785,8 +786,8 @@ def test_an_album_title_is_proposed_as_the_release_has_it_series_words_or_not():
 
 
 def _grouped(local, release, group, *, modes=True):
-    album = _album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release,
-                   release_group_title=group)
+    album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title=local, release_title=release,
+                            release_group_title=group))
     return [(row[2], row[4]) if modes else row[2] for row in _rows(album) if row[0] == "album"]
 
 

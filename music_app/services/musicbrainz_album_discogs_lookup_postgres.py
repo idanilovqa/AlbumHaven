@@ -219,9 +219,11 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
         return albums
 
     def record(self, *, job_id: int, worker_id: str, album: dict[str, object], found: dict[str, object] | None,
-               observed_at: datetime, mb_needs_update: str | None = None) -> None:
+               observed_at: datetime, mb_needs_update: str | None = None, search_step: str | None = None,
+               request_count: int | None = None) -> None:
         """One album's answer, with why it was asked, the signature of what was searched, what MusicBrainz lacks
-        (``mb_needs_update``, 0452) and, when found, how the local tracks pair with the release and the Discogs
+        (``mb_needs_update``, 0452), the step of the search that found it and the requests the lookup sent (0487; unknown
+        for an answer recorded before) and, when found, how the local tracks pair with the release and the Discogs
         release whose track order the files follow (``order_release_id``), which drops the album's reorder
         proposals."""
         observed = _aware_utc(observed_at)
@@ -235,16 +237,18 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                   "track_pairing": json.dumps(found.get("track_pairing") or []),
                   "file_runs": json.dumps(found.get("file_runs") or []),
                   "order_release_id": found.get("order_release_id"), "order_checked": bool(album.get("order_differs")),
-                  "search_version": SEARCH_VERSION, "mb_needs_update": mb_needs_update}
+                  "search_version": SEARCH_VERSION, "mb_needs_update": mb_needs_update,
+                  "search_step": (_bounded_text(search_step, 32) or None) if found else None, "request_count": request_count}
         sql = _active_library_cte() + f"""
             , scope as ({_LEASED_JOB})
             insert into library.local_album_discogs_lookups (
               library_id, album_key, state, discogs_release_id, reason, searched_signature, observed_at,
               disc_position, signals, match_quality, track_pairing, file_runs, order_release_id, order_checked, search_version,
-              mb_needs_update)
+              mb_needs_update, search_step, request_count)
             select albums.library_id, albums.album_key, %(state)s, %(discogs_release_id)s, %(reason)s, %(signature)s,
                    %(observed_at)s, %(disc_position)s, %(signals)s::text[], %(match_quality)s, %(track_pairing)s::jsonb,
-                   %(file_runs)s::jsonb, %(order_release_id)s, %(order_checked)s, %(search_version)s, %(mb_needs_update)s
+                   %(file_runs)s::jsonb, %(order_release_id)s, %(order_checked)s, %(search_version)s, %(mb_needs_update)s,
+                   %(search_step)s, %(request_count)s
             from scope
             join library.local_albums albums
               on albums.library_id = scope.library_id and {_job_albums_sql("scope")} and albums.id = %(album_id)s
@@ -254,7 +258,8 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
                 disc_position = excluded.disc_position, signals = excluded.signals,
                 match_quality = excluded.match_quality, track_pairing = excluded.track_pairing,
                 file_runs = excluded.file_runs, order_release_id = excluded.order_release_id, order_checked = excluded.order_checked,
-                search_version = excluded.search_version, mb_needs_update = excluded.mb_needs_update;
+                search_version = excluded.search_version, mb_needs_update = excluded.mb_needs_update,
+                search_step = excluded.search_step, request_count = excluded.request_count;
         """
         with self._connect(self._database_url) as connection:
             with _transaction(connection):

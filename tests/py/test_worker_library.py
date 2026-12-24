@@ -366,3 +366,39 @@ def test_the_workers_scan_and_cover_runs_mark_changed_cover_folders_in_postgres(
     assert isinstance(
         worker_library.worker_cover_config({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"})["_LOCAL_COVER_INVENTORY"],
         worker_library.WorkerCoverInventory)
+
+
+@pytest.mark.parametrize("stop_times_out, exit_code", [(False, 0), (True, 1)])
+def test_the_worker_process_stops_its_library_as_it_exits_even_when_its_lanes_do_not_stop(
+    monkeypatch, stop_times_out, exit_code,
+):
+    """The cover announcer and the cover runs belong to no job, so only the process's own exit ends them."""
+    import signal
+    from types import SimpleNamespace
+
+    import music_app
+    from music_app import worker
+    from music_app.services import problematic_index
+    from music_app.worker import __main__ as worker_main
+
+    order: list[str] = []
+    handlers: list = []
+
+    class _Runner:
+        def start(self) -> None:
+            handlers[0](signal.SIGINT, None)  # the stop arrives as soon as the worker runs
+
+        def stop(self) -> None:
+            order.append("lanes")
+            if stop_times_out:
+                raise TimeoutError("a lane did not stop")
+
+    monkeypatch.setattr(music_app, "_create_asgi_runtime_state", lambda: SimpleNamespace(config={}))
+    monkeypatch.setattr(worker, "worker_roles", lambda _config: ("covers",))
+    monkeypatch.setattr(worker, "build_runner", lambda *_args, **_kwargs: _Runner())
+    monkeypatch.setattr(problematic_index, "refuse_to_serve_until_ready", lambda _config: None)
+    monkeypatch.setattr(signal, "signal", lambda _signum, handler: handlers.append(handler))
+    monkeypatch.setattr(worker_library, "stop_worker_library", lambda: order.append("library"))
+
+    assert worker_main.main(["--normal-priority"]) == exit_code
+    assert order == ["lanes", "library"], "the lanes stop first, so a running scan hands its job back"

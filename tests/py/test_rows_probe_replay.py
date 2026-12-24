@@ -13,6 +13,7 @@ Options: notrigger inserts the tracks without the journal trigger, noattention w
 import collections
 import importlib.util
 import re
+import statistics
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ from psycopg.rows import tuple_row
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as edits
 from tests.py.test_edits_always_save_postgres import library  # noqa: F401
-from tests.py.rows_probe_support import (Report, believes, countable, plain_failure, set_autovacuum, spent_minutes,
+from tests.py.rows_probe_support import (CURES, Report, believes, countable, install_cure, plain_failure, set_autovacuum, spent_minutes,
                                          switch_off_triggers, uncountable)
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
@@ -185,9 +186,6 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
     edits._seed_albums(library, 20, tag="scale-20", analyse=True)
     if state in ("stale", "stale-all"):
         analyze([f"library.{table}" for table in RELATIONS])
-    if option == "notrigger":
-        with isolatedPostgres._connect(library.setup_url) as connection:
-            EXECUTE(connection.cursor(), "alter table library.local_tracks disable trigger local_tracks_relation_dirty")
     with isolatedPostgres._connect(library.setup_url) as connection:
         switch_off_triggers(connection, option)
     growing["now"] = True
@@ -197,10 +195,6 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
     try:
         edits._seed_albums(library, albums - 20, tag=f"scale-{albums}", analyse=True)
         phase["name"] = None
-        if option == "notrigger":
-            with isolatedPostgres._connect(library.setup_url) as connection:
-                EXECUTE(connection.cursor(), "alter table library.local_tracks enable trigger local_tracks_relation_dirty")
-
         if option == "steps":  # the rest of the test, for its share of the time
             from tests.py import test_gallery_membership_catch_up_postgres as catch_up
             catch_up._settle(library)
@@ -241,27 +235,36 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
             out("      " + line)
 
 
-def scan_case(library, monkeypatch, capfd, case, limit_minutes):
-    """The app's own first full scan save: `albums` one-track albums of as many artists through save_snapshot, in its one
-    connection and transaction, into a library of one album. Rows read per kind of statement, its triggers' included.
-    `none`: never analyzed; `small`: everything analyzed while the library had that one album."""
-    out = Report("rows-first-scan", capfd)
-    out(f"\n######## first scan {':'.join(case)} after {spent_minutes():.1f} min")
+def begin(library, out, title, option, limit_minutes):
+    """The case's heading, its triggers and its cure; False when its time is up."""
+    out(f"\n######## {title} after {spent_minutes():.1f} min")
     if spent_minutes() > limit_minutes:
         out("  NOT MEASURED: no time left")
-        return
-    state, albums, option = case[0], int(case[1]), (case[2] if len(case) > 2 else "")
+        return False
     with isolatedPostgres._connect(library.setup_url) as connection:
         set_autovacuum(connection, False)
         switch_off_triggers(connection, option)
-    if state == "small":
-        isolatedPostgres.settle_maintenance(library.setup_url)
-    entries = list(library.tracks)
-    for number in range(albums):
+    install_cure(library.setup_url, option if option in CURES else "base")
+    return True
+
+
+def one_track_albums(library, count, title=""):
+    entries = []
+    for number in range(count):
         artist = f"Probe Artist {number:05}"
-        entries.append({**library.entry(f"{artist}/Probe Album {number:05}/01.flac", artist=artist,
-                                        album=f"Probe Album {number:05}"), "album_artist": artist})
-    out("  planner believes: " + believes(library.setup_url, edits.INVENTORY_TABLES))
+        entry = library.entry(f"{artist}/Probe Album {number:05}/01.flac", artist=artist, album=f"Probe Album {number:05}")
+        entries.append({**entry, "album_artist": artist, **({"title": f"{title} {number:05}"} if title else {})})
+    return [*library.tracks, *entries]
+
+
+def saved(library, entries, **options):
+    began = time.perf_counter()
+    library.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
+                                  observed_library_root_ids={root["id"] for root in library.roots}, **options)
+    return time.perf_counter() - began
+
+
+def counted_save(library, monkeypatch, out, entries, shown=9):
     main, totals = threading.get_ident(), {}
 
     def measured(self, sql, params=None, **options):
@@ -283,18 +286,132 @@ def scan_case(library, monkeypatch, capfd, case, limit_minutes):
         return result
 
     monkeypatch.setattr(psycopg.Cursor, "execute", measured)
-    began = time.perf_counter()
-    library.adapter.save_snapshot({entry["path"]: entry for entry in entries}, "watcher-repair", 2.0,
-                                  observed_library_root_ids={root["id"] for root in library.roots})
-    monkeypatch.setattr(psycopg.Cursor, "execute", EXECUTE)
-    out(f"  STEP save, counting included: {time.perf_counter() - began:.2f} s; "
-        f"{sum(sum(r[2].values()) for r in totals.values())} rows read")
-    for flat, (calls, took, read, each) in sorted(totals.items(), key=lambda item: -sum(item[1][2].values()))[:9]:
+    try:
+        took = saved(library, entries)
+    finally:
+        monkeypatch.setattr(psycopg.Cursor, "execute", EXECUTE)
+    out(f"  STEP save, counting included: {took:.2f} s; {sum(sum(r[2].values()) for r in totals.values())} rows read")
+    for flat, (calls, spent, read, each) in sorted(totals.items(), key=lambda item: -sum(item[1][2].values()))[:shown]:
         target = re.search(r"insert into library\.(\w+)", flat)
-        out(f"  SAVE {sum(read.values()):>10} rows read, {calls} calls, {took:.2f} s: [{target.group(1) if target else '-'}] "
+        out(f"  SAVE {sum(read.values()):>10} rows read, {calls} calls, {spent:.2f} s: [{target.group(1) if target else '-'}] "
             f"{flat[:70]} ... {flat[-60:]}")
         out(f"         by table: {dict(read.most_common(8))}")
         out(f"         first, middle, last call: {each[0]}, {each[len(each) // 2]}, {each[-1]}")
+
+
+def scan_case(library, monkeypatch, capfd, case, limit_minutes):
+    """The app's own first full scan save: `albums` one-track albums of as many artists through save_snapshot, in its one
+    connection and transaction, into a library of one album. `none`: never analyzed; `small`: everything analyzed while
+    the library had that one album. Option: a trigger group left out, or a cure. `timed` counts nothing."""
+    out = Report("rows-first-scan", capfd)
+    state, albums, option = case[0], int(case[1]), (case[2] if len(case) > 2 else "base")
+    if not begin(library, out, f"first scan {':'.join(case)}", option, limit_minutes):
+        return
+    try:
+        if state == "small":
+            isolatedPostgres.settle_maintenance(library.setup_url)
+        entries = one_track_albums(library, albums)
+        if case[-1] == "timed":
+            out(f"  STEP save, nothing counted: {saved(library, entries):.2f} s")
+        else:
+            counted_save(library, monkeypatch, out, entries)
+    finally:
+        install_cure(library.setup_url, "base")
+
+
+def rescan_case(library, monkeypatch, capfd, case, limit_minutes):
+    """A second full scan save on a new connection: every title changed, then nothing changed. `settled` analyzes the
+    library after its first scan, as autovacuum does; `unsettled` rescans before that."""
+    out = Report("rows-rescan", capfd)
+    if not begin(library, out, f"rescan {':'.join(case)}", "base", limit_minutes):
+        return
+    from music_app.services import postgres_connections
+
+    albums = int(case[1])
+    saved(library, one_track_albums(library, albums))
+    if case[0] == "settled":
+        isolatedPostgres.settle_maintenance(library.setup_url)
+    for title in ("New Title", "New Title"):
+        postgres_connections.close_pools()
+        counted_save(library, monkeypatch, out, one_track_albums(library, albums, title), shown=5)
+
+
+def track_copies(connection, albums, count):
+    """`count` new tracks, spread over `albums` (ids), in one INSERT; the plan with its times per trigger."""
+    columns = edits._catalog_columns(connection, "local_tracks")
+    clone = {"track_key": "'copy ' || clock_timestamp()::text || n", "album_id": "(%(albums)s::bigint[])[1 + n % %(size)s]"}
+    return [row[0] for row in EXECUTE(psycopg.ClientCursor(connection, row_factory=tuple_row),
+        f"""explain (analyze, buffers) insert into library.local_tracks ({", ".join(columns)})
+            select {", ".join(clone.get(column, f"source.{column}") for column in columns)}
+            from generate_series(1, %(count)s) n,
+              lateral (select * from library.local_tracks where id = (select min(id) from library.local_tracks)) source""".replace(
+                "n % %(size)s", "n %% %(size)s"),
+        {"albums": albums, "size": len(albums), "count": count}).fetchall()]
+
+
+def album_ids(connection):
+    return [row[0] for row in EXECUTE(connection.cursor(row_factory=tuple_row),
+                                      "select id from library.local_albums order by id").fetchall()]
+
+
+def cost_case(library, monkeypatch, capfd, limit_minutes):
+    """What each cure costs on a settled library of 101 albums: 10,000 tracks inserted by one statement (the marking
+    function runs once per track), and a save of one changed track, timed without counting."""
+    out = Report("rows-cost", capfd)
+    if not begin(library, out, "cost per call", "base", limit_minutes):
+        return
+    edits._seed_albums(library, 100, tag="cost")
+    isolatedPostgres.settle_maintenance(library.setup_url)
+    changes = 0
+    try:
+        for name in ("base", "setting", "keyed", "keyed+setting", "keyed+noseq", "base"):
+            install_cure(library.setup_url, name)
+            times = collections.defaultdict(list)
+            for _ in range(5):
+                with isolatedPostgres._connect(library.setup_url) as connection:
+                    for line in track_copies(connection, album_ids(connection), 10_000):
+                        if found := re.search(r"(Execution Time|Trigger local_tracks_\w+): (?:time=)?([\d.]+)", line):
+                            times[found.group(1)].append(float(found.group(2)))
+                    connection.rollback()
+            single = []
+            for _ in range(25):
+                changes += 1
+                changed = {**library.tracks[0], "title": f"Change {changes}"}
+                single.append(1000 * saved(library, [changed, *library.tracks[1:]], publish_paths={changed["path"]}))
+            out(f"  {name}: 10,000 tracks, median of 5, ms: "
+                + ", ".join(f"{key.removeprefix('Trigger local_tracks_')} {statistics.median(values):.0f} "
+                            f"({min(values):.0f}-{max(values):.0f})" for key, values in times.items())
+                + f"; one-album save, median of 25, ms: {statistics.median(single):.1f} ({min(single):.1f}-{max(single):.1f})")
+    finally:
+        install_cure(library.setup_url, "base")
+
+
+def old_connection_case(library, monkeypatch, capfd, limit_minutes):
+    """A connection that used the triggers while the library had one album, after the library grew to 1,000."""
+    out = Report("rows-old-connection", capfd)
+    if not begin(library, out, "old connection", "base", limit_minutes):
+        return
+    isolatedPostgres.settle_maintenance(library.setup_url)
+    with isolatedPostgres._connect(library.setup_url) as old:
+        for _ in range(12):
+            track_copies(old, album_ids(old), 1)
+        old.rollback()
+        edits._seed_albums(library, 1_000, tag="grown", analyse=False)
+        for when in ("before the grown tables are analyzed", "after it"):
+            if when == "after it":
+                isolatedPostgres.settle_maintenance(library.setup_url)
+            with isolatedPostgres._connect(library.setup_url) as new:
+                for name, connection in (("old connection", old), ("new connection", new)):
+                    ids = album_ids(connection)
+                    before = reads(connection)
+                    for number in range(20):
+                        track_copies(connection, [ids[-1 - number]], 1)
+                    after = reads(connection)
+                    connection.rollback()
+                    delta = {table: (seq - before.get(table, (0, 0))[0], idx - before.get(table, (0, 0))[1])
+                             for table, (seq, idx) in after.items()}
+                    out(f"  {name}, {when}: 20 single-track inserts read (seq, index) "
+                        + ", ".join(f"{table} {counts}" for table, counts in sorted(delta.items()) if any(counts)))
 
 
 @pytest.mark.parametrize("case", CASES, ids=[":".join(case) for case in CASES])

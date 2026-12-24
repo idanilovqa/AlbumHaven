@@ -22,10 +22,44 @@ PRIVATE = re.compile(r"(?<=')[A-Za-z]:[\\/][^']*|(?<=\")[A-Za-z]:[\\/][^\"]*|\b[
 # The trigger groups a case can switch off, to see what they read.
 TRIGGERS = {
     "nojournal": {"local_artists": ("local_artists_empty_relation_dirty",), "local_albums": ("local_albums_relation_dirty",),
-                  "local_tracks": ("local_tracks_relation_dirty",), "local_track_files": ("local_files_relation_dirty",)},
+                  "local_tracks": ("local_tracks_relation_dirty",), "local_track_files": ("local_files_relation_dirty",),
+                  "local_album_featured_artists": ("local_featured_relation_dirty",)},
+    "notrigger": {"local_tracks": ("local_tracks_relation_dirty",)},
     "noattention": {table: tuple(f"{table}_musicbrainz_attention_{event}" for event in ("insert", "update"))
                     for table in ("local_albums", "local_tracks")},
 }
+
+
+ATTENTION = "library.refresh_musicbrainz_artist_attention(bigint, bigint)"
+MARK = "library.mark_relation_album_dirty(bigint, bigint, text)"
+# Each condition that a library-wide index can answer instead of the row's own key: `+ 0` leaves only that key.
+KEYED = {
+    ATTENTION: (("artists.library_id = p_library_id", "artists.library_id + 0 = p_library_id", 2),
+                ("tracks.library_id = albums.library_id", "tracks.library_id + 0 = albums.library_id", 1),
+                ("albums.library_id = p_library_id", "albums.library_id + 0 = p_library_id", 1)),
+    MARK: (("albums.library_id=selected_library_id", "albums.library_id + 0=selected_library_id", 2),
+           ("albums.library_id=libraries.id", "albums.library_id + 0=libraries.id", 1)),
+}
+# Cure candidates, on the throwaway database only: keyed body, function setting.
+CURES = {"base": (False, None), "setting": (False, "plan_cache_mode = force_custom_plan"), "keyed": (True, None),
+         "keyed+setting": (True, "plan_cache_mode = force_custom_plan"), "keyed+noseq": (True, "enable_seqscan = off")}
+ORIGINALS = {}
+
+
+def install_cure(setup_url, name):
+    keyed, setting = CURES[name]
+    with isolatedPostgres._connect(setup_url) as connection:
+        for function in (ATTENTION, MARK):
+            if function not in ORIGINALS:
+                ORIGINALS[function] = connection.cursor(row_factory=tuple_row).execute(
+                    "select pg_get_functiondef(%s::regprocedure)", (function,)).fetchone()[0]
+            body = ORIGINALS[function]
+            for before, after, count in KEYED[function] if keyed else ():
+                assert body.count(before) == count, f"{function}: {before} found {body.count(before)} times"
+                body = body.replace(before, after)
+            connection.cursor().execute(body)
+            if setting:
+                connection.execute(f"alter function {function} set {setting}")
 
 
 def private(text):

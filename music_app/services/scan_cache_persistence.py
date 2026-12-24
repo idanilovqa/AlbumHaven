@@ -317,6 +317,26 @@ class ScanCacheInventorySuperseded(ScanCachePublicationSuperseded):
     """A watcher or tag edit published files while the full scan was prepared."""
 
 
+class StructuralTagEditTracksNotCurrent(RuntimeError):
+    """Changed paths the library holds no current file row for: the edit is refused before anything is written."""
+
+    def __init__(self, paths: Iterable[str]):
+        super().__init__("Structural tag persistence must resolve every changed path.")
+        self.paths = sorted(paths)
+
+
+def _raise_unresolved_changed_paths(connection: Any, changed_paths: list[str]) -> None:
+    """Refuse a validated edit whose paths did not all resolve, naming the paths without a current file row
+    (one keyed read, on the refusal only)."""
+    current = {str(_row_mapping(row).get("private_path") or "") for row in connection.execute(
+        """select private_path from library.local_track_files
+           where private_path = any(%s::text[]) and scan_cache_stale is false""", (changed_paths,)).fetchall()}
+    not_current = set(changed_paths) - current
+    if not_current:
+        raise StructuralTagEditTracksNotCurrent(not_current)
+    raise RuntimeError("Structural tag persistence must resolve every changed path.")
+
+
 class StructuralTagEditDestinationConflict(RuntimeError):
     """Raised when a structural tag edit would collide with another album."""
 
@@ -3450,7 +3470,7 @@ class PostgresScanCacheAdapter:
             source_album_count = int(result.get("source_album_count") or 0)
             source_album_track_file_count = int(result.get("source_album_track_file_count") or 0)
             if input_path_count != len(normalized_paths) or resolved_path_count != input_path_count:
-                raise RuntimeError("Structural tag persistence must resolve every changed path.")
+                _raise_unresolved_changed_paths(connection, normalized_paths)
             if not restores_blank_album and (
                 source_album_count > 1
                 or (
@@ -3512,9 +3532,7 @@ class PostgresScanCacheAdapter:
             result.get("destination_conflict_count") or 0
         )
         if input_path_count != len(normalized_paths) or resolved_path_count != input_path_count:
-            raise RuntimeError(
-                "Structural tag persistence must resolve every changed path."
-            )
+            _raise_unresolved_changed_paths(connection, normalized_paths)
         restores_detached_album = (
             (
                 "album" in normalized_changed_fields

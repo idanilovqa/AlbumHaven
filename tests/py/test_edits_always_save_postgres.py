@@ -450,8 +450,10 @@ def _assert_blank_album_track_saved(fixture, guest):
 
 
 def test_live_a_blank_album_save_leaves_a_stale_file_row_alone(numbered_library, monkeypatch):
-    """A path's one file row (paths are unique) that is stale is not an edit's file: the save is refused and
-    neither the row nor its track changes."""
+    """A path's one file row (paths are unique) that is stale is not an edit's file: the save is refused, the
+    refusal names that path for the readable message, and neither the row nor its track changes."""
+    from music_app.services.scan_cache_persistence import StructuralTagEditTracksNotCurrent
+
     fixture = numbered_library
     _hold_background_owners(monkeypatch)
     path = fixture.tracks[1]["path"]
@@ -466,9 +468,10 @@ def test_live_a_blank_album_save_leaves_a_stale_file_row_alone(numbered_library,
                                   (path,)).fetchone()["scan_cache_stale"] is True
     before = _rows(fixture, stored, (path,))
 
-    with pytest.raises(RuntimeError):
+    with pytest.raises(StructuralTagEditTracksNotCurrent) as refused:
         _blank_album_joint_artist(fixture, "Wick Guest")
 
+    assert refused.value.paths == [path]
     assert _rows(fixture, stored, (path,)) == before
 
 

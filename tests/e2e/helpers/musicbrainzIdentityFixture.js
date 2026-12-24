@@ -559,6 +559,9 @@ export const DISCOGS_STAND_IN = Object.freeze({
   },
 });
 
+/** The FTC ids this file seeds before their app starts. */
+export const MUSICBRAINZ_FIXTURE_CASES = Object.freeze(Object.keys(CASES));
+
 export async function seedMusicBrainzIdentityFixture(caseName) {
   const entry = Object.entries(CASES).find(([prefix]) => caseName.startsWith(prefix));
   if (!entry) throw new Error(`Unsupported MusicBrainz fixture case: ${caseName}`);

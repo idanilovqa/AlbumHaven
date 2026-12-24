@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -376,6 +377,24 @@ def test_the_image_key_changes_with_the_fixture_or_the_schema():
     assert base != image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64, profile="synthetic-large-library")
 
 
+def test_the_image_key_changes_with_the_app_code_that_prepared_it(tmp_path, monkeypatch):
+    # The prepared image holds projections the app's own code built, so a change to music_app is a new image even
+    # where a cache key would not say so. Bytecode caches are not code.
+    app = tmp_path / "music_app"
+    (app / "services").mkdir(parents=True)
+    (app / "services" / "index.py").write_text("VERSION = 1\n", encoding="utf-8")
+    monkeypatch.setattr(image, "APP_ROOT", app)
+    base = image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64)
+    (app / "__pycache__").mkdir()
+    (app / "__pycache__" / "index.cpython-311.pyc").write_bytes(b"cache")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) == base
+    (app / "services" / "index.py").write_text("VERSION = 2\n", encoding="utf-8")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) != base
+    (app / "services" / "index.py").write_text("VERSION = 1\n", encoding="utf-8")
+    (app / "services" / "moved.py").write_text("", encoding="utf-8")
+    assert image.image_key(fixture_sha256="1" * 64, migrations_sha256="2" * 64) != base
+
+
 def test_touched_reports_only_the_application_tables_written_since_the_clone():
     class Server(_FakeServer):
         def connect(self, url, autocommit=False):
@@ -640,18 +659,23 @@ def _write_library_image(root, *, key=KEY, migrations="c" * 64, inventory=None, 
     (root / image.LIBRARY_IMAGE_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
 
 
-def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restored_privileges=None, media_root=None):
-    """restore_library_image on a recording fake: every catalog read is the migrated database's."""
-    _write_library_image(tmp_path / "image")
+def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restored_privileges=None, media_root=None,
+                           kind="prepared", manifest_key=KEY, server=None, real_keys=False, real_freeze=False):
+    """restore_library_image on a recording fake: every catalog read is the migrated database's. With real_keys the
+    checkout's keys come from image_key and library_image_key themselves; with real_freeze each variant is frozen
+    into the given server's images."""
+    _write_library_image(tmp_path / "image", key=manifest_key, kind=kind)
     pgbin = tmp_path / "bin"
     pgbin.mkdir()
     (pgbin / ("pg_restore.exe" if image.sys.platform == "win32" else "pg_restore")).write_bytes(b"")
-    server = _FakeServer()
-    calls = {"tools": [], "frozen": [], "settled": 0}
+    server = server or _FakeServer()
+    calls = {"tools": [], "frozen": [], "frozen_keys": [], "settled": 0}
     privileges = frozenset({_OWNER, _TABLE_GRANT})
     reads = iter([privileges, restored_privileges or privileges] * 2)
     monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
-    monkeypatch.setattr(image, "image_key", lambda **kwargs: key)
+    if not real_keys:
+        monkeypatch.setattr(image, "image_key", lambda **kwargs: key)
+        monkeypatch.setattr(image, "library_image_key", lambda kind, **kwargs: key)
     monkeypatch.setattr(image, "migration_ledger_sha256", lambda connection: "c" * 64)
     monkeypatch.setattr(image, "object_privileges", lambda connection: next(reads))
     monkeypatch.setattr(image, "replay_privileges", lambda connection, expected: {"revoked": 0, "granted": 1})
@@ -660,7 +684,15 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
         "library.local_albums": {"rows": 2, "checksum": "sum-2"}})
     monkeypatch.setattr(image.loader, "settle_database_maintenance",
                         lambda url, connect: calls.__setitem__("settled", calls["settled"] + 1))
-    monkeypatch.setattr(image, "freeze_variant", lambda **kwargs: calls["frozen"].append(kwargs["variant"]))
+    freeze = image.freeze_variant
+
+    def freeze_variant(**kwargs):
+        calls["frozen"].append(kwargs["variant"])
+        calls["frozen_keys"].append(kwargs["key"])
+        if real_freeze:
+            freeze(**kwargs)
+
+    monkeypatch.setattr(image, "freeze_variant", freeze_variant)
     # The image stores this runner's media root unless a test says otherwise (preloadedFixturePaths).
     stored = (tmp_path / "media").resolve(strict=False) if media_root is None else media_root
     monkeypatch.setattr(image, "stored_media_root", lambda connection: stored)
@@ -684,8 +716,8 @@ def _library_image_restore(monkeypatch, tmp_path, *, live=None, key=KEY, restore
     try:
         result = image.restore_library_image(
             database_url=MIGRATOR_URL, cloner_url=CLONER_URL, dump_root=tmp_path / "image", pgbin=pgbin,
-            fixture_root=tmp_path, profile="synthetic-large-library", variants=("ready",), connect=server.connect,
-            run_tool=run_tool,
+            fixture_root=tmp_path, profile="synthetic-large-library", variants=image.LIBRARY_IMAGE_KINDS[kind][-1:],
+            kind=kind, connect=server.connect, run_tool=run_tool,
         )
     except RuntimeError as caught:
         error = caught
@@ -799,9 +831,11 @@ def test_the_image_job_dumps_ready_then_deploy_with_their_inventories(monkeypatc
     monkeypatch.setattr(image, "restore", restore)
     tools = []
     output = tmp_path / "image"
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "library_image_key", lambda kind, **kwargs: KEY)
     result = image.dump_library_image(
         database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
-        connect=server.connect, run_tool=tools.append,
+        fixture_root=tmp_path, profile="synthetic-large-library", connect=server.connect, run_tool=tools.append,
     )
     assert restored == ["deploy"]
     assert [next(a for a in argv if a.startswith("--file=")) for argv in tools] == [
@@ -816,7 +850,7 @@ def test_the_image_job_dumps_ready_then_deploy_with_their_inventories(monkeypatc
     with pytest.raises(RuntimeError, match="not empty"):
         image.dump_library_image(
             database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
-            connect=server.connect, run_tool=tools.append,
+            fixture_root=tmp_path, profile="synthetic-large-library", connect=server.connect, run_tool=tools.append,
         )
 
 
@@ -840,7 +874,9 @@ def test_a_library_image_is_read_only_as_the_kind_it_was_dumped_as(tmp_path):
         image.read_library_image_manifest(prepared, "raw")
 
 
-def test_the_image_job_dumps_the_raw_image_from_its_missing_image(monkeypatch, tmp_path):
+def test_the_image_job_dumps_the_raw_image_from_its_missing_image_under_its_app_free_key(monkeypatch, tmp_path):
+    _app_root(monkeypatch, tmp_path)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
     pgbin = tmp_path / "bin"
     pgbin.mkdir()
     (pgbin / ("pg_dump.exe" if image.sys.platform == "win32" else "pg_dump")).write_bytes(b"")
@@ -856,12 +892,17 @@ def test_the_image_job_dumps_the_raw_image_from_its_missing_image(monkeypatch, t
     output = tmp_path / "raw"
     result = image.dump_library_image(
         database_url=MIGRATOR_URL, cloner_url=CLONER_URL, output=output, pgbin=pgbin, expected_key=KEY,
-        kind="raw", connect=server.connect, run_tool=tools.append,
+        fixture_root=tmp_path, profile="synthetic-large-library", kind="raw", connect=server.connect,
+        run_tool=tools.append,
     )
     assert restored == ["missing"]
     assert [next(a for a in argv if a.startswith("--file=")) for argv in tools] == [f"--file={output / 'missing'}"]
     manifest = json.loads((output / image.LIBRARY_IMAGE_MANIFEST).read_text(encoding="utf-8"))
     assert manifest["kind"] == "raw" and set(manifest["variants"]) == {"missing"}
+    # The job database holds the checkout's key (KEY); the dump is stored under the raw image's own key.
+    raw_key = image.library_image_key("raw", fixture_sha256="d" * 64, migrations_sha256=image.migration_ledger_sha256(
+        _FakeConnection(server, MIGRATOR_URL)), profile="synthetic-large-library")
+    assert manifest["key"] == raw_key == result["key"] != KEY
     assert result["kind"] == "raw"
 
 
@@ -896,6 +937,125 @@ def test_build_from_a_raw_image_refuses_a_database_that_does_not_hold_it(tmp_pat
             profile="synthetic-large-library", connect=server.connect, from_library_image=True,
             prepare_relation_projection=lambda url: None,
         )
+
+
+def _app_root(monkeypatch, tmp_path):
+    app = tmp_path / "music_app"
+    app.mkdir()
+    (app / "index.py").write_text("VERSION = 1\n", encoding="utf-8")
+    monkeypatch.setattr(image, "APP_ROOT", app)
+    return app / "index.py"
+
+
+def test_the_raw_library_image_key_leaves_out_the_app_code_and_the_prepared_one_keeps_it(monkeypatch, tmp_path):
+    # Loading the raw image runs only SQL, so its cache key leaves music_app out; its key must too, or every app
+    # change fails a raw cache hit's restore (run 51384142381). A prepared image was built by the app's own code.
+    code = _app_root(monkeypatch, tmp_path)
+    keys = {"fixture_sha256": "1" * 64, "migrations_sha256": "2" * 64, "profile": "synthetic-large-library"}
+    raw, prepared, checkout = (image.library_image_key("raw", **keys), image.library_image_key("prepared", **keys),
+                               image.image_key(**keys))
+    assert prepared == checkout != raw
+    code.write_text("VERSION = 2\n", encoding="utf-8")
+    assert image.library_image_key("raw", **keys) == raw
+    assert image.library_image_key("prepared", **keys) != prepared and image.image_key(**keys) != checkout
+    assert image.library_image_key("raw", **{**keys, "fixture_sha256": "3" * 64}) != raw
+    assert image.library_image_key("raw", **{**keys, "migrations_sha256": "4" * 64}) != raw
+    assert image.library_image_key("raw", **{**keys, "profile": image.FUNCTIONAL_PROFILE}) != raw
+    with pytest.raises(ValueError, match="unknown library image kind"):
+        image.library_image_key("started", **keys)
+
+
+class _ImageServer(_FakeServer):
+    """A fake whose job database and image databases each carry the identity last written or cloned into them,
+    so freeze, restore and verify read what an earlier step froze."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.images: dict[str, tuple[str, str]] = {}
+
+    def connect(self, url, autocommit=False):
+        return _ImageConnection(self, url)
+
+
+class _ImageConnection(_FakeConnection):
+    _CLONE = re.compile(r'^create database "([^"]+)" template "([^"]+)"')
+
+    def execute(self, statement, params=None):
+        text = statement if isinstance(statement, str) else statement.as_string(None)
+        job = "album_haven_ci_f_1"
+        if "insert into" in text and "identity" in text:
+            self.server.identity = tuple(params[:2])
+        clone = self._CLONE.match(text)
+        if clone:
+            target, source = clone.groups()
+            identity = self.server.identity if source == job else self.server.images[source]
+            if target == job:
+                self.server.identity = identity
+            else:
+                self.server.images[target] = identity
+        return super().execute(statement, params)
+
+
+def _prepared_build(server, tmp_path, **kwargs):
+    return image.build(
+        database_url=MIGRATOR_URL, cloner_url=CLONER_URL, fixture_root=tmp_path, profile="synthetic-large-library",
+        with_deploy=True, connect=server.connect, prepare_relation_projection=lambda url: None,
+        prepare_deploy_state=lambda url: None, **kwargs,
+    )
+
+
+def _restore_and_verify(server, variant, key):
+    image.restore(database_url=MIGRATOR_URL, cloner_url=CLONER_URL, variant=variant, expected_key=key,
+                  connect=server.connect)
+    return image.verify(database_url=MIGRATOR_URL, expected_key=key, connect=server.connect)
+
+
+def test_a_functional_build_restores_and_verifies_missing_with_the_key_it_returned(monkeypatch, tmp_path):
+    # validate-functional-shards.cjs, run-performance-playwright.cjs and run-performance-shard.ps1 restore every
+    # variant, missing included, with the one key the build returned.
+    _app_root(monkeypatch, tmp_path)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    server = _ImageServer(identity=("0" * 64, "none"))
+    built = _prepared_build(server, tmp_path)
+    for variant in ("missing", "deploy", "ready"):
+        assert _restore_and_verify(server, variant, built["key"])["variant"] == variant
+
+
+def test_a_raw_library_image_restores_across_an_app_change_and_the_shard_builds_and_restores_from_it(
+        monkeypatch, tmp_path):
+    code = _app_root(monkeypatch, tmp_path)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "migration_ledger_sha256", lambda connection: "c" * 64)
+    keys = {"fixture_sha256": "d" * 64, "migrations_sha256": "c" * 64, "profile": "synthetic-large-library"}
+    dumped_under = image.library_image_key("raw", **keys)
+    code.write_text("VERSION = 2\n", encoding="utf-8")
+    server = _ImageServer(identity=("0" * 64, "none"))
+    _server, calls, restored, error = _library_image_restore(
+        monkeypatch, tmp_path, kind="raw", manifest_key=dumped_under, server=server, real_keys=True,
+        real_freeze=True)
+    assert error is None
+    # The restored missing image carries this checkout's key, the one build, restore and verify read.
+    checkout = image.image_key(**keys)
+    assert calls["frozen_keys"] == [checkout] and restored["key"] == checkout
+    assert image.verify(database_url=MIGRATOR_URL, expected_key=restored["key"], connect=server.connect)["variant"] == (
+        "missing")
+    built = _prepared_build(server, tmp_path, from_library_image=True)
+    assert built["key"] == checkout
+    for variant in ("ready", "missing", "deploy"):
+        assert _restore_and_verify(server, variant, built["key"])["variant"] == variant
+
+
+def test_a_prepared_library_image_from_before_an_app_change_is_refused(monkeypatch, tmp_path):
+    code = _app_root(monkeypatch, tmp_path)
+    monkeypatch.setattr(image, "fixture_sha256", lambda root, profile: "d" * 64)
+    monkeypatch.setattr(image, "migration_ledger_sha256", lambda connection: "c" * 64)
+    keys = {"fixture_sha256": "d" * 64, "migrations_sha256": "c" * 64, "profile": "synthetic-large-library"}
+    dumped_under = image.library_image_key("prepared", **keys)
+    code.write_text("VERSION = 2\n", encoding="utf-8")
+    server, calls, _result, error = _library_image_restore(
+        monkeypatch, tmp_path, manifest_key=dumped_under, real_keys=True)
+    assert "another fixture, migration set or preparation code" in str(error)
+    assert not any("drop database" in text for _url, text in server.statements) and calls["frozen"] == []
 
 
 class _XidConnection:

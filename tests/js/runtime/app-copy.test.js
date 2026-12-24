@@ -17,11 +17,17 @@ const NOTICE_WORDS = {
 function createNotice() {
   const attributes = { ...NOTICE_WORDS, 'data-reason': 'server' };
   const texts = { full: { textContent: NOTICE_WORDS['data-server-full'] }, short: { textContent: NOTICE_WORDS['data-server-short'] } };
+  // Every reason the line was worded with while shown, in order.
+  const shownReasons = [];
   return {
     hidden: true,
     texts,
+    shownReasons,
     getAttribute: name => attributes[name] ?? null,
-    setAttribute: (name, value) => { attributes[name] = String(value); },
+    setAttribute(name, value) {
+      attributes[name] = String(value);
+      if (name === 'data-reason' && !this.hidden) shownReasons.push(String(value));
+    },
     querySelector: selector => ({
       '.app-bar-offline__full .offline-notice__text': texts.full,
       '.app-bar-offline__short .offline-notice__text': texts.short,
@@ -524,7 +530,7 @@ test('the line says Offline for the device offline and Server unavailable for a 
   assert.equal(down.notice.texts.short.textContent, 'Server unavailable');
 });
 
-test('a shown line changes its words when the device loses or regains its network', async () => {
+test('a shown line says Offline as the device loses its network, and Server unavailable only after a check since it regained it fails', async () => {
   const { notice, navigator, settle, listeners } = setup({
     androidShell: false, marker: 'cache', answer: async () => { throw new TypeError('Failed to fetch'); },
   });
@@ -538,6 +544,85 @@ test('a shown line changes its words when the device loses or regains its networ
 
   navigator.onLine = true;
   listeners.get('window:online')();
-  assert.equal(notice.getAttribute('data-reason'), 'server');
+  assert.equal(notice.texts.short.textContent, 'Offline', 'coming online says nothing about the server yet');
+  await settle();
+  assert.equal(notice.getAttribute('data-reason'), 'server', 'the account check made since then could not connect');
   assert.equal(notice.texts.short.textContent, 'Server unavailable');
+});
+
+// Run 51309807004 (FTC-IAR-W05): back online, the line said "Can't reach the server" for a moment while
+// the server answered, then went.
+for (const androidShell of [false, true]) {
+  const host = androidShell ? 'the Android app' : 'a browser';
+  test(`in ${host}, back online, the line goes when the server answers and never says Server unavailable`, async () => {
+    let release;
+    const answer = new Promise((resolve) => { release = resolve; });
+    let online = false;
+    const page = setup({
+      androidShell, marker: 'cache', onLine: false,
+      answer: () => (online ? answer : Promise.reject(new TypeError('Failed to fetch'))),
+    });
+    await page.settle();
+    assert.equal(page.notice.hidden, false);
+    assert.equal(page.notice.texts.short.textContent, 'Offline');
+
+    online = true;
+    page.navigator.onLine = true;
+    page.listeners.get('window:online')();
+    await page.settle();
+    assert.equal(page.notice.hidden, false, 'no answer yet');
+    assert.equal(page.notice.texts.short.textContent, 'Offline');
+
+    release({ ok: true, status: 200, type: 'basic', json: async () => ({ account: 'acct-a' }) });
+    await page.settle();
+    assert.equal(page.notice.hidden, true);
+    assert.deepEqual(page.notice.shownReasons.filter(reason => reason === 'server'), []);
+  });
+
+  test(`in ${host}, back online with the server down, the line says so once a check made since then fails`, async () => {
+    const page = setup({
+      androidShell, marker: 'cache', onLine: false, answer: async () => { throw new TypeError('Failed to fetch'); },
+    });
+    await page.settle();
+    assert.equal(page.notice.texts.short.textContent, 'Offline');
+
+    page.navigator.onLine = true;
+    page.listeners.get('window:online')();
+    await page.settle();
+    assert.equal(page.notice.hidden, false);
+    assert.equal(page.notice.getAttribute('data-reason'), 'server');
+    assert.equal(page.notice.texts.short.textContent, 'Server unavailable');
+  });
+}
+
+test('back online, the runtime\'s health checks word the line: a failure to connect at once, no answer only twice in a row', async () => {
+  const page = setup({ androidShell: false, marker: 'cache', onLine: false, answer: () => new Promise(() => {}) });
+  assert.equal(page.notice.texts.short.textContent, 'Offline');
+  page.navigator.onLine = true;
+  page.listeners.get('window:online')();
+
+  page.client.serverCheckSinceOnline('silent', page.client.reconnects());
+  assert.equal(page.notice.texts.short.textContent, 'Offline', 'one check without an answer is not yet unavailable');
+  page.client.serverCheckSinceOnline('silent', page.client.reconnects());
+  assert.equal(page.notice.texts.short.textContent, 'Server unavailable');
+
+  const other = setup({ androidShell: false, marker: 'cache', onLine: false, answer: () => new Promise(() => {}) });
+  other.navigator.onLine = true;
+  other.listeners.get('window:online')();
+  other.client.serverCheckSinceOnline('down', other.client.reconnects());
+  assert.equal(other.notice.texts.short.textContent, 'Server unavailable');
+});
+
+test('an account check sent while the device was offline never words the line after it comes back', async () => {
+  let reject;
+  const page = setup({
+    androidShell: false, marker: 'cache', onLine: false,
+    answer: () => new Promise((_resolve, fail) => { reject = fail; }),
+  });
+  const sentOffline = reject;
+  page.navigator.onLine = true;
+  page.listeners.get('window:online')();
+  sentOffline(new TypeError('Failed to fetch'));
+  await page.settle();
+  assert.equal(page.notice.texts.short.textContent, 'Offline');
 });

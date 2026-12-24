@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { defineConfig } = require('@playwright/test');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
+const { withTimesReporter } = require('./scripts/ci/playwright-times-reporter.cjs');
 
 if (process.env.COMPONENT_COVERAGE_DIR) require('./tests/components/helpers/componentCoverage.js');
 
@@ -36,7 +37,7 @@ module.exports = defineConfig({
   // (artistTreeFoldCardSharpness, 167 s) sets the floor of its shard, so a third worker saves it nothing.
   workers: 2,
   fullyParallel: false,
-  reporter: [['list']],
+  reporter: withTimesReporter([['list']], 'components'),
   use: {
     browserName: 'chromium',
     launchOptions: { ...(chromeExecutable ? { executablePath: chromeExecutable } : {}), args: chromeDiagnosticArgs },

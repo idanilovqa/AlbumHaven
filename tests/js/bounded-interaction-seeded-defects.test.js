@@ -720,6 +720,27 @@ const DEFECTS = [
     expected: /^py:routes\/api_wave_a_asgi_routes\.py#library_settings_browse: reads library tables \(library-sql:local_albums at music_app\/routes\/api_wave_a_asgi_routes\.py:\d+.*\); its contract must budget scanned_rows$/,
   },
   {
+    // An event-loop task started outside any route (a worker's start()) runs its loop on the loop
+    // thread, so it is an entrypoint of its own whatever its name.
+    id: 'BI-07 event-loop task loop that escapes name-based background discovery',
+    language: 'py',
+    file: 'music_app/routes/library_data_corrections_asgi.py',
+    anchor: '        self._task = asyncio.create_task(self._run(), name="albumhaven-library-data-corrections")\n',
+    replacement: '        self._task = asyncio.create_task(self._run(), name="albumhaven-library-data-corrections")\n        _seeded_asyncio.create_task(_seeded_drain_forever())\n',
+    prelude: 'import asyncio as _seeded_asyncio\n\n\nasync def _seeded_drain_forever():\n    while True:\n        await _seeded_asyncio.sleep(1)\n',
+    expected: /^unregistered entrypoint py:music_app\/routes\/library_data_corrections_asgi\.py#_seeded_drain_forever:background:task$/,
+  },
+  {
+    // The same task loop blocking: BI-08 judges it as it judges an async route.
+    id: 'BI-08 event-loop task loop sleeping on the loop thread',
+    language: 'py',
+    file: 'music_app/services/auth_welcome_worker.py',
+    anchor: '            self.task = asyncio.create_task(self._run(), name="albumhaven-welcome-retry")\n',
+    replacement: '            self.task = asyncio.create_task(self._run(), name="albumhaven-welcome-retry")\n            asyncio.ensure_future(_seeded_retry_forever())\n',
+    prelude: 'import time as _seeded_time\n\n\nasync def _seeded_retry_forever():\n    while True:\n        _seeded_time.sleep(5)\n',
+    expected: /^rejected BI-08 event-loop-blocking:sleep:time\.sleep@music_app\/services\/auth_welcome_worker\.py:\d+ at music_app\/services\/auth_welcome_worker\.py:\d+ from py:music_app\/services\/auth_welcome_worker\.py#_seeded_retry_forever:background:task$/,
+  },
+  {
     id: 'BI-07 thread target that escapes name-based background discovery',
     language: 'py',
     file: 'music_app/routes/api_read_asgi_routes.py',

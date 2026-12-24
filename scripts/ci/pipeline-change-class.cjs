@@ -2,6 +2,7 @@
 // The classifier records the class and its selected jobs; Cloud Verification Gate accepts a skipped
 // test job only when this table lets the recorded class skip it.
 const path = require('node:path');
+const ciWaves = require('./ci-waves.cjs');
 const { matchesPattern } = require('./performance-change-impact.cjs');
 
 const PIPELINE_WORKFLOW = '.github/workflows/pr-gates.yml';
@@ -200,7 +201,8 @@ function selectCiJobs({ changedPaths, workflowDiff, headWorkflow, repo }) {
     const edited = changedWorkflowJobs(workflowDiff, headWorkflow);
     if (edited.outside || edited.jobs.has('review_scope')) return null;
     for (const job of edited.jobs) {
-      const owner = PREPARATION_JOBS[job] || job;
+      // A copy (tests/ci/ci-waves.json) runs its original's tests: a change to it selects the original.
+      const owner = PREPARATION_JOBS[job] || ciWaves.originalOf(job);
       if (TEST_JOBS.includes(owner)) changed.add(owner);
     }
   }

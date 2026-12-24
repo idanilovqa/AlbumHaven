@@ -8,10 +8,9 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const mergerPath = path.join(repoRoot, 'scripts', 'ci', 'merge-cloud-e2e-results.cjs');
 const materializerPath = path.join(repoRoot, 'scripts', 'ci', 'materialize-cloud-e2e-report.cjs');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-cloud-test-report.cjs');
-const functionalContract = JSON.parse(fs.readFileSync(
-  path.join(repoRoot, 'tests', 'ci', 'functional-shards.json'),
-  'utf8',
-));
+// The run's functional children are its plan's lanes; a fallback plan of every case stands in for a run's plan.
+const functionalPlan = require('../../scripts/ci/plan-ci.cjs').fallbackPlan();
+const functionalLanes = functionalPlan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
 const performanceContract = JSON.parse(fs.readFileSync(
   path.join(repoRoot, 'tests', 'ci', 'performance-targets.json'),
   'utf8',
@@ -29,7 +28,7 @@ const SAFE_PNG = Buffer.from(
 
 function exactInventory() {
   return {
-    functional: functionalContract.shards.map((shard) => ({
+    functional: functionalLanes.map((shard) => ({
       childId: `functional:${shard.name}`,
       artifactName: `functional-blob-${shard.name}-${RUN_ATTEMPT}`,
       shard: shard.name,
@@ -157,6 +156,7 @@ function sampleInput() {
   const inventory = exactInventory();
   return {
     repoRoot,
+    functionalPlan,
     run: {
       repository: 'idanilovqa/AlbumHaven',
       commitSha: '0123456789abcdef0123456789abcdef01234567',
@@ -276,7 +276,7 @@ mergerTest('every registered coverage-only target materializes its own functiona
     'scan-error': ['FTC-OPS-003G'],
   };
   const { buildExpectedCloudE2EInventory } = require(mergerPath);
-  const registered = buildExpectedCloudE2EInventory({ runAttempt: RUN_ATTEMPT })
+  const registered = buildExpectedCloudE2EInventory({ functionalPlan, runAttempt: RUN_ATTEMPT })
     .performance.filter(row => row.measurementExpected === false);
   assert.deepEqual(registered.map(row => row.target).sort(), Object.keys(expected).sort());
   for (const row of registered) {
@@ -327,28 +327,35 @@ test('cloud E2E merger module exists', () => {
   assert.equal(mergerExists, true, 'Missing scripts/ci/merge-cloud-e2e-results.cjs');
 });
 
-mergerTest('expected child inventory is exactly 56 functional shards and 34 performance targets', () => {
+mergerTest('expected child inventory is exactly the run plan\'s functional lanes and 34 performance targets', () => {
   const { buildExpectedCloudE2EInventory } = require(mergerPath);
   const expected = exactInventory();
   const actual = buildExpectedCloudE2EInventory({
-    functionalContract,
+    functionalPlan,
     performanceContract,
     runAttempt: RUN_ATTEMPT,
   });
 
-  assert.equal(actual.functional.length, 56);
+  assert.equal(actual.functional.length, functionalLanes.length);
+  assert.ok(functionalLanes.length > 1);
   assert.equal(actual.performance.length, 34);
   assert.deepEqual(actual, expected);
   assert.equal(new Set([
     ...actual.functional.map((row) => row.childId),
     ...actual.performance.map((row) => row.childId),
-  ]).size, 90);
+  ]).size, functionalLanes.length + 34);
+  // Without the run's plan there is no list of functional children to check: the inventory refuses.
+  assert.throws(() => buildExpectedCloudE2EInventory({ performanceContract, runAttempt: RUN_ATTEMPT }),
+    /needs the run's plan \(ci-plan\.json\) for its functional lanes/);
+  const twice = { jobs: [{ suite: 'functional', lanes: [functionalLanes[0], functionalLanes[0]] }] };
+  assert.throws(() => buildExpectedCloudE2EInventory({ functionalPlan: twice, performanceContract, runAttempt: RUN_ATTEMPT }),
+    /expected distinct functional lanes/);
   assert.deepEqual(actual.performance.filter((row) => !row.measurementExpected).map((row) => row.target), ['scan-page', 'scan-health', 'scan-error']);
 
   const driftedContract = clone(performanceContract);
   driftedContract.targets.find((target) => target.name === 'idle-memory').measurementExpected = false;
   assert.throws(() => buildExpectedCloudE2EInventory({
-    functionalContract, performanceContract: driftedContract, runAttempt: RUN_ATTEMPT,
+    functionalPlan, performanceContract: driftedContract, runAttempt: RUN_ATTEMPT,
   }), /only scan-page, scan-health, and scan-error as coverage-only/i);
 });
 
@@ -735,7 +742,7 @@ mergerTest('genuine E2E failures produce a failure report with one sanitized scr
   assert.match(html, /Performance E2E/);
   assert.match(html, /renders a safe synthetic failure/);
   assert.match(html, /Expected the synthetic album card at assertion line 42/);
-  assert.match(html, /screenshots\/functional-1-final\.png/);
+  assert.ok(html.includes(`screenshots/${functionalLanes[0].name}-final.png`), 'the first functional child carries the failure');
   assert.equal(pngFiles.length, 1);
   assert.deepEqual(pngFiles[0][1], SAFE_PNG);
 });
@@ -922,7 +929,7 @@ mergerTest('public merger output drops raw reporter internals and validates as a
   assert.equal(retainedHistory.length, 31);
   assert.equal(retainedHistory.every((entry) => entry.attempts[0].attempt === 1), true);
   assert.deepEqual(validateCloudTestReport(report), []);
-  assert.equal(report.verificationEvidence.children.length, 90);
+  assert.equal(report.verificationEvidence.children.length, functionalLanes.length + 34);
   assert.equal(report.verificationEvidence.children.every((child) => (
     child.kind === 'functional' || child.kind === 'performance'
   )), true);
@@ -939,12 +946,12 @@ mergerTest('authenticated inventory retains structured E2E results for 14 days a
   const report = mergeCloudE2EResults(sampleInput());
   const inventory = report.authenticatedInventory;
 
-  assert.equal(inventory.structuredReports.length, 90);
+  assert.equal(inventory.structuredReports.length, functionalLanes.length + 34);
   assert.equal(inventory.debugArtifacts.length, 2);
   assert.equal(inventory.structuredReports.every((entry) => entry.retentionDays === 14), true);
   assert.equal(inventory.debugArtifacts.every((entry) => entry.retentionDays === 7), true);
   assert.equal(new Set([
     ...inventory.structuredReports.map((entry) => entry.name),
     ...inventory.debugArtifacts.map((entry) => entry.name),
-  ]).size, 92);
+  ]).size, functionalLanes.length + 34 + 2);
 });

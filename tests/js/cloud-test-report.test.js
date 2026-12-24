@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const builderPath = path.join(repoRoot, 'scripts', 'ci', 'build-cloud-test-report.cjs');
@@ -227,12 +228,12 @@ test('failed upstream E2E matrix jobs remain authoritative when result payloads 
 });
 
 test('workflow runs only for pull requests and the merged head', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.deepEqual(require('../../scripts/ci/pipeline-change-class.cjs').pipelineTriggerErrors(workflow), []);
 });
 
 test('PR workflow omits merged reporting and GitHub Pages deployment', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.doesNotMatch(workflow, /^  merge_cloud_reports:/m);
   assert.doesNotMatch(workflow, /^  deploy_cloud_reports:/m);
   assert.doesNotMatch(workflow, /actions\/(?:upload-pages-artifact|deploy-pages)@/);

@@ -6651,3 +6651,15 @@ def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeyp
         isolatedLibraryApp.persist_provider_storage_policy_candidates(
             "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
         )
+
+
+def test_two_coverless_albums_that_share_one_cover_query_are_seeded_once():
+    """FTC-TAGS-033 (PR Gates run 51655659793): a rename left two albums of one artist with titles that differ only
+    by accents, which the product allows; the next start's seed raised on their shared key and the app never
+    started, so the case's cleanup could not run."""
+    twins = [("Fixture Artist", "Twin Release", 2026, ""), ("Fixture Artist", "Twin Réléase", 2026, "")]
+    seeded, _statements, written = _seed_functional_cover_cache(
+        [*_BASELINE_COVERLESS_ROWS, *twins], updated_at=100_000.0)
+    shared = "fixture artist::twin release::::2026"
+    assert list(seeded).count(shared) == 1 and len(seeded) == len(_BASELINE_COVERLESS_ROWS) + 1
+    assert written[shared] == isolatedLibraryApp.functional_cover_miss(100_000.0)

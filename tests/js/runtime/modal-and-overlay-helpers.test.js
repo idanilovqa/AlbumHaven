@@ -4247,7 +4247,7 @@ function loadHelperWithPointerMenuGeometry() {
   context.window = { innerWidth: 1440, innerHeight: 960 };
   context.getAvailableAlbumMoveActions = () => [];
   context.getAlbumMoveActionLabel = () => '';
-  return { ...loaded, playerRect };
+  return { ...loaded, playerRect, menuSize };
 }
 
 function assertMenuClearOfPlayer(menu, playerRect, viewport) {
@@ -4268,6 +4268,24 @@ test('pointer menus near the bottom edge stay above the player bar', () => {
   context.showAlbumCardContextMenu(1400, 870, { key: 'synthetic::album', name: 'Synthetic Album' });
   const albumMenu = context.document.getElementById('album-card-context-menu');
   assertMenuClearOfPlayer(albumMenu, playerRect, context.window);
+});
+
+test('an open pointer menu that gains entries moves up by what no longer fits above the player bar, and only then', () => {
+  const { context, playerRect, menuSize } = loadHelperWithPointerMenuGeometry();
+  context.showAlbumCardContextMenu(300, 820, { key: 'synthetic::album', name: 'Synthetic Album' });
+  const menu = context.document.getElementById('album-card-context-menu');
+  assert.equal(menu.style.top, '820px');
+  menuSize.height = 120;
+  context.refitPointerMenu(menu);
+  assertMenuClearOfPlayer(menu, playerRect, context.window);
+  assert.equal(menu.getBoundingClientRect().bottom, playerRect.top - 8);
+  assert.equal(menu.style.left, '300px');
+
+  menuSize.height = 44;
+  context.showAlbumCardContextMenu(300, 300, { key: 'synthetic::album', name: 'Synthetic Album' });
+  menuSize.height = 120;
+  context.refitPointerMenu(menu);
+  assert.equal(menu.style.top, '300px');
 });
 
 test('pointer menus with room below keep opening at the pointer', () => {

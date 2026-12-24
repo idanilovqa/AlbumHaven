@@ -55,19 +55,20 @@ _KARAOKE = re.compile(r"\s*[-–—(\[~〜（]?\s*(?:instrumental|karaoke|off[ -
 
 def further_release(album: dict[str, object], fetched: list, *, discogs, artist_known: bool = True,
                     artists: dict | None = None) -> dict[str, object]:
-    """``classification`` "found" (with ``album``), "not_found", or why Discogs did not answer. ``fetched``: the
+    """``classification`` "found" (with ``album`` and ``search_step``, the step that found it), "not_found", or why
+    Discogs did not answer. ``fetched``: the
     (kind of search, release) pairs the title searches read. ``artist_known`` False: Discogs has no such artist, so the
     title and the artist name are searched as free text and there is no discography. ``artists`` keeps what a job's
     earlier albums learned of their artist."""
     search = _Search(album, fetched, discogs, any_credit=not artist_known)
-    steps = [search.fetched_ones, search.editions, search.by_song] if artist_known else \
-        [search.fetched_ones, search.free_text, search.editions, search.by_song]
+    steps = {"fetched_ones": search.fetched_ones, **({} if artist_known else {"further_free_text": search.free_text}),
+             "editions": search.editions, "by_song": search.by_song}
     if artist_known:
-        steps.append(lambda: search.discography({} if artists is None else artists))
+        steps["discography"] = lambda: search.discography({} if artists is None else artists)
     try:
-        for step in steps:
+        for name, step in steps.items():
             if found := step():
-                return {"classification": "found", "album": found}
+                return {"classification": "found", "album": found, "search_step": name}
     except _Failure as failure:
         return {"classification": failure.classification}
     return {"classification": "not_found"}

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
 from music_app.services.musicbrainz_enrichment_postgres import (
     MATCHER_VERSION,
     MusicBrainzEnrichmentPostgresRepository,
@@ -68,9 +69,6 @@ class FakeConnection:
             return FakeCursor()
         if "insert into library.metadata_enrichment_problems" in sql:
             self.problem_syncs.append(params)
-            return FakeCursor()
-        if "delete from library.local_album_artist_suggestions" in sql:
-            # A re-check also clears the album suggestions (0259); covered by their own tests.
             return FakeCursor()
         if "set matcher_version" in sql:
             self.matcher_marks.append(params)
@@ -221,9 +219,10 @@ def test_load_claimed_artist_context_is_safe_current_library_evidence_only():
     assert "library.local_artists" in sql
     assert "library.local_albums" in sql
     assert "lease_owner = %(worker_id)s" in sql
-    assert "private_path" not in sql
+    # Paths are read only to name each album's folders under its root: no path is a column of the answer.
+    assert "private_path as" not in sql and "root_path as" not in sql
     assert "source_payload" not in sql and "provider_payload" not in sql
-    assert params == {"job_id": 17, "worker_id": "worker-a"}
+    assert params == {"job_id": 17, "worker_id": "worker-a", "version": DUPLICATE_RESULTS_VERSION}
 
 
 def test_retry_wait_records_bounded_safe_failure_and_not_before_time():

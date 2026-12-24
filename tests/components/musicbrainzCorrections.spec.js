@@ -481,7 +481,9 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
   expect(elbow.height).toBeGreaterThan(0);
   const field = await box(move.locator('.edits-queue-move__field'));
   expect(field.right).toBeLessThanOrEqual(390);
-  expect(field.top).toBeGreaterThanOrEqual(moveBox.top);
+  // The field is the row's tallest item, so both tops are one edge; the browser places the two boxes on its
+  // 1/64 px layout grid separately and they may differ by a few of those steps. Half a pixel is not a visible lift.
+  expect(field.top).toBeGreaterThanOrEqual(moveBox.top - 0.5);
 });
 
 // At 390 px every table of the queue fits the screen, and every row's actions are inside it.

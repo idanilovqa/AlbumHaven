@@ -303,16 +303,23 @@ export async function createMusicBrainzIdentityFixture() {
             ${Number(item.tracksAgree)}, ${Number(item.trackCount)}, ${PINNED_MATCHER_VERSION}, now());`).join('\n')}
         commit;`);
     },
-    /** Gives an album's tracks, in track order, these [title, seconds] pairs. */
+    /** Gives an album's tracks, in track order, these [title, seconds] pairs; with no seconds a length stays. */
     async albumTracks(artist, albumKey, tracks) {
       const changed = Number(await sql(`with given (track_number, title, seconds) as (values
-          ${tracks.map(([title, seconds], index) => `(${index + 1}, ${literal(title)}, ${Number(seconds)})`).join(', ')}),
-        updated as (update library.local_tracks tracks set title = given.title, duration_seconds = given.seconds
+          ${tracks.map(([title, seconds], index) => `(${index + 1}, ${literal(title)}, ${
+    seconds === null ? 'null::numeric' : Number(seconds)})`).join(', ')}),
+        updated as (update library.local_tracks tracks set title = given.title,
+            duration_seconds = coalesce(given.seconds, tracks.duration_seconds)
           from given, library.local_albums albums
           where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)}
             and tracks.album_id = albums.id and tracks.track_number = given.track_number returning 1)
         select count(*) from updated`));
       if (changed !== tracks.length) throw new Error(`Expected ${tracks.length} tracks for ${albumKey}, changed ${changed}`);
+    },
+    /** Gives the artist's album these track titles, in track order; the lengths stay. */
+    async albumTitles(artistName, albumTitle, titles) {
+      const album = await localAlbum(artistName, albumTitle);
+      await this.albumTracks({ library: album.library }, album.key, titles.map((title) => [title, null]));
     },
     /** An Unconfirmed match: one suggested artist and an active Problematic Files problem. */
     async unconfirmedArtist(name, suggestion) {
@@ -491,7 +498,8 @@ const CASES = {
     await fixture.discogsArtistIdentity(artist, { id: discogsArtist, country, genres });
   },
   'FTC-MBID-008': async (fixture) => {
-    const { artist, album, release, tracks } = DISCOGS_STAND_IN.corrections;
+    const { artist, album, release, local, tracks } = DISCOGS_STAND_IN.corrections;
+    await fixture.albumTitles(artist, album, local);
     await fixture.discogsRelease(release, { title: album, tracks, lengthsOf: { artist, album } });
     await fixture.discogsFallbackRelease(artist, album, release);
   },
@@ -547,15 +555,19 @@ export const MUSICBRAINZ_INFO = {
 
 // Discogs stands in for MusicBrainz (Delivery 2): synthetic releases and identities only.
 const RARITY = 'E2E Rarity Artist';
-const SPARSE_TITLE_TRACKS = Array.from({ length: 18 }, (_, index) => `Sparse Title Track ${index + 1}`);
+// The compared album's own song titles: names, not a numbered series (which is compared as one suite's parts).
+const STAND_IN_SONGS = ['Lantern Keeper', 'Remain Ashore', 'Tide Table', 'Salt Road', 'Quiet Pier', 'North Light',
+  'Rope And Anchor', 'Low Water', 'Gull Harbour', 'Winter Quay', 'Driftwood Fire', 'Morning Ferry', 'Open Channel',
+  'Breakwater', 'Signal Flags', 'Evening Slack', 'Net Menders', 'Last Mooring'];
 export const DISCOGS_STAND_IN = Object.freeze({
   lookup: { artist: RARITY, album: 'Two Track Rarity Fixture', release: 9100501 },
   details: { artist: RARITY, album: 'Sparse Year Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock'] },
   header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['Rock', 'Folk Rock'] },
   corrections: {
     artist: RARITY, album: 'Sparse Title Edit Fixture', release: 9100801,
+    local: STAND_IN_SONGS,
     // Track 1 differs only in case (applies by itself); track 2 is a new title (waits for approval).
-    tracks: ['sparse title track 1', 'Harbour Lantern Song', ...SPARSE_TITLE_TRACKS.slice(2)],
+    tracks: ['lantern keeper', 'Harbour Lantern Song', ...STAND_IN_SONGS.slice(2)],
   },
 });
 

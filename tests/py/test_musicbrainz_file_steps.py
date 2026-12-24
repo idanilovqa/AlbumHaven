@@ -454,3 +454,35 @@ def test_a_list_whose_sheet_would_replace_another_is_refused_before_any_file_mov
         store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
     assert all(Path(move["source"]).exists() for move in moves) and store.published == []
     assert store.finished == [(9, "failed", "Moving 11 - Song 11.flac would replace another CUE sheet.")]
+
+
+@pytest.mark.parametrize("with_sheet", [False, True])
+def test_a_step_that_moves_files_is_recorded_in_one_statement_unless_a_sheet_goes_along(tmp_path, with_sheet):
+    # The sheets are read by the statement that records the step; only a step with a sheet stores its plan after.
+    old, new = tmp_path / "Old", tmp_path / "New"
+    old.mkdir(), new.mkdir()
+    (old / "01 - Song.flac").write_bytes(b"audio")
+    (old / "01 - Song.cue").write_bytes(b'FILE "01 - Song.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n')
+    sheet = {"root_path": None, "source_identity": str(old / "01 - Song.cue"), "album_key": None, "own_sha256": None,
+             "own_inactive": None} if with_sheet else dict.fromkeys(
+                 ("root_path", "source_identity", "album_key", "own_sha256", "own_inactive"))
+    statements = []
+
+    class _Connection:
+        def execute(self, sql, params):
+            statements.append((sql, params))
+            return type("R", (), {"fetchall": lambda _self: [{"id": 9, **sheet}]})()
+
+    store = steps.FileStepsPostgres({}, connect=lambda _url: contextlib.nullcontext(_Connection()))
+    moves = [steps.plan_relocation(str(old / "01 - Song.flac"), str(new / "01 - Song.flac"))]
+
+    assert store.record(library_id=1, album_key="ember", kind="relocate", moves=moves, request_id=None) == 9
+
+    assert statements[0][1]["paths"] == [str(old / "01 - Song.flac")] and "sheets" not in statements[0][1]["moves"]
+    assert len(statements) == (2 if with_sheet else 1)
+    if with_sheet:
+        import json
+
+        [stored] = json.loads(statements[1][1]["moves"])
+        assert statements[1][1]["id"] == 9
+        assert [plan["target"] for plan in stored["sheets"]] == [str(new / "01 - Song.cue")]

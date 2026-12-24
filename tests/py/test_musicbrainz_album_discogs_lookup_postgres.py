@@ -180,6 +180,22 @@ def test_an_artist_the_owner_holds_for_review_is_never_cross_checked(seeded):
     assert _queue_and_load(repository, artists["held"]) == (None, [])
 
 
+def test_an_answer_keeps_the_step_that_found_it_and_its_requests_and_an_answer_without_them_stays_unknown(seeded):
+    url, repository, artists, _albums = seeded
+    found = {"discogs_release_id": 600, "discogs_title": "Album lacking", "tracks": [], "barcodes": []}
+    job, albums = _queue_and_load(repository, artists["matched"])
+    repository.record(job_id=job["id"], worker_id="worker", album=albums[0], found=found, observed_at=NOW,
+                      search_step="first_name", request_count=2)
+    repository.record(job_id=job["id"], worker_id="worker", album=albums[1], found=None, observed_at=NOW,
+                      search_step=None, request_count=13)
+    repository.record(job_id=job["id"], worker_id="worker", album=albums[2], found=found, observed_at=NOW)
+    with isolatedPostgres._connect(url) as connection:
+        stored = connection.execute("select state, search_step, request_count from library.local_album_discogs_lookups"
+                                    " order by request_count nulls last").fetchall()
+    assert [(row["state"], row["search_step"], row["request_count"]) for row in stored] == [
+        ("found", "first_name", 2), ("not_found", None, 13), ("found", None, None)]
+
+
 def test_an_answer_rests_thirty_days(seeded):
     _url, repository, artists, albums = seeded
     _answer(repository, artists["matched"])

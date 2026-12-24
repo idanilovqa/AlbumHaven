@@ -22811,15 +22811,28 @@ const POINTER_MENU_EDGE_MARGIN_PX = 8;
 // A menu opened at the pointer shows whole inside the area above the persistent player: near the
 // bottom (or right) edge it opens above (or left of) the pointer instead, and is clamped on screen.
 // Call it once the menu is shown with its final items, so its own size is measured.
+// The lowest a pointer menu may reach: the player bar's top, or the window's bottom without one.
+function pointerMenuBottomLimit(rect) {
+  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
+  const viewportBottom = Number(window.innerHeight) || rect.bottom;
+  return Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
+    - POINTER_MENU_EDGE_MARGIN_PX;
+}
+
+// Entries added to an open menu make it taller: it moves up by what no longer fits, and stays where it is otherwise.
+function refitPointerMenu(menu) {
+  const rect = menu.getBoundingClientRect?.();
+  if (!rect || typeof window === 'undefined') return;
+  const overflow = rect.bottom - pointerMenuBottomLimit(rect);
+  if (overflow > 0) menu.style.top = `${Math.max(POINTER_MENU_EDGE_MARGIN_PX, rect.top - overflow)}px`;
+}
+
 function placePointerMenu(menu, x, y) {
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
   const rect = menu.getBoundingClientRect?.();
   if (!rect || typeof window === 'undefined') return;
-  const playerTop = document.querySelector?.('[data-shell-slot="bottom_player"]')?.getBoundingClientRect?.().top;
-  const viewportBottom = Number(window.innerHeight) || rect.bottom;
-  const bottomLimit = Math.min(viewportBottom, Number.isFinite(playerTop) && playerTop > 0 ? playerTop : viewportBottom)
-    - POINTER_MENU_EDGE_MARGIN_PX;
+  const bottomLimit = pointerMenuBottomLimit(rect);
   const rightLimit = (Number(window.innerWidth) || rect.right) - POINTER_MENU_EDGE_MARGIN_PX;
   const clamp = (value, max) => Math.max(POINTER_MENU_EDGE_MARGIN_PX, Math.min(value, max));
   const left = x + rect.width > rightLimit ? x - rect.width : x;
@@ -58599,7 +58612,9 @@ async function appendAlbumMenuMusicBrainzSearchItems(menu, album) {
       target.identity_editable ? `<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-album-info">${
         target.album_has_mbid ? 'Edit MusicBrainz ID' : 'Add MusicBrainz Release Group ID'}</button>` : '',
     ].join('');
-    if (items) menu.insertAdjacentHTML('beforeend', items);
+    if (!items) return;
+    menu.insertAdjacentHTML('beforeend', items);
+    if (typeof refitPointerMenu === 'function') refitPointerMenu(menu);
   } catch {
     // Without the status the menu keeps its queue items.
   }
@@ -60350,18 +60365,27 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// A row of an album's track order stands for the whole order: its listed rows go and update together.
-function editsQueueWithWholeOrders(rows) {
-  const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
-  if (!orders.size) return rows;
+// An album's own fields (title, year, album artist) are applied together and undone together.
+const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
+const editsQueueAlbumSetRow = (row) => row.mode === 'auto' && row.state === 'applied'
+  && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+
+// A row of an album's track order stands for the whole order: its listed rows go and update together. So do, on
+// Undo, the applied automatic rows of an album's own fields.
+function editsQueueWithWholeSets(rows, action) {
+  const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
+  const orders = keys((row) => row.kind === 'track_order');
+  const albums = action === 'undo' ? keys(editsQueueAlbumSetRow) : new Set();
+  if (!orders.size && !albums.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
-  return [...rows, ...editsQueueListedRows().filter((row) => row.kind === 'track_order'
-    && orders.has(row.album_key) && !ids.has(row.id))];
+  return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
+    && ((row.kind === 'track_order' && orders.has(row.album_key))
+      || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
 }
 
 // `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
 async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
-  const rows = picked && editsQueueWithWholeOrders(picked);
+  const rows = picked && editsQueueWithWholeSets(picked, action);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
     .filter((row) => row.save_id).map((row) => row.save_id))];

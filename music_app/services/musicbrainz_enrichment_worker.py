@@ -85,10 +85,7 @@ class MusicBrainzEnrichmentWorker:
             "exhausted": 0,
             "rate_limited": 0,
         }
-        lanes = [
-            self._worker_id if self._concurrency == 1 else f"{self._worker_id}-lane{lane}"
-            for lane in range(self._concurrency)
-        ]
+        lanes = lane_ids(self._worker_id, self._concurrency)
         await asyncio.gather(*(self._run_lane(worker_id, summary) for worker_id in lanes))
         return summary
 
@@ -164,6 +161,11 @@ class MusicBrainzEnrichmentWorker:
                 pass
 
 
+def lane_ids(worker_id: str, concurrency: int) -> list[str]:
+    """The lease owner of each lane of a worker; a lone lane is the worker itself."""
+    return [worker_id] if concurrency == 1 else [f"{worker_id}-lane{lane}" for lane in range(concurrency)]
+
+
 class MusicBrainzEnrichmentChain:
     """Artists first (Delivery 1), then their albums (Delivery 2), then the one-time original-year
     repair while it runs, then the Discogs fallback
@@ -171,11 +173,17 @@ class MusicBrainzEnrichmentChain:
     artist's albums are decided), then the Wikipedia introductions of the library's series,
     in one enrichment queue. The library owner's manual lookups (S5)
     go first: each step starts the due lookup queue and settles finished lookups, manual
-    album jobs run before the artist backlog, and manual artist jobs lead it by priority."""
+    album jobs run before the artist backlog, and manual artist jobs lead it by priority.
+
+    The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
+    first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
+    lane asks Discogs while MusicBrainz work is queued, so none waits on Discogs' request pacing."""
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
-                 album_discogs_processor=None, discogs_identity_processor=None) -> None:
+                 album_discogs_processor=None, discogs_identity_processor=None, discogs_lane: str | None = None,
+                 lone_lane: bool = False) -> None:
+        self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
         self._artists = artist_processor
         self._albums = album_processor
         self._fallback = fallback_processor
@@ -192,6 +200,13 @@ class MusicBrainzEnrichmentChain:
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
             if result.get("processed"):
                 return self._after_albums(result)
+        if self._album_discogs is not None and worker_id == self._discogs_lane \
+                and not (self._lone_lane and self._discogs_was_last):
+            result = self._album_discogs.process_next(worker_id=worker_id)
+            if result.get("processed"):
+                self._discogs_was_last = True
+                return self._after_idle_step(self._album_discogs, result)
+        self._discogs_was_last = False
         result = self._artists.process_next(worker_id=worker_id)
         if result.get("processed"):
             if result.get("state") == "succeeded" and result.get("local_artist_id"):
@@ -206,21 +221,23 @@ class MusicBrainzEnrichmentChain:
             if idle_step is not None:
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
-                    found_discogs = (idle_step is self._fallback and result.get("classification") == "found") \
-                        or (idle_step is self._album_discogs and result.get("found"))
-                    if found_discogs and result.get("local_artist_id"):
-                        # The MusicBrainz release each found Discogs release is may decide its album (0446).
-                        self._albums.queue_discogs_found(int(result["local_artist_id"]))
-                    if idle_step is self._fallback and self._album_discogs is not None \
-                            and result.get("classification") in ("found", "not_found") \
-                            and result.get("local_artist_id"):
-                        # Discogs answered for the artist MusicBrainz lacks: each album is asked of Discogs too, on
-                        # its own when Discogs did not find the artist either (G8).
-                        self._album_discogs.queue_artist(int(result["local_artist_id"]))
-                    if idle_step is self._album_discogs and result.get("found"):
-                        # The albums' Discogs releases may name the artist's Discogs identity.
-                        self._queue_identity(result.get("local_artist_id"))
-                    return result
+                    return self._after_idle_step(idle_step, result)
+        return result
+
+    def _after_idle_step(self, idle_step, result: dict[str, object]) -> dict[str, object]:
+        found_discogs = (idle_step is self._fallback and result.get("classification") == "found") \
+            or (idle_step is self._album_discogs and result.get("found"))
+        if found_discogs and result.get("local_artist_id"):
+            # The MusicBrainz release each found Discogs release is may decide its album (0446).
+            self._albums.queue_discogs_found(int(result["local_artist_id"]))
+        if idle_step is self._fallback and self._album_discogs is not None \
+                and result.get("classification") in ("found", "not_found") and result.get("local_artist_id"):
+            # Discogs answered for the artist MusicBrainz lacks: each album is asked of Discogs too, on
+            # its own when Discogs did not find the artist either (G8).
+            self._album_discogs.queue_artist(int(result["local_artist_id"]))
+        if idle_step is self._album_discogs and result.get("found"):
+            # The albums' Discogs releases may name the artist's Discogs identity.
+            self._queue_identity(result.get("local_artist_id"))
         return result
 
     def _queue_identity(self, local_artist_id) -> None:
@@ -250,6 +267,8 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"),
     )
     discogs = _discogs_client(config)
+    worker_id = f"musicbrainz-{uuid.uuid4()}"
+    concurrency = int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1)
     processor = MusicBrainzEnrichmentChain(
         MusicBrainzArtistEnrichmentProcessor(
             repository=repository,
@@ -268,13 +287,14 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
+        discogs_lane=lane_ids(worker_id, concurrency)[0], lone_lane=concurrency == 1,
     )
     return MusicBrainzEnrichmentWorker(
         processor=processor,
-        worker_id=f"musicbrainz-{uuid.uuid4()}",
+        worker_id=worker_id,
         batch_size=int(config.get("MUSICBRAINZ_ENRICHMENT_BATCH_SIZE") or 10),
         poll_seconds=float(config.get("MUSICBRAINZ_ENRICHMENT_POLL_SECONDS") or 30),
-        concurrency=int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1),
+        concurrency=concurrency,
         set_provider_cooldown=lambda seconds: _set_block(
             "rate_limited",
             cooldown_seconds=seconds,

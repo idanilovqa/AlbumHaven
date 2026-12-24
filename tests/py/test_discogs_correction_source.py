@@ -36,10 +36,14 @@ def test_a_discogs_release_takes_the_comparers_own_shape():
 
 
 def test_a_discogs_comparison_proposes_like_musicbrainz_and_names_its_source():
+    # Every song pairs and agrees on title and length: the album is certainly this release, so its title applies.
     album = {**discogs_remote(RELEASE), "title": "Fixture harbour", "artist_name": "Robin Example & The Strings",
-             "tracks": [{"disc_number": 1, "track_number": 1, "title": "sail out", "artist": "Robin Example & The Strings"},
-                        {"disc_number": 1, "track_number": 2, "title": "Low Tide", "artist": "Casey Sample"},
-                        {"disc_number": 2, "track_number": 1, "title": "Harbour Lights",
+             "pairing": {"match_quality": "order_exact", "pairing": {}},
+             "tracks": [{"disc_number": 1, "track_number": 1, "title": "sail out", "duration_seconds": 200,
+                         "artist": "Robin Example & The Strings"},
+                        {"disc_number": 1, "track_number": 2, "title": "Low Tide", "duration_seconds": 180,
+                         "artist": "Casey Sample"},
+                        {"disc_number": 2, "track_number": 1, "title": "Harbour Lights", "duration_seconds": 240,
                          "artist": "Robin Example & The Strings"}]}
 
     result = compare_album(album)

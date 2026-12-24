@@ -272,29 +272,15 @@ class MusicBrainzEnrichmentPostgresRepository:
             "worker_id": _bounded_text(worker_id, 128, required=True),
         }
         with self._connect(self._database_url) as connection:
-            rows = connection.execute(_active_library_cte() + """
-                select album_tracks.album_id,
-                       json_agg(distinct roots.id::text || ':' || case
-                         when strpos(under_root.rest, '/') > 0
-                         then regexp_replace(under_root.rest, '/[^/]*$', '') else '' end) as folders
+            rows = connection.execute(_active_library_cte() + f"""
+                select held.album_id, held.folders
                 from active_library
                 join ops.metadata_enrichment_jobs jobs
                   on jobs.library_id = active_library.library_id and jobs.id = %(job_id)s
                  and jobs.target_kind = 'artist' and jobs.state = 'leased' and jobs.lease_owner = %(worker_id)s
                 join library.local_albums albums
                   on albums.library_id = jobs.library_id and albums.artist_id = jobs.local_artist_id
-                join library.local_tracks album_tracks
-                  on album_tracks.library_id = albums.library_id and album_tracks.album_id = albums.id
-                join library.local_track_files files
-                  on files.track_id = album_tracks.id and files.scan_cache_stale is false
-                join library.library_roots roots on roots.id = files.library_root_id
-                cross join lateral (
-                  select substr(translate(files.private_path, chr(92), '/'),
-                                length(rtrim(translate(roots.root_path, chr(92), '/'), '/')) + 2) as rest
-                ) under_root
-                where starts_with(lower(translate(files.private_path, chr(92), '/')),
-                                  lower(rtrim(translate(roots.root_path, chr(92), '/'), '/')) || '/')
-                group by album_tracks.album_id
+                cross join lateral ({_FOLDERS_OF_ALBUM_SQL}) held
             """, params).fetchall()
         return {int(_row_mapping(row)["album_id"]): list(_row_mapping(row)["folders"] or []) for row in rows}
 
@@ -304,13 +290,20 @@ class MusicBrainzEnrichmentPostgresRepository:
         job_id: int,
         worker_id: str,
     ) -> dict[str, object] | None:
+        # Here, not above: that module reads a module that reads this one.
+        from music_app.services.album_one_copy_postgres import apply_copies, copies_sql
+        from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
+
         params = {
             "job_id": _positive_id(job_id),
             "worker_id": _bounded_text(worker_id, 128, required=True),
+            "version": DUPLICATE_RESULTS_VERSION,
         }
         sql = _active_library_cte() + """
             select
               jobs.id as job_id,
+              coalesce(folders.album_folders, '{}'::json) as album_folders,
+              coalesce(copies.copies, '[]'::json) as copies,
               artists.id as local_artist_id,
               artists.name as local_name,
               coalesce(albums.album_titles, array[]::text[]) as album_titles,
@@ -431,15 +424,30 @@ class MusicBrainzEnrichmentPostgresRepository:
                        assertions.observed_at desc,
                        assertions.id desc
               limit 1
-            ) assertion on true;
+            ) assertion on true
+            -- With the context, in its one statement: where each album's files sit (the split name's folder
+            -- fallback), and which stored copy each file is of.
+            left join lateral (
+              select json_object_agg(held.album_id, held.folders) as album_folders
+              from library.local_albums albums
+              cross join lateral (""" + _FOLDERS_OF_ALBUM_SQL + """) held
+              where albums.library_id = active_library.library_id and albums.artist_id = artists.id
+            ) folders on true
+            left join lateral (
+              select json_agg(json_build_object(
+                       'id', stored.id, 'out_of_date', stored.out_of_date, 'tracks', stored.tracks)) as copies
+              from (""" + copies_sql("""(
+                select albums.id, albums.library_id, albums.album_key, albums.title from library.local_albums albums
+                where albums.library_id = active_library.library_id and albums.artist_id = artists.id) asked""") + """) stored
+            ) copies on true;
         """
-        # Here, not above: that module reads a module that reads this one.
-        from music_app.services.album_one_copy_postgres import mark_copies
-
         with self._connect(self._database_url) as connection:
             row = _row_mapping(connection.execute(sql, params).fetchone())
-            albums = row.get("albums") or []
-            mark_copies(connection, params["job_id"], albums, {}, wait=False)
+        albums = row.get("albums") or []
+        folders = row.pop("album_folders", None) or {}
+        apply_copies(albums, {int(stored["id"]): stored for stored in row.pop("copies", None) or []})
+        for album in albums:
+            album["folders"] = list(folders.get(str(album["id"])) or [])
         for album in albums:
             # An album held more than once counts each song once.
             held = one_copy(album, stored=True)
@@ -609,8 +617,8 @@ class MusicBrainzEnrichmentPostgresRepository:
                 row = _row_mapping(connection.execute(_upsert_candidate_match_sql(), params).fetchone())
                 # A candidate outcome means no album was certain: earlier automatic
                 # album identities no longer hold.
-                connection.execute(_replace_album_identities_sql(), {**params, "album_identities": "[]"})
-                connection.execute(_clear_album_suggestions_sql(), {**params, "unchecked_album_ids": []})
+                connection.execute(_replace_album_identities_sql(clear_suggestions=True), {
+                    **params, "album_identities": "[]", "unchecked_album_ids": []})
                 connection.execute(_mark_matcher_version_sql(), params)
                 connection.execute(_sync_problem_sql(), _problem_params(
                     local_artist_id=local_artist_id, observed_at=observed_at,
@@ -694,10 +702,9 @@ class MusicBrainzEnrichmentPostgresRepository:
                             {key: value for key, value in _artist_projection(item, required=True).items()
                              if key not in {"aliases", "tags"}}
                             for item in identity_artists or []])})
-                    connection.execute(_replace_album_identities_sql(), {
-                        **params, "album_identities": _album_identities(album_identities)})
-                    connection.execute(_clear_album_suggestions_sql(), {
-                        **params, "unchecked_album_ids": [
+                    connection.execute(_replace_album_identities_sql(clear_suggestions=True), {
+                        **params, "album_identities": _album_identities(album_identities),
+                        "unchecked_album_ids": [
                             _positive_id(album_id) for album_id in album_suggestions_unchecked or []]})
                     suggested = _album_suggestions(album_suggestions)
                     if suggested:
@@ -2363,11 +2370,22 @@ def _upsert_identity_artists_sql() -> str:
     """
 
 
-def _replace_album_identities_sql() -> str:
+def _replace_album_identities_sql(*, clear_suggestions: bool = False) -> str:
     """An artist's automatic album identities become exactly this re-check's certain albums;
     a library owner's own album choice is kept. Only rows that change are written: 0258 marks the
     gallery out of date when an identity is added, removed or names another artist, so a
-    re-check that decides the same albums must leave them untouched."""
+    re-check that decides the same albums must leave them untouched.
+
+    ``clear_suggestions``: the re-check's suggestions replace the artist's in the same statement, apart from
+    albums it could not check (``%(unchecked_album_ids)s``)."""
+    cleared = """
+        ), cleared as (
+          delete from library.local_album_artist_suggestions suggestions
+          using artist_albums
+          where suggestions.library_id = artist_albums.library_id
+            and suggestions.album_key = artist_albums.album_key
+            and not (artist_albums.id = any(%(unchecked_album_ids)s::bigint[]))
+          returning 1""" if clear_suggestions else ""
     return _active_library_cte() + """
         , artist_albums as (
           select albums.id, albums.library_id, albums.album_key
@@ -2390,7 +2408,7 @@ def _replace_album_identities_sql() -> str:
             and identities.evidence ->> 'method' is distinct from 'release'
             and not exists (select 1 from wanted where wanted.library_id = identities.library_id
                                                    and wanted.album_key = identities.album_key)
-          returning 1
+          returning 1""" + cleared + """
         )
         insert into library.local_album_artist_identities (
           library_id, album_key, artist_mbid, decision_source, evidence, tag_differs,
@@ -2413,17 +2431,26 @@ def _replace_album_identities_sql() -> str:
     """
 
 
-def _clear_album_suggestions_sql() -> str:
-    """A re-check's suggestions replace the artist's, apart from albums it could not check."""
-    return _active_library_cte() + """
-        delete from library.local_album_artist_suggestions suggestions
-        using active_library, library.local_albums albums
-        where albums.library_id = active_library.library_id
-          and albums.artist_id = %(local_artist_id)s
-          and suggestions.library_id = albums.library_id
-          and suggestions.album_key = albums.album_key
-          and not (albums.id = any(%(unchecked_album_ids)s::bigint[]));
-    """
+# The folders holding the files of the album ``albums`` names, as "<root id>:<path under that root>" with forward
+# slashes: one row, or none for an album with no file under its root. No absolute path.
+_FOLDERS_OF_ALBUM_SQL = """
+    select album_tracks.album_id,
+           json_agg(distinct roots.id::text || ':' || case
+             when strpos(under_root.rest, '/') > 0
+             then regexp_replace(under_root.rest, '/[^/]*$', '') else '' end) as folders
+    from library.local_tracks album_tracks
+    join library.local_track_files files
+      on files.track_id = album_tracks.id and files.scan_cache_stale is false
+    join library.library_roots roots on roots.id = files.library_root_id
+    cross join lateral (
+      select substr(translate(files.private_path, chr(92), '/'),
+                    length(rtrim(translate(roots.root_path, chr(92), '/'), '/')) + 2) as rest
+    ) under_root
+    where album_tracks.library_id = albums.library_id and album_tracks.album_id = albums.id
+      and starts_with(lower(translate(files.private_path, chr(92), '/')),
+                      lower(rtrim(translate(roots.root_path, chr(92), '/'), '/')) || '/')
+    group by album_tracks.album_id
+"""
 
 
 def _insert_album_suggestions_sql() -> str:

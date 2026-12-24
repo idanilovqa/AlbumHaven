@@ -49,8 +49,12 @@ def test_an_exception_covers_only_the_musicbrainz_value_it_was_confirmed_against
 def test_a_removed_correction_stays_as_a_suggestion_and_never_applies_automatically():
     from music_app.services.musicbrainz_correction_kinds import compare_album
 
-    # A case change applies automatically, until the user removed it from the Edits Queue.
-    album = _album(title="resolvance", artist_name="Vela")
+    # A case change applies automatically (the album is certainly its release: its one song pairs and agrees on
+    # title and length), until the user removed it from the Edits Queue.
+    album = _album(title="resolvance", artist_name="Vela", pairing={"match_quality": "order_exact", "pairing": {}},
+                   media=[{"position": 1, "tracks": [{"position": 1, "title": "First Light", "length": 200000}]}],
+                   tracks=[{"disc_number": 1, "track_number": 1, "title": "First Light", "artist": "Vela",
+                            "duration_seconds": 200}])
     assert [row["mode"] for row in compare_album(album)["rows"]] == ["auto"]
     kept = {("album", 0, 0, "resolvance", "Resolvance"): "removed_correction"}
     assert [(row["kind"], row["mode"]) for row in compare_album({**album, "exceptions": kept})["rows"]] == [

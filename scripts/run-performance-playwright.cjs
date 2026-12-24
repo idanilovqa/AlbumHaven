@@ -708,6 +708,7 @@ PERFORMANCE_TARGETS['series-tree-navigation'] = {
   specPath: 'tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js',
   grep: 'FTC-SERIES-NAV-001P',
   aliasNames: ['series-tree-navigation', 'series-tree'],
+  reportId: 'seriesTreeNavigationLocal',
   casePattern: 'FTC-SERIES-NAV-001P',
   env: {
     ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',

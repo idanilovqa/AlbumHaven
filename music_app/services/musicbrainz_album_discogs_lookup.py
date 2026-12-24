@@ -14,6 +14,7 @@ throttled client; each job logs how many albums it asked and found.
 from __future__ import annotations
 
 import logging
+import unicodedata
 from datetime import datetime, timedelta, timezone
 
 from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copies
@@ -48,14 +49,17 @@ def lookup_album(album: dict[str, object], *, discogs, artists: dict | None = No
     found before it was kept whole (``known_release_id``) is fetched again by its id, and
     searched for only when the album no longer certainly is it. An album whose files follow no
     MusicBrainz edition's order (``order_differs``) also gets ``order_release_id``: the found
-    release, or a version of its master, in the files' order (``order_source``), or None."""
-    result = _find_release(album, discogs=discogs, artists=artists)
-    if result["classification"] != "found" or not album.get("order_differs"):
-        return result
-    order = order_source(album, result["album"], discogs=discogs)
-    if order["classification"] != "complete":
-        return order
-    return {**result, "album": {**result["album"], "order_release_id": order["release_id"]}}
+    release, or a version of its master, in the files' order (``order_source``), or None.
+    An answer also carries ``search_step``, the step of the search that found the release (None when none did),
+    and ``request_count``, every request the lookup sent."""
+    with discogs.counting() as sent:
+        result = {"search_step": None, **_find_release(album, discogs=discogs, artists=artists)}
+        if result["classification"] == "found" and album.get("order_differs"):
+            order = order_source(album, result["album"], discogs=discogs)
+            if order["classification"] != "complete":
+                return order
+            result["album"] = {**result["album"], "order_release_id": order["release_id"]}
+    return {**result, "request_count": sent[0]}
 
 
 def order_source(album: dict[str, object], found: dict[str, object], *, discogs) -> dict[str, object]:
@@ -100,39 +104,45 @@ def _find_release(album: dict[str, object], *, discogs, artists: dict | None = N
         result = further_release(album, fetched, discogs=discogs, artists=artists,
                                  artist_known=album.get("reason") != NO_ARTIST_FOUND)
     elif result["classification"] == "found" and not (album.get("known_release_id") or album.get("order_differs")):
-        result = closest_edition(album, result["album"], discogs=discogs)
-    return result
+        result = {**closest_edition(album, result["album"], discogs=discogs), "search_step": result["search_step"]}
+    return result if result["classification"] == "found" else {**result, "search_step": None}
+
+
+def _same_spelling(name: str) -> str:
+    """Two names with one key are one search: they differ only in case, in spacing or in the width or composed
+    form of their characters. Other letters, accents or punctuation are another spelling, searched too."""
+    return " ".join(unicodedata.normalize("NFKC", name).casefold().split())
 
 
 def _title_searches(album: dict[str, object], fetched: list, *, discogs) -> dict[str, object]:
     if album.get("known_release_id"):
         result = refresh_certain_release(album, release_id=int(album["known_release_id"]), discogs=discogs)
         if result["classification"] != "not_found":
-            return result
+            return {**result, "search_step": "known_release"}
     if album.get("reason") == NO_ARTIST_FOUND:
-        return search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs,
-                                  fetched=fetched)
+        return {**search_album_alone(album, artist_name=str(album.get("local_name") or "").strip(), discogs=discogs,
+                                     fetched=fetched), "search_step": "album_alone"}
     names = {}
     for value in (album.get("local_name"), album.get("canonical_name")):
         name = str(value or "").strip()
         if name:
-            names.setdefault(name.casefold(), name)
+            names.setdefault(_same_spelling(name), name)
     result = {"classification": "invalid_request"}
-    for name in names.values():
+    for step, name in zip(("first_name", "second_name"), names.values()):
         result = search_certain_release(album, artist_name=name, barcode=None, discogs=discogs, fetched=fetched)
         if result["classification"] != "not_found":
-            return result
+            return {**result, "search_step": step}
     local_name = str(album.get("local_name") or "").strip()
     if local_name:
-        result = search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
-                                        title_alone=True, fetched=fetched)
+        result = {**search_certain_release(album, artist_name=local_name, barcode=None, discogs=discogs,
+                                           title_alone=True, fetched=fetched), "search_step": "title_alone"}
     if result["classification"] == "not_found" and names:
         # Then one free-text search of the first name and the title (matcher 12).
-        result = search_certain_release(album, artist_name=next(iter(names.values())), barcode=None,
-                                        discogs=discogs, free_text=True, fetched=fetched)
+        result = {**search_certain_release(album, artist_name=next(iter(names.values())), barcode=None,
+                                           discogs=discogs, free_text=True, fetched=fetched), "search_step": "free_text"}
     if result["classification"] == "not_found" and (by_lengths := release_by_lengths(album, fetched)):
         # Last, a tracklist titled otherwise, among the releases already fetched: by track count and lengths (G8).
-        result = {"classification": "found", "album": by_lengths}
+        result = {"classification": "found", "album": by_lengths, "search_step": "fetched_by_lengths"}
     return result
 
 
@@ -208,7 +218,8 @@ class AlbumDiscogsLookupProcessor:
                 return {"processed": True, "state": state, "classification": classification, "job_id": job_id}
             self._repository.record(job_id=job_id, worker_id=worker_id, album=album, found=result.get("album"),
                                     observed_at=observed_at,
-                                    mb_needs_update=musicbrainz_lacks_edition(album, result.get("album")))
+                                    mb_needs_update=musicbrainz_lacks_edition(album, result.get("album")),
+                                    search_step=result["search_step"], request_count=result["request_count"])
             found += classification == "found"
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)

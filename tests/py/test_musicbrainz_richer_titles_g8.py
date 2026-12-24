@@ -95,3 +95,16 @@ def test_419576_a_stored_album_reads_its_discogs_matchs_titles_by_that_matchs_pa
     # Without a Discogs match, nothing changes.
     plain = {key: value for key, value in row.items() if not key.startswith("richer_")}
     assert [entry for entry in compare_stored_album(plain)["rows"] if entry["field"] == "title"] == []
+
+
+def test_a_source_title_that_ends_inside_the_files_bracket_changes_nothing():
+    # The files say more inside the bracket: the source's closing bracket never lands mid-phrase.
+    assert _titles([("Lantern Hour (instrumental version)", "Lantern Hour (instrumental)"),
+                    ("Never Ashore (Live Acoustic)", "Never Ashore (live)"),
+                    ("Tide Song [Demo Take]", "Tide Song [demo]"),
+                    ("Harbour", "Harbour")]) == {}
+
+
+def test_a_richer_title_bracketed_like_its_source_still_takes_the_sources_spelling():
+    assert _titles([("lantern hour (Live) - Reprise", "Lantern Hour (live)"), ("Harbour", "Harbour")]) == {
+        1: "Lantern Hour (live) - Reprise"}

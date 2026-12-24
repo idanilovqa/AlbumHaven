@@ -2459,6 +2459,10 @@ def display_track_artists(local_tracks: list[dict[str, object]], release: dict[s
     return shown
 
 
+# How long after a job left albums waiting the artist's next job starts.
+ASK_WAITING_AGAIN_IN = timedelta(minutes=5)
+
+
 class MusicBrainzAlbumReleaseProcessor:
     """Runs one album-release job: the leased artist's albums, per MusicBrainz artist."""
 
@@ -2539,6 +2543,12 @@ class MusicBrainzAlbumReleaseProcessor:
         self._repository.record(job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at)
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", classification="complete",
                                 observed_at=observed_at)
+        if job.get("local_artist_id") and any(album.get("diagnostic") == "budget_exhausted"
+                                              for outcome in outcomes for album in outcome.get("albums") or []):
+            # Albums the job's requests did not reach are asked by the artist's next job, after a rest, so an
+            # album that uses up every job's requests occupies no worker. The sweep stays the backstop.
+            self._repository.enqueue(reason="album_release_continues", observed_at=observed_at + ASK_WAITING_AGAIN_IN,
+                                     local_artist_id=int(job["local_artist_id"]))
         self._size_new_series(observed_at)
         if job.get("target_kind") == "album":
             compared, waiting = self._repository.artistless_progress()

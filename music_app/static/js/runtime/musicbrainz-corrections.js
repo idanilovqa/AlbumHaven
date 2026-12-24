@@ -1297,18 +1297,27 @@ async function setEditsQueueAutoSubmit(on) {
 // The route takes at most EDITS_QUEUE_PICK_LIMIT rows a request; a larger selection goes in turns.
 const EDITS_QUEUE_PICK_LIMIT = 500;
 
-// A row of an album's track order stands for the whole order: its listed rows go and update together.
-function editsQueueWithWholeOrders(rows) {
-  const orders = new Set(rows.filter((row) => row.kind === 'track_order').map((row) => row.album_key));
-  if (!orders.size) return rows;
+// An album's own fields (title, year, album artist) are applied together and undone together.
+const EDITS_QUEUE_ALBUM_FIELDS = ['album', 'year', 'album_artist'];
+const editsQueueAlbumSetRow = (row) => row.mode === 'auto' && row.state === 'applied'
+  && EDITS_QUEUE_ALBUM_FIELDS.includes(row.field);
+
+// A row of an album's track order stands for the whole order: its listed rows go and update together. So do, on
+// Undo, the applied automatic rows of an album's own fields.
+function editsQueueWithWholeSets(rows, action) {
+  const keys = (own) => new Set(rows.filter(own).map((row) => row.album_key));
+  const orders = keys((row) => row.kind === 'track_order');
+  const albums = action === 'undo' ? keys(editsQueueAlbumSetRow) : new Set();
+  if (!orders.size && !albums.size) return rows;
   const ids = new Set(rows.map((row) => row.id));
-  return [...rows, ...editsQueueListedRows().filter((row) => row.kind === 'track_order'
-    && orders.has(row.album_key) && !ids.has(row.id))];
+  return [...rows, ...editsQueueListedRows().filter((row) => !ids.has(row.id)
+    && ((row.kind === 'track_order' && orders.has(row.album_key))
+      || (editsQueueAlbumSetRow(row) && albums.has(row.album_key))))];
 }
 
 // `splitFormat`: the format an album in one file's Split dialog named, kept with its approval.
 async function decideEditsQueueRows(action, picked = null, { splitFormat = null } = {}) {
-  const rows = picked && editsQueueWithWholeOrders(picked);
+  const rows = picked && editsQueueWithWholeSets(picked, action);
   // Undo on an unanswered save discards it: the app rereads the tags the library holds.
   const discarded = action !== 'undo' ? [] : [...new Set((rows || editsQueueUnsavedRows(editsQueueUnsavedSaves()))
     .filter((row) => row.save_id).map((row) => row.save_id))];

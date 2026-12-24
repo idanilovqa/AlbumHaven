@@ -282,7 +282,7 @@ def carry_sheets(plans: Iterable[Mapping[str, object]], *, left: list | None = N
 
 # The external sheets playing the moved files, from the scan's index, and the sheets the app wrote for them, with
 # what makes one the app's own (the digest of its last write) and its inactive copy: by the files' paths.
-_SHEETS_SQL = """
+SHEETS_SQL = """
     select root.root_path, program.source_identity, null::text as album_key, null::text as own_sha256,
            null::text as own_inactive
     from library.cue_media_sources media
@@ -315,17 +315,24 @@ def _row(row: object) -> Mapping[str, object]:
         ("root_path", "source_identity", "album_key", "own_sha256", "own_inactive"), row))  # type: ignore[arg-type]
 
 
-def plan_moved_sheets(connection, library_id: int, moves: list[dict]) -> None:
-    """Each move that carries a sheet gets its plan (``sheets``, recorded with the step), from one read by the
-    files' paths; a move that would replace another sheet gets ``sheets_refused``, its readable reason. The sheets
-    left as they are go on the first move (``sheets_left``), for the step's Log History."""
+def plan_moved_sheets(connection, library_id: int, moves: list[dict]) -> bool:
+    """``plan_sheet_rows`` from one read by the files' paths."""
+    return plan_sheet_rows(connection.execute(SHEETS_SQL, {
+        "library_id": int(library_id), "paths": [str(move["source"]) for move in moves]}).fetchall(), moves)
+
+
+def plan_sheet_rows(rows: Iterable[object], moves: list[dict]) -> bool:
+    """Each move that carries a sheet gets its plan (``sheets``, recorded with the step), from the sheets read by
+    the files' paths (``SHEETS_SQL``); a move that would replace another sheet gets ``sheets_refused``, its readable
+    reason. The sheets left as they are go on the first move (``sheets_left``), for the step's Log History.
+    Whether any move changed."""
     from music_app.services.musicbrainz_file_steps import FileStepFailed
 
-    rows = [_row(row) for row in connection.execute(_SHEETS_SQL, {
-        "library_id": int(library_id), "paths": [str(move["source"]) for move in moves]}).fetchall()]
     sheets: dict[str, dict] = {}
-    for row in rows:
-        if row["root_path"] is None:
+    for row in map(_row, rows):
+        if row.get("source_identity") is None:
+            continue  # The step's own row, read with no sheet beside it.
+        if row.get("root_path") is None:
             sheet = str(row["source_identity"])
         else:
             root = str(row["root_path"])
@@ -334,19 +341,20 @@ def plan_moved_sheets(connection, library_id: int, moves: list[dict]) -> None:
         if row["own_sha256"] is not None:
             entry.update(album_key=row["album_key"], own_sha256=row["own_sha256"], own_inactive=row["own_inactive"])
     if not sheets:
-        return
+        return False
     left: list = []
     try:
         plans = plan_sheets(moves, list(sheets.values()), left=left)
     except FileStepFailed as refused:
         moves[0]["sheets_refused"] = str(refused)
-        return
+        return True
     if left:
         moves[0]["sheets_left"] = left
     for plan in plans:
         plan["album_key"] = sheets[os.path.normcase(str(plan["sheet"]))].get("album_key")
         move = next(move for move in moves if _same(str(move["target"]), str(plan["audio"][0])))
         move.setdefault("sheets", []).append(plan)
+    return bool(left or plans)
 
 
 def refused(moves: Iterable[Mapping[str, object]]) -> str | None:

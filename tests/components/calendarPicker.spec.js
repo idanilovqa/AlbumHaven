@@ -1,27 +1,11 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.resolve(__dirname, '../..');
-
-async function mountAnchoredCalendar(page) {
-  const modal = fs.readFileSync(path.join(repositoryRoot, 'music_app/templates/partials/app-form-modal.html'), 'utf8')
-    .replace(/{%[^]*?%}|{{[^]*?}}/g, '');
-  await page.setViewportSize({ width: 900, height: 640 });
-  await page.setContent(`<!doctype html><html><body>
-    <main class="shell-main-surface"><button id="period" style="position:fixed;left:160px;top:355px;height:32px">Period</button></main>
-    ${modal}</body></html>`);
-  for (const stylesheet of ['runtime/base-layout.css', 'dialog-component.css', 'runtime/utilities.css', 'runtime/non-album-and-player.css',
-    'appearance-backgrounds.css', 'button-component.css', 'date-range-picker.css', 'runtime/trigger-anchor.css']) {
-    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
-  }
-  for (const script of ['button-component.js', 'runtime/date-range-picker.js',
-    'runtime/trigger-anchor.js', 'runtime/browser-dialog-helpers.js']) {
-    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js', script) });
-  }
+async function mountAnchoredCalendar(mount) {
+  const { page } = await mount('DateRangePicker', {
+    fixture: 'DateRangePicker/anchored-form', modules: ['js/runtime/browser-dialog-helpers.js'], viewport: { width: 900, height: 640 },
+  });
   // Wire component inputs; production form and calendar code own interaction and cleanup.
   await page.evaluate(() => {
-    window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
     let dispose;
     const anchor = document.getElementById('period');
     anchor.addEventListener('click', () => {
@@ -36,10 +20,11 @@ async function mountAnchoredCalendar(page) {
       });
     });
   });
+  return page;
 }
 
-test('calendar days remain clickable above the anchored form and Escape closes only the calendar', async ({ page }) => {
-  await mountAnchoredCalendar(page);
+test('calendar days remain clickable above the anchored form and Escape closes only the calendar', async ({ mount }) => {
+  const page = await mountAnchoredCalendar(mount);
   const period = page.getByRole('button', { name: 'Period', exact: true });
   await period.click();
   const form = page.getByRole('dialog', { name: 'Date range', exact: true });

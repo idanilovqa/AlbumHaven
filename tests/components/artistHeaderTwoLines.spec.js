@@ -1,33 +1,11 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
 // Owner (ARTIST-HEADER-LABELS, BUGFIX-17, 2026-11-24): the phone artist header is exactly two lines. Line one: the
 // name, the "i" and the country, centred on one line, the country never cut. Line two: the album count directly
 // under the name, a fat dot and only the top genre, the genre never cut. Controls move to line two before the
 // name is ellipsized. Owner (2026-12-01): "no fat dots between genre labels": desktop keeps one fat dot between the
 // count and the first shown genre and spaces the genres without dots.
-const root = path.join(__dirname, '..', '..');
-const runtime = path.join(root, 'music_app/static/js/runtime');
-const read = (file) => fs.readFileSync(path.join(runtime, file), 'utf8');
-const slice = (source, name) => {
-  const start = source.indexOf(`function ${name}(`);
-  return source.slice(start, source.indexOf('\n}', start) + 2);
-};
-const interactions = read('gallery-main-interactions.js');
-const SCRIPTS = [
-  // The page's own state owner, filled from an artist page's bootstrap view, as renderGalleryMainContext reads it.
-  "window.appBootstrap = { getInitialView: () => ({ query: '', selected_artist: '' }) };",
-  read('core-state-and-helpers.js'),
-  slice(read('markup-format-helpers.js'), 'escapeHtml'),
-  fs.readFileSync(path.join(__dirname, '../../music_app/static/js/button-component.js'), 'utf8'),
-  read('gallery-main-components.js'),
-  slice(interactions, 'renderGalleryMainContext'),
-  slice(interactions, 'syncGalleryBarNameFit'),
-  'function positionGalleryFamilyPanel() {}',
-];
-const STYLES = ['appearance-backgrounds.css', 'button-component.css', 'runtime/base-layout.css', 'runtime/utilities.css',
-  'runtime/non-album-and-player.css', 'app-chrome.css', 'gallery-main.css', 'mobile-layout.css'];
+
 const ARTISTS = {
   short: { artist: 'Mastodon', albumCount: 9, artist_musicbrainz: { country: 'US', genres: ['Progressive Metal', 'sludge metal', 'stoner metal'] } },
   long: { artist: 'Godspeed You! Black Emperor', albumCount: 12, artist_musicbrainz: { country: 'CA', genres: ['Post-Rock', 'drone', 'experimental'] } },
@@ -54,16 +32,23 @@ function headerDots(line) {
 }
 
 // The Gallery instance of partials/gallery-bar.html, filled the way the artist page fills it.
-async function mount(page, width, profile) {
-  await page.setViewportSize({ width, height: 700 });
-  await page.setContent(`<!doctype html><html data-client-profile="${profile}"><body><div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface"></main></div></body></html>`);
-  for (const file of STYLES) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  for (const content of [...SCRIPTS, `window.headerDots = ${headerDots};`]) await page.addScriptTag({ content });
+async function openSurface(mount, width) {
+  const view = await mount('GalleryBar', { modules: ['js/runtime/gallery-main-interactions.js'], viewport: { width, height: 700 } });
+  await view.page.evaluate(`window.headerDots = ${headerDots}`);
+  return view;
 }
 
-async function header(page, { width, buttons, artist, addLater = 0 }) {
-  await mount(page, width, 'mobile');
-  return page.evaluate(async ({ context, buttons: total, addLater: extra }) => {
+// An empty main surface for this artist, also after another artist's header.
+async function openArtist({ root }, artist) {
+  await root.evaluate((element, name) => {
+    element.innerHTML = '<div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface"></main></div>';
+    state.view.selected_artist = name;
+  }, artist);
+}
+
+async function header(view, { buttons, artist, addLater = 0 }) {
+  await openArtist(view, ARTISTS[artist].artist);
+  return view.page.evaluate(async ({ context, buttons: total, addLater: extra }) => {
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     document.getElementById('shell-main-surface').innerHTML = `<header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary" aria-label="Gallery controls">
       <button type="button" class="button ui-button ui-button--icon ui-button--medium action-button action-button--bare mobile-bar-action" id="mobile-library-button" aria-label="Open library navigation"><span class="ui-button__content action-button__content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span></button>
@@ -162,29 +147,31 @@ function expectTwoLines(seen, artist) {
 
 for (const width of [320, 360, 390, 412, 430, 600]) {
   for (const buttons of [2, 3, 4]) {
-    test(`phone artist header is two lines beside ${buttons} buttons at ${width}px`, async ({ page }) => {
+    test(`phone artist header is two lines beside ${buttons} buttons at ${width}px`, async ({ mount }) => {
+      const view = await openSurface(mount, width);
       for (const artist of Object.keys(ARTISTS)) {
-        await test.step(artist, async () => expectTwoLines(await header(page, { width, buttons, artist }), artist));
+        await test.step(artist, async () => expectTwoLines(await header(view, { buttons, artist }), artist));
       }
     });
   }
 }
 
-test('a long artist name moves the controls to line two before it is ellipsized', async ({ page }) => {
-  const seen = await header(page, { width: 390, buttons: 3, artist: 'long' });
+test('a long artist name moves the controls to line two before it is ellipsized', async ({ mount }) => {
+  const seen = await header(await openSurface(mount, 390), { buttons: 3, artist: 'long' });
   expect(expectTwoLines(seen, 'long').controlsOnLineTwo).toBe(true);
   expect(seen.name.right, 'the name runs past where the controls were').toBeGreaterThan(seen.actionsLeft);
 });
 
-test('a button that appears later refits the two lines', async ({ page }) => {
-  expectTwoLines(await header(page, { width: 390, buttons: 1, artist: 'short', addLater: 3 }), 'short');
+test('a button that appears later refits the two lines', async ({ mount }) => {
+  expectTwoLines(await header(await openSurface(mount, 390), { buttons: 1, artist: 'short', addLater: 3 }), 'short');
 });
 
 // Desktop line two: the count, one fat dot, then the ranked genres spaced by a small gap with no dot between them.
 // A genre that does not fit before the buttons is dropped whole, never cut, and leaves no stray dot or gap.
-async function desktopSummary(page, { width, artist }) {
-  await mount(page, width, 'desktop');
-  return page.evaluate(async (context) => {
+async function desktopSummary(mount, { width, artist }) {
+  const view = await openSurface(mount, width);
+  await openArtist(view, DESKTOP_ARTISTS[artist].artist);
+  return view.page.evaluate(async (context) => {
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const surface = document.getElementById('shell-main-surface');
     surface.innerHTML = `<header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" aria-label="Gallery controls">${buildGalleryBarHtml({ contextKind: 'artist', ...context })}</header>`;
@@ -214,8 +201,8 @@ async function desktopSummary(page, { width, artist }) {
   }, DESKTOP_ARTISTS[artist]);
 }
 
-test('desktop artist line two has one fat dot before the genres and none between them', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1280, artist: 'ranked' });
+test('desktop artist line two has one fat dot before the genres and none between them', async ({ mount }) => {
+  const seen = await desktopSummary(mount, { width: 1280, artist: 'ranked' });
   expect(seen.shown).toEqual(['art rock', 'pop', 'pop rock']);
   expect(seen.dots, 'exactly one fat dot, before the first genre').toEqual(['gallery-bar__artist-genres::before']);
   for (const gap of seen.gaps) expect(Math.abs(gap - 6), 'genres are spaced by a small gap').toBeLessThanOrEqual(0.5);
@@ -223,8 +210,8 @@ test('desktop artist line two has one fat dot before the genres and none between
   expect(seen.cut).toEqual([]);
 });
 
-test('desktop genres that do not fit are dropped whole and keep one fat dot', async ({ page }) => {
-  const seen = await desktopSummary(page, { width: 1024, artist: 'crowded' });
+test('desktop genres that do not fit are dropped whole and keep one fat dot', async ({ mount }) => {
+  const seen = await desktopSummary(mount, { width: 1024, artist: 'crowded' });
   expect(seen.shown.length, 'some genres show').toBeGreaterThan(1);
   expect(seen.shown.length, 'the genres that do not fit are dropped').toBeLessThan(seen.total);
   expect(seen.dots).toEqual(['gallery-bar__artist-genres::before']);
@@ -233,8 +220,8 @@ test('desktop genres that do not fit are dropped whole and keep one fat dot', as
 });
 
 for (const artist of ['oversized', 'none']) {
-  test(`a desktop artist line with no shown genre (${artist}) has no stray dot or gap`, async ({ page }) => {
-    const seen = await desktopSummary(page, { width: 1024, artist });
+  test(`a desktop artist line with no shown genre (${artist}) has no stray dot or gap`, async ({ mount }) => {
+    const seen = await desktopSummary(mount, { width: 1024, artist });
     expect(seen.shown).toEqual([]);
     expect(seen.dots).toEqual([]);
     expect(seen.groupWidth, 'the empty genres group takes no room').toBe(0);

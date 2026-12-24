@@ -1,31 +1,8 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
 // ARTIST-HEADER-LABELS: on every width the artist header's labels (country and genre pills, and the album count)
 // end before the header's action buttons; none runs underneath or past them and none is cut. One GalleryBar
 // component renders the header on desktop and on the phone; on the phone the genre line sits beneath the name line.
-const root = path.join(__dirname, '..', '..');
-const runtime = path.join(root, 'music_app/static/js/runtime');
-const read = (file) => fs.readFileSync(path.join(runtime, file), 'utf8');
-const slice = (source, name) => {
-  const start = source.indexOf(`function ${name}(`);
-  return source.slice(start, source.indexOf('\n}', start) + 2);
-};
-const interactions = read('gallery-main-interactions.js');
-const SCRIPTS = [
-  // The page's own state owner, filled from an artist page's bootstrap view, as renderGalleryMainContext reads it.
-  "window.appBootstrap = { getInitialView: () => ({ query: '', selected_artist: '' }) };",
-  read('core-state-and-helpers.js'),
-  slice(read('markup-format-helpers.js'), 'escapeHtml'),
-  fs.readFileSync(path.join(__dirname, '../../music_app/static/js/button-component.js'), 'utf8'),
-  read('gallery-main-components.js'),
-  slice(interactions, 'renderGalleryMainContext'),
-  slice(interactions, 'syncGalleryBarNameFit'),
-  'function positionGalleryFamilyPanel() {}',
-];
-const STYLES = ['appearance-backgrounds.css', 'button-component.css', 'unfolding-action-button.css', 'runtime/base-layout.css', 'runtime/utilities.css',
-  'runtime/non-album-and-player.css', 'app-chrome.css', 'gallery-main.css', 'mobile-layout.css'];
 const ARTISTS = {
   'long labels': {
     artist: 'Godspeed You! Black Emperor and the Extraordinarily Long Orchestra', albumCount: 112,
@@ -39,18 +16,18 @@ const ARTISTS = {
 };
 const VIEWPORTS = { desktop: [1440, 1000], phone: [375, 320] };
 
-async function header(page, { width, profile, artist }) {
-  await page.setViewportSize({ width, height: 800 });
-  await page.setContent(`<!doctype html><html data-client-profile="${profile === 'phone' ? 'mobile' : 'desktop'}"><body style="margin:0"><div class="shell-layout"><main id="shell-main-surface" class="shell-main-surface" style="display:block"></main></div></body></html>`);
-  for (const file of STYLES) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  for (const content of SCRIPTS) await page.addScriptTag({ content });
-  return page.evaluate(async (context) => {
+// The library page's own shell, its header filled as an artist page fills it.
+async function header(mount, { width, artist }) {
+  const { page, unmount } = await mount('GalleryBar', {
+    fixture: 'NavigationTree/shell', modules: ['js/runtime/gallery-main-interactions.js'], viewport: { width, height: 800 }, backend: b => b.get('/api/account/appearance/selection-accent').json({}),
+  });
+  const seen = await page.evaluate(async (context) => {
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    document.getElementById('shell-main-surface').innerHTML = `<header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery" data-gallery-bar-layout="mobile-primary" aria-label="Gallery controls">
-      <button type="button" class="button ui-button ui-button--icon ui-button--medium action-button action-button--bare mobile-bar-action" id="mobile-library-button" aria-label="Open library navigation"><span class="ui-button__content action-button__content"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span></button>
-      ${buildGalleryBarHtml({ contextKind: 'artist', ...context })}</header>`;
-    const bar = document.querySelector('[data-gallery-bar]');
+    state.view.selected_artist = context.artist;
+    const bar = document.querySelector('[data-gallery-bar-instance="gallery"]');
     renderGalleryMainContext(bar, { kind: 'artist', ...context });
+    // An artist page offers its family.
+    bar.querySelector('[data-gallery-bar-action="artist-family"]').hidden = false;
     await frames();
     const shown = (node) => Boolean(node && !node.closest('[hidden]') && node.getClientRects().length
       && getComputedStyle(node).display !== 'none' && node.getBoundingClientRect().width > 0);
@@ -87,13 +64,15 @@ async function header(page, { width, profile, artist }) {
       ownerCount: bar.querySelectorAll('[data-gallery-context-mobile-summary]').length,
     };
   }, ARTISTS[artist]);
+  await unmount();
+  return seen;
 }
 
 for (const [profile, widths] of Object.entries(VIEWPORTS)) {
   for (const width of widths) {
     for (const artist of Object.keys(ARTISTS)) {
-      test(`${profile} ${width}px: artist header ${artist} end before the buttons and are never cut`, async ({ page }) => {
-        const seen = await header(page, { width, profile, artist });
+      test(`${profile} ${width}px: artist header ${artist} end before the buttons and are never cut`, async ({ mount }) => {
+        const seen = await header(mount, { width, artist });
         expect(seen.buttons.length, 'the header actions are shown').toBeGreaterThanOrEqual(3);
         expect(seen.labels.map((label) => label.text), 'the album count is shown').toContain(`${ARTISTS[artist].albumCount} albums`);
         expect(seen.labels.some((label) => label.text !== `${ARTISTS[artist].albumCount} albums`), 'labels are shown').toBe(true);

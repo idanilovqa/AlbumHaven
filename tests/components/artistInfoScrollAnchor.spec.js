@@ -1,103 +1,43 @@
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const path = require('node:path');
-const fs = require('node:fs');
+const { test, expect } = require('./sdk');
 
 // The artist info panel follows its own "i" while the gallery scrolls: it moves
 // from a divider "i" to the gallery header "i" when that artist becomes the
 // header context, back to the divider when the artist leaves the header, and
 // closes once no "i" of its artist is on screen. Drives the production scroll
 // owner (initGalleryMain) and header context renderer on real builder markup.
-const repositoryRoot = path.resolve(__dirname, '../..');
 const ARTISTS = ['Alpha Fixture Band', 'Beta Single Release', 'Gamma Rating Set', 'Delta Signal Guest',
   'Epsilon Signal Lead', 'Zeta Fixture'];
-const gridSource = fs.readFileSync(path.join(repositoryRoot, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
+// Album counts shaped like the functional fixture's first artists: a one-album section sits between two multi-row
+// sections.
+const ALBUM_COUNTS = [10, 1, 8, 13, 12, 9];
+const BIOGRAPHY = 'Fixture artist biography sentence that fills the summary. '.repeat(12).trim();
 
-// The panel content mirrors renderGalleryArtistInfo: portrait, heading, summary text.
-const FULL_PANEL = `<header><div class="artist-info-overlay__image" aria-hidden="true">♪</div><div><span>Artist</span><h2></h2></div></header>
-  <div class="artist-info-overlay__body"><p>${'Fixture artist biography sentence that fills the summary. '.repeat(12)}</p></div>`;
-
-async function mountGallery(page, { width = 1440, height = 900, playerHeight = 60, fullPanel = false } = {}) {
-  await page.setViewportSize({ width, height });
-  await page.setContent(`<!doctype html><html data-appearance-mode="dark"><body>
-    <main class="shell-main-surface" id="shell-main-surface">
-      <header class="gallery-bar" data-gallery-bar data-gallery-bar-instance="gallery"></header>
-      <div class="albums-scroll" id="albums-scroll"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>
-    </main>
-    <div class="global-player" data-shell-slot="bottom_player"></div>
-    <aside class="artist-info-overlay" data-artist-info-overlay role="dialog" aria-label="Artist information" hidden>
-      ${fullPanel ? FULL_PANEL : `<header><div><span>Artist</span><h2></h2></div></header>
-      <div class="artist-info-overlay__body">Artist information.</div>`}
-    </aside>
-  </body></html>`);
-  for (const stylesheet of ['runtime/base-layout.css', 'runtime/non-album-and-player.css', 'app-chrome.css', 'gallery-main.css', 'runtime/trigger-anchor.css',
-    'appearance-backgrounds.css', 'button-component.css']) {
-    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', stylesheet) });
-  }
-  await page.addStyleTag({ content: `
-    :root { --appearance-card: #171717; --appearance-panel-background: #171717;
-      --appearance-line: #526173; --appearance-selected-accent: #55c7ff; }
-    body { margin: 0; background: #090909; }
-    /* The full layout leaves the app bar's 60px above the gallery, as the shell does. */
-    #shell-main-surface { position: fixed; inset: ${fullPanel ? 60 : 0}px 0 ${playerHeight}px 0; display: flex; flex-direction: column; }
-    .gallery-bar { flex: 0 0 auto; }
-    #albums-scroll { flex: 1 1 auto; overflow: auto; overflow-anchor: none; padding-bottom: var(--artist-info-reveal-space, 0px); }
-    .global-player { position: fixed; left: 0; right: 0; bottom: 0; height: ${playerHeight}px; background: #102430; z-index: 200; }
-    ${fullPanel ? '' : '[data-artist-info-overlay] { width: 420px; height: 220px; }'}
-  ` });
-  await page.evaluate(() => {
-    window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-    window.cssEscape = value => CSS.escape(value);
-    window.usesMobilePageLayout = () => false;
-    window.state = {
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'cards' } },
-      view: { selected_artist: '', query: '', surface: { active: 'albums' } },
-    };
-    window.ensureGalleryMainState = () => window.state.gallery.mainState;
-    window.prefetchGallerySourceTotalsForAllScopes = () => {};
-    window.buildDisplayGroups = groups => groups;
-    window.getAlbumIdentity = album => album.key;
-    window.getAlbumRequestKey = album => album.key;
-    window.getAlbumPathSignature = album => album.key;
-    window.resolveGalleryRendererMode = () => 'cards';
-    window.getGalleryArtistMusicBrainzStatus = () => ({ problem: '', state: '' });
-    window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
-    window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);
-    window.clearBrowserTimeout = id => clearTimeout(id);
-    window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
+// The library page's own shell, gallery and scroll owner over six artists.
+async function mountGallery(mount, { width = 1440, height = 900 } = {}) {
+  const { page } = await mount('ArtistInfoOverlay', {
+    fixture: 'ArtistInfoOverlay/gallery', modules: ['js/runtime/virtual-artist-grid.js'], viewport: { width, height },
+    backend: (b) => {
+      b.get('/api/account/appearance/selection-accent').json({});
+      b.get('/home-data').hold();
+      b.get('/album-details').hold();
+    },
   });
-  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
-    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
-  }
-  // The production virtual grid, which owns the section model and the rendered dividers.
-  await page.addScriptTag({ content: `${gridSource.slice(0, gridSource.indexOf('const virtualGrid ='))}
-    var virtualGrid = new VirtualArtistGrid();` });
-  await page.evaluate(({ artists }) => {
-    document.querySelector('[data-gallery-bar]').innerHTML = buildGalleryBarHtml({ contextKind: 'gallery', artistCount: artists.length, albumCount: 8 });
-    for (const method of ['activateGalleryCoverImages', 'scheduleSelectedFamilyCoverPrefetch', 'primeVisibleCoverImages', 'prewarmVisibleAlbumDetails']) {
-      virtualGrid[method] = () => {};
-    }
-    // Album counts shaped like the functional fixture's first artists: a one-album
-    // section sits between two multi-row sections.
-    const counts = [10, 1, 8, 13, 12, 9];
-    const groups = artists.map((artist, artistIndex) => ({ artist,
-      albums: Array.from({ length: counts[artistIndex] }, (_, index) => ({ key: `${artist}-${index}`, name: `${artist} ${index}` })) }));
-    virtualGrid.setGroups([], [], groups, { showArtistSectionHeaders: true }, {
-      mode: 'cards', cardMinWidth: 300,
-      renderAlbumHtml: album => `<article class="album-card" style="height:260px">${album.name}</article>`,
-    });
-    window.updateGalleryMainChrome = () => {};
-    window.observeArtistFamilyPanelBounds = () => ({ disconnect() {}, refresh() {} });
-    window.renderGalleryArtistInfo = anchor => {
-      const overlay = document.querySelector('[data-artist-info-overlay]');
-      overlay.querySelector('h2').textContent = anchor.dataset.artist;
-      return overlay;
-    };
+  await page.evaluate(({ artists, counts, biography }) => {
+    const groups = artists.map((artist, artistIndex) => ({
+      artist, artist_summary: biography,
+      albums: Array.from({ length: counts[artistIndex] }, (_, index) => ({
+        key: `${artist}-${index}`, name: `${artist} ${index}`, album_artist: artist, year: '2001', track_count: 1, root_provenance: { categories: ['main'] },
+      })),
+    }));
+    Object.assign(state.view, { selected_artist: '', query: '', artist_groups: groups, primary_artist_groups: groups, family_artist_groups: [],
+      artist_count: groups.length, album_count: counts.reduce((sum, count) => sum + count, 0) });
+    document.getElementById('library-loader').hidden = true;
+    document.getElementById('albums-scroll').hidden = false;
+    renderArtistGroups();
     initGalleryMain();
-    // The chrome inputs updateGalleryMainChrome records for a gallery without a selected artist.
-    galleryMainChromeInputs = { token: galleryMainChromeToken(),
-      context: { primaryArtist: '', artistCount: artists.length, albumCount: 8, hasFamily: false } };
-  }, { artists: ARTISTS });
+    document.addEventListener('click', event => handleGalleryMainClick(event));
+  }, { artists: ARTISTS, counts: ALBUM_COUNTS, biography: BIOGRAPHY });
+  return page;
 }
 
 async function scrollGallery(page, top) {
@@ -118,7 +58,7 @@ async function readPanel(page) {
     return {
       open,
       header: document.querySelector('[data-gallery-context-name]').textContent,
-      panelArtist: panel.querySelector('h2').textContent,
+      panelArtist: panel.querySelector('h2')?.textContent || '',
       anchorArtist: anchor?.dataset.artist || null,
       anchorInHeader: Boolean(anchor?.closest('[data-gallery-bar-instance="gallery"]')),
       // The panel hangs from its trigger: its top meets the trigger's bottom edge.
@@ -133,28 +73,25 @@ async function openFromDivider(page, artist) {
   await expect.poll(async () => (await readPanel(page)).open).toBe(true);
 }
 
-test.beforeEach(async ({ page }, testInfo) => {
-  await mountGallery(page, testInfo.title.includes('1200x500')
-    ? { width: 1200, height: 500, playerHeight: 76, fullPanel: true } : {});
-  await page.evaluate(() => document.addEventListener('click', event => handleGalleryMainClick(event)));
-});
-
-test('the panel follows its divider "i", then re-anchors to the header "i" when its artist becomes the header', async ({ page }) => {
-  await scrollGallery(page, 40);
+test('the panel follows its divider "i", then re-anchors to the header "i" when its artist becomes the header', async ({ mount }) => {
+  const page = await mountGallery(mount);
+  const second = await sectionTop(page, 1);
+  await scrollGallery(page, second - 500);
   await openFromDivider(page, ARTISTS[1]);
   let panel = await readPanel(page);
   expect(panel).toMatchObject({ panelArtist: ARTISTS[1], anchorArtist: ARTISTS[1], anchorInHeader: false, joined: true });
   // The divider moves up but stays below the header: the panel moves with it.
-  await scrollGallery(page, 200);
+  await scrollGallery(page, second - 340);
   panel = await readPanel(page);
   expect(panel).toMatchObject({ open: true, anchorArtist: ARTISTS[1], anchorInHeader: false, joined: true });
   // The divider's label passes the header: the header now names the artist and owns the panel.
-  await scrollGallery(page, await sectionTop(page, 1) + 60);
+  await scrollGallery(page, second + 60);
   panel = await readPanel(page);
   expect(panel).toMatchObject({ open: true, header: ARTISTS[1], anchorArtist: ARTISTS[1], anchorInHeader: true, joined: true });
 });
 
-test('the panel returns from the header "i" to the divider "i" when its artist moves back below the header', async ({ page }) => {
+test('the panel returns from the header "i" to the divider "i" when its artist moves back below the header', async ({ mount }) => {
+  const page = await mountGallery(mount);
   await scrollGallery(page, await sectionTop(page, 1) + 60);
   await expect.poll(async () => (await readPanel(page)).header).toBe(ARTISTS[1]);
   await page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').click();
@@ -165,7 +102,8 @@ test('the panel returns from the header "i" to the divider "i" when its artist m
     anchorArtist: ARTISTS[1], anchorInHeader: false, joined: true });
 });
 
-test('the panel closes once the header moves on to the next artist', async ({ page }) => {
+test('the panel closes once the header moves on to the next artist', async ({ mount }) => {
+  const page = await mountGallery(mount);
   await scrollGallery(page, await sectionTop(page, 1) + 60);
   await page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').click();
   await expect.poll(async () => (await readPanel(page)).open).toBe(true);
@@ -190,7 +128,8 @@ test('the panel closes once the header moves on to the next artist', async ({ pa
   expect(panel.open).toBe(false);
 });
 
-test('the panel closes when its divider "i" leaves the bottom of the gallery', async ({ page }) => {
+test('the panel closes when its divider "i" leaves the bottom of the gallery', async ({ mount }) => {
+  const page = await mountGallery(mount);
   await scrollGallery(page, await sectionTop(page, 2) - 300);
   await openFromDivider(page, ARTISTS[2]);
   await scrollGallery(page, 0);
@@ -200,7 +139,8 @@ test('the panel closes when its divider "i" leaves the bottom of the gallery', a
 });
 
 for (const [start, wheel] of [[1, 120], [0, 900]]) {
-test(`wheel steps of ${wheel} px never leave the panel on an artist the gallery has moved past`, async ({ page }) => {
+test(`wheel steps of ${wheel} px never leave the panel on an artist the gallery has moved past`, async ({ mount }) => {
+  const page = await mountGallery(mount);
   await scrollGallery(page, 40);
   await openFromDivider(page, ARTISTS[start]);
   await page.mouse.move(1100, 650);
@@ -225,7 +165,8 @@ test(`wheel steps of ${wheel} px never leave the panel on an artist the gallery 
 });
 }
 
-test('at 1200x500 the opened panel fits above the player once its reveal scroll settles', async ({ page }) => {
+test('at 1200x500 the opened panel fits above the player once its reveal scroll settles', async ({ mount }) => {
+  const page = await mountGallery(mount, { width: 1200, height: 500 });
   await scrollGallery(page, 40);
   await openFromDivider(page, ARTISTS[1]);
   // The reveal scroll's own scroll event and two more frames must leave the fit in place.
@@ -238,7 +179,8 @@ test('at 1200x500 the opened panel fits above the player once its reveal scroll 
   expect(await readPanel(page)).toMatchObject({ open: true, anchorArtist: ARTISTS[1], joined: true });
 });
 
-test('at 1200x500 the panel the header "i" takes over still fits above the player', async ({ page }) => {
+test('at 1200x500 the panel the header "i" takes over still fits above the player', async ({ mount }) => {
+  const page = await mountGallery(mount, { width: 1200, height: 500 });
   await scrollGallery(page, 40);
   await openFromDivider(page, ARTISTS[1]);
   // The artist's label passes under the header, which then owns the panel; more scrolling keeps it there.
@@ -254,7 +196,8 @@ test('at 1200x500 the panel the header "i" takes over still fits above the playe
   expect(geometry.panelBottom, 'panel bottom stays above the player').toBeLessThanOrEqual(geometry.playerTop + 1);
 });
 
-test('the header-owned panel closes once its artist\'s albums have left the gallery, while the next label is still partly visible', async ({ page }) => {
+test('the header-owned panel closes once its artist\'s albums have left the gallery, while the next label is still partly visible', async ({ mount }) => {
+  const page = await mountGallery(mount);
   await scrollGallery(page, await sectionTop(page, 1) - 200);
   await expect.poll(async () => (await readPanel(page)).header).toBe(ARTISTS[0]);
   await page.locator('[data-gallery-bar-instance="gallery"] [data-artist-info-trigger]').click();

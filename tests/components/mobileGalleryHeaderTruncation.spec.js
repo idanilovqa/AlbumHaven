@@ -1,12 +1,9 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
-
-test('mobile gallery header truncates long artist names without truncating artist separators', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.setContent(`<!doctype html>
-    <html><body>
+test('mobile gallery header truncates long artist names without truncating artist separators', async ({ mount }) => {
+  const { page, root } = await mount('GalleryBar', { viewport: 'phone' });
+  await root.evaluate((element) => {
+    element.innerHTML = `
       <section class="gallery-bar" data-gallery-bar-instance="gallery">
         <div class="gallery-bar__context">
           <div class="gallery-bar__title">
@@ -23,10 +20,8 @@ test('mobile gallery header truncates long artist names without truncating artis
         <button class="gallery-info-button" type="button"></button>
         <span class="gallery-divider__line"></span>
         <span>1 album</span>
-      </div>
-    </body></html>`);
-  await page.addStyleTag({ path: path.join(staticRoot, 'css/gallery-main.css') });
-  await page.addStyleTag({ path: path.join(staticRoot, 'css/mobile-layout.css') });
+      </div>`;
+  });
 
   const headerName = page.locator('[data-gallery-context-name]');
   await expect(headerName).toHaveCSS('white-space', 'nowrap');

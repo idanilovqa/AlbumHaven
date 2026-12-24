@@ -1,55 +1,39 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const { applyFixtureAppearance } = require('./appearanceFixture');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
-const stylesheets = [
-  'css/runtime/base-layout.css',
-  'css/button-component.css',
-  'css/runtime/utilities.css',
-  'css/runtime/album-details-components.css',
-  'css/runtime/track-modal-and-lightbox.css',
-  'css/runtime/cover-lookup-modal.css',
-  'css/appearance-backgrounds.css',
-  'css/mobile-layout.css',
-];
-
-async function mount(page, palette) {
-  await page.setViewportSize({ width: 1280, height: 720 });
-  await page.setContent('<main id="root"></main>');
-  await applyFixtureAppearance(page, { palette_id: palette, panel_index: 0 });
-  for (const file of stylesheets) await page.addStyleTag({ path: path.join(staticRoot, file) });
-  for (const file of ['js/button-component.js', 'js/runtime/in-page-tabs.js', 'js/runtime/cover-lookup-modal-and-drawer.js', 'js/runtime/album-details-components.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, file) });
-  }
-  await page.evaluate(() => {
-    window.escapeHtml = value => String(value ?? '');
-    document.getElementById('root').innerHTML = `
-      <div class="tag-editor-folder-copy">
-        <div class="tag-editor-folder-path">C:/Music/Album/CD2</div>
-        ${ButtonComponent.renderButton({
-          label: 'Load all tracks from the folder', variant: 'secondary', size: 'small',
-          className: 'tag-editor-folder-load ui-text-link',
-        })}
-      </div>
-      <div class="tag-editor-artwork"><img alt="Album artwork" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="></div>
-      <section class="cover-lookup-modal"><div class="cover-lookup-modal-dialog" role="dialog"><div class="cover-lookup-modal-header"><div>
-        <div class="cover-lookup-modal-subtitle">${buildCoverLookupAlbumSubtitleHtml({
-          album_artist: 'Юрий Шевчук, оркестр Митьков / Настя Полева, Юрий Шевчук', name: 'Странные скачки', year: 1996,
-        })}</div></div></div></div></section>
-      <div class="track-modal-dialog" role="dialog"><div class="track-modal-header"><div class="track-modal-actions">${buildAlbumDetailsHeaderActionsHtml({})}</div></div>
-      <div class="track-modal-tabs">${buildInPageTabsHtml({ id: 'versions', label: 'Versions', selectedKey: 'a', tabs: [
-        { key: 'a', label: 'Génération sans futur - 1980' }, { key: 'b', label: 'Original - 1980' },
-      ] })}</div></div>`;
-    mountInPageTabs(document.querySelector('.in-page-tabs'));
+// The dialogs that hold a text-only control, each drawn by its own renderer.
+async function mountDialogs(mount, palette) {
+  const { page } = await mount('AlbumArtbox', {
+    fixture: 'AlbumArtbox/album-details', modules: ['js/runtime/bootstrap-event-handlers.js'],
+    theme: palette, viewport: { width: 1280, height: 720 }, browserContext: { reducedMotion: 'no-preference' },
   });
+  await page.evaluate(() => {
+    document.getElementById('cover-lookup-modal-subtitle').innerHTML = buildCoverLookupAlbumSubtitleHtml({
+      album_artist: 'Юрий Шевчук, оркестр Митьков / Настя Полева, Юрий Шевчук', name: 'Странные скачки', year: 1996,
+    });
+    const track = { path: 'CD2/one.flac', display_path: 'C:/Music/Album/CD2/one.flac', title: 'One', cover_ref: 'teal' };
+    Object.assign(state.tagEditor, { album: { key: 'album', cover_ref: 'teal' }, tracks: [track], selectedPaths: [track.path], folderHasUnloadedTracks: true });
+    renderTagEditorArtwork([track.path]);
+    document.querySelector('#track-modal .track-modal-actions').innerHTML = buildAlbumDetailsHeaderActionsHtml({});
+    const tabs = document.getElementById('track-modal-tabs');
+    tabs.hidden = false;
+    tabs.innerHTML = buildInPageTabsHtml({ id: 'versions', label: 'Versions', selectedKey: 'a', tabs: [
+      { key: 'a', label: 'Génération sans futur - 1980' }, { key: 'b', label: 'Original - 1980' },
+    ] });
+    mountInPageTabs(tabs.querySelector('.in-page-tabs'));
+  });
+  // One dialog at a time, as in the app.
+  const show = shown => page.evaluate((id) => {
+    for (const dialog of ['cover-lookup-modal', 'tag-editor-modal', 'track-modal']) document.getElementById(dialog).hidden = dialog !== id;
+  }, shown);
+  return { page, show };
 }
 
 const transparent = 'rgba(0, 0, 0, 0)';
 
 for (const palette of ['parchment-pine', 'harbor-mint']) {
-  test(`text-only controls never paint a hover fill (${palette})`, async ({ page }) => {
-    await mount(page, palette);
+  test(`text-only controls never paint a hover fill (${palette})`, async ({ mount }) => {
+    const { page, show } = await mountDialogs(mount, palette);
+    await show('cover-lookup-modal');
 
     // Issue 3: artist, album and year are visibly separated by spaced dots.
     const subtitle = page.locator('.cover-lookup-modal-subtitle');
@@ -75,10 +59,11 @@ for (const palette of ['parchment-pine', 'harbor-mint']) {
     await expect(link).toHaveCSS('text-decoration-line', 'underline');
     await expect(link).toHaveCSS('border-top-width', '0px');
 
+    await show('tag-editor-modal');
     // The Edit Tags folder action stays underlined; hover only brightens/glows it, with no movement.
     const folderAction = page.getByRole('button', { name: 'Load all tracks from the folder' });
     const folderPath = page.locator('.tag-editor-folder-path');
-    const folderArt = page.getByRole('img', { name: 'Album artwork', exact: true });
+    const folderArt = page.getByRole('img', { name: 'Artwork for One', exact: true });
     const readFolderGeometry = () => page.evaluate(() => {
       const action = document.querySelector('.tag-editor-folder-load');
       const path = document.querySelector('.tag-editor-folder-path');
@@ -138,6 +123,7 @@ for (const palette of ['parchment-pine', 'harbor-mint']) {
     expect(await readFolderGeometry()).toEqual(restingFolderGeometry);
     expect(await folderArt.boundingBox()).toEqual(restingArtbox);
 
+    await show('track-modal');
     // Issue 4: every Album Details header action has no outline at rest.
     for (const name of ['Edit album tags', 'Open album in File Explorer', 'Close tracklist']) {
       const action = page.getByRole('button', { name, exact: true });

@@ -1,7 +1,4 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
+const { test, expect } = require('./sdk');
 
 // Owner (round 12): the Gallery card's source badge is the Album Details badge — same size, same roundness, same
 // border and glyph size — on desktop and on a phone. Both come from the shared SmallAlert component.
@@ -10,24 +7,15 @@ const viewports = [
   { name: 'phone', width: 375, height: 812, mobile: true },
 ];
 
-async function mountBoth(page, { width, height, mobile }) {
-  await page.setViewportSize({ width, height });
-  await page.setContent(`<!doctype html><html data-appearance-mode="dark" data-library-source-icons="true">
-    <body style="margin:20px;--panel:#203040;--text:#fff;--muted:#888;--border:#64748b">
-    <main class="album-row mobile-home-grid" style="display:grid;grid-template-columns:240px"></main>
-    <section id="track-modal" class="${mobile ? 'is-mobile-page' : ''}"><div id="track-modal-cover" class="track-modal-cover">
-      <div class="track-modal-cover-shell" style="position:relative;width:240px;height:240px;background:#345"></div>
-    </div></section></body></html>`);
-  await page.addStyleTag({ content: ':root { --library-source-hoard: #d6a34c; --library-source-arrivals: #58bf88; }' });
-  const styles = ['runtime/alert-components.css', 'runtime/album-details-components.css', 'runtime/track-modal-and-lightbox.css',
-    'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css'];
-  for (const file of mobile ? [...styles, 'mobile-layout.css'] : styles) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ content: `function escapeHtml(v){return String(v ?? "");} function usesMobilePageLayout(){return ${mobile};}` });
-  for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
-  }
+async function mountBoth(mount, { width, height, mobile }) {
+  const { page, root } = await mount('GalleryCard', { theme: 'black', viewport: { width, height } });
+  await root.evaluate((element, phone) => {
+    document.documentElement.setAttribute('data-library-source-icons', 'true');
+    element.innerHTML = `<main class="album-row mobile-home-grid" style="display:grid;grid-template-columns:240px;padding:20px"></main>
+      <section id="track-modal" style="position:static" class="${phone ? 'is-mobile-page' : ''}"><div id="track-modal-cover" class="track-modal-cover">
+        <div class="track-modal-cover-shell" style="position:relative;width:240px;height:240px;background:#345"></div>
+      </div></section>`;
+  }, mobile);
   await page.evaluate(() => {
     document.querySelector('main').innerHTML = buildGalleryCardHtml({
       identity: 'card', renderKey: 'card', albumKey: 'album', title: 'Album', artist: 'Artist', year: '2026',
@@ -37,6 +25,7 @@ async function mountBoth(page, { width, height, mobile }) {
     document.querySelector('.track-modal-cover-shell').insertAdjacentHTML('beforeend',
       buildAlbumCoverSourceMarkersHtml({ root_provenance: { categories: ['hoard', 'new_arrivals'] } }));
   });
+  return page;
 }
 
 function badgeGeometry(locator) {
@@ -57,8 +46,8 @@ function badgeGeometry(locator) {
 
 for (const viewport of viewports) {
   for (const category of ['hoard', 'new_arrivals']) {
-    test(`the Gallery card ${category} badge matches the Album Details badge on ${viewport.name}`, async ({ page }) => {
-      await mountBoth(page, viewport);
+    test(`the Gallery card ${category} badge matches the Album Details badge on ${viewport.name}`, async ({ mount }) => {
+      const page = await mountBoth(mount, viewport);
       const gallery = page.locator(`.album-card .gallery-source-action--${category}:visible`).first();
       const details = page.locator(`.album-details-source-marker--${category}`);
       // Desktop shows the card's markers while the card is hovered; a phone always shows them.
@@ -75,8 +64,8 @@ for (const viewport of viewports) {
   }
 }
 
-test('the Gallery card badges stay out of the Tab order and open the album', async ({ page }) => {
-  await mountBoth(page, viewports[0]);
+test('the Gallery card badges stay out of the Tab order and open the album', async ({ mount }) => {
+  const page = await mountBoth(mount, viewports[0]);
   const markers = page.locator('.album-card .gallery-source-action');
   await expect(markers).toHaveCount(4);
   for (const marker of await markers.all()) {

@@ -1,27 +1,16 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const TITLES = ['First Album', 'Second Album', 'Third Album'];
 
 // Three production cards that carry every hover control: Hoard, New Arrivals and the duplicate warning.
-async function mountCards(page, displayMode) {
-  const url = 'http://gallery-card-keyboard.test/';
-  await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
-    <html data-appearance-mode="dark" data-library-source-icons="true">
-    <body style="margin:20px;--panel:#203040;--text:#fff;--muted:#888;--border:#64748b">
-      <button id="before-gallery">Before</button>
-      <main class="album-row" style="display:grid;grid-template-columns:repeat(3, 200px);gap:12px"></main>
-      <button id="after-gallery">After</button>
-    </body></html>` }));
-  await page.goto(url);
-  for (const file of ['runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ content: 'function escapeHtml(value) { return String(value ?? ""); }' });
-  for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
-  }
+async function mountCards(mount, displayMode) {
+  const { page, root } = await mount('GalleryCard');
+  await root.evaluate((element) => {
+    document.documentElement.setAttribute('data-library-source-icons', 'true');
+    element.innerHTML = `<button id="before-gallery">Before</button>
+      <main class="album-row" style="display:grid;grid-template-columns:repeat(3, 200px);gap:12px;padding:20px"></main>
+      <button id="after-gallery">After</button>`;
+  });
   await page.evaluate(({ titles, displayMode }) => {
     document.querySelector('main').innerHTML = titles.map((title, index) => buildGalleryCardHtml({
       identity: `card-${index}`, renderKey: `card-${index}`, albumKey: `album-${index}`,
@@ -43,6 +32,7 @@ async function mountCards(page, displayMode) {
       contextMenus.push(card.getAttribute('data-gallery-card-key'));
     });
   }, { titles: TITLES, displayMode });
+  return page;
 }
 
 const focusedCardStop = page => page.evaluate(() => {
@@ -55,8 +45,8 @@ const focusedCardStop = page => page.evaluate(() => {
 });
 
 for (const displayMode of ['cards', 'covers']) {
-  test(`Tab moves card to card in ${displayMode} view without stopping on hover controls`, async ({ page }) => {
-    await mountCards(page, displayMode);
+  test(`Tab moves card to card in ${displayMode} view without stopping on hover controls`, async ({ mount }) => {
+    const page = await mountCards(mount, displayMode);
     // The hover controls exist and are rendered on every card.
     await expect(page.locator('.gallery-source-action--hoard')).not.toHaveCount(0);
     await expect(page.locator('.gallery-source-action--new_arrivals')).not.toHaveCount(0);
@@ -83,8 +73,8 @@ for (const displayMode of ['cards', 'covers']) {
   });
 }
 
-test('a keyboard-focused card still reveals its markers, opens with Enter and offers actions with Shift+F10', async ({ page }) => {
-  await mountCards(page, 'cards');
+test('a keyboard-focused card still reveals its markers, opens with Enter and offers actions with Shift+F10', async ({ mount }) => {
+  const page = await mountCards(mount, 'cards');
   await page.locator('#before-gallery').focus();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Tab');

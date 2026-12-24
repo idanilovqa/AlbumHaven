@@ -1,40 +1,31 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
-
-test('close controls retain canonical component sizing across modal surfaces', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.setContent('<main role="dialog"><div id="reference"></div><div id="utility-modal"></div><div class="is-mobile-artist-dialog"></div><div id="other"></div></main>');
-  for (const file of ['button-component.css', 'appearance-backgrounds.css', 'runtime/album-details-components.css', 'runtime/track-modal-and-lightbox.css', 'runtime/utilities.css', 'mobile-layout.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
-  await page.evaluate(() => {
+test('close controls retain canonical component sizing across modal surfaces', async ({ mount }) => {
+  const { page, root, unmount } = await mount('ActionButton', { fixture: 'ActionButton/close-buttons', viewport: 'phone' });
+  // The app's own close buttons in their own surfaces, beside a plain one. The artist sheet draws its own.
+  await root.evaluate((element) => {
     const button = className => ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: `Close ${className || 'reference'}`, presentation: 'bare', className });
-    document.querySelector('#reference').innerHTML = button('');
-    document.querySelector('#utility-modal').innerHTML = button('utility-modal-close');
-    document.querySelector('.is-mobile-artist-dialog').innerHTML = button('mobile-artist-info-close');
-    document.querySelector('#other').innerHTML = ['image-lightbox-close', 'track-modal-close'].map(button).join('');
+    element.insertAdjacentHTML('beforeend', `<div id="reference">${button('')}</div>
+      <div class="artist-info-overlay is-mobile-artist-dialog">${button('mobile-artist-info-close')}</div>`);
+    for (const id of ['utility-modal', 'track-modal', 'image-lightbox']) document.getElementById(id).hidden = false;
   });
   const dimensions = locator => locator.evaluate(node => {
     const style = getComputedStyle(node);
-    const icon = getComputedStyle(node.querySelector('svg'));
+    const icon = getComputedStyle(node.querySelector('svg, .action-button__icon, .album-details-header__action-icon'));
     return { width: style.width, height: style.height, padding: style.padding, radius: style.borderRadius, iconWidth: icon.width, iconHeight: icon.height };
   });
   const canonical = await dimensions(page.locator('#reference button'));
   for (const name of ['utility-modal-close', 'mobile-artist-info-close', 'image-lightbox-close', 'track-modal-close']) {
     expect(await dimensions(page.locator(`button.${name}`)), name).toEqual(canonical);
   }
-  await page.evaluate(() => {
-    document.body.innerHTML = `<div class="image-lightbox" role="dialog" aria-label="Full-screen cover">${ButtonComponent.renderActionButton({
-      icon: 'close', ariaLabel: 'Close full-screen cover', presentation: 'bare', className: 'image-lightbox-close',
-    })}</div>`;
-  });
-  const close = page.getByRole('button', { name: 'Close full-screen cover', exact: true });
+  await unmount();
+
+  const lightbox = await mount('ActionButton', { fixture: 'ActionButton/lightbox', viewport: 'phone' });
+  await lightbox.page.locator('#image-lightbox').evaluate((element) => { element.hidden = false; });
+  const close = lightbox.page.getByRole('button', { name: 'Close full-screen cover', exact: true });
   await expect(close).toBeVisible();
   await expect(close).toHaveCSS('outline-color', 'rgba(0, 0, 0, 0)');
-  await page.keyboard.press('Tab');
+  await lightbox.page.keyboard.press('Tab');
   await expect(close).toBeFocused();
   await expect(close).toHaveCSS('outline-width', '2px');
   await expect(close).toHaveCSS('outline-style', 'solid');

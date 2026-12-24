@@ -1,14 +1,8 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.resolve(__dirname, '../..');
-
-test('navigation rows preserve unchanged selection and artwork attributes during reconciliation', async ({ page }) => {
-  const template = fs.readFileSync(path.join(repositoryRoot, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
-  await page.setContent('<div id="list"></div><script type="text/template" id="navigation-tree-item-template"></script>');
-  await page.locator('#navigation-tree-item-template').evaluate((element, markup) => { element.textContent = markup; }, template);
-  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/navigation-tree.js') });
+test('navigation rows preserve unchanged selection and artwork attributes during reconciliation', async ({ mount }) => {
+  const { page, root } = await mount('NavigationTree', { backend: b => b.get('/api/account/appearance/selection-accent').json({}) });
+  await root.evaluate((element) => { element.innerHTML = '<div id="list" class="navigation-tree"></div>'; });
 
   const result = await page.evaluate(async () => {
     const tree = window.NavigationTree;

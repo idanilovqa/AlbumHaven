@@ -1,46 +1,20 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.join(__dirname, '..', '..');
-const { renderActionButton } = require(path.join(repositoryRoot, 'music_app/static/js/button-component.js'));
-const componentUrl = 'http://artist-tree-component.test/reflow';
-
-async function openArtistTreeFixture(page, { viewRail = '', compactViews = '' } = {}) {
-  await page.route(componentUrl, route => route.fulfill({
-    contentType: 'text/html; charset=utf-8',
-    body: `<!doctype html><html><body>
-      <div class="shell-layout" id="app-shell">
-    <header class="app-bar"><a class="app-bar-brand"><span class="app-bar-brand-mark"></span></a></header>
-        <aside class="sidebar shell-navigation-rail" id="shell-navigation-rail" data-shell-default-collapsed="false">
-          <div id="artist-tree-expanded">
-            <div class="sidebar-top shell-navigation-rail-header">${renderActionButton({ ariaLabel: "Collapse Artist Tree", icon: "previous", presentation: "bare", className: "shell-navigation-rail-toggle", attributes: { id: "artist-tree-fold-button", "data-toggle-artist-tree-fold": "1", "aria-expanded": "true" } })}<h2>Artists</h2></div>
-            ${viewRail}
-            <div id="sidebar-list"><button id="selected-artist">Selected artist</button></div>
-          </div>
-      <nav class="shell-navigation-compact" id="shell-navigation-compact" aria-label="Library navigation" hidden>
-            <button class="shell-navigation-compact-action" id="artist-tree-navigation-button" data-toggle-artist-tree-fold="1" aria-label="Artist Tree" aria-controls="sidebar-list" aria-expanded="false">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5"></path></svg>
-            </button>
-            ${compactViews}
-          </nav>
-        </aside>
-        <main class="shell-main-surface" id="shell-main-surface"></main>
-      </div>
-      <div class="global-player" id="global-player" data-identity="persistent"></div>
-      <script>window.state={view:{shell_layout:{slots:{navigation_rail:{content_kind:'artists_sidebar'}}}},ui:{artistsDrawerOpen:false,artistTreeFolded:false}};</script>
-    </body></html>`,
-  }));
-  await page.setViewportSize({ width: 1200, height: 800 });
-  await page.goto(componentUrl);
-  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/base-layout.css') });
-  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/app-chrome.css') });
-  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/appearance-backgrounds.css') });
-  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/button-component.css') });
-  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime/shell-navigation-drawer.js') });
+// The app's own shell: app bar, side panel, main surface and player.
+async function openArtistTree(mount) {
+  const { page } = await mount('NavigationTree', {
+    fixture: 'NavigationTree/shell', modules: ['js/runtime/shell-navigation-drawer.js'], viewport: { width: 1200, height: 800 },
+    browserContext: { reducedMotion: 'no-preference' }, backend: b => b.get('/api/account/appearance/selection-accent').json({}),
+  });
+  await page.evaluate(() => {
+    document.querySelector('.global-player').dataset.identity = 'persistent';
+    state.ui.artistTreeFolded = false;
+  });
+  return page;
 }
 
-test('folding Artist Tree reclaims layout width and preserves the persistent player node', async ({ page }) => {
-  await openArtistTreeFixture(page);
+test('folding Artist Tree reclaims layout width and preserves the persistent player node', async ({ mount }) => {
+  const page = await openArtistTree(mount);
   await page.evaluate(() => {
     window.__artistTreeResizeWidths = [];
     window.__artistTreeSettlementWidths = [];
@@ -75,7 +49,7 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
     const box = element.getBoundingClientRect();
     return box.x + (box.width / 2);
   });
-  const player = await page.locator('#global-player').elementHandle();
+  const player = await page.locator('.global-player').elementHandle();
   // Owner 2026-11-17: the logo must not move while the tree folds (it used to ride the shrinking column).
   const foldingBrandX = await page.evaluate(() => {
     toggleArtistTreeFold();
@@ -95,7 +69,9 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
   await expect(page.locator('#sidebar-list')).toBeHidden();
   await expect(page.locator('#artist-tree-fold-button')).toBeHidden();
   await expect(page.locator('#shell-navigation-compact')).toBeVisible();
-  await expect(page.locator('#shell-navigation-compact button')).toHaveCount(1);
+  await expect(page.locator('#shell-navigation-compact button')).toHaveCount(2);
+  await expect(page.locator('#shell-navigation-compact').getByRole('button', { name: 'Artist Tree', exact: true })).toBeVisible();
+  await expect(page.locator('#shell-navigation-compact').getByRole('button', { name: 'Custom Collections', exact: true })).toBeVisible();
   await expect(page.locator('#artist-tree-navigation-button svg')).toBeVisible();
   const foldedBrandX = await page.locator('.app-bar-brand-mark').evaluate(
     element => element.getBoundingClientRect().x,
@@ -112,17 +88,17 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
     document.documentElement.dataset.compactPlayerMotion = 'slow';
   });
   await page.locator('#artist-tree-navigation-button').click();
-  const exitingCompactControlCenterX = await page.locator('#artist-tree-navigation-button').evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    return box.x + (box.width / 2);
-  });
-  expect(exitingCompactControlCenterX).toBeCloseTo(foldedTreeControlCenterX, 5);
+  // The folded Artist Tree button is the Artists view button: it leaves its folded place in step with the edge,
+  // toward that button's place in the tree, and nowhere else.
+  const compactControlOffStep = () => page.evaluate((folded) => {
+    const center = (element) => { const box = element.getBoundingClientRect(); return box.x + (box.width / 2); };
+    const progress = (document.getElementById('shell-navigation-rail').getBoundingClientRect().width - 64) / 256;
+    const target = center(document.querySelector('.library-navigation-mode-rail [data-library-navigation-mode="artists"]'));
+    return Math.abs(center(document.getElementById('artist-tree-navigation-button')) - (folded + ((target - folded) * progress)));
+  }, foldedTreeControlCenterX);
+  expect(await compactControlOffStep()).toBeLessThanOrEqual(1);
   await page.waitForTimeout(300);
-  const midExitCompactControlCenterX = await page.locator('#artist-tree-navigation-button').evaluate((element) => {
-    const box = element.getBoundingClientRect();
-    return box.x + (box.width / 2);
-  });
-  expect(midExitCompactControlCenterX).toBeCloseTo(foldedTreeControlCenterX, 5);
+  expect(await compactControlOffStep()).toBeLessThanOrEqual(1);
   const expandingGeometry = await page.evaluate(() => {
     const brandBox = document.querySelector('.app-bar-brand-mark').getBoundingClientRect();
     const controlBox = document.getElementById('artist-tree-fold-button').getBoundingClientRect();
@@ -171,14 +147,10 @@ test('folding Artist Tree reclaims layout width and preserves the persistent pla
   expect(await player.evaluate(element => element.isConnected && element.dataset.identity === 'persistent')).toBe(true);
 });
 
-test('the view buttons travel in step with the moving edge', async ({ page }) => {
+test('the view buttons travel in step with the moving edge', async ({ mount }) => {
   // Owner 2026-11-17: expanding "does not feel like expansion and movement of the buttons happen at the same
   // time". A separate button animation ran ahead of the edge whenever the gallery layout slowed the frames.
-  const view = (mode, top) => `<button data-library-navigation-mode="${mode}" style="height:36px;margin-top:${top}px">${mode}</button>`;
-  await openArtistTreeFixture(page, {
-    viewRail: `<div class="library-navigation-mode-rail">${view('artists', 40)}${view('custom-collections', 8)}</div>`,
-    compactViews: `${view('artists', 0)}${view('custom-collections', 0)}`,
-  });
+  const page = await openArtistTree(mount);
   await page.evaluate(() => {
     document.documentElement.dataset.shellMotion = 'instant';
     state.ui.artistTreeFolded = true;

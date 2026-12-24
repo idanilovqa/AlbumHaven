@@ -31,7 +31,7 @@ const BROWSER_GLOBALS = new Set([
   'pageXOffset', 'pageYOffset', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'devicePixelRatio',
   'alert', 'confirm', 'prompt', 'open', 'close', 'focus', 'blur', 'print', 'postMessage', 'opener', 'parent', 'top',
   'addEventListener', 'removeEventListener', 'dispatchEvent', 'name', 'status', 'frames', 'length',
-  'webkitAudioContext', 'chrome', 'trustedTypes', 'speechSynthesis',
+  'AudioContext', 'webkitAudioContext', 'CSS', 'navigation', 'chrome', 'trustedTypes', 'speechSynthesis',
   'Image', 'Audio', 'Node', 'Element', 'Document', 'DOMParser', 'DOMMatrixReadOnly', 'FileReader', 'Worker',
   'ResizeObserver', 'IntersectionObserver', 'MutationObserver', 'AudioWorkletNode', 'AudioDecoder', 'EncodedAudioChunk', 'createImageBitmap',
   'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'URL', 'URLSearchParams', 'Headers', 'Request', 'Response',
@@ -148,8 +148,7 @@ function mentionsGlobalObject(node, scope) {
 /**
  * Returns { provides: Set, reads: Map<name, 'required'|'optional'>, windowReads: Set }.
  * provides: top-level declarations and `window.X =` assignments. reads: free identifiers, `optional`
- * when every read is a `typeof X` probe. windowReads: `window.X` reads (resolved only when a module
- * provides X, since most are browser feature probes).
+ * when every read is a `typeof X` probe. windowReads: `window.X` reads.
  */
 function analyzeSource(source) {
   const ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'script', allowHashBang: true, locations: false });
@@ -368,7 +367,10 @@ function analyzedModules(manifest) {
   return [...new Set([...manifest.bundle.modules, ...componentModules(manifest)])];
 }
 
-/** Derived `modules` section: for each module, the modules it needs and the host globals it reads. */
+/**
+ * Derived `modules` section: for each module, the modules it needs and the host globals it reads. A read of a name
+ * that no module, `host`, `external` or browser provides is undeclared, whether it is `X` or `window.X`.
+ */
 function computeModules(manifest, analyze = analyzeFile) {
   const files = analyzedModules(manifest);
   const host = manifest.host || {};
@@ -392,7 +394,9 @@ function computeModules(manifest, analyze = analyzeFile) {
     for (const name of windowReads) {
       const owners = (providers.get(name) || []).filter((owner) => owner !== file);
       owners.forEach((owner) => requires.add(owner));
-      if (!owners.length && Object.prototype.hasOwnProperty.call(host, name)) hostReads.add(name);
+      if (owners.length || isBrowserGlobal(name) || Object.prototype.hasOwnProperty.call(manifest.external || {}, name)) continue;
+      if (Object.prototype.hasOwnProperty.call(host, name)) hostReads.add(name);
+      else if (!analyze(file).provides.has(name)) undeclared.push({ file, name, kind: 'window' });
     }
     modules[file] = { requires: [...requires].sort(), hostReads: [...hostReads].sort() };
   }
@@ -477,7 +481,12 @@ function checkManifest(manifest, {
 
   const { modules, undeclared, providers } = computeModules(manifest, analyze);
   for (const { file, name, kind } of undeclared) {
-    problems.push(`${file} reads undeclared global ${name}${kind === 'optional' ? ' (typeof probe)' : ''}: provide it from a manifest module or declare it under host`);
+    problems.push(`${file} reads undeclared global ${name}${{ optional: ' (typeof probe)', window: ' (window read)' }[kind] || ''}: provide it from a manifest module or declare it under host or external`);
+  }
+  const windowReads = new Set(Object.keys(modules).flatMap((file) => [...analyze(file).windowReads]));
+  for (const name of Object.keys(manifest.external || {})) {
+    if (providers.has(name)) problems.push(`external global ${name} is provided by ${providers.get(name).join(', ')}`);
+    if (!windowReads.has(name)) problems.push(`external global ${name} is read by no manifest module`);
   }
   for (const [name, provider] of Object.entries(manifest.host || {})) {
     if (providers.has(name)) problems.push(`host global ${name} is also provided by ${providers.get(name).join(', ')}`);

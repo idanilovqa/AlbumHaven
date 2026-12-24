@@ -1,23 +1,22 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-test.beforeEach(async ({ page }) => {
-  await page.setViewportSize({ width: 1000, height: 800 });
-  await page.setContent(`<button id="before">Before</button>
-    <div id="list" style="height:340px;width:320px;overflow:auto"></div>
-    <button id="after">After</button>
-    <style>#list button { display:block; height:68px; width:100%; box-sizing:border-box; }</style>`);
-  await page.addScriptTag({ path: path.resolve(__dirname, '../../music_app/static/js/runtime/problematic-files-virtual-list.js') });
-  await page.evaluate(() => {
+async function mountList(mount) {
+  const { page, root } = await mount('ProblematicFilesList', { viewport: { width: 1000, height: 800 } });
+  await root.evaluate((element) => {
+    element.innerHTML = `<button id="before">Before</button>
+      <div id="list" style="height:340px;width:320px;overflow:auto"></div>
+      <button id="after">After</button>`;
     window.virtualList = window.ProblematicFilesVirtualList.create({
       list: document.getElementById('list'),
-      renderRow: item => `<button data-problematic-album-key="${item.key}">${item.key}</button>`,
+      renderRow: item => `<button style="display:block;height:68px;width:100%;box-sizing:border-box" data-problematic-album-key="${item.key}">${item.key}</button>`,
     });
     window.virtualList.render(Array.from({ length: 40 }, (_, index) => ({ key: `album-${index}` })), 'album-0');
   });
-});
+  return page;
+}
 
-test('scroll and resize retain focused row identity within unchanged and overlapping windows', async ({ page }) => {
+test('scroll and resize retain focused row identity within unchanged and overlapping windows', async ({ mount }) => {
+  const page = await mountList(mount);
   const row = page.locator('[data-problematic-album-key="album-3"]');
   await row.focus();
   const original = await row.elementHandle();
@@ -36,7 +35,8 @@ test('scroll and resize retain focused row identity within unchanged and overlap
   expect(await original.evaluate(element => element.isConnected && document.activeElement === element)).toBe(true);
 });
 
-test('native Tab and ShiftTab traverse past the initial window and leave at the true ends', async ({ page }) => {
+test('native Tab and ShiftTab traverse past the initial window and leave at the true ends', async ({ mount }) => {
+  const page = await mountList(mount);
   await page.locator('#before').focus();
   for (let index = 0; index < 40; index += 1) {
     await page.keyboard.press('Tab');

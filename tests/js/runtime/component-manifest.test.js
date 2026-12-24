@@ -97,6 +97,16 @@ test('an undeclared typeof probe fails', () => {
   assert.ok(checkManifest(manifest, options).some((problem) => /undeclared global ghost \(typeof probe\)/.test(problem)));
 });
 
+test('a window read nothing declares fails, and an external one that nothing reads is stale', () => {
+  const sources = { 'js/runtime/b.js': 'function useA() { return provideA() + hostThing + (window.ghost?.draw() || window.innerWidth); }' };
+  const undeclared = fixture({ sources });
+  assert.ok(checkManifest(undeclared.manifest, undeclared.options).some((problem) => /b\.js reads undeclared global ghost \(window read\)/.test(problem)));
+  const declared = fixture({ sources, manifest: { external: { ghost: 'the page' } } });
+  assert.deepEqual(checkManifest(declared.manifest, declared.options), []);
+  const stale = fixture({ manifest: { external: { ghost: 'the page' } } });
+  assert.ok(checkManifest(stale.manifest, stale.options).includes('external global ghost is read by no manifest module'));
+});
+
 test('a missing module file fails', () => {
   const { manifest, options } = fixture({ manifest: { bundle: { modules: ['js/runtime/a.js', 'js/runtime/b.js', 'js/runtime/gone.js'] } } });
   assert.ok(checkManifest(manifest, options).includes('missing module file js/runtime/gone.js'));

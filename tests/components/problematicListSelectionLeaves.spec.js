@@ -1,23 +1,44 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
 const albums = Array.from({ length: 40 }, (_, index) => ({ key: `album-${index}` }));
 
-// The Problematic Files list as the desktop dialog (a list that scrolls itself) and the phone page (a list
-// that moves with the page) draw it.
-async function mountList(page, scrollsItself) {
-  await page.setContent(`<meta name="viewport" content="width=device-width, initial-scale=1"><div style="height:120px">Header</div>
-    <div id="list" style="${scrollsItself ? 'height:340px;overflow:auto' : ''};width:320px"></div>
-    <style>body { margin: 0 } #list button { display:block; height:68px; width:100%; box-sizing:border-box; }
-      #list button.is-active { outline: 2px solid; }</style>`);
-  await page.addScriptTag({ path: path.resolve(__dirname, '../../music_app/static/js/runtime/problematic-files-virtual-list.js') });
-  await page.evaluate((items) => {
+// The Problematic Files list in the app's own Settings: the desktop dialog, whose list scrolls itself, and the
+// phone page, whose list moves with the page.
+async function mountList(mount, { viewport, scrollsItself, hasTouch = false }) {
+  const { page } = await mount('ProblematicFilesList', {
+    fixture: 'ProblematicFilesList/settings', viewport, browserContext: { hasTouch, isMobile: hasTouch },
+  });
+  await page.evaluate(({ items, own }) => {
+    const modal = document.getElementById('utility-modal');
+    modal.classList.toggle('is-mobile-page', !own);
+    modal.dataset.activeTab = 'problematic-files';
+    modal.dataset.mobileUtilityView = 'list';
+    modal.hidden = false;
+    if (!own) {
+      // The phone opens Settings as a page: the dialog moves into the page outlet, which scrolls.
+      const outlet = document.getElementById('mobile-page-outlet');
+      outlet.dataset.mobilePageKind = 'utilities';
+      outlet.hidden = false;
+      outlet.append(modal);
+      document.getElementById('mobile-page-header').hidden = false;
+      document.getElementById('shell-main-surface').classList.add('has-mobile-page');
+    }
+    const list = document.getElementById('utility-problematic-list');
+    // A row and the gap under it make the list's 68px step.
+    const rowHeight = 68 - Number.parseFloat(getComputedStyle(list).rowGap || '0');
     window.virtualList = window.ProblematicFilesVirtualList.create({
-      list: document.getElementById('list'),
-      renderRow: (item, selected) => `<button class="${selected ? 'is-active' : ''}" data-problematic-album-key="${item.key}">${item.key}</button>`,
+      list,
+      renderRow: (item, selected) => `<button style="display:block;flex:none;height:${rowHeight}px;width:100%;box-sizing:border-box" class="${selected ? 'is-active' : ''}" data-problematic-album-key="${item.key}">${item.key}</button>`,
     });
     window.virtualList.render(items, '');
-  }, albums);
+    // What the user scrolls to move the list: itself, or the nearest thing around it that scrolls.
+    window.listScroller = list;
+    const scrolls = element => /auto|scroll/.test(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight;
+    while (window.listScroller && !scrolls(window.listScroller)) window.listScroller = window.listScroller.parentElement;
+    window.listScroller ||= document.scrollingElement;
+  }, { items: albums, own: scrollsItself });
+  expect(await page.evaluate(() => window.listScroller.id === 'utility-problematic-list'), 'the list scrolls itself').toBe(scrollsItself);
+  return page;
 }
 
 const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -34,13 +55,11 @@ for (const device of [
   { name: 'phone', viewport: { width: 390, height: 844 }, scrollsItself: false, hasTouch: true },
 ]) {
   test.describe(device.name, () => {
-    test.use({ viewport: device.viewport, hasTouch: Boolean(device.hasTouch), isMobile: Boolean(device.hasTouch) });
-
-    test('the selected album leaving mid-list selects nothing and keeps the rows above where they were', async ({ page }) => {
-      await mountList(page, device.scrollsItself);
-      // The desktop list scrolls itself; the phone list moves with the page.
-      const readScroll = () => page.evaluate(own => (own ? document.getElementById('list').scrollTop : window.scrollY), device.scrollsItself);
-      await page.evaluate(own => (own ? document.getElementById('list').scrollTo(0, 680) : window.scrollTo(0, 680)), device.scrollsItself);
+    test('the selected album leaving mid-list selects nothing and keeps the rows above where they were', async ({ mount }) => {
+      const page = await mountList(mount, device);
+      const readScroll = () => page.evaluate(() => window.listScroller.scrollTop);
+      // The list's own start: on the phone page a header stands above it.
+      await page.evaluate(() => window.listScroller.scrollTo(0, 680));
       await settle(page);
       await page.evaluate(items => window.virtualList.render(items, 'album-13'), albums);
       await settle(page);

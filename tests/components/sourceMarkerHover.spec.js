@@ -1,53 +1,35 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
+const { test, expect } = require('./sdk');
 
 // Owner (sandbox2, 11-25): the Hoard / New Arrivals hover markers expand as if lagged, and their background dims to
 // grey on hover. Opening and closing must follow the marker's own width from the first frame to the last, and the
 // marker keeps its background and source-colored border while hovered.
 
-async function mountGalleryCard(page) {
-  await page.setContent(`<!doctype html><html data-appearance-mode="dark" data-library-source-icons="true">
-    <body style="margin:20px;--panel:#203040;--text:#fff;--muted:#888;--border:#64748b;--library-source-hoard:#d6a34c;--library-source-arrivals:#58bf88">
-    <main class="album-row" style="display:grid;grid-template-columns:240px"></main></body></html>`);
-  for (const file of ['runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/album-artbox-and-gallery-card.css', 'gallery-main.css', 'button-component.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ content: 'function escapeHtml(value) { return String(value ?? ""); }' });
-  // The card's source markers are the shared SmallAlert badge (owner, round 12).
-  for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
-  }
-  await page.evaluate(() => {
-    document.querySelector('main').innerHTML = buildGalleryCardHtml({
+const MOTION = { browserContext: { reducedMotion: 'no-preference' } };
+
+async function mountGalleryCard(mount) {
+  const { page, root } = await mount('GalleryCard', MOTION);
+  await root.evaluate((element) => {
+    document.documentElement.setAttribute('data-library-source-icons', 'true');
+    element.innerHTML = `<main class="album-row" style="display:grid;grid-template-columns:240px;padding:20px">${buildGalleryCardHtml({
       identity: 'card', renderKey: 'card', albumKey: 'album', title: 'Album', artist: 'Artist', year: '2026',
       trackCount: 2, lengthDisplay: '4m', displayMode: 'cards', sourceCategories: ['hoard', 'new_arrivals'],
       artboxHtml: '<span class="album-artbox album-artbox--ready" style="display:block;width:240px;height:240px">Art</span>',
-    });
+    })}</main>`;
   });
   // Hovering the card shows its markers; hovering a marker expands it.
   await page.hover('.album-card .album-card__artbox-trigger');
+  return page;
 }
 
-async function mountAlbumArtbox(page) {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.setContent(`<!doctype html><html data-appearance-mode="dark"><body style="margin:20px">
-    <section id="track-modal"><div id="track-modal-cover" class="track-modal-cover">
-    <div class="track-modal-cover-shell" style="position:relative;width:320px;height:320px;background:#345"></div></div></section></body></html>`);
-  await page.addStyleTag({ content: ':root { --library-source-hoard: #d6a34c; --library-source-arrivals: #58bf88; }' });
-  for (const file of ['runtime/alert-components.css', 'runtime/album-details-components.css', 'runtime/track-modal-and-lightbox.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");} function usesMobilePageLayout(){return false;}' });
-  for (const file of ['alert-components.js', 'gallery-main-components.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
-  }
-  await page.evaluate(() => {
-    document.querySelector('.track-modal-cover-shell').insertAdjacentHTML('beforeend',
-      buildAlbumCoverSourceMarkersHtml({ root_provenance: { categories: ['hoard', 'new_arrivals'] } }));
+async function mountAlbumArtbox(mount) {
+  const { page, root } = await mount('GalleryCard', MOTION);
+  await root.evaluate((element) => {
+    element.innerHTML = `<section id="track-modal" style="position:static"><div id="track-modal-cover" class="track-modal-cover">
+      <div class="track-modal-cover-shell" style="position:relative;width:320px;height:320px;background:#345">${
+        buildAlbumCoverSourceMarkersHtml({ root_provenance: { categories: ['hoard', 'new_arrivals'] } })}</div></div></section>`;
   });
   await page.hover('.track-modal-cover-shell');
+  return page;
 }
 
 const surfaces = {
@@ -76,10 +58,10 @@ async function widthsDuringTransition(page, selector, startTransition) {
   }, selector);
 }
 
-for (const [surface, { mount, marker }] of Object.entries(surfaces)) {
+for (const [surface, { mount: openSurface, marker }] of Object.entries(surfaces)) {
   for (const category of ['hoard', 'new_arrivals']) {
-    test(`${surface} ${category} marker widens and narrows smoothly with its own width`, async ({ page }) => {
-      await mount(page);
+    test(`${surface} ${category} marker widens and narrows smoothly with its own width`, async ({ mount }) => {
+      const page = await openSurface(mount);
       const selector = marker(category);
       const locator = page.locator(selector);
       await expect(locator).toBeVisible();
@@ -106,8 +88,8 @@ for (const [surface, { mount, marker }] of Object.entries(surfaces)) {
       }
     });
 
-    test(`${surface} ${category} marker keeps its background and border while hovered`, async ({ page }) => {
-      await mount(page);
+    test(`${surface} ${category} marker keeps its background and border while hovered`, async ({ mount }) => {
+      const page = await openSurface(mount);
       const locator = page.locator(marker(category));
       await expect(locator).toBeVisible();
       await page.waitForTimeout(400);

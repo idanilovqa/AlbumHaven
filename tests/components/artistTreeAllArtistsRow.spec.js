@@ -1,22 +1,12 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
 // FTC-GALLERY-STARTUP-005Q: the Home click found All artists detached, because a newly arrived tree and each
 // window scroll replaced the whole list. The row and its separator stay mounted; only the rows under them change.
-const repositoryRoot = path.resolve(__dirname, '../..');
-const scripts = [
-  'music_app/static/js/navigation-tree.js',
-  'music_app/static/js/runtime/view-state-helpers.js',
-  'music_app/static/js/runtime/browser-navigation-helpers.js',
-  'music_app/static/js/runtime/render-markup-helpers.js',
-];
-
-test('All artists stays mounted while the artist rows under it are replaced', async ({ page }) => {
-  const template = fs.readFileSync(path.join(repositoryRoot, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
-  await page.setContent('<div id="sidebar-list"></div><script type="text/plain" id="navigation-tree-item-template"></script>');
-  await page.locator('#navigation-tree-item-template').evaluate((element, markup) => { element.textContent = markup; }, template);
-  for (const script of scripts) await page.addScriptTag({ path: path.join(repositoryRoot, script) });
+test('All artists stays mounted while the artist rows under it are replaced', async ({ mount }) => {
+  const { page, root } = await mount('NavigationTree', {
+    modules: ['js/runtime/render-markup-helpers.js'], backend: b => b.get('/api/account/appearance/selection-accent').json({}),
+  });
+  await root.evaluate((element) => { element.innerHTML = '<div id="sidebar-list" class="navigation-tree"></div>'; });
 
   const result = await page.evaluate(() => {
     const list = document.getElementById('sidebar-list');

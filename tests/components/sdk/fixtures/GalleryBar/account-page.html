@@ -1,0 +1,3 @@
+{% from "partials/button.html" import ui_button %}
+{% from "partials/page-gallery-bar.html" import page_gallery_bar %}
+<div style="width:800px">{% call page_gallery_bar('Edit user', 'example-user', back_href='/admin/members', back_label='Back to users') %}{{ ui_button('Save') }}{% endcall %}</div>

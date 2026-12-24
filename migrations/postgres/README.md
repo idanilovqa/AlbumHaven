@@ -1056,3 +1056,18 @@ behind. The migration removes, once, the headers earlier bumps left (a library
 keeps the version of its most recently published header) and writes each
 remaining version's row. Rollback: drop the three triggers, the three functions,
 the table and the index.
+
+## 0462: Media write reservations are vacuumed after each release
+
+Migration `0462_vacuum_media_write_reservations_after_each_release.sql` sets
+`autovacuum_vacuum_threshold` and `autovacuum_vacuum_scale_factor` to 0 on
+`library.media_write_reservations`. A whole-root catch-up reserves one row
+holding every file's keys, and that row, once released, is one dead row whose
+index entries every later reservation's overlap check reads again. With the
+default settings autovacuum left the table alone until about 50 such rows had
+piled up; now one dead row is enough, so autovacuum cleans the table at its
+next visit (one minute by default), well inside the 15 minutes between two
+attempts at a failed root. Normal saves keep the table to a few small rows, so
+the visits are short, and vacuum never blocks a reservation. The migration
+changes settings only and no rows. Rollback: reset the two settings on the
+table.

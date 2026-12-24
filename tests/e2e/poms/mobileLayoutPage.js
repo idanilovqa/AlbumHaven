@@ -1169,7 +1169,8 @@ export class MobileLayoutPage {
         nameBox: box(name),
         nameLines: Math.round(name.getBoundingClientRect().height / lineHeight),
         nameCut: name.scrollWidth > name.clientWidth + 1,
-        subLine: subLine?.textContent.replace(/\s+/gu, ' ').trim() || '',
+        // Its parts as drawn, one after another: the dot between two parts is drawn by CSS, not text.
+        subLine: subLine ? [...subLine.childNodes].map((node) => node.textContent.replace(/\s+/gu, ' ').trim()).filter(Boolean).join(' ') : '',
         subLineBox: box(subLine),
         actionsBox: box(bar.querySelector('.gallery-bar__actions')),
         familyDrawn: shown(family),

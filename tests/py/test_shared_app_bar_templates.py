@@ -204,6 +204,9 @@ def test_loose_tracks_is_a_side_panel_mode_with_its_own_collections_tree(render)
     compact = shell.one(id="shell-navigation-compact")
     buttons = compact.find_all("button")
     assert buttons[0].attrs["id"] == "artist-tree-navigation-button"
+    # The collapsed side bar marks the Artists view from the first paint, as the expanded view rail does.
+    assert [button.attrs.get("aria-pressed") for button in buttons[:3]] == ["true", "false", "false"]
+    assert ["is-active" in button.attrs["class"].split() for button in buttons[:3]] == [True, False, False]
     assert [button.attrs["data-library-navigation-mode"] for button in buttons[1:3]] == ["series", "custom-collections"]
     assert not any("disabled" in button.attrs for button in buttons[1:3])
 

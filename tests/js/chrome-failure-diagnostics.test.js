@@ -28,17 +28,22 @@ test('a failed test names the exit code of the Chrome that went away, and no oth
 });
 
 // A minidump with an exception stream and one module: what Chrome's crash handler writes, in its smallest form.
-function syntheticMinidump({ code, address, base, size, name }) {
+// With `stack` it also lists two threads, the second of them the crashed one: the stack's words start at stackStart
+// and its live part at stackPointer.
+function syntheticMinidump({ code, address, base, size, name, stack, stackStart, stackPointer }) {
   const nameBytes = Buffer.from(name, 'utf16le');
   const header = 32;
   const directory = header;
-  const exception = directory + 2 * 12;
+  const exception = directory + (stack ? 3 : 2) * 12;
   const exceptionBytes = 168;
   const modules = exception + exceptionBytes;
   const moduleName = modules + 4 + 108;
-  const bytes = Buffer.alloc(moduleName + 4 + nameBytes.length);
+  const threads = moduleName + 4 + nameBytes.length;
+  const context = threads + 4 + 2 * 48;
+  const stackWords = context + 0x4d0;
+  const bytes = Buffer.alloc(stack ? stackWords + stack.length * 8 : threads);
   bytes.writeUInt32LE(0x504d444d, 0);
-  bytes.writeUInt32LE(2, 8);
+  bytes.writeUInt32LE(stack ? 3 : 2, 8);
   bytes.writeUInt32LE(directory, 12);
   bytes.writeUInt32LE(6, directory);
   bytes.writeUInt32LE(exceptionBytes, directory + 4);
@@ -56,6 +61,23 @@ function syntheticMinidump({ code, address, base, size, name }) {
   bytes.writeUInt32LE((7922 << 16) | 138, modules + 40);
   bytes.writeUInt32LE(nameBytes.length, moduleName);
   nameBytes.copy(bytes, moduleName + 4);
+  if (stack) {
+    bytes.writeUInt32LE(3, directory + 24);
+    bytes.writeUInt32LE(4 + 2 * 48, directory + 28);
+    bytes.writeUInt32LE(threads, directory + 32);
+    bytes.writeUInt32LE(2, threads);
+    bytes.writeUInt32LE(11, threads + 4);
+    const crashed = threads + 4 + 48;
+    bytes.writeUInt32LE(22, crashed);
+    bytes.writeBigUInt64LE(stackStart, crashed + 24);
+    bytes.writeUInt32LE(stack.length * 8, crashed + 32);
+    bytes.writeUInt32LE(stackWords, crashed + 36);
+    bytes.writeUInt32LE(22, exception);
+    bytes.writeUInt32LE(0x4d0, exception + 160);
+    bytes.writeUInt32LE(context, exception + 164);
+    bytes.writeBigUInt64LE(stackPointer, context + 0x98);
+    stack.forEach((word, index) => bytes.writeBigUInt64LE(word, stackWords + index * 8));
+  }
   return bytes;
 }
 
@@ -80,6 +102,51 @@ test('a crash dump is reduced to its exception, module and offset, and the dump 
   assert.deepEqual(summarizeAndRemoveDumps(path.join(directory, 'missing')), []);
 });
 
+test('a crash dump names the crashing thread\'s frames by module and offset, and nothing else its stack holds', () => {
+  const { summarizeMinidump } = require('../e2e/helpers/minidumpSummary.cjs');
+  const secret = Buffer.from('PASSWORD').readBigUInt64LE();
+  const base = 0x7ffa10000000n;
+  const dump = {
+    code: 0xC0000005, address: base + 0x10f61n, base, size: 0x4000000,
+    name: 'D:\\private folder\\ntdll.dll',
+    stackStart: 0x5000n, stackPointer: 0x5008n,
+    // Below the live stack, a return address, memory that is no address, one past the module, a second return address.
+    stack: [base + 0x99n, base + 0x1234n, secret, base + 0x4000000n, 0n, base + 0xabcden],
+  };
+  const summary = summarizeMinidump(syntheticMinidump(dump));
+  assert.deepEqual(summary.stack, ['ntdll.dll+0x1234', 'ntdll.dll+0xabcde']);
+  assert.equal(summary.offset, '0x10f61');
+  assert.deepEqual(Object.keys(summary).sort(), ['exception', 'module', 'moduleVersion', 'offset', 'stack']);
+  assert.doesNotMatch(JSON.stringify(summary), new RegExp(`private|PASSWORD|${secret}|${secret.toString(16)}`, 'u'));
+
+  // One line of a job log: a deep stack is cut, innermost frames kept.
+  const deep = summarizeMinidump(syntheticMinidump({
+    ...dump, stackPointer: 0x5000n, stack: Array.from({ length: 200 }, (_, index) => base + BigInt(index)),
+  }));
+  assert.equal(deep.stack.length, 64);
+  assert.equal(deep.stack[0], 'ntdll.dll+0x0');
+});
+
+test('the component and phone suites launch Chrome with the crash dump options of the functional suite', async () => {
+  const { chromeLoggingLaunchOptions, crashDumpLaunchOptions, removeCrashDumps } = await import('../e2e/helpers/chromeFailureDiagnostics.js');
+  const own = crashDumpLaunchOptions({ args: ['--kept'], ignoreDefaultArgs: ['--mute-audio'] });
+  const folder = own.env.BREAKPAD_DUMP_LOCATION;
+  assert.deepEqual(own.args, ['--kept']);
+  assert.deepEqual(own.ignoreDefaultArgs, ['--mute-audio', '--disable-breakpad']);
+  assert.equal(path.dirname(folder), os.tmpdir(), 'no dump is written where CI uploads files');
+  assert.equal(fs.existsSync(folder), true);
+
+  let functional;
+  await chromeLoggingLaunchOptions[0]({ launchOptions: {} }, async (options) => { functional = options; });
+  assert.equal(functional.env.BREAKPAD_DUMP_LOCATION, folder);
+  assert.deepEqual(functional.ignoreDefaultArgs, ['--disable-breakpad']);
+  assert.equal(fs.existsSync(folder), false, 'the folder goes with the worker');
+
+  const base = fs.readFileSync(path.join(__dirname, '../e2e/helpers/ownedBrowserTest.cjs'), 'utf8');
+  assert.match(base, /launchOwnedChrome\(playwright\[browserName\], crashDumpLaunchOptions\(launchOptions\)\)/u);
+  removeCrashDumps();
+});
+
 test('a shared browser that goes away in a test is reported once, and one that stays is not', async () => {
   const { watchForLostBrowser } = await import('../e2e/helpers/chromeFailureDiagnostics.js');
   const attached = [];
@@ -96,6 +163,7 @@ test('a shared browser that goes away in a test is reported once, and one that s
   assert.equal(attached.length, 1);
   assert.equal(attached[0][0], 'chrome-lost.txt');
   assert.match(attached[0][1], /^Chrome went away: \d{4}-.*\n--- browser processes ---\n/u);
+  assert.match(attached[0][1], /\n--- crash dumps \(summary only; each dump is deleted\) ---\nnone written$/u);
 
   // Lost between two tests: the next one says so.
   await watchForLostBrowser(Object.assign(new EventEmitter(), { isConnected: () => false })).attachIfLost(testInfo);

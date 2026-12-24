@@ -134,25 +134,44 @@ export function watchForLostBrowser(browser) {
         '--- browser processes ---',
         await browserProcessLog({ browserGone: true }),
         windowsEvidence(startedAt),
+        '--- crash dumps (summary only; each dump is deleted) ---',
+        crashSummaryLines(),
       ].join('\n');
       await testInfo.attach('chrome-lost.txt', { body: Buffer.from(body), contentType: 'text/plain' });
     },
   };
 }
 
+// Playwright turns Chrome's crash handler off with --disable-breakpad. With that argument gone and this folder in
+// Chrome's environment, a crash leaves a dump here. Every suite that wants one launches Chrome with these options and
+// calls removeCrashDumps when its worker ends.
+export function crashDumpLaunchOptions(launchOptions = {}) {
+  fs.mkdirSync(chromeDumpFolder, { recursive: true });
+  return {
+    ...launchOptions,
+    ignoreDefaultArgs: launchOptions.ignoreDefaultArgs === true
+      ? true
+      : [...(launchOptions.ignoreDefaultArgs || []), '--disable-breakpad'],
+    env: { ...(launchOptions.env || process.env), BREAKPAD_DUMP_LOCATION: chromeDumpFolder },
+  };
+}
+
+// A dump no failed test read (a crash after its test passed) is summarized here and goes too.
+export function removeCrashDumps() {
+  try {
+    crashSummaryLines();
+    if (fs.existsSync(chromeDumpFolder)) fs.rmSync(chromeDumpFolder, { recursive: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${error.code || error.message}\n`);
+  }
+}
+
 // A spec opts in with test.use({ launchOptions: chromeLoggingLaunchOptions }), so its browsers log to
 // chromeLogFile in a worker of their own and no other spec's browser pays for it (only test.use may replace an
 // option the project config sets), and with base.extend(chromeFailureDiagnosticsFixtures) to watch its page.
 export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
-  fs.mkdirSync(chromeDumpFolder, { recursive: true });
-  // Playwright turns Chrome's crash handler off; only this opted-in spec turns it back on.
-  const ignoreDefaultArgs = launchOptions?.ignoreDefaultArgs === true
-    ? true
-    : [...(launchOptions?.ignoreDefaultArgs || []), '--disable-breakpad'];
   await use({
-    ...launchOptions,
-    ignoreDefaultArgs,
-    env: { ...(launchOptions?.env || process.env), BREAKPAD_DUMP_LOCATION: chromeDumpFolder },
+    ...crashDumpLaunchOptions(launchOptions),
     args: [...(launchOptions?.args || []), '--enable-logging', '--v=0', `--log-file=${chromeLogFile}`],
   });
   // After a browser that went away mid-test, its child processes can still hold the log for a moment.
@@ -164,13 +183,7 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
       process.stderr.write(`[chrome-log-cleanup] ${chromeLogFile} kept: ${error.code || error.message}\n`);
     }
   }
-  // A dump no failed test read (a crash after its test passed) is summarized here and goes too.
-  try {
-    crashSummaryLines();
-    if (fs.existsSync(chromeDumpFolder)) fs.rmSync(chromeDumpFolder, { recursive: true, maxRetries: 10, retryDelay: 200 });
-  } catch (error) {
-    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${error.code || error.message}\n`);
-  }
+  removeCrashDumps();
 }, { scope: 'worker' }];
 
 export const chromeFailureDiagnosticsFixtures = {

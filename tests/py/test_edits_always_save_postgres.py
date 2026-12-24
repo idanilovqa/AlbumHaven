@@ -445,6 +445,26 @@ def _assert_blank_album_track_saved(fixture, guest):
     assert dict(row) == {"title": ALBUM, "album": "", "artist": f"Owner feat. {guest}"}, row
 
 
+def test_live_a_blank_album_save_leaves_a_stale_file_row_alone(numbered_library, monkeypatch):
+    """A path's one file row (paths are unique) that is stale is not an edit's file: the save is refused and
+    neither the row nor its track changes."""
+    fixture = numbered_library
+    _hold_background_owners(monkeypatch)
+    path = fixture.tracks[1]["path"]
+    stored = """select files.metadata as file, tracks.metadata as track, tracks.album_id, tracks.artist_id
+                from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+                where files.private_path = %s"""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(
+            "update library.local_track_files set scan_cache_stale = true where private_path = %s", (path,))
+    before = _rows(fixture, stored, (path,))
+
+    with pytest.raises(RuntimeError):
+        _blank_album_joint_artist(fixture, "Wick Guest")
+
+    assert _rows(fixture, stored, (path,)) == before
+
+
 def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_track(library, monkeypatch):
     """A blank Album on a track whose siblings all carry the same number gives no sibling evidence (the owner's
     rule, infer_blank_album_membership): the save leaves it loose, as a complete build would. Its entry keeps the

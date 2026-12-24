@@ -750,9 +750,15 @@ def test_live_no_save_request_or_watcher_event_starts_the_one_time_build(library
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from tests.py.test_problematic_albums import _watcher_pass
 
+    # state binds this function by name when it is first imported. Imported here, before the replacement, it keeps
+    # the real one after this test; first imported by the watcher pass below, it kept the replacement for the rest
+    # of the run (run 51551783736: a later start-up test got {"ready": True} back).
+    from music_app.services import state
+
     started = []
-    monkeypatch.setattr(relation_projection_postgres, "ensure_relation_projection_ready",
-                        lambda *_a, **_k: started.append("relation build") or {"ready": True})
+    for owner in (relation_projection_postgres, state):
+        monkeypatch.setattr(owner, "ensure_relation_projection_ready",
+                            lambda *_a, **_k: started.append("relation build") or {"ready": True})
     monkeypatch.setattr(gallery_projection_postgres, "initialize_gallery_membership",
                         lambda *_a, **_k: started.append("gallery build"))
 

@@ -1139,16 +1139,16 @@ class PostgresScanCacheAdapter:
         return results
 
     def write_cue_sources_in(self, connection, *, root_id: str, candidates: tuple[object, ...],
-                             missing_paths: tuple[str, ...] = ()) -> tuple[CueReconciliationResult, ...]:
+                             missing_paths: tuple[str, ...] = ()) -> tuple[tuple[CueReconciliationResult, ...], int]:
         """The CUE programs of ``candidates`` written, and the sheets at ``missing_paths`` (already resolved: gone
         from disk) marked unavailable, in the caller's transaction, which commits them: the app's own CUE sheet step
         publishes its sheet with its record and its album at once. Reads no file; a program that cannot be persisted
-        raises ValueError, so nothing of the step is kept."""
+        raises ValueError, so nothing of the step is kept. Returns the programs written and how many stored
+        programs were marked unavailable: none of either changed no library row."""
         results = tuple(self._write_cue_program_revision(connection, _prepare_cue_program_revision(root_id, candidate),
                                                          commit=False) for candidate in candidates)
-        if missing_paths:
-            _mark_missing_cue_sources(connection, root_id, sorted(missing_paths))
-        return results
+        marked = _mark_missing_cue_sources(connection, root_id, sorted(missing_paths)) if missing_paths else 0
+        return results, marked
 
     def mark_root_change_pending(self, root_identity: str) -> None:
         """Remember across a restart that a saved root change still waits for its scan."""
@@ -4243,10 +4243,10 @@ def is_scan_cache_postgres_available(config: dict[str, object] | None) -> bool:
     return bool(database_url) and psycopg is not None and callable(getattr(psycopg, "connect", None))
 
 
-def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list[str]) -> None:
+def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list[str]) -> int:
     """The CUE programs of the sheets at ``missing_paths`` (or playing media under them) marked unavailable, in the
-    caller's transaction."""
-    connection.execute(r"""
+    caller's transaction; how many were."""
+    marked = connection.execute(r"""
                     /* cue_mark_missing_sources */
                     update library.cue_programs program
                        set source_status = 'offline',
@@ -4296,6 +4296,7 @@ def _mark_missing_cue_sources(connection: Any, root_id: str, missing_paths: list
                          )
                        );
                 """, {"root_id": root_id, "missing_paths": missing_paths})
+    return max(0, int(getattr(marked, "rowcount", 0) or 0))
 
 
 def select_scan_cache_adapter(config: dict[str, object]) -> ScanCacheAdapter:

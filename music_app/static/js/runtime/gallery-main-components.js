@@ -201,6 +201,7 @@ function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
   return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
+const GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS = 5000;
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
 const GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS = 300000;
 // RFC 3229: with its held revision the poll asks for only the artists whose status changed (226).
@@ -254,10 +255,13 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
     return Promise.resolve(false);
   }
   if (galleryArtistMusicBrainzStatus.promise) return galleryArtistMusicBrainzStatus.promise;
-  // Poll quickly only while a first lookup is pending; otherwise back off.
-  const interval = galleryArtistMusicBrainzStatus.pending
-    ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
-    : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
+  // Poll quickly only while a lookup is pending, fastest for the artist whose gallery is open; otherwise back off.
+  const selectedPending = galleryArtistMusicBrainzStatus.pending
+    && getGalleryArtistMusicBrainzStatus({ artist: state.view?.selected_artist }).state === 'pending';
+  const interval = selectedPending ? GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS
+    : galleryArtistMusicBrainzStatus.pending
+      ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
+      : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
   if (!force && Date.now() - galleryArtistMusicBrainzStatus.loadedAt < interval) {
     return Promise.resolve(false);
   }
@@ -304,26 +308,7 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       const shown = typeof getGalleryMainGroups === 'function' ? getGalleryMainGroups() : [];
       if (changed.size && typeof refreshCurrentViewAfterBackgroundCompletion === 'function'
           && shown.some((group) => changed.has(galleryArtistMusicBrainzStatusKey(group?.artist)))) {
-        const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function'
-          ? captureOpenGalleryArtistInfo()
-          : null;
-        void refreshCurrentViewAfterBackgroundCompletion()
-          .then((applied) => {
-            if (!applied) return;
-            const restoreArtistInfo = () => {
-              if (openArtistInfo && typeof restoreOpenGalleryArtistInfo === 'function') {
-                restoreOpenGalleryArtistInfo(openArtistInfo);
-              } else if (typeof refreshOpenGalleryArtistInfo === 'function') {
-                refreshOpenGalleryArtistInfo();
-              }
-            };
-            if (typeof scheduleBrowserAnimationFrame === 'function') {
-              scheduleBrowserAnimationFrame(restoreArtistInfo);
-            } else {
-              restoreArtistInfo();
-            }
-          })
-          .catch(() => {});
+        void refreshCurrentViewAfterBackgroundCompletion().catch(() => {});
       }
       return true;
     })

@@ -877,6 +877,15 @@ function pageOwnsViewRequestInFlight() {
     && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
 }
 
+// An open artist information panel shows the view it was opened over: every applied background refresh redraws it,
+// also one opened while the refresh ran, once the refresh's own layout movement has settled.
+function redrawArtistInfoAfterRefresh(openArtistInfo) {
+  scheduleBrowserAnimationFrame(() => {
+    if (openArtistInfo) restoreOpenGalleryArtistInfo(openArtistInfo);
+    else if (typeof refreshOpenGalleryArtistInfo === 'function') refreshOpenGalleryArtistInfo();
+  });
+}
+
 // replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
 // copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
 // A request the user started is never replaced.
@@ -895,13 +904,17 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       return false;
     }
     const originatingRevision = readViewStateRevision();
+    const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function' ? captureOpenGalleryArtistInfo() : null;
     const refreshApplied = await fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view), { rootFullPayload: true }), false, {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
     });
-    if (refreshApplied) return true;
+    if (refreshApplied) {
+      redrawArtistInfoAfterRefresh(openArtistInfo);
+      return true;
+    }
     if (
       readViewStateRevision() === originatingRevision
       || state.busy

@@ -21,6 +21,8 @@ EVENTS = {
     "file_move": "MusicBrainz files moved",
     "file_remove": "MusicBrainz broken files removed",
     "file_split": "MusicBrainz file split",
+    # A conversion of rare lossless files is the library's own change, not one MusicBrainz proposed.
+    "files_convert": "Files converted",
     "cue_sheet_write": "MusicBrainz CUE sheet written",
     "cue_sheet_replace": "MusicBrainz CUE sheet replaced",
     "cue_sheet_write_undo": "MusicBrainz CUE sheet removed",
@@ -67,6 +69,11 @@ def file_names(paths: Iterable[object]) -> list[str]:
 def move_text(moves: Iterable[tuple[object, object]]) -> str:
     """Each moved file as "name → the folder it moved into" (folder names only)."""
     return "; ".join(f"{_name(source)} → {_name(ntpath.dirname(str(target)))}" for source, target in moves)
+
+
+def conversion_text(folder: object, count: int, made: str) -> str:
+    """A file-by-file conversion as "album folder: 3 files → FLAC" (the folder by its name only)."""
+    return f"{_name(folder)}: {int(count)} {'file' if int(count) == 1 else 'files'} → {str(made).upper()}"
 
 
 def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] = (), message: str = "",

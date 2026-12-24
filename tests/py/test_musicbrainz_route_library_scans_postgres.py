@@ -109,7 +109,12 @@ class _MusicBrainzLibrary(_Library):
                       album=album, tracknumber=str(track))
             self.combined.append([part["path"] for part in parts])
             found += parts
-        found += [*info, one_file]
+        # An album whose songs are separate files in a rare lossless format, for its conversion's dialog.
+        rare = [entry(f"Rare Artist/Rare Album/{track:02d}.wv", artist="Rare Artist", album="Rare Album")
+                for track in (1, 2)]
+        for track, item in enumerate(rare, start=1):
+            item.update(track_number=track, title=f"Rare Song {track}")
+        found += [*info, one_file, *rare]
         for item in found:
             item["album_artist"] = item["artist"]
         return found
@@ -122,6 +127,7 @@ class _MusicBrainzLibrary(_Library):
             self.split_key = self._key(connection, "Undecided Album")
             self.info_key = self._key(connection, "Info Album")
             self.one_file_key = self._key(connection, "One File Album")
+            self.rare_key = self._key(connection, "Rare Album")
             self.artist_id = connection.execute(
                 "select artist_id from library.local_albums where id = %s", (self.album_id,)).fetchone()["artist_id"]
             self._add_release_decisions(connection)
@@ -469,6 +475,11 @@ def _split_plan(library) -> None:
     assert len(plan["parts"]) == 3
 
 
+def _convert_plan(library) -> None:
+    plan = library.json("GET", "/api/musicbrainz/corrections/convert-plan", query={"album_key": library.rare_key})
+    assert [file["new_name"] for file in plan["files"]] == ["01.flac", "02.flac"], plan
+
+
 def _written_cue(library) -> None:
     sheet, content = Path(library.one_file).with_suffix(".cue"), b'FILE "one file.flac" WAVE\r\n'
     sheet.write_bytes(content)
@@ -555,6 +566,7 @@ GROUPS = {
     "files": {
         "py:routes/musicbrainz_corrections_asgi.py#get_history_undo": (_nothing, _history_undo),
         "py:routes/musicbrainz_corrections_asgi.py#get_split_plan": (_undecided_one_file, _split_plan),
+        "py:routes/musicbrainz_corrections_asgi.py#get_convert_plan": (_nothing, _convert_plan),
         "py:routes/musicbrainz_corrections_asgi.py#undo_written_cue": (_written_cue, _undo_cue),
         "py:routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders": (_combinable, _combine),
     },

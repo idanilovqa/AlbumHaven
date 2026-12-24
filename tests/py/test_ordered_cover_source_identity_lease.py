@@ -98,13 +98,24 @@ def test_a_lease_that_fails_after_the_first_pass_waits_for_its_retry_instead_of_
     ]
 
 
-def test_an_owner_that_cannot_lease_at_all_stops_as_before():
+def test_an_owner_that_cannot_lease_at_start_says_so_and_retries_like_any_later_failure(caplog):
+    leases = _Leases()
+    refused = []
+
     def connect():
-        raise RuntimeError("the database is unavailable")
+        if not refused:
+            refused.append(True)
+            raise RuntimeError("the database is unavailable")
+        return leases
 
+    ran = []
     owner = sources.OrderedCoverSourceIdentityOwner({}, progress=lambda fields: None, connect=connect)
-    owner._stop = _Waits(_Leases(), 5)
+    owner._stop = _Waits(leases, 2)
+    owner.run_pass = lambda connection: ran.append("pass")
 
-    owner._run()
+    with caplog.at_level("ERROR", logger="music_app"):
+        owner._run()
 
-    assert [seconds for seconds, _open in owner._stop.seen] == [0.0]
+    assert ran == ["pass"]
+    assert [seconds for seconds, _open in owner._stop.seen] == [0.0, sources.FAILED_RETRY_SECONDS, sources.IDLE_SECONDS]
+    assert [record.levelname for record in caplog.records] == ["ERROR"]

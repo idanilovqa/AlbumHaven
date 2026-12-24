@@ -1,0 +1,33 @@
+{# The document one mounted component lives in: the page's own stylesheets in the page's order with the
+   real partials its head includes, the pinned fonts, then the component's production modules, deferred as the app's
+   are. #}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="album-haven-version" content="{{ app_version }}">
+  <title>{{ component }}</title>
+  <link rel="icon" href="data:,">
+  <style>
+    {% for family in font_families %}
+    @font-face { font-family: "{{ family }}"; font-weight: 100 500; src: url("/__component-sdk/fonts/Roboto-Regular.ttf"); }
+    @font-face { font-family: "{{ family }}"; font-weight: 600 900; src: url("/__component-sdk/fonts/Roboto-Bold.ttf"); }
+    {% endfor %}
+    {# The root stands between <body> and the component. The app hands the panel's width from parent to child
+       (app-chrome.css registers it as not inherited), so the root hands it on as <body> does. #}
+    [data-component-root] { display: contents; --compact-rail-width: inherit; }
+  </style>
+  {% for entry in head %}
+  {% if entry.partial %}{% include entry.partial %}{% else %}<link rel="stylesheet" href="{{ entry.href }}">{% endif %}
+  {% endfor %}
+</head>
+<body>
+  {% set fixture_html %}{% if fixture_template %}{% include fixture_template %}{% endif %}{% endset %}
+  <div data-component-root>{{ fixture_html }}</div>
+  {# The library document's gallery scroller, which virtual-artist-grid.js binds to as it loads, unless the fixture
+     draws its own. #}
+  {% if "js/runtime/virtual-artist-grid.js" in modules and 'id="albums-scroll"' not in fixture_html %}<div id="albums-scroll" hidden></div>{% endif %}
+  {% for script in scripts %}<script src="{{ script }}" defer></script>{% endfor %}
+</body>
+</html>

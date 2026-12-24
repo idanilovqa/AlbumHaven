@@ -1,14 +1,8 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
 // Owner (2026-11-18, 2026-11-22 "labels cut off"): labels stop before the buttons and none is ever cut, also
 // when a button appears after the header was first measured. Owner (2026-12-01): "no fat dots between genre labels":
 // one fat dot before the first shown genre, none between genres, and none left by a dropped genre.
-const root = path.join(__dirname, '..', '..');
-const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/gallery-main-interactions.js'), 'utf8');
-const start = source.indexOf('function syncGalleryBarNameFit(');
-const fitSource = source.slice(start, source.indexOf('\n}', start) + 2);
 
 const genres = ['post-rock', 'math rock', 'instrumental']
   .map((genre) => `<span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${genre}</span></span>`)
@@ -25,13 +19,9 @@ const header = (buttons) => `<main class="shell-main-surface" style="display:blo
     <div class="gallery-bar__actions">${'<button class="gallery-action-button" aria-label="Action">A</button>'.repeat(buttons)}</div>
   </header></main>`;
 
-async function labels(page, { width, buttons, addLater = 0 }) {
-  await page.setViewportSize({ width, height: 844 });
-  await page.setContent(`<!doctype html><html><body style="margin:0">${header(buttons)}</body></html>`);
-  for (const file of ['base.css', 'app-chrome.css', 'button-component.css', 'gallery-main.css', 'mobile-layout.css']) {
-    await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
-  }
-  await page.addScriptTag({ content: fitSource });
+async function labels(mount, { width, buttons, addLater = 0 }) {
+  const { page, root } = await mount('GalleryBar', { modules: ['js/runtime/gallery-main-interactions.js'], viewport: { width, height: 844 } });
+  await root.evaluate((element, markup) => { element.innerHTML = markup; }, header(buttons));
   return page.evaluate(async (extra) => {
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const bar = document.querySelector('[data-gallery-bar]');
@@ -58,8 +48,8 @@ async function labels(page, { width, buttons, addLater = 0 }) {
 
 for (const width of [320, 360, 390, 412, 430, 600]) {
   for (const buttons of [2, 3, 4]) {
-    test(`no artist label is cut beside ${buttons} buttons at ${width}px`, async ({ page }) => {
-      const seen = await labels(page, { width, buttons });
+    test(`no artist label is cut beside ${buttons} buttons at ${width}px`, async ({ mount }) => {
+      const seen = await labels(mount, { width, buttons });
       expect(seen.cut).toEqual([]);
       expect(seen.shown[0]).toBe('8 albums');
       expect(seen.dots, 'one fat dot, before the first shown genre only')
@@ -68,12 +58,12 @@ for (const width of [320, 360, 390, 412, 430, 600]) {
   }
 }
 
-test('a button that appears after the first measurement refits the labels', async ({ page }) => {
-  expect((await labels(page, { width: 430, buttons: 1, addLater: 3 })).cut).toEqual([]);
+test('a button that appears after the first measurement refits the labels', async ({ mount }) => {
+  expect((await labels(mount, { width: 430, buttons: 1, addLater: 3 })).cut).toEqual([]);
 });
 
-test('every label still shows where there is room', async ({ page }) => {
-  const seen = await labels(page, { width: 700, buttons: 2 });
+test('every label still shows where there is room', async ({ mount }) => {
+  const seen = await labels(mount, { width: 700, buttons: 2 });
   expect(seen.shown).toEqual(['8 albums', 'United Kingdom', 'post-rock', 'math rock', 'instrumental']);
   expect(seen.dots, 'no fat dot between genres').toEqual(['gallery-bar__artist-genres::before']);
 });

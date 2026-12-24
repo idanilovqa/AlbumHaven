@@ -1,0 +1,207 @@
+[
+  {
+    "id": "HR-01",
+    "category": "placement",
+    "regression": "An alert's close X sits outside the alert.",
+    "fix": "5801f7704",
+    "origin": "acceptance report",
+    "failure": "close X while the alert is collapsed",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/alert-components.js",
+        "find": "  const content = `<span class=\"small-alert__icon\">${iconHtml}</span><span class=\"small-alert__text\">${escapeAlertHtml(message)}</span>${dismissHtml}`;",
+        "replace": "  const content = `<span class=\"small-alert__icon\">${iconHtml}</span><span class=\"small-alert__text\">${escapeAlertHtml(message)}</span>`;"
+      },
+      {
+        "file": "music_app/static/js/runtime/alert-components.js",
+        "find": "  return `<span class=\"${classes}\" role=\"status\" aria-label=\"${escapeAlertHtml(message)}\" data-small-alert=\"${severity}\"${focusable}>${content}</span>`;",
+        "replace": "  return `<span class=\"${classes}\" role=\"status\" aria-label=\"${escapeAlertHtml(message)}\" data-small-alert=\"${severity}\"${focusable}>${content}</span>${dismissHtml}`;"
+      }
+    ]
+  },
+  {
+    "id": "HR-02",
+    "category": "scrolling",
+    "regression": "A stale scrollbar and scroll position stay in an empty artist rail.",
+    "fix": "8efa56fc6",
+    "origin": "acceptance report",
+    "failure": "the pending rail has no stale scroll height or position",
+    "edits": [
+      {
+        "file": "music_app/static/css/navigation-tree.css",
+        "find": ".navigation-tree[data-navigation-tree-pending] { display: none; }",
+        "replace": ".navigation-tree[data-navigation-tree-pending] { visibility: hidden; }"
+      }
+    ]
+  },
+  {
+    "id": "HR-03",
+    "category": "truncation and width",
+    "regression": "Long track credits stop panning, so their ends cannot be read.",
+    "fix": "4f93c93b3",
+    "origin": "regression from history, not owner-reported",
+    "failure": "the credit has a running pan",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/album-track-table.js",
+        "find": "      if (motion?.overflowing) applyRunningLineMotion(row, motion);\n      else clearRunningLineMotion(row);",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-04",
+    "category": "focus",
+    "regression": "A bare close button's focus outline fades in from the text color.",
+    "fix": "f673dc585",
+    "origin": "regression from history, not owner-reported",
+    "failure": "unfocused outline colour",
+    "edits": [
+      {
+        "file": "music_app/static/css/button-component.css",
+        "find": "  outline-style: none;",
+        "replace": "  outline: none;"
+      }
+    ]
+  },
+  {
+    "id": "HR-05",
+    "category": "stale state",
+    "regression": "Credits that arrive late move the rows below them.",
+    "fix": "2bb5865e6",
+    "origin": "regression from history, not owner-reported",
+    "failure": "movement over",
+    "edits": [
+      {
+        "file": "music_app/static/css/runtime/album-track-table.css",
+        "find": ".album-track-table:not([data-density='default']) .album-track-table__row--secondary [data-cdt-column=\"title\"] {\n  display: flex;\n  align-items: center;\n  max-block-size: 28px;\n}",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-06",
+    "category": "placement",
+    "regression": "The phone's idle player label sits under Play instead of beside it.",
+    "fix": "b69c51c44",
+    "origin": "acceptance report",
+    "failure": "the label is centred beside Play",
+    "edits": [
+      {
+        "file": "music_app/static/css/mobile-layout.css",
+        "find": "  .global-player.is-empty:not(.is-playing-elsewhere) .player-elsewhere-overlay { padding-inline-end: 74px; }",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-07",
+    "category": "placement",
+    "regression": "A one-cover artbox shows its front art larger than the stack beside it.",
+    "fix": "ce088ac67",
+    "origin": "acceptance report",
+    "failure": "both artboxes show the same front square",
+    "edits": [
+      {
+        "file": "music_app/static/css/runtime/track-modal-and-lightbox.css",
+        "find": "    box-sizing: border-box;\n    padding: 12px 16px;\n",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-08",
+    "category": "scrolling",
+    "regression": "A cleared search does not reveal the loose track it found.",
+    "fix": "d56c090cf",
+    "origin": "acceptance report",
+    "failure": "the found track is in view",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/modal-and-overlay-helpers.js",
+        "find": "    if (foundPath) startLooseTracksFoundFlash(foundPath);\n    else if",
+        "replace": "    if"
+      }
+    ]
+  },
+  {
+    "id": "HR-09",
+    "category": "truncation and width",
+    "regression": "The phone navigation rail takes more than 75% of the screen.",
+    "fix": "b0d14770e",
+    "origin": "acceptance report",
+    "failure": "the rail is at most 75% of the screen",
+    "edits": [
+      {
+        "file": "music_app/static/css/mobile-layout.css",
+        "find": "    width: min(320px, 75vw);\n    min-width: min(320px, 75vw);\n    max-width: min(320px, 75vw);\n",
+        "replace": "    width: min(320px, calc(100vw - 56px));\n    min-width: min(320px, calc(100vw - 56px));\n    max-width: min(320px, calc(100vw - 56px));\n"
+      }
+    ]
+  },
+  {
+    "id": "HR-10",
+    "category": "focus",
+    "regression": "A drawer redraw drops keyboard focus from the notification just reached.",
+    "fix": "de4bb068c",
+    "origin": "acceptance report",
+    "failure": "the notification keeps keyboard focus",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js",
+        "find": "  restoreCoverLookupDrawerTaskFocus(body, focusedTaskId);\n",
+        "replace": ""
+      },
+      {
+        "file": "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js",
+        "find": "  restoreCoverLookupDrawerFocus(body, focus);\n",
+        "replace": ""
+      }
+    ]
+  },
+  {
+    "id": "HR-11",
+    "category": "stale state",
+    "regression": "Stepping the second artbox redrew the album cover, which blanked and loaded again. Put back into today's code, the step does nothing: the second artbox keeps showing its first picture.",
+    "fix": "df5167abd",
+    "origin": "acceptance report",
+    "failure": "the second artbox steps",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/tag-editor-and-optimistic-updates.js",
+        "find": "  if (coverOnly && coverArtbox) {",
+        "replace": "  if (false) {"
+      }
+    ]
+  },
+  {
+    "id": "HR-12",
+    "category": "stale state",
+    "regression": "A long press marks an earlier cover, not the pressed one.",
+    "fix": "09a77fb63",
+    "origin": "acceptance report",
+    "failure": "the pressed cover is the one checkmark",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js",
+        "find": "    if (typeof options.chooseSingle === 'function') {",
+        "replace": "    if (false) {"
+      }
+    ]
+  },
+  {
+    "id": "HR-13",
+    "category": "reply order",
+    "regression": "A cover save's answer drops the open release's second artbox.",
+    "fix": "1aa84d245",
+    "origin": "acceptance report",
+    "failure": "the second artbox stays after the save",
+    "edits": [
+      {
+        "file": "music_app/static/js/runtime/utility-list-builders.js",
+        "find": "  if (options.coverFields) {",
+        "replace": "  if (false) {"
+      }
+    ]
+  }
+]

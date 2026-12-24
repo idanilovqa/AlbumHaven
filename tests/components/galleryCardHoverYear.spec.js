@@ -1,24 +1,13 @@
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const path = require('path');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.resolve(__dirname, '../..');
-const componentUrl = 'http://gallery-card-hover-year.test/';
-
-test('art-only Gallery glow centers meet the hover-frame gap endpoints', async ({ page }) => {
-  await page.route(componentUrl, route => route.fulfill({
-    contentType: 'text/html; charset=utf-8',
-    body: `<!doctype html>
-      <html>
-        <body style="margin: 40px">
-          <section class="album-card" data-gallery-display="covers" data-gallery-release-year="2009"
-            style="position: relative; width: 200px; height: 200px">
-            <span class="gallery-card__hover-year" aria-hidden="true">2009</span>
-          </section>
-        </body>
-      </html>`,
-  }));
-  await page.goto(componentUrl);
-  await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/gallery-main.css') });
+test('art-only Gallery glow centers meet the hover-frame gap endpoints', async ({ mount }) => {
+  const { page, root } = await mount('GalleryCard');
+  await root.evaluate((element) => {
+    element.innerHTML = `<div class="album-row" style="display:grid;grid-template-columns:200px;padding:40px">${buildGalleryCardHtml({
+      identity: 'card', renderKey: 'card', albumKey: 'album', title: 'Album', artist: 'Artist', year: '2009', displayMode: 'covers',
+      artboxHtml: '<span class="album-artbox album-artbox--ready" style="display:block;width:200px;height:200px">Art</span>',
+    })}</div>`;
+  });
 
   const card = page.locator('.album-card');
   await card.hover();
@@ -34,7 +23,8 @@ test('art-only Gallery glow centers meet the hover-frame gap endpoints', async (
     const after = getComputedStyle(element, '::after');
     const number = value => Number.parseFloat(value);
     const gap = number(getComputedStyle(element.parentElement).getPropertyValue('--gallery-year-gap'));
-    const frameTopStrokeCenter = card.top + number(frame.top) + number(frame.borderTopWidth) / 2;
+    // The frame is placed inside the card's own border.
+    const frameTopStrokeCenter = card.top + element.parentElement.clientTop + number(frame.top) + number(frame.borderTopWidth) / 2;
     return {
       frameTopStrokeCenter,
       leftGlow: {

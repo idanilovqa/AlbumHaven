@@ -1,18 +1,9 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
-
-test('alert removal action stays in place when hovered and accepts an edge click', async ({ page }) => {
-  await page.setContent('<!doctype html><html><body></body></html>');
-  for (const file of ['button-component.css', 'runtime/alert-components.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  for (const file of ['button-component.js', 'runtime/markup-format-helpers.js', 'runtime/alert-components.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
-  }
-  await page.evaluate(() => {
-    document.body.innerHTML = buildOnPageAlertHtml({
+test('alert removal action stays in place when hovered and accepts an edge click', async ({ mount }) => {
+  const { page, root } = await mount('OnPageAlert');
+  await root.evaluate((element) => {
+    element.innerHTML = buildOnPageAlertHtml({
       severity: 'warning',
       message: 'Album files are missing.',
       actionsHtml: ButtonComponent.renderButton({ label: 'Remove from library' }),
@@ -32,18 +23,9 @@ test('alert removal action stays in place when hovered and accepts an edge click
   await expect(page.locator('#result')).toHaveText('Removal requested');
 });
 
-test('bare lightbox close has no pointer outline and retains its keyboard focus ring', async ({ page }) => {
-  await page.setContent('<!doctype html><html><body style="--lightbox-control-accent: #72baff"></body></html>');
-  for (const file of ['button-component.css', 'runtime/track-modal-and-lightbox.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
-  await page.addScriptTag({ path: path.join(staticRoot, 'js/button-component.js') });
-  await page.evaluate(() => {
-    document.body.innerHTML = ButtonComponent.renderActionButton({
-      ariaLabel: 'Close full-screen cover', presentation: 'bare',
-      icon: 'close', className: 'image-lightbox-close',
-    });
-  });
+test('bare lightbox close has no pointer outline and retains its keyboard focus ring', async ({ mount }) => {
+  const { page } = await mount('ActionButton', { fixture: 'ActionButton/lightbox' });
+  await page.locator('#image-lightbox').evaluate((element) => { element.hidden = false; });
   const close = page.getByRole('button', { name: 'Close full-screen cover', exact: true });
   await expect(close).toHaveCSS('outline-style', 'none');
   await page.keyboard.press('Tab');

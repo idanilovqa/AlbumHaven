@@ -1,7 +1,5 @@
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const path = require('node:path');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.resolve(__dirname, '../..');
 const artist = 'Transatlantic with Neal Morse and Mike Portnoy and Roine Stolt and Pete Trewavas';
 
 async function readTextBounds(card, text) {
@@ -22,19 +20,11 @@ async function readTextBounds(card, text) {
 }
 
 for (const width of [320, 390]) {
-  test(`mobile Gallery year stays visible and stationary while its artist pans at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 760 });
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await page.setContent('<!doctype html><html><body><main class="fixture"></main></body></html>');
-    for (const file of ['runtime/base-layout.css', 'runtime/running-line.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'mobile-layout.css']) {
-      await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css', file) });
-    }
-    await page.addStyleTag({ content: '.fixture { margin: 16px; width: calc((100vw - 44px) / 2); } .fixture > .album-card { width: 100%; }' });
-    for (const file of ['markup-format-helpers.js', 'gallery-main-components.js', 'running-line.js', 'compact-player-helpers.js', 'mobile-navigation.js', 'gallery-card-component.js']) {
-      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
-    }
-    await page.evaluate(artistName => {
-      const root = document.querySelector('.fixture');
+  test(`mobile Gallery year stays visible and stationary while its artist pans at ${width}px`, async ({ mount }) => {
+    const { page, root } = await mount('GalleryCard', { viewport: { width, height: 760 }, browserContext: { reducedMotion: 'no-preference' } });
+    await root.evaluate((element, artistName) => {
+      element.innerHTML = '<main class="fixture" style="margin:16px;width:calc((100vw - 44px) / 2)"></main>';
+      const root = element.firstElementChild;
       root.innerHTML = buildGalleryCardHtml({
         identity: 'motion-fixture', albumKey: 'motion-fixture', displayMode: 'cards',
         title: 'SMPTe', artist: artistName, year: '2000', trackCount: 5, lengthDisplay: '1h 17m',

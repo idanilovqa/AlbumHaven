@@ -1,19 +1,15 @@
-const path = require('node:path');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const staticRoot = path.resolve(__dirname, '../../music_app/static');
-
-test('mobile artist info sits at the bottom without an anchored trigger outline', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.setContent(`
+test('mobile artist info sits at the bottom without an anchored trigger outline', async ({ mount }) => {
+  const { page, root } = await mount('ArtistInfoOverlay', { viewport: 'phone', browserContext: { reducedMotion: 'no-preference' } });
+  await root.evaluate((element) => {
+    element.innerHTML = `
     <button class="gallery-info-button trigger-anchor-open" aria-expanded="true" aria-label="Artist info">i</button>
     <section class="artist-info-overlay is-mobile-artist-dialog" role="dialog" aria-label="Artist information">
       <button class="mobile-artist-info-close" aria-label="Close artist information">×</button>
       <div class="artist-info-overlay__body"><h2>Northlight</h2>${'<p>Artist biography.</p>'.repeat(60)}</div>
-    </section>`);
-  for (const file of ['gallery-main.css', 'runtime/trigger-anchor.css', 'mobile-layout.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-  }
+    </section>`;
+  });
   const sheet = page.getByRole('dialog');
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole('heading', { name: 'Northlight' })).toBeVisible();

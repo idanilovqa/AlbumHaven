@@ -1,20 +1,10 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { test, expect } = require('./sdk');
 
-const repositoryRoot = path.join(__dirname, '..', '..');
-
-async function mountGallery(page, { artist, albums, singleArtist = false }) {
-  await page.setContent('<main id="gallery-fixture"></main>');
-  await page.evaluate(() => {
-    window.escapeHtml = value => String(value ?? '').replaceAll('&', '&amp;')
-      .replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  });
-  await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const filename of ['alert-components.js', 'album-artbox.js', 'gallery-main-components.js', 'gallery-card-component.js']) {
-    await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', filename) });
-  }
-  await page.evaluate(({ artist, albums, singleArtist }) => {
+async function mountGallery(mount, { artist, albums, singleArtist = false }) {
+  const { page, root } = await mount('GalleryCard');
+  await root.evaluate((element, { artist, albums, singleArtist }) => {
     const cards = albums.map((album, index) => buildGalleryCardHtml({
       identity: `card-${index}`, renderKey: `card-${index}`, albumKey: `album-${index}`,
       albumVersionKey: `version-${index}`, albumFallback: '{}',
@@ -25,17 +15,17 @@ async function mountGallery(page, { artist, albums, singleArtist = false }) {
       ? `<header data-gallery-bar-instance="gallery" data-gallery-context-kind="single-artist">${buildGalleryBarHtml({ contextKind: 'single-artist', artist, albumCount: albums.length })}</header>`
       : '';
     const heading = singleArtist ? '' : buildFamilyArtistHeaderHtml({ artist, albumCount: albums.length });
-    document.getElementById('gallery-fixture').innerHTML = `${header}<div id="artist-groups"><section class="artist-section">${heading}<div class="album-row">${cards}</div></section></div>`;
+    element.innerHTML = `${header}<div id="artist-groups"><section class="artist-section">${heading}<div class="album-row">${cards}</div></section></div>`;
   }, { artist, albums, singleArtist });
-  const { GalleryPage } = await import(pathToFileURL(path.join(repositoryRoot, 'tests/e2e/poms/galleryPage.js')).href);
+  const { GalleryPage } = await import(pathToFileURL(path.join(__dirname, '../e2e/poms/galleryPage.js')).href);
   return new GalleryPage(page);
 }
 
 for (const singleArtist of [false, true]) {
-  test(`production card identities keep exact years with ${singleArtist ? 'gallery header' : 'artist section'}`, async ({ page }) => {
+  test(`production card identities keep exact years with ${singleArtist ? 'gallery header' : 'artist section'}`, async ({ mount }) => {
     const artist = 'A · B Ensemble';
     const title = 'Two Track Rarity Fixture';
-    const gallery = await mountGallery(page, {
+    const gallery = await mountGallery(mount, {
       artist, singleArtist,
       albums: [{ title, year: '2026' }, { title, year: '2025' }],
     });
@@ -57,8 +47,8 @@ for (const singleArtist of [false, true]) {
   });
 }
 
-test('production card metadata distinguishes numeric artists, unknown years, and absent artists', async ({ page }) => {
-  const gallery = await mountGallery(page, {
+test('production card metadata distinguishes numeric artists, unknown years, and absent artists', async ({ mount }) => {
+  const gallery = await mountGallery(mount, {
     artist: '1966',
     albums: [
       { title: 'Undated', year: '' },

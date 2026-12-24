@@ -1,0 +1,9 @@
+{% from "partials/button.html" import action_button %}
+{% from "partials/gallery-bar.html" import gallery_bar %}
+{% from "partials/page-gallery-bar.html" import page_gallery_bar %}
+<main class="shell-main-surface" style="display:block">
+  {% call gallery_bar('Gallery', '6105 artists · 14755 albums', instance='gallery', mobile_layout='mobile-primary', gallery_context=true) %}<button class="gallery-action-button" type="button" aria-label="View">V</button>{% endcall %}
+  {% call page_gallery_bar('Users & access', 'Local Library', desktop_back=true) %}{% call action_button('Invite') %}+{% endcall %}{% endcall %}
+  {{ page_gallery_bar('Settings', 'Your account', back_href='') }}
+  {{ page_gallery_bar('Appearance', 'Your account', back_href='/settings', back_label='Back to Settings', desktop_back=false) }}
+</main>

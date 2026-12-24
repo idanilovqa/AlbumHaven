@@ -1,5 +1,5 @@
 {
-  "$comment": "What production loads for each UI component, and the global dependencies between runtime modules. Hand-maintained: bundle.modules (load order), host, and each component's templates, modules and selectors. Derived (node scripts/component-manifest.cjs --write): modules and each component's css and reads. Checked by tests/js/runtime/component-manifest.test.js.",
+  "$comment": "What production loads for each UI component, and the global dependencies between runtime modules. Hand-maintained: bundle.modules (load order), host (globals of app scripts outside the manifest), external (values the page or the Android app sets), and each component's templates, modules and selectors. Derived (node scripts/component-manifest.cjs --write): modules and each component's css and reads. Checked by tests/js/runtime/component-manifest.test.js.",
   "bundle": {
     "modules": [
       "js/runtime/session-csrf-fetch.js",
@@ -104,7 +104,25 @@
     ]
   },
   "host": {
-    "UnfoldingActionButton": "js/unfolding-action-button.js"
+    "UnfoldingActionButton": "js/unfolding-action-button.js",
+    "AlbumHavenAppCopy": "js/app-copy.js",
+    "AlbumHavenAppearance": "js/appearance-backgrounds.js",
+    "AlbumHavenCapabilities": "js/capability-ui.js",
+    "AlbumHavenClientLayout": "js/client-device-preferences.js",
+    "AlbumHavenDevicePreferences": "js/client-device-preferences.js",
+    "AlbumHavenReturnPlace": "js/return-place.js",
+    "AlbumHavenSelectionAccent": "js/selection-accent.js",
+    "AlbumHavenSettingsNavigation": "js/settings-navigation.js",
+    "AlbumHavenStartupProgress": "js/startup-progress.js",
+    "AlbumHavenSurfaceDismissal": "js/surface-dismissal.js"
+  },
+  "external": {
+    "AlbumHavenBridge": "the Android app",
+    "__ALBUM_HAVEN_BOOTSTRAP_PAYLOAD__": "index.html",
+    "__ALBUM_HAVEN_PLAYBACK_ALLOWED_ACTIONS__": "index.html",
+    "__ALBUM_HAVEN_RUNTIME_ASSET_VERSION__": "index.html",
+    "__ALBUM_HAVEN_STARTUP_MARKS__": "app.js",
+    "__ALBUM_HAVEN_UTILITY_ALLOWED_ACTIONS__": "index.html"
   },
   "components": {
     "Button": {
@@ -179,6 +197,15 @@
         "css/mobile-layout.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -251,6 +278,15 @@
         "css/search-input.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -345,6 +381,15 @@
         "css/search-input.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -377,6 +422,15 @@
         "css/runtime/album-track-table.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -397,6 +451,15 @@
         "css/runtime/utilities.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -414,6 +477,15 @@
         "css/runtime/track-modal-and-lightbox.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -433,6 +505,15 @@
         "css/runtime/track-modal-and-lightbox.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -449,6 +530,15 @@
         "css/mobile-layout.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -466,6 +556,15 @@
         "css/runtime/trigger-anchor.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -484,6 +583,15 @@
         "css/runtime/trigger-anchor.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -502,6 +610,15 @@
         "css/runtime/trigger-anchor.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -518,6 +635,15 @@
         "css/mobile-layout.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -533,6 +659,15 @@
         "css/gallery-main.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -549,6 +684,15 @@
         "css/runtime/non-album-and-player.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -565,6 +709,15 @@
         "css/scrollbar.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -586,6 +739,15 @@
         "css/runtime/non-album-and-player.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -604,6 +766,15 @@
         "css/runtime/non-album-and-player.css"
       ],
       "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
         "UnfoldingActionButton"
       ]
     },
@@ -621,6 +792,59 @@
         "css/runtime/utilities.css"
       ],
       "reads": []
+    },
+    "Spinner": {
+      "templates": [
+        "partials/overlay-shells.html"
+      ],
+      "modules": [],
+      "selectors": [
+        "ui-spinner"
+      ],
+      "css": [
+        "css/runtime/base-layout.css",
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "ProblematicFilesList": {
+      "templates": [
+        "partials/primary-modals.html"
+      ],
+      "modules": [
+        "js/runtime/problematic-files-virtual-list.js"
+      ],
+      "selectors": [
+        "problematic-virtual-spacer"
+      ],
+      "css": [
+        "css/runtime/utilities.css"
+      ],
+      "reads": []
+    },
+    "DateRangePicker": {
+      "templates": [],
+      "modules": [
+        "js/runtime/date-range-picker.js"
+      ],
+      "selectors": [
+        "date-range-picker"
+      ],
+      "css": [
+        "css/date-range-picker.css"
+      ],
+      "reads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities",
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent",
+        "AlbumHavenSettingsNavigation",
+        "AlbumHavenStartupProgress",
+        "AlbumHavenSurfaceDismissal",
+        "UnfoldingActionButton"
+      ]
     }
   },
   "modules": {
@@ -636,7 +860,9 @@
       "requires": [
         "js/runtime/bootstrap-state.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenStartupProgress"
+      ]
     },
     "js/runtime/response-state-helpers.js": {
       "requires": [
@@ -657,7 +883,9 @@
       "requires": [
         "js/runtime/session-csrf-fetch.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppCopy"
+      ]
     },
     "js/runtime/view-state-helpers.js": {
       "requires": [
@@ -672,7 +900,9 @@
         "js/runtime/mobile-navigation.js",
         "js/runtime/view-state-helpers.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenSettingsNavigation"
+      ]
     },
     "js/runtime/discovery-center-navigation.js": {
       "requires": [
@@ -682,7 +912,9 @@
     },
     "js/runtime/browser-storage-helpers.js": {
       "requires": [],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenDevicePreferences"
+      ]
     },
     "js/runtime/browser-dialog-helpers.js": {
       "requires": [
@@ -749,7 +981,9 @@
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/render-markup-helpers.js": {
       "requires": [
@@ -845,7 +1079,9 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/core-state-and-helpers.js": {
       "requires": [
@@ -878,7 +1114,9 @@
         "js/runtime/mobile-navigation.js",
         "js/runtime/track-modal-lightbox-helpers.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenSurfaceDismissal"
+      ]
     },
     "js/runtime/search-input.js": {
       "requires": [
@@ -908,6 +1146,7 @@
         "js/runtime/virtual-artist-grid.js"
       ],
       "hostReads": [
+        "AlbumHavenDevicePreferences",
         "UnfoldingActionButton"
       ]
     },
@@ -1010,7 +1249,10 @@
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/utility-list-builders.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/playback-engine.js": {
       "requires": [
@@ -1036,7 +1278,9 @@
         "js/runtime/player-track-source.js",
         "js/runtime/session-csrf-fetch.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/modal-and-overlay-helpers.js": {
       "requires": [
@@ -1068,7 +1312,9 @@
         "js/runtime/view-state-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/album-details-cache.js": {
       "requires": [
@@ -1135,7 +1381,9 @@
       "requires": [
         "js/runtime/loop-range-controls.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance"
+      ]
     },
     "js/runtime/loop-edit-session-expiry.js": {
       "requires": [],
@@ -1189,7 +1437,10 @@
         "js/runtime/view-value-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance",
+        "AlbumHavenStartupProgress"
+      ]
     },
     "js/runtime/library-live-events.js": {
       "requires": [
@@ -1201,7 +1452,10 @@
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/problematic-album-helpers.js": {
       "requires": [],
@@ -1269,7 +1523,9 @@
       "requires": [
         "js/runtime/mobile-navigation.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenDevicePreferences"
+      ]
     },
     "js/runtime/utility-list-builders.js": {
       "requires": [
@@ -1366,7 +1622,11 @@
         "js/runtime/player-and-waveform.js",
         "js/runtime/track-modal-lightbox-helpers.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSelectionAccent"
+      ]
     },
     "js/runtime/problematic-files-virtual-list.js": {
       "requires": [],
@@ -1408,7 +1668,10 @@
         "js/runtime/utility-log-history-ui.js",
         "js/runtime/utility-loop-playback.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance",
+        "AlbumHavenSelectionAccent"
+      ]
     },
     "js/runtime/utility-loop-playback.js": {
       "requires": [
@@ -1431,7 +1694,9 @@
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-renderers-and-actions.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/tag-editor-reorder.js": {
       "requires": [],
@@ -1476,7 +1741,9 @@
         "js/runtime/view-value-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/cover-lookup-modal-and-drawer.js": {
       "requires": [
@@ -1504,7 +1771,9 @@
         "js/runtime/view-value-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/preview-move-attention.js": {
       "requires": [
@@ -1590,7 +1859,9 @@
         "js/runtime/view-state-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/player-saved-tokens.js": {
       "requires": [
@@ -1617,7 +1888,9 @@
         "js/runtime/utility-list-builders.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/player-listen-outbox.js": {
       "requires": [
@@ -1682,7 +1955,10 @@
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences"
+      ]
     },
     "js/runtime/player-loop-playback.js": {
       "requires": [
@@ -1709,7 +1985,10 @@
         "js/runtime/utility-loop-playback.js",
         "js/runtime/utility-renderers-and-actions.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppearance",
+        "AlbumHavenCapabilities"
+      ]
     },
     "js/runtime/compact-player-controller.js": {
       "requires": [
@@ -1723,7 +2002,9 @@
         "js/runtime/running-line.js",
         "js/runtime/utility-list-builders.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenDevicePreferences"
+      ]
     },
     "js/runtime/player-browser-playback-integration.js": {
       "requires": [
@@ -1832,7 +2113,11 @@
         "js/runtime/view-state-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenClientLayout",
+        "AlbumHavenDevicePreferences",
+        "AlbumHavenSettingsNavigation"
+      ]
     },
     "js/runtime/gallery-return-place.js": {
       "requires": [
@@ -1844,7 +2129,9 @@
         "js/runtime/view-state-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenReturnPlace"
+      ]
     },
     "js/runtime/in-page-tabs.js": {
       "requires": [
@@ -1917,7 +2204,11 @@
         "js/runtime/view-value-helpers.js",
         "js/runtime/virtual-artist-grid.js"
       ],
-      "hostReads": []
+      "hostReads": [
+        "AlbumHavenAppCopy",
+        "AlbumHavenCapabilities",
+        "AlbumHavenDevicePreferences"
+      ]
     },
     "js/button-component.js": {
       "requires": [],

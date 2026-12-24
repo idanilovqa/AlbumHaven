@@ -22,6 +22,7 @@ def worker_scan(watcher_repair_inventory, monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_BACKGROUND_MODE", "worker")
     fixture = watcher_repair_inventory
     fixture.config["CACHE_MAX_AGE_SECONDS"] = 0
+    fixture.config.setdefault("MUSICBRAINZ_USER_AGENT", "album-haven-tests")  # a cover batch's context reads it
     kept = fixture.entry("Owner/Kept/01.flac", album="Kept")
     fixture.seed(kept)
     # The scan's cover lookup would ask remote providers; it is not under test.
@@ -224,7 +225,13 @@ def test_live_in_worker_mode_fetch_covers_asked_during_a_scan_runs_in_the_worker
         worker.stop(timeout_seconds=30)
         web.stop(timeout_seconds=30)
 
-    assert planned[0].startswith("albumhaven-cover"), "the batch was planned on the worker's cover executor"
+    # As in process, the batch a scan left pending is planned by that scan's own thread as it ends.
+    assert planned[0] == "albumhaven-lane-scan", "the batch was planned in the worker, by the scan that ended"
+    assert worker_library._STATE["covers_outcome"] != "failed", worker_library._STATE["covers_last_error"]
+    from music_app.services.library_scan_job import SCAN_JOB_KIND
+    from music_app.worker import job_store
+
+    assert job_store(fixture.config).live_job(SCAN_JOB_KIND) is None, "the scan's job finished; it waits for no retry"
     assert worker_library.COVER_STATE_ANNOUNCEMENT in heard
     assert web_state["file_cache"] == {} and web_state["albums"] == []
 

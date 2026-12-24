@@ -11,6 +11,15 @@ from music_app.services.library_scan_job import SCAN_RUNS_IN_WORKER_KEY
 from music_app.services.scan_state import QUEUED_ROOT_CHANGE_KEY
 
 
+@pytest.fixture(autouse=True)
+def _no_cover_announcer(monkeypatch):
+    """A scan job starts the worker's cover announcer, a thread with its own database connection; these
+    tests have no database, and a thread left running would keep reconnecting through later tests."""
+    from music_app.services import worker_library
+
+    monkeypatch.setattr(worker_library, "announce_cover_state", lambda _config, _logger=None: None)
+
+
 class _FakeControl:
     def __init__(self, *, running=True):
         self.running = running

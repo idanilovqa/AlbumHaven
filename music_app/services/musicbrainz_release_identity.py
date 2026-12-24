@@ -797,14 +797,20 @@ def _is_another_part(album: dict[str, object], result: dict[str, object], releas
 def _is_another_version(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                         group: dict[str, object]) -> bool:
     """Whether an album whole of live, remixed, demo or acoustic versions is decided, without agreeing lengths, to a
-    release, or a group with no release known, that is none."""
+    release, or a group with no release known, that is none. Judged by the tracks its songs are paired with: a folder
+    of an edition's live bonus songs alone is that edition."""
     if "durations" in result["signals"]:
         return False
     disc = result.get("disc_position")
     media = [medium for medium in release.get("media") or [] if disc in (None, int(medium.get("position") or 0))]
-    return is_other_performance(album, [track for medium in media for track in medium.get("tracks") or []],
-                                release.get("title"), release.get("disambiguation"), group.get("title"),
-                                *(group.get("secondary_types") or ()), *(medium.get("title") for medium in media))
+    paired = {(pair.get("release_disc"), pair.get("release_position"))
+              for pair in (result.get("edition") or {}).get("track_pairing") or []}
+    tracks = [(int(medium.get("position") or 1), track) for medium in media for track in medium.get("tracks") or []]
+    return is_other_performance(
+        album, [track for position, track in tracks if (position, int(track.get("position") or 0)) in paired]
+        or [track for _position, track in tracks],
+        release.get("title"), release.get("disambiguation"), group.get("title"), *(group.get("secondary_types") or ()),
+        *(medium.get("title") for medium in media))
 
 
 def _is_another_version_s_disc(album: dict[str, object], result: dict[str, object], release: dict[str, object],

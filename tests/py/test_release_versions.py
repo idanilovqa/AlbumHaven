@@ -166,15 +166,18 @@ def test_a_title_never_loses_its_part_number():
     assert not song_loses_part("Harbour 2", "Harbour") and not song_loses_part("Harbour, Pt. 2", "Harbour (3)")
 
 
-def _changes(album_title, release_title, titles, listed, source="musicbrainz", **album):
+def _compared(album_title, release_title, titles, listed, source="musicbrainz", **album):
     files = [{**track, "track_id": track["id"], "artist": "Ada North"} for track in _files(titles)]
     credit = [{"name": "Ada North"}]
-    found = compare_album({
+    return compare_album({
         "title": album_title, "release_title": release_title, "artist_name": "Ada North", "release_credit": "Ada North",
         "release_credit_parts": credit, "tracks": files, "source": source, "certain_match": True,
         "media": [{"position": 1, "tracks": [{**track, "artist_credit": credit} for track in _listed(listed)]}],
         "pairing": {"match_quality": "order_exact"}, **album})
-    return {(row["field"], row["track_number"]): row["proposed_value"] for row in found["rows"]}
+
+
+def _changes(*album, **details):
+    return {(row["field"], row["track_number"]): row["proposed_value"] for row in _compared(*album, **details)["rows"]}
 
 
 def test_the_comparison_keeps_version_words_and_parts_and_applies_the_rest():
@@ -228,6 +231,29 @@ def test_a_live_album_does_not_keep_the_plain_album_s_group(title, kinds, state)
     results = [result]
     _complete([{"id": 1, "title": title, "tracks": _files(SONGS)}], results, Mirror(), {})
     assert results[0]["state"] == state
+
+
+@pytest.mark.parametrize(("bonus", "refused"), [(["Paper Lighthouse (live)", "Copper Lantern (live)"], False), ([], True)])
+def test_a_folder_of_an_edition_s_live_bonus_songs_is_that_edition(bonus, refused):
+    files = _files(["Paper Lighthouse [Live in Town]", "Copper Lantern [Live in Town]"])
+    release = {"title": "Lantern Gate", "media": [{"position": 1, "tracks": [
+        {**track, "position": place} for place, track in enumerate(
+            [*_listed(), *_listed(bonus)], start=1)]}]}
+    pairing = pair_tracks(files, release)["pairing"]
+    result = {"signals": ["track_list"], "edition": {"track_pairing": pairing}}
+    assert [pair["release_position"] for pair in pairing if bonus] == ([5, 6] if bonus else [])
+    assert _is_another_version({"title": "Lantern Gate (Deluxe)", "tracks": files}, result, release, {}) is refused
+
+
+def test_the_guard_counts_the_source_s_own_titles_where_the_tag_keeps_its_words():
+    # Two of four titles the source rewrites, each kept as tagged; the third differs in its case alone.
+    ours = ["Chapter One - Copper Lantern", "Chapter Two - Hollow Weather", "Paper lighthouse", SONGS[3]]
+    theirs = ["Copper Lantern", "Hollow Weather", "Paper Lighthouse", SONGS[3]]
+    result = _compared("Lantern Gate", "Lantern Gate", ours, theirs)
+    assert [(row["field"], row["track_number"], row["mode"]) for row in result["rows"]] == [("title", 3, "review")]
+    assert result["review_whole"] is True
+    assert _compared("Lantern Gate", "Lantern Gate", [ours[0], *SONGS[1:2], ours[2], SONGS[3]],
+                     [theirs[0], *SONGS[1:2], theirs[2], SONGS[3]])["review_whole"] is False
 
 
 def test_no_tag_loses_an_accent():

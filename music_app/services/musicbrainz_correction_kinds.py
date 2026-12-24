@@ -534,6 +534,11 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     return proposed
 
 
+def _rewrites(current: object, proposed: str) -> bool:
+    return _differs(current, proposed) and is_proposable("title", current, proposed) \
+        and classify("title", current, proposed) == "track_title"
+
+
 def _settled_text(field: str, current: object, proposed: str, language: str | None, *, trusted: bool,
                   suite: bool) -> str | None:
     """A proposed title keeps the tag's version words ("(live)") and part number, and takes only the capitals its
@@ -876,6 +881,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
         return local.get("track_id") if place in shared else None
 
+    # The titles the source writes substantially otherwise, whatever words of its own the tag keeps: the guard's count.
+    rewritten = set()
+
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
             trusted=source != "discogs"):
         if kind is None and (field, disc, track) in proposed_places:
@@ -888,6 +896,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 return
             if kind is None:
                 proposed = _proposed_value(field, current, proposed, album, remote, local, suite=suite)
+                if field == "title" and proposed is not None and _rewrites(current, proposed) \
+                        and exceptions.get((field, disc, track, str(current or ""), proposed)) != "confirmed_edit":
+                    rewritten.add((disc, track, str(current or "")))
                 if proposed is not None and field in _TAG_FIELDS:
                     proposed = _settled_text(field, current, proposed, language, trusted=trusted, suite=suite)
                 if proposed is None:
@@ -1038,8 +1049,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         add(proposal["field"], place[0], place[1],
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")),
             track_id=None if tagged.get(place) or not place[1] else files.get(place))
-    substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
-    review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
+    rewritten |= {(row["disc_number"], row["track_number"], row["current_value"])
+                  for row in rows if row["field"] == "title" and row["kind"] == "track_title"}
+    review_whole = quality == "ambiguous" or (compared_titles > 0 and len(rewritten) / compared_titles > GUARD_SHARE)
     perfect = perfect_match(album, quality, pairs)
     # The album's own fields follow the match's stored certainty (``certain_match``); a source that stores none
     # (a Discogs release) is certain when every track agrees.

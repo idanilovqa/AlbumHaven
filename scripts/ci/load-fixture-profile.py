@@ -2235,8 +2235,10 @@ def _run_one_time_passes(config: Mapping[str, object]) -> dict[str, dict[str, ob
     cost["empty_album_retirement"] = {"seconds": round(perf_counter() - started, 3)}
 
     def finished(name: str, seconds: float, result: Mapping[str, object]) -> None:
+        # A pass may report the albums it touched as a collection: its size is the count.
         cost[name] = {"seconds": round(seconds, 3),
-                      **{key: value for key, value in result.items() if key != "ready"}}
+                      **{key: len(value) if isinstance(value, (set, frozenset, list, tuple, dict)) else value
+                         for key, value in result.items() if key != "ready"}}
 
     if not GroupingPasses(config).run(finished=finished):
         raise RuntimeError("Fixture grouping passes did not finish")

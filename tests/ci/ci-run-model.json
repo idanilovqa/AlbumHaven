@@ -99,175 +99,175 @@
   "Android Build, Lint and Stable Unit Tests": {
    "definition": "test_android",
    "minutes": [
-    9.22,
-    8.4,
-    10.55
+    8.8,
+    13.5,
+    13.88
    ],
    "unit": "build"
   },
   "Android Instrumentation (API 29 network and downloads)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    10.45,
-    10.47,
-    10.47
+    11.02,
+    10.43,
+    10.05
    ],
    "unit": "api29-network-downloads"
   },
   "Android Instrumentation (API 29 playback)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    8.28,
-    8.92,
-    7.88
+    8.75,
+    9.0,
+    8.42
    ],
    "unit": "api29-playback"
   },
   "Android Instrumentation (API 36 battery)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    6.83,
-    6.65,
-    5.87
+    7.48,
+    6.18,
+    7.1
    ],
    "unit": "api36-battery"
   },
   "Android Instrumentation (API 36 real server)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    13.58,
-    11.82,
-    11.8
+    12.63,
+    12.73,
+    11.77
    ],
    "unit": "api36-real-server"
   },
   "Android Instrumentation (API 36 shell and update)": {
    "definition": "test_android_instrumentation",
    "minutes": [
-    10.1,
-    8.95,
-    9.83
+    8.48,
+    9.1,
+    9.88
    ],
    "unit": "api36-shell-update"
   },
   "Android Sandbox Unit Tests": {
    "definition": "test_android",
    "minutes": [
-    0.6,
-    0.77,
-    0.82
+    7.55,
+    4.67,
+    5.35
    ],
    "unit": "sandbox-unit-tests"
   },
   "CI Ownership Check": {
    "definition": "ci_ownership",
    "minutes": [
-    1.15,
-    0.78,
+    1.3,
+    1.18,
     1.17
    ]
   },
   "E2E Performance: library image": {
    "definition": "e2e_performance_library_image",
    "minutes": [
-    7.2,
     0.38,
-    0.47
+    0.57,
+    0.32
    ]
   },
   "E2E: Production Parity": {
    "definition": "e2e_production_parity",
    "minutes": [
     0.22,
-    0.42,
+    0.37,
     0.25
    ]
   },
   "JavaScript Tests (Portable)": {
    "definition": "test_js",
    "minutes": [
-    3.87,
-    4.63,
-    5.28
+    5.98,
+    5.98,
+    5.87
    ]
   },
   "JavaScript Tests (Windows Contract)": {
    "definition": "test_node_windows",
    "minutes": [
-    3.17,
-    4.52,
-    4.37
+    4.07,
+    4.6,
+    5.15
    ]
   },
   "Python Tests: 1/8": {
    "definition": "test_python",
    "minutes": [
-    6.47,
-    6.28,
-    10.07
+    13.55,
+    18.53,
+    18.52
    ],
    "unit": "1"
   },
   "Python Tests: 2/8": {
    "definition": "test_python",
    "minutes": [
-    11.25,
-    7.7,
-    7.6
+    11.72,
+    11.42,
+    9.52
    ],
    "unit": "2"
   },
   "Python Tests: 3/8": {
    "definition": "test_python",
    "minutes": [
-    8.12,
-    5.35,
-    8.67
+    14.3,
+    14.5,
+    8.52
    ],
    "unit": "3"
   },
   "Python Tests: 4/8": {
    "definition": "test_python",
    "minutes": [
-    8.17,
-    8.4,
-    10.38
+    7.68,
+    11.98,
+    10.82
    ],
    "unit": "4"
   },
   "Python Tests: 5/8": {
    "definition": "test_python",
    "minutes": [
-    6.0,
-    6.77,
-    6.42
+    10.38,
+    14.07,
+    10.48
    ],
    "unit": "5"
   },
   "Python Tests: 6/8": {
    "definition": "test_python",
    "minutes": [
-    9.73,
-    7.77,
-    9.88
+    7.27,
+    12.95,
+    10.77
    ],
    "unit": "6"
   },
   "Python Tests: 7/8": {
    "definition": "test_python",
    "minutes": [
-    7.8,
-    7.05,
-    7.1
+    7.87,
+    9.88,
+    10.87
    ],
    "unit": "7"
   },
   "Python Tests: 8/8": {
    "definition": "test_python",
    "minutes": [
-    8.9,
-    7.45,
-    7.95
+    12.35,
+    13.22,
+    10.23
    ],
    "unit": "8"
   }
@@ -306,5 +306,6 @@
    "Python Tests: 7/8": 10.87,
    "Python Tests: 8/8": 10.23
   }
- }
+ },
+ "unplannedMeasuredFrom": "pr-gates runs 51451595324, 51496970695 and 51505815084 (jobs' started to completed minutes; Production Parity did not run in 51496970695, so its second sample is run 51309807004's). The planner places a job by its slowest sample."
 }

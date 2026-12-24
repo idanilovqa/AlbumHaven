@@ -252,9 +252,27 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
     except Exception:
         # Missing plays never block a page.
         logging.getLogger(__name__).exception("Could not load the imported plays.")
+        plays = {}
+    try:
+        from music_app.services.lastfm_popularity import track_listens
+
+        listens = track_listens(_app_config(request), actor.current_library_id, sorted(refs))
+    except Exception:
+        logging.getLogger(__name__).exception("Could not load the Last.fm listens.")
+        listens = {}
+    if not plays and not listens:
         return payload
-    if not plays:
-        return payload
+
+    def with_numbers(row: dict) -> dict:
+        stats = dict(row.get("track_stats") or {})
+        changed = dict(row)
+        if row["path"] in plays:
+            stats["scrobble_count"], stats["estimated"], removed_on = plays[row["path"]]
+            # The day a love of the song was found removed on Last.fm, while it is still loved here.
+            changed["lastfm_love_removed_on"] = removed_on and removed_on.isoformat()
+        if row["path"] in listens:
+            stats["listens"], stats["listens_estimated"] = listens[row["path"]]
+        return {**changed, "track_stats": stats}
 
     def project(value: object) -> object:
         if isinstance(value, list):
@@ -266,11 +284,8 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         for key, item in value.items():
             if key in track_list_keys and isinstance(item, list):
                 changes[key] = [
-                    {**row, "track_stats": {**(row.get("track_stats") or {}), "scrobble_count": plays[row["path"]][0],
-                                            "estimated": plays[row["path"]][1]},
-                     # The day a love of the song was found removed on Last.fm, while it is still loved here.
-                     "lastfm_love_removed_on": plays[row["path"]][2] and plays[row["path"]][2].isoformat()}
-                    if isinstance(row, dict) and row.get("path") in plays else row for row in item]
+                    with_numbers(row) if isinstance(row, dict) and (row.get("path") in plays or row.get("path") in listens)
+                    else row for row in item]
             elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
                 changes[key] = projected
         return {**value, **changes} if changes else value

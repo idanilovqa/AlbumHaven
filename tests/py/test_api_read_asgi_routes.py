@@ -6098,6 +6098,9 @@ def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_c
         "music_app.services.lastfm_history_import.imported_track_plays",
         lambda _config, account_id, library_id, refs: reads.append((account_id, library_id, refs)) or {
             "a.flac": (9, False, None), "b.flac": (3, True, date(2026, 12, 20))})
+    monkeypatch.setattr(
+        "music_app.services.lastfm_popularity.track_listens",
+        lambda _config, library_id, refs: {"a.flac": (120000, False), "c.flac": (7000, True)})
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config={})),
         state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7, current_library_id=2)))
@@ -6106,10 +6109,11 @@ def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_c
 
     assert reads == [(7, 2, ["a.flac", "b.flac", "c.flac"])]
     assert projected["track_rows"] == [
-        {"path": "a.flac", "track_stats": {"scrobble_count": 9, "last_played": "x", "estimated": False},
+        {"path": "a.flac", "track_stats": {"scrobble_count": 9, "last_played": "x", "estimated": False,
+                                            "listens": 120000, "listens_estimated": False},
          "lastfm_love_removed_on": None}]
     assert projected["view"]["non_album_tracks"] == [
         {"path": "b.flac", "track_stats": {"scrobble_count": 3, "estimated": True},
          "lastfm_love_removed_on": "2026-12-20"},
-        {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]
+        {"path": "c.flac", "track_stats": {"scrobble_count": 4, "listens": 7000, "listens_estimated": True}}]
     assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}

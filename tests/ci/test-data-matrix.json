@@ -108407,5 +108407,20 @@
       "back-closes-the-phone-rating-panel-and-keeps-the-album-open"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ratingsAndLove.spec.js",
+    "case": "Last.fm listens show when picked on a phone, say when they are an estimate, and go when the device hides them",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "last-fm-listens-show-when-picked-on-a-phone-say-when-they-are-an-estimate-and-go-when-the-device-hides-them"
+    ],
+    "ownerApproval": "approved"
   }
 ]

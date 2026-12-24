@@ -144,7 +144,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${escapeHtml(track.title || '')}${buildAlbumTrackCreditHtml(secondary)}${config.preferences ? buildTrackListensHtml(track.trackStats, true) : ''}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.
@@ -167,6 +167,7 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
+    listens: { content: buildTrackListensHtml(track.trackStats) },
     love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
   return {
@@ -197,6 +198,18 @@ function buildTrackPlaysHtml(stats) {
     ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
     : '';
   return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+}
+
+// Everyone's plays of a song on Last.fm. A title the artist recorded more than once has one number there, so
+// each recording's share is an estimate and says so.
+// `underTitle`: the same number as a line under the title, for tables too narrow for the column.
+function buildTrackListensHtml(stats, underTitle = false) {
+  const listens = Number(stats?.listens) || 0;
+  if (!listens) return '';
+  const estimate = stats.listens_estimated
+    ? ' title="Estimated. Last.fm counts every song with this title as one, so its listens are divided between your recordings of it."'
+    : ' title="Plays by everyone on Last.fm"';
+  return `<span class="album-track-table__listens${underTitle ? '-line' : ''}"${estimate}>${stats.listens_estimated ? '~' : ''}${listens.toLocaleString('en-US')}${underTitle ? ' listens' : ''}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -283,6 +296,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
         { key: 'plays', label: 'Plays' },
+        { key: 'listens', label: 'Listens' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({
@@ -406,7 +420,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}"${showsTrackListens() ? ' data-track-listens' : ''} data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

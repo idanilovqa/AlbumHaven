@@ -59,6 +59,9 @@ def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
 # Every artist change, joined, featured or another name: applied, with Undo, on a perfect match (perfect_match).
 PERFECT_MATCH_AUTO_KINDS = frozenset({"track_artist_joined", "track_artist_renamed", "album_artist_joined",
                                       "album_artist_renamed"})
+# An album's own fields are corrected together: every one applies, with Undo, on a perfect match, and every one
+# waits on any other match, whatever its kind. A song's fields keep their own rule.
+ALBUM_OWN_FIELDS = frozenset({"album", "year", "album_artist"})
 # Spelling alone: all a credited album artist may give way to.
 _SPELLING_KINDS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "small_edit"})
 # Confident changes, applied with no approval: spelling, a leading "The" in an artist name and a
@@ -992,14 +995,17 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             track_id=None if tagged.get(place) or not place[1] else files.get(place))
     substantial = sum(1 for row in rows if row["field"] == "title" and row["kind"] == "track_title")
     review_whole = quality == "ambiguous" or (compared_titles > 0 and substantial / compared_titles > GUARD_SHARE)
-    automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if perfect_match(album, quality, pairs) else frozenset())
+    certain = perfect_match(album, quality, pairs)
+    automatic = AUTO_KINDS | (PERFECT_MATCH_AUTO_KINDS if certain else frozenset())
     for row in rows:
         kept = row.pop("kept")
-        # An original year depends on the release group alone: no pairing or title guard holds it back.
-        whole = review_whole and row["kind"] != "original_year"
-        row["mode"] = "auto" if row["kind"] in automatic and not whole and not kept else "review"
-    # Review whole names what waits: an album with nothing waiting is never listed as needing it.
-    review_whole = review_whole and any(row["mode"] == "review" for row in rows)
+        if row["field"] in ALBUM_OWN_FIELDS:
+            row["mode"] = "auto" if certain and not kept else "review"
+        else:
+            row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
+    # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year
+    # depends on the release group alone, not on the pairing or the titles: waiting, it is listed as a year.
+    review_whole = review_whole and any(row["mode"] == "review" and row["kind"] != "original_year" for row in rows)
     # A file the scan read no audio from (length 0) is broken on any pairing: its track is proposed for deletion,
     # always waiting for approval, and is no part of the guard. One the user removed from the queue stays; a CUE
     # sheet's track has no file of its own.

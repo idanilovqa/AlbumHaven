@@ -1165,6 +1165,33 @@ def test_a_matcher_proposal_marks_its_album_and_the_refresh_stores_it(monkeypatc
     assert not [row for row in _rows(repository, "rel-cedar") if row[0] == "year"], "a withdrawn proposal goes"
 
 
+def test_undoing_one_applied_field_of_an_album_undoes_its_other_applied_album_fields(monkeypatch):
+    # The album's title, year and album artist were applied together: Undo on one takes the others, and leaves a
+    # song's own applied change and a waiting album field as they were.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    stored = [("album", 0, "Lantern Sessions", "Harbour Lantern", "album_title", "auto"),
+              ("year", 0, "1994", "1977", "original_year", "auto"),
+              ("album_artist", 0, "Robin Example", "Sam Fixture", "album_artist_renamed", "review"),
+              ("title", 1, "sail out", "Sail Out", "case", "auto")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        for field, track, current, proposed, kind, mode in stored:
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, kind, mode)"
+                " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums"
+                " where album_key = 'rel-harbor'", (field, 1 if track else 0, track, current, proposed, kind, mode))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    year = {"album_key": "rel-harbor", "field": "year", "disc_number": 0, "track_number": 0,
+            "current_value": "1994", "proposed_value": "1977"}
+
+    assert service.decide_rows(action="undo", section="applied", rows=[year], actor_account_id=None) == 2
+
+    states = {row["field"]: row["state"] for row in repository.album_rows(album_key="rel-harbor")}
+    assert states == {"album": "undone", "year": "undone", "album_artist": "pending", "title": "applied"}
+
+
 def _propose(connection, album_key, field, current, proposed, kind, track=0):
     connection.execute(
         "insert into library.local_album_musicbrainz_proposals (library_id, album_key, field, disc_number,"
@@ -1281,7 +1308,8 @@ def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypat
             if row["kind"] == "track_order"} == {1: False, 2: True}
 
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
-    # The original year depends on the release group alone; every other field needs the release.
+    # The original year depends on the release group alone; every other field needs the release. It waits for
+    # approval, as every field of an album that is not certainly its release does, and is shown meanwhile.
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     assert _rows(repository, "rel-else") == []
@@ -1292,7 +1320,7 @@ def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypat
 
     repository.refresh(observed_at=NOW)
 
-    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "review", "pending")]
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select corrected_release_year from library.local_albums"
                                   " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
@@ -1423,7 +1451,7 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
         # Rules 3 withheld nothing: a wrapper-only title was proposed whatever the release group held.
         old_rules.setattr(kinds, "_withheld", lambda *_args: False)
         repository.refresh(observed_at=NOW)
-    assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
+    assert ("year", "1969", "1983", "original_year", "review", "pending") in _rows(repository, "rel-else")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
             "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field, disc_number,"

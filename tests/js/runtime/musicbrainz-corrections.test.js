@@ -774,6 +774,34 @@ test('a row of an album track order decides and updates the whole order, under i
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-approve-kind|Approve kind/);
 });
 
+test('undoing one applied field of an album undoes its other applied album fields, never a song\'s change', async () => {
+  // An album's title, year and album artist are applied together, so Undo on one takes the others listed with it.
+  const field = (name, from, to, kind) => ({ field: name, disc_number: 0, track_number: 0, current_value: from,
+    proposed_value: to, kind, mode: 'auto', state: 'applied', track_title: null });
+  const year = field('year', '1994', '1977', 'original_year');
+  const title = field('album', 'Lantern Sessions', 'Harbour Lantern', 'album_title');
+  const { context, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+      kinds: [...APPLIED.kinds, { kind: 'original_year', albums: 1, rows: 1 }, { kind: 'album_title', albums: 1, rows: 1 }] } },
+    'GET /api/musicbrainz/corrections/edits/original_year?section=applied&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [year] }], next_after: null } },
+    'GET /api/musicbrainz/corrections/edits/album_title?section=applied&limit=50': { status: 200,
+      body: { albums: [{ ...ALBUM, rows: [title] }], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 2 } } });
+  await context.loadUtilityEditsQueue(true);
+  const states = () => vm.runInContext(
+    "Object.fromEntries(editsQueueListedRows().filter((row) => row.section === 'applied').map((row) => [row.kind, row.state]))", context);
+  assert.equal(JSON.stringify(states()), JSON.stringify({ case: 'applied', original_year: 'applied', album_title: 'applied' }));
+  const before = requests.length;
+
+  await context.decideEditsQueueRows('undo',
+    [vm.runInContext("editsQueueListedRows().find((row) => row.kind === 'original_year')", context)]);
+
+  assert.equal(JSON.stringify(states()), JSON.stringify({ case: 'applied', original_year: 'undone', album_title: 'undone' }));
+  assert.equal(JSON.stringify(requests[before].slice(0, 3)), JSON.stringify(['POST', '/api/musicbrainz/corrections/rows/undo',
+    { section: 'applied', rows: [picked(year), picked(title)] }]));
+});
+
 test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
   // The whole order is the one change, so one row per album;
   // its moves open from the row. Title and credit fixes of those tracks stay their own rows.

@@ -26,7 +26,8 @@ from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.musicbrainz_correction_kinds import (
-    WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders, numbers_parts_bare)
+    ALBUM_OWN_FIELDS, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, SEVERAL_FILES_SIGNAL, SPLIT_FIELD, SPLIT_KIND,
     SPLIT_STEP, WHOLE_RELEASE_SIGNAL, file_parts, path_ends_with_sql, shown_file_name_sql)
@@ -1240,7 +1241,9 @@ _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
 # The rows the library owner picked, each named by its change, in one of the given states; a row of an album's track
-# order brings the whole order with it.
+# order brings the whole order with it, and an undone automatic row of an album's own fields (ALBUM_OWN_FIELDS)
+# brings the album's other automatic ones: they were applied together.
+_ALBUM_OWN_FIELDS_SQL = ", ".join(f"'{field}'" for field in sorted(ALBUM_OWN_FIELDS))
 # Remove on a bonus-disc item keeps its bonus album apart: an exception on the bonus album itself, one per pair, so a
 # second bonus album of the same main album keeps its own (0440 marks both albums). Only this call's decisions.
 _KEEP_BONUS_DISCS_APART_SQL = """
@@ -1266,7 +1269,8 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
         album_key text, field text, disc_number integer, track_number integer, current_value text,
         proposed_value text)
     ), named as (
-      select named.id, named.library_id, named.album_key, named.kind
+      select named.id, named.library_id, named.album_key, named.kind,
+             named.mode = 'auto' and named.field in ({_ALBUM_OWN_FIELDS_SQL}) as album_set
       from picked
       join library.local_album_musicbrainz_correction_rows named
         on named.album_key = picked.album_key and named.field = picked.field
@@ -1281,7 +1285,11 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
       where correction.album_key = any(%(album_keys)s::text[])
         and (correction.id in (select id from named)
              or (correction.kind = 'track_order' and (correction.library_id, correction.album_key) in (
-                   select library_id, album_key from named where kind = 'track_order')))
+                   select library_id, album_key from named where kind = 'track_order'))
+             or (%(decision)s::text = 'undone' and correction.mode = 'auto'
+                 and correction.field in ({_ALBUM_OWN_FIELDS_SQL})
+                 and (correction.library_id, correction.album_key) in (
+                   select library_id, album_key from named where album_set)))
         and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[])
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}')

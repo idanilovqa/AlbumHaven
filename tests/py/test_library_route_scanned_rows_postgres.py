@@ -541,16 +541,19 @@ def _artist_name_lookups(counts: OperationCounts) -> list[tuple[int, str]]:
             if label.startswith("select artist_id from library.gallery_membership_artists")]
 
 
-def test_live_artist_tree_window_around_a_name_finds_it_by_key_at_any_size(published_library, monkeypatch):
+def test_live_artist_tree_window_around_a_name_finds_it_by_key_at_any_size(published_library, monkeypatch,
+                                                                             record_property):
     """`/library/artist-tree?artist=<name>&before=100&size=200`, as an exact search outside the held window asks
     it: the name is found through its index (gallery_membership_artist_name_idx, 0374), never by reading the
     scope's artists in order until it turns up, and the request reads a bounded number of rows and statements at
-    20 and at 20,000 artists. A name in another letter case is not this artist: answered so, as cheaply."""
+    20 and at 20,000 artists. A name in another letter case is not this artist: answered so, as cheaply. The
+    measured rows and statements are recorded as a property of the test in the run's JUnit XML."""
     from tests.py.bounded_interactions import _checked_in_entries
 
     cardinalities = _checked_in_entries()[ARTIST_TREE_ID]["cardinalities"]
     small, production = cardinalities["small"], cardinalities["production"]
     results: dict[str, dict[int, OperationCounts]] = {"found": {}, "other letter case": {}}
+    measured: list[dict[str, object]] = []
     for size in (small, production):
         app = published_library(albums=size, artists=size)
         rank = size // 2
@@ -582,6 +585,10 @@ def test_live_artist_tree_window_around_a_name_finds_it_by_key_at_any_size(publi
                     assert rows <= ARTIST_NAME_LOOKUP_ROWS, (case, size, rows, plan)
                     assert "using gallery_membership_artist_name_idx" in plan, (case, size, plan)
             results[case][size] = counts
+            measured.append({"case": case, "artists": size, "scanned_rows": counts.scanned_rows,
+                             "sql_statements": counts.sql_statements,
+                             "name_lookup_rows": [rows for rows, _plan in lookups]})
+    record_property("artist_tree_around_a_name", json.dumps(measured))
 
     for case, by_size in results.items():
         interaction_id = f"artist tree around a name, {case}"

@@ -1,0 +1,19 @@
+{
+ "purpose": "The rule that ties each hard time ceiling of the \"ci\" contract (tests/ci/performance-times.json) to the recorded maxima (tests/ci/performance-recorded-maxima.json). scripts/ci/performance-recorded-maxima.cjs reads it; tests/js/performance-recorded-maxima.test.js enforces it. A ceiling only moves down.",
+ "margin": 1.5,
+ "minimumRoomMs": 50,
+ "minimumRoomReason": "A ceiling is at least this far above its recorded maximum, so a measure of a few milliseconds is not failed by one slow frame. 0 makes the rule 1.5 times exactly.",
+ "minimumRuns": 5,
+ "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
+ "excludedRuns": {
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "runs": ["51261695357", "51309807004", "51451595324", "51516459140"],
+   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its ceiling follows the values from before; it comes down only together with the fix."
+  }
+ },
+ "exceptions": {
+  "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
+   "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
+  }
+ }
+}

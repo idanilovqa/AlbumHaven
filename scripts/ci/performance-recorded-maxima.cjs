@@ -1,0 +1,144 @@
+'use strict';
+
+// The recorded maxima of the measured performance budgets (tests/ci/performance-recorded-maxima.json) and the rule
+// that ties each hard ceiling to them (tests/ci/performance-limit-rules.json): a ceiling is at most `margin` times
+// the slowest value of its measure in the recorded runs, is never raised, and comes down when the app gets faster.
+//
+// The maxima file is generated, never typed. This script is its source:
+//   node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...> [--artifacts <dir>]
+// reads each run's performance-result-* artifacts (downloading the ones <dir> does not hold with `gh run download`)
+// and writes the file. A run counts for a measure when the measure passed its budget in it; a run that measured
+// it more than once (two cases, or a retried attempt) counts by its slowest passing value.
+//   node scripts/ci/performance-recorded-maxima.cjs check
+// prints every ceiling above its limit, widest first, and exits 1 when there is one.
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const timesContract = require('../performance-times-contract.cjs');
+
+const ROOT = path.join(__dirname, '..', '..');
+const MAXIMA_PATH = path.join(ROOT, 'tests', 'ci', 'performance-recorded-maxima.json');
+const RULES_PATH = path.join(ROOT, 'tests', 'ci', 'performance-limit-rules.json');
+const CONTRACT_NAME = 'ci';
+const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...>';
+
+const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
+const round = (value) => Math.round(value * 10) / 10;
+
+// The results one run's artifacts hold: [{ metricId, actual }] for every passing "ci" time measure.
+function runResults(runDirectory) {
+  const results = [];
+  for (const artifact of fs.readdirSync(runDirectory).filter((name) => name.startsWith('performance-result-')).sort()) {
+    const history = path.join(runDirectory, artifact, 'history');
+    if (!fs.existsSync(history)) continue;
+    for (const report of fs.readdirSync(history)) {
+      const runs = path.join(history, report, 'runs');
+      if (!fs.existsSync(runs)) continue;
+      for (const stamp of fs.readdirSync(runs)) {
+        const file = path.join(runs, stamp, 'metrics.json');
+        if (!fs.existsSync(file)) continue;
+        for (const result of readJson(file).rawMetrics?.benchmarkValidation?.results || []) {
+          if (result.contractName !== CONTRACT_NAME || result.units !== 'ms' || result.passed !== true) continue;
+          if (!result.metricId || !Number.isFinite(result.actual)) continue;
+          results.push({ metricId: result.metricId, actual: result.actual });
+        }
+      }
+    }
+  }
+  return results;
+}
+
+// resultsByRun: { runId: [{ metricId, actual }] } in the order the runs were given. A rule's excludedRuns leaves a
+// measure's values from those runs out (a known regression period).
+function maximaFromRuns(resultsByRun, rules) {
+  const measures = {};
+  for (const [run, results] of Object.entries(resultsByRun)) {
+    for (const { metricId, actual } of results) {
+      if (rules.excludedRuns?.[metricId]?.runs.includes(run)) continue;
+      const values = (measures[metricId] ||= {});
+      values[run] = Math.max(values[run] ?? 0, round(actual));
+    }
+  }
+  return Object.fromEntries(Object.keys(measures).sort().map((metricId) => [metricId, {
+    values: measures[metricId], maximumMs: Math.max(...Object.values(measures[metricId])),
+  }]));
+}
+
+// The highest ceiling the rule allows a measure: margin times its recorded maximum, and at least minimumRoomMs
+// above that maximum.
+function allowedCeilingMs(maximumMs, rules) {
+  return Math.ceil(Math.max(maximumMs * rules.margin, maximumMs + rules.minimumRoomMs));
+}
+
+// Why the rule does not yet judge a measure (too few runs, or a listed exception), or null when it does.
+function unjudged(metricId, measure, rules) {
+  if (rules.exceptions?.[metricId]) return rules.exceptions[metricId].reason;
+  const runs = Object.keys(measure.values).length;
+  return runs < rules.minimumRuns ? `${runs} recorded runs, under ${rules.minimumRuns}` : null;
+}
+
+// Every "ci" ceiling above its limit, widest first.
+function ceilingErrors(contract, maxima, rules) {
+  const errors = [];
+  for (const [metricId, measure] of Object.entries(maxima.measures)) {
+    const budget = contract[metricId]?.[CONTRACT_NAME];
+    if (!budget || unjudged(metricId, measure, rules)) continue;
+    const allowed = allowedCeilingMs(measure.maximumMs, rules);
+    if (budget.hardCeilingMs > allowed) {
+      errors.push({
+        metricId, slack: budget.hardCeilingMs / measure.maximumMs,
+        message: `${metricId}: ceiling ${budget.hardCeilingMs} ms is above ${allowed} ms `
+          + `(recorded maximum ${measure.maximumMs} ms, margin ${rules.margin}, room ${rules.minimumRoomMs} ms)`,
+      });
+    }
+  }
+  return errors.sort((left, right) => right.slack - left.slack).map((error) => error.message);
+}
+
+function record({ runs, artifacts }) {
+  const rules = readJson(RULES_PATH);
+  const resultsByRun = {};
+  for (const run of runs) {
+    const directory = path.join(artifacts, run);
+    if (!fs.existsSync(directory)) {
+      fs.mkdirSync(directory, { recursive: true });
+      childProcess.execFileSync('gh', ['run', 'download', run, '--pattern', 'performance-result-*', '--dir', directory], { stdio: 'inherit' });
+    }
+    resultsByRun[run] = runResults(directory);
+    if (!resultsByRun[run].length) throw new Error(`run ${run} holds no passing "${CONTRACT_NAME}" time measure`);
+  }
+  const payload = {
+    purpose: 'The slowest passing value of every measured "ci" time budget in the recorded full runs. Generated; do not edit.',
+    command: COMMAND,
+    contract: CONTRACT_NAME,
+    runs,
+    measures: maximaFromRuns(resultsByRun, rules),
+  };
+  fs.writeFileSync(MAXIMA_PATH, `${JSON.stringify(payload, null, 1)}\n`);
+  return payload;
+}
+
+function main(argv) {
+  const [command, ...rest] = argv;
+  const option = (name) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : null);
+  if (command === 'record') {
+    const runs = String(option('--runs') || '').split(',').map((run) => run.trim()).filter(Boolean);
+    if (!runs.length) throw new Error(`usage: ${COMMAND} [--artifacts <dir>]`);
+    const payload = record({ runs, artifacts: option('--artifacts') || fs.mkdtempSync(path.join(os.tmpdir(), 'performance-maxima-')) });
+    console.log(`${Object.keys(payload.measures).length} measures from ${runs.length} runs written to ${path.relative(ROOT, MAXIMA_PATH)}`);
+    return 0;
+  }
+  if (command === 'check') {
+    const errors = ceilingErrors(timesContract.loadPerformanceTimesContract(), readJson(MAXIMA_PATH), readJson(RULES_PATH));
+    for (const error of errors) console.error(error);
+    console.log(errors.length ? `${errors.length} ceilings are above their limit` : 'every judged ceiling is within its limit');
+    return errors.length ? 1 : 0;
+  }
+  throw new Error('usage: performance-recorded-maxima.cjs record|check');
+}
+
+if (require.main === module) process.exitCode = main(process.argv.slice(2));
+
+module.exports = { MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, maximaFromRuns, runResults, unjudged };

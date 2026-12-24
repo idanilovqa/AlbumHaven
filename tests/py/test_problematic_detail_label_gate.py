@@ -96,7 +96,7 @@ def _item(setup_url, album_id, item):
                  (library_id, item_key, album_id, sort_name, sort_artist, sort_year, sort_key, search_text, item)
                select id, %s, %s, 'a', 'a', '1993', %s, 'a', %s::jsonb from library.libraries
                where name = 'Local Library'
-               on conflict (library_id, item_key) do update set item = excluded.item""",
+               on conflict (library_id, item_key) do update set item = excluded.item, album_id = excluded.album_id""",
             (KEY, album_id, KEY, item))
 
 

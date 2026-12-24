@@ -306,6 +306,12 @@ _FINISH_SQL = """
     update library.musicbrainz_file_steps set state = %(state)s, reason = %(reason)s, updated_at = now()
     where id = %(id)s and state = 'planned'
 """
+# An open step's reason, kept with it: answers its id only when the reason is new, so it is said once.
+_NOTE_SQL = """
+    update library.musicbrainz_file_steps set reason = %(reason)s, updated_at = now()
+    where id = %(id)s and state = 'planned' and reason is distinct from %(reason)s
+    returning id
+"""
 # The partial index on planned steps answers this.
 _PLANNED_SQL = """
     select id, library_id, album_key, kind, moves, request_id::text as request_id
@@ -331,6 +337,11 @@ def record_step(connection, *, library_id: int, album_key: str, kind: str, moves
 def finish_step(connection, step_id: int, state: str, reason: str | None = None) -> bool:
     """A planned step done, failed (with its reason) or cancelled; False when it was no longer planned."""
     return connection.execute(_FINISH_SQL, {"id": int(step_id), "state": state, "reason": reason}).rowcount == 1
+
+
+def note_step(connection, step_id: int, reason: str) -> bool:
+    """An open step's reason (why it waits); True only when it was not noted already."""
+    return connection.execute(_NOTE_SQL, {"id": int(step_id), "reason": reason}).fetchone() is not None
 
 
 def planned_steps(connection, limit: int = 50) -> list[Mapping[str, object]]:
@@ -725,7 +736,6 @@ class FileStepsPostgres:
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
-        OneFileSteps(self._config, connect=self._connect).release_gone_originals()
         with self._connect(self._database_url) as connection:
             steps = planned_steps(connection)
         if not steps:

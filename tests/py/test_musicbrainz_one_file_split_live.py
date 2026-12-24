@@ -93,15 +93,18 @@ def _album(fixture) -> dict:
 
 
 def _tracks(fixture, album_id: int) -> list[dict]:
-    """The album's tracks in order, with the file each plays and, for a song of a sheet, its start."""
+    """The album's tracks in order, with the file each plays (its own, or for a song of a sheet the sheet's audio)
+    and, for a song of a sheet, its start."""
     with _connect(fixture) as connection:
         return [dict(row) for row in connection.execute(
             """
-            select tracks.id, tracks.title, files.private_path as file, segments.start_frame
+            select tracks.id, tracks.title, coalesce(files.private_path, sources.private_path) as file,
+                   segments.start_frame
             from library.local_tracks tracks
             left join library.local_track_files files on files.track_id = tracks.id
              and files.scan_cache_stale is false
             left join library.cue_track_segments segments on segments.track_id = tracks.id
+            left join library.cue_media_sources sources on sources.id = segments.media_source_id
             where tracks.album_id = %s
             order by coalesce(tracks.track_number, 0), tracks.id
             """, (album_id,)).fetchall()]

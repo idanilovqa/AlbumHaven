@@ -1205,7 +1205,7 @@ def test_a_converted_split_records_its_temporary_cover_and_recovery_removes_it(d
         covers[0].write_bytes(b"cover")
         if state == "source gone":
             (disc_image_album / "Tidewater Hours.iso.wv").rename(disc_image_album / "elsewhere.bin")
-        database.steps[1] = {"state": "planned"}
+        database.steps[1], database.waiting = {"state": "planned"}, True  # A crash before its apply.
         steps.recover({"id": 1, "kind": "split", "library_id": 7, "album_key": "k", "moves": [move]})
         assert not covers[0].exists(), state
 
@@ -1821,7 +1821,7 @@ def test_a_split_whose_original_is_playing_waits_proven_and_recovery_finishes_it
     assert step["state"] == "planned"
 
     events.clear()
-    steps._file_changes.playing = False
+    steps._file_changes.playing, database.waiting = False, True  # Not applied: its parts still wait.
     steps.recover({"id": step_id, "kind": "split", "library_id": 7, "album_key": step["album_key"],
                    "moves": step["moves"]})
     # Every part named: proven again (it is idempotent), published, and only then the original out.

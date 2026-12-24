@@ -602,16 +602,16 @@ def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder
     assert [plan["written"]["cue_path"] for plan in plans] == [f"{folder}/CD1/Image.cue", f"{folder}/CD2/Image.cue"]
 
 
-def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_its_kept_original_by_key(
+def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps_reason_once(
         watcher_repair_inventory, monkeypatch):
     """On real Postgres: the sheet write_cue creates, indexed as a scan indexes it, gives each song its track at its
-    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an original a done
-    split keeps handed off is released once its file is gone from the disk."""
+    start (what a split cuts at); a handed-off part reads as waiting until it is released; and an open step's reason
+    is noted once."""
     from pathlib import Path
 
     from music_app.services import library_file_changes, scan_cache_persistence
     from music_app.services.cue_external_writer import create_external_cue, reconcile_external_cue
-    from music_app.services.musicbrainz_file_steps import finish_step, record_step
+    from music_app.services.musicbrainz_file_steps import finish_step, note_step, record_step
     from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
     from music_app.services.musicbrainz_one_file_steps import _PARTS_WAITING_SQL, OneFileSteps
 
@@ -648,19 +648,12 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_its_kept_orig
                                       [(segments[0]["track_id"], part, 0.0, image["path"])])
         waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
         assert waiting["waiting"] is True
+        # An open step's reason is noted once: the same reason again answers nothing, a new one is noted.
+        assert note_step(connection, step, "tries again") is True
+        assert note_step(connection, step, "tries again") is False
+        assert note_step(connection, step, "another reason") is True
         library_file_changes.release_step(connection, library_id, step)
-        connection.execute(library_file_changes._ORIGINALS_SQL, {
-            "library_id": library_id, "step_id": step, "album_id": None, "gone": [image["path"]]})
+        waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
+        assert waiting["waiting"] is False
         finish_step(connection, step, "done")
-
-    def originals():
-        with isolatedPostgres._connect(fixture.runtime_url) as connection:
-            return [row["path"] for row in connection.execute(
-                "select path from library.track_file_handoffs where step_id = %s and kind = 'original'",
-                (step,)).fetchall()]
-
-    steps.release_gone_originals()
-    assert originals() == [image["path"]], "kept while the file is on disk"
-    Path(image["path"]).unlink()
-    steps.release_gone_originals()
-    assert originals() == []
+        assert note_step(connection, step, "after it was done") is False

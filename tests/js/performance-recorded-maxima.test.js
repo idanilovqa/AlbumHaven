@@ -235,3 +235,35 @@ test('a benchmark resolves its byte ceiling from the selected contract and never
     }
   }
 });
+
+// The proof that the budgets fit the runs they were made from: every recorded value replayed against today's "ci"
+// budgets. A hard fail here means a ceiling was typed under a value the app really produced.
+test('the replay counts each measure\'s recorded values over its ceiling and over its target', () => {
+  const contract = { 'a.openMs': { ci: { targetMs: 100, graceMs: 50, hardCeilingMs: 150 } }, 'a.newMs': { local: {} } };
+  const maxima = { runs: ['1', '2', '3'], measures: {
+    'a.openMs': { values: { 1: 90, 2: 120, 3: 151 }, maximumMs: 151 },
+    'a.newMs': { values: { 1: 5 }, maximumMs: 5 },
+  } };
+  assert.deepEqual(recorded.replayRecorded(contract, maxima),
+    [{ metricId: 'a.openMs', runs: 3, hardFails: 1, inGrace: 1, targetMs: 100, hardCeilingMs: 150, maximumMs: 151 }]);
+  assert.equal(recorded.formatReplay(recorded.replayRecorded(contract, maxima), maxima, 1), [
+    '## The recorded runs replayed against the "ci" budgets',
+    '',
+    '3 recorded runs, 1 measures, 3 values: 1 over a hard ceiling, 1 in grace.',
+    '',
+    'Over a hard ceiling:',
+    '',
+    '| measure | runs | over ceiling | in grace | target | hard ceiling | recorded maximum |',
+    '|---|---|---|---|---|---|---|',
+    '| a.openMs | 3 | 1 | 1 | 100 ms | 150 ms | 151 ms |',
+    '',
+    'In grace in more than 1 of its runs: none.',
+    '',
+  ].join('\n'));
+});
+
+test('no recorded value is over its checked-in ci ceiling', () => {
+  const rows = recorded.replayRecorded(timesContract.loadPerformanceTimesContract(), readJson(recorded.MAXIMA_PATH));
+  assert.ok(rows.length > 100);
+  assert.deepEqual(rows.filter((row) => row.hardFails > 0), []);
+});

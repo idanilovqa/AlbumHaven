@@ -18,6 +18,9 @@
 // contract are left as they are. The "ci" byte ceilings (tests/ci/performance-byte-ceilings.json) follow the same
 // rule without the minimum room: record keeps each byte measure's largest passing value, check judges the file, and
 // lower writes it (scripts/performance-byte-ceilings.cjs says how a benchmark reads it).
+//   node scripts/ci/performance-recorded-maxima.cjs replay
+// prints every recorded value judged by today's "ci" budgets: how many are over a hard ceiling (none, unless a
+// ceiling was set under a value the app produced) and which measures are in grace in more than three of their runs.
 //   node scripts/ci/performance-recorded-maxima.cjs report --artifacts <dir> [--summary <file>]
 // writes the measures of the run whose artifacts <dir> holds that left TARGET MET, each with its value in the last
 // recorded run and its recorded maximum (the Cloud Verification Gate's summary). It only reports and exits 0.
@@ -234,6 +237,36 @@ function lowerContractText(text, maxima, rules) {
   return { text: lowered, changes };
 }
 
+// Every recorded value judged by the "ci" budget of its measure: one row a measure that has one.
+function replayRecorded(contract, maxima) {
+  return Object.entries(maxima.measures).filter(([metricId]) => contract[metricId]?.[CONTRACT_NAME]).map(([metricId, measure]) => {
+    const { targetMs, hardCeilingMs } = contract[metricId][CONTRACT_NAME];
+    const values = Object.values(measure.values);
+    return {
+      metricId, runs: values.length, hardFails: values.filter((value) => value > hardCeilingMs).length,
+      inGrace: values.filter((value) => value > targetMs && value <= hardCeilingMs).length,
+      targetMs, hardCeilingMs, maximumMs: measure.maximumMs,
+    };
+  });
+}
+
+function formatReplay(rows, maxima, graceRuns = 3) {
+  const sum = (field) => rows.reduce((total, row) => total + row[field], 0);
+  const table = (title, chosen) => (chosen.length ? [
+    `${title}:`, '',
+    '| measure | runs | over ceiling | in grace | target | hard ceiling | recorded maximum |',
+    '|---|---|---|---|---|---|---|',
+    ...chosen.map((row) => `| ${row.metricId} | ${row.runs} | ${row.hardFails} | ${row.inGrace} | ${row.targetMs} ms | ${row.hardCeilingMs} ms | ${row.maximumMs} ms |`),
+    '',
+  ] : [`${title}: none.`, '']);
+  return `${[
+    `## The recorded runs replayed against the "${CONTRACT_NAME}" budgets`, '',
+    `${maxima.runs.length} recorded runs, ${rows.length} measures, ${sum('runs')} values: ${sum('hardFails')} over a hard ceiling, ${sum('inGrace')} in grace.`, '',
+    ...table('Over a hard ceiling', rows.filter((row) => row.hardFails > 0)),
+    ...table(`In grace in more than ${graceRuns} of its runs`, rows.filter((row) => row.inGrace > graceRuns).sort((a, b) => b.inGrace - a.inGrace || a.metricId.localeCompare(b.metricId))),
+  ].join('\n')}`;
+}
+
 function record({ runs, artifacts }) {
   const rules = readJson(RULES_PATH);
   const resultsByRun = {};
@@ -300,18 +333,23 @@ function main(argv) {
     }
     return 0;
   }
+  if (command === 'replay') {
+    const maxima = readJson(MAXIMA_PATH);
+    process.stdout.write(formatReplay(replayRecorded(timesContract.loadPerformanceTimesContract(), maxima), maxima));
+    return 0;
+  }
   if (command === 'report') {
     const text = formatLeftTargetMet(runRows(option('--artifacts')), readJson(MAXIMA_PATH));
     if (option('--summary')) fs.appendFileSync(option('--summary'), `\n${text}`, 'utf8');
     else process.stdout.write(text);
     return 0;
   }
-  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower|report');
+  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower|replay|report');
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
-  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, runResults, runRows, unjudged,
+  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, runResults, runRows, unjudged,
 };

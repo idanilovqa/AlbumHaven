@@ -39,7 +39,9 @@ from music_app.services.exception_overrides import load_exception_overrides
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
-from music_app.services.library_scan_job import ROOT_CHANGE_SCAN_MODE, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields
+from music_app.services.library_scan_job import (
+    ROOT_CHANGE_SCAN_MODE, SCAN_OPTION_FIELDS, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields,
+)
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services import ignored_repair_intents, problematic_index
 from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
@@ -2116,11 +2118,15 @@ def start_background_refresh_for_state(
         library_state.update(scan_starting_fields(scan_mode))
         if not library_state.get("scan_started_at"):
             library_state["scan_started_at"] = time.time()
+        # The worker's scan takes what the user asked of this scan from its job; web runs none that would.
+        scan_options = {} if worker_scan is None else {
+            name: True for name in SCAN_OPTION_FIELDS if library_state.pop(name, False)}
     if worker_scan is None:
         _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
         return True
     try:
-        worker_scan.enqueue(force=force, scan_mode=scan_mode)  # the worker's announcements take over the fields
+        # The worker's announcements take over the fields.
+        worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
     except Exception:
         with _CACHE_LOCK:
             library_state.update({"scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle",

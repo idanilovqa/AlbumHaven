@@ -42,6 +42,9 @@ SCAN_STATE_FIELDS = (
     "pending_cover_refresh_after_scan",
 )
 _STAGE_ELAPSED_FIELD = "scan_stage_elapsed"
+# What the user asked of one scan (a Full Rescan reads every file again; a scan the user started retries cover
+# searches). Web sets them for the scan it starts, so they travel in that scan's job.
+SCAN_OPTION_FIELDS = ("rescan_ignore_existing_cache", "user_requested_cover_retry")
 
 _LOGGER = logging.getLogger("music_app.library_scan_job")
 _WORKER_STATE_LOCK = threading.Lock()
@@ -89,11 +92,12 @@ class WorkerScanControl:
             for row in WorkerInstances(connection_factory(self.config)).live(fresh_only=True)
         )
 
-    def enqueue(self, *, force: bool, scan_mode: str) -> int:
+    def enqueue(self, *, force: bool, scan_mode: str, **options: bool) -> int:
         from music_app.worker import enqueue
 
         return enqueue(self.config, SCAN_JOB_KIND, dedupe_key=_dedupe_key(force, scan_mode),
-                       payload={"force": bool(force), "scan_mode": str(scan_mode or "background")})
+                       payload={"force": bool(force), "scan_mode": str(scan_mode or "background"),
+                                **{name: True for name in SCAN_OPTION_FIELDS if options.get(name)}})
 
     def cancel(self) -> int:
         """Stops the running scan and drops waiting ones; a waiting scan of saved roots still runs."""
@@ -237,6 +241,7 @@ def run_scan_job(context: Any) -> None:
     library_state = _hydrated_library_state(config, logger)
     with _CACHE_LOCK:
         library_state.update(scan_starting_fields(str(payload.get("scan_mode") or "background")))
+        library_state.update({name: True for name in SCAN_OPTION_FIELDS if payload.get(name)})
         library_state["scan_started_at"] = time.time()
     finished = threading.Event()
     stopped = threading.Event()

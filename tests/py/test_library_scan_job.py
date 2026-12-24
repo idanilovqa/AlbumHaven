@@ -20,8 +20,8 @@ class _FakeControl:
     def scan_worker_running(self):
         return self.running
 
-    def enqueue(self, *, force, scan_mode):
-        self.enqueued.append({"force": force, "scan_mode": scan_mode})
+    def enqueue(self, *, force, scan_mode, **options):
+        self.enqueued.append({"force": force, "scan_mode": scan_mode, **options})
         return len(self.enqueued)
 
     def cancel(self):
@@ -67,6 +67,19 @@ def test_web_queues_the_scan_for_the_worker_and_runs_none_itself(web_state):
     assert state_service.start_background_refresh_for_state(library_state, {}, _Logger()) is False, (
         "a second start while one runs is refused, as in process")
     assert len(control.enqueued) == 1
+
+
+def test_what_the_user_asked_of_the_scan_goes_with_its_job_not_into_webs_memory(web_state):
+    library_state, control, _submitted = web_state
+
+    state_service.start_background_refresh_for_state(
+        library_state, {}, _Logger(), force=True, scan_mode="manual_full_rescan",
+        accepted_state_updates={"user_requested_cover_retry": True, "rescan_ignore_existing_cache": True})
+
+    assert control.enqueued == [{"force": True, "scan_mode": "manual_full_rescan",
+                                 "user_requested_cover_retry": True, "rescan_ignore_existing_cache": True}]
+    assert not library_state.get("rescan_ignore_existing_cache") and not library_state.get("user_requested_cover_retry"), (
+        "web runs no scan that would use them: left in its memory they would join a later, unrelated scan")
 
 
 def test_without_a_scan_worker_web_starts_nothing_and_says_why(web_state):
@@ -216,6 +229,28 @@ def test_the_worker_scan_announces_its_progress_and_web_owned_callbacks(monkeypa
     assert last["scan_processed"] == 5 and "file_cache" not in last
     assert announced[1][1]["observed_root_ids"] == ["root"]
     assert context.recorded_progress["phase"] == "idle"
+
+
+def test_the_worker_scan_runs_with_what_the_user_asked_of_it(monkeypatch):
+    database = _FakeDatabase(job_state="running")
+    monkeypatch.setattr(library_scan_job, "_connection", database.connection)
+    monkeypatch.setattr(library_scan_job, "SYNC_SECONDS", 0.01)
+    monkeypatch.setattr(library_scan_job, "_hydrated_library_state",
+                        lambda _config, _logger: state_service.empty_library_state())
+    seen = []
+
+    def scan(library_state, _config, _logger, _force, request_relation_catch_up=None):
+        seen.append((bool(library_state.get("rescan_ignore_existing_cache")),
+                     bool(library_state.get("user_requested_cover_retry"))))
+        library_state.update({"scan_in_progress": False, "scan_outcome": "completed", "scan_phase": "idle"})
+
+    monkeypatch.setattr(state_service, "_refresh_library_worker", scan)
+
+    library_scan_job.run_scan_job(_Context({"force": True, "scan_mode": "manual_full_rescan",
+                                            "rescan_ignore_existing_cache": True, "user_requested_cover_retry": True}))
+    library_scan_job.run_scan_job(_Context({"force": False, "scan_mode": "background"}))
+
+    assert seen == [(True, True), (False, False)], "a Full Rescan reads every file again; a background scan does not"
 
 
 def test_the_worker_scan_stops_when_web_cancels_its_job(monkeypatch):

@@ -1655,6 +1655,37 @@ def test_a_rare_lossless_album_file_splits_into_flac_files_that_joined_are_its_e
     assert b"".join(_pcm(str(part), "s16le") for part in parts) == samples
 
 
+def test_a_cd_image_with_its_table_of_contents_splits_into_flac_files_of_its_audio(tmp_path):
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+    from tests.py.lossless_formats_testing import ImageTrack, write_cd_image
+
+    image = write_cd_image(tmp_path, "Tidewater Hours", [ImageTrack(150), ImageTrack(150), ImageTrack(150)])
+
+    parts = [part for part in _split_image(tmp_path, "flac", image.name) if part.suffix == ".flac"]
+
+    assert [part.name for part in parts] == ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac",
+                                             "03 - Copper Morning.flac"]
+    assert all(abs(decoded_length(str(part)) - 2.0) <= 0.05 for part in parts)
+    assert not image.exists()
+
+
+def test_a_cd_image_without_its_table_of_contents_is_not_split_and_is_kept(tmp_path):
+    from tests.py.lossless_formats_testing import ImageTrack, write_cd_image
+
+    image = write_cd_image(tmp_path, "Tidewater Hours", [ImageTrack(150)] * 3, descriptor=False)
+    kept = image.read_bytes()
+    database, removed = _Database(), []
+    steps = _split_steps(database, removed)
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+
+    reason = steps.split(_plan(tmp_path, name=image.name, format="flac"))
+
+    # Raw CD sectors are audio only by their table of contents: without it nothing is guessed.
+    assert reason == "This album's audio could not be read, so nothing was converted."
+    assert removed == [] and [path.name for path in tmp_path.iterdir()] == [image.name]
+    assert image.read_bytes() == kept
+
+
 def test_a_dsd_stream_file_splits_into_24_bit_flac_at_half_its_decoded_rate_with_its_tags_and_cover(tmp_path):
     from mutagen import id3
     from mutagen.dsf import DSF

@@ -1549,7 +1549,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
         # A release group's original year still holds (the matcher's own year proposal).
-        local = {"group_known": row.get("state") == "release_group", "pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
+        local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
+                 "group_known": row.get("state") == "release_group",
                  "proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                if proposal.get("field") == "year"]}
     else:

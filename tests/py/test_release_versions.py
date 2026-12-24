@@ -7,7 +7,7 @@ from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import compare_album
 from music_app.services.musicbrainz_discogs_fallback import release_by_lengths
 from music_app.services.musicbrainz_release_identity import (
-    _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
+    _complete, _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words)
@@ -212,6 +212,22 @@ def test_a_whole_album_of_other_versions_is_not_the_plain_album(title, songs, re
     album = {"title": title, "tracks": _files(songs)}
     found = {"title": "Lantern Gate", "media": [{"position": 1, "tracks": _listed()}], **release}
     assert _is_another_version(album, {"signals": signals}, found, {"title": "Lantern Gate", **group}) is refused
+
+
+@pytest.mark.parametrize(("title", "kinds", "state"), [
+    ("Lantern Gate (Live)", [], "unresolved"), ("Lantern Gate (Live)", ["Live"], "release_group"),
+    ("Lantern Gate", [], "release_group")])
+def test_a_live_album_does_not_keep_the_plain_album_s_group(title, kinds, state):
+    class Mirror:
+        def call(self, name, group_id):
+            assert name == "lookup_release_group"
+            return {"release_group": {"mbid": group_id, "title": "Lantern Gate", "secondary_types": kinds}}
+
+    result = {"local_album_id": 1, "local_title": title, "state": "release_group", "release_group_mbid": "g",
+              "release_mbid": None, "signals": ["track_count"], "title_agreement": "exact", "disc_position": None}
+    results = [result]
+    _complete([{"id": 1, "title": title, "tracks": _files(SONGS)}], results, Mirror(), {})
+    assert results[0]["state"] == state
 
 
 def test_no_tag_loses_an_accent():

@@ -706,15 +706,16 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                 result.pop("suggestion", None)
                 result.update(state="release", release_mbid=closest["id"],
                               signals=sorted(set(result["signals"]) | {"closest_edition"}))
-        if not release:
-            continue
-        release = _choose_edition(album, result, release, mirror, releases, asked, names,
-                                  original_year=year_of(group.get("first_release_date")))
-        if _is_another_version(album, result, release, group):
+        if release:
+            release = _choose_edition(album, result, release, mirror, releases, asked, names,
+                                      original_year=year_of(group.get("first_release_date")))
+        if _is_another_version(album, result, release or {}, group):
             # The plain album's group is no more this album than its release is.
             refused = _unresolved(album, "title_only")
             result.clear()
             result.update(refused)
+            continue
+        if not release:
             continue
         if _is_another_part(album, result, release, group) or _is_another_version_s_disc(album, result, release, group):
             # The group named like the album stays its group; no release of it is the album.
@@ -796,7 +797,7 @@ def _is_another_part(album: dict[str, object], result: dict[str, object], releas
 def _is_another_version(album: dict[str, object], result: dict[str, object], release: dict[str, object],
                         group: dict[str, object]) -> bool:
     """Whether an album whole of live, remixed, demo or acoustic versions is decided, without agreeing lengths, to a
-    release that is none."""
+    release, or a group with no release known, that is none."""
     if "durations" in result["signals"]:
         return False
     disc = result.get("disc_position")

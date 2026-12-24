@@ -265,9 +265,12 @@ MANUAL_DECISIONS_SQL = f"""(
                                         'release', decisions.release_mbid::text,
                                         'release_group', decisions.release_group_mbid::text))
     from {_ONE}
-    join library.local_album_musicbrainz_releases decisions
-      on decisions.library_id = one.library_id and decisions.album_key = one.album_key
-     and decisions.decision_source = 'manual')"""
+    -- Each album's decision by its key (offset 0), then the test for a hand-made one: joined on that test, the
+    -- table was read through once per album of the family.
+    cross join lateral (select keyed.* from library.local_album_musicbrainz_releases keyed
+                        where keyed.library_id = one.library_id and keyed.album_key = one.album_key
+                        offset 0) decisions
+    where decisions.decision_source = 'manual')"""
 
 
 def choices_conflict(row, covering: tuple[str, str] | None) -> bool:

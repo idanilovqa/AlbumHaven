@@ -512,6 +512,27 @@ test('touch long press opens the album card context menu and consumes the synthe
   assert.equal(clickStopped, true);
 });
 
+test('a second finger cancels a waiting album card long press: a held pinch opens no menu', () => {
+  const { context, calls } = createContext();
+  const album = { key: 'quiet-harbor::night-atlas' };
+  const opened = [];
+  const trigger = { getAttribute: name => (name === 'data-album-key' ? album.key : null) };
+  const card = { querySelector: () => trigger };
+  const target = { closest: selector => (selector === '.album-card' ? card : null) };
+  context.resolveGalleryCardAlbum = key => (key === album.key ? album : null);
+  context.showAlbumCardContextMenu = (...args) => opened.push(args);
+
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: true, pointerId: 8, clientX: 140, clientY: 280, target });
+  const longPressTimer = calls.scheduledSearchCommits.find(({ delay }) => delay === 500);
+  assert.ok(longPressTimer);
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: false, pointerId: 9, clientX: 250, clientY: 280, target });
+
+  assert.equal(longPressTimer.cleared, true);
+  longPressTimer.callback();
+  assert.deepEqual(opened, []);
+  assert.equal(calls.scheduledSearchCommits.filter(({ delay }) => delay === 500).length, 1);
+});
+
 test('scroll movement cancels an artist tree long press before the menu opens', () => {
   const { context, calls } = createContext();
   const opened = [];

@@ -87828,6 +87828,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card hoard badge matches the Album Details badge on phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the Gallery card hoard badge matches the Album Details badge on phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/sourceBadgeUnified.spec.js",
+    "case": "the Gallery card new_arrivals badge matches the Album Details badge on phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the Gallery card new_arrivals badge matches the Album Details badge on phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/coverLookupSelectionDuringUpdate.spec.js",
     "case": "a card pressed while a candidate update re-renders the gallery shows its blue frame in the next frame",
     "profile": null,

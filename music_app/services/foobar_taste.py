@@ -5,7 +5,6 @@ song still shows that, nobody changed it here and it follows foobar2000. Loves a
 foobar2000; an imported love is turned on once."""
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
@@ -171,30 +170,3 @@ def undo(connection: Any, account_id: int) -> None:
               and preferences.metadata @> '{_SOURCE}'::jsonb
               and (preferences.rating = taste.rating_applied
                    or (taste.love_applied and preferences.love_tier = 'loved'))""", (account_id,))
-
-
-def read_differences(connection: Any, account_id: int, library_id: int,
-                     track_refs: Sequence[str]) -> dict[str, dict[str, object]]:
-    """Where foobar2000 says something else than the song shows here, by file path (read by the songs' keys).
-    Shown as a note only; nothing is changed by it."""
-    found: dict[str, dict[str, object]] = defaultdict(dict)
-    for row in connection.execute(
-            """select files.private_path, taste.rating,
-                      taste.rating is not null and preferences.rating is distinct from taste.rating
-                        and (taste.rating_applied is not null or preferences.rating is not null) as rating_differs,
-                      taste.loved and taste.love_applied
-                        and coalesce(preferences.love_tier, 'off') = 'off' as love_differs
-               from integration.foobar_sources sources
-               join library.local_track_files files on files.private_path = any(%s)
-               join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = %s
-               join integration.foobar_track_taste taste
-                 on taste.account_id = sources.account_id and taste.track_id = tracks.id
-               left join app.track_preferences preferences
-                 on preferences.account_id = sources.account_id and preferences.track_key = files.private_path
-               where sources.account_id = %s and sources.imported_at is not null""",
-            (list(track_refs), library_id, account_id)):
-        if row["rating_differs"]:
-            found[row["private_path"]]["rating"] = row["rating"]
-        if row["love_differs"]:
-            found[row["private_path"]]["loved"] = True
-    return dict(found)

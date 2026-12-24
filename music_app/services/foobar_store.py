@@ -241,20 +241,45 @@ def replace_track_plays(connection: Any, account_id: int, track_ids: Sequence[in
            on conflict (account_id, track_id) do nothing""", (account_id, *columns))
 
 
-def read_track_plays(connection: Any, account_id: int, library_id: int,
-                     track_refs: Sequence[str]) -> dict[str, dict[str, int]]:
-    """These songs' foobar2000 plays by file path, for an account that accepted its import (read by the
-    songs' keys)."""
-    return {row["private_path"]: {name: row[name] for name in ("foobar_plays", "undated", "only_foobar", "uncertain")}
-            for row in connection.execute(
-        """select files.private_path, plays.foobar_plays, plays.undated, plays.only_foobar, plays.uncertain
-           from integration.foobar_sources sources
-           join library.local_track_files files on files.private_path = any(%s)
-           join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = %s
-           join integration.foobar_track_plays plays
-             on plays.account_id = sources.account_id and plays.track_id = tracks.id
-           where sources.account_id = %s and sources.imported_at is not null""",
-        (list(track_refs), library_id, account_id))}
+def read_track_numbers(connection: Any, account_id: int, library_id: int, track_refs: Sequence[str],
+                       ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, object]]]:
+    """These songs' foobar2000 plays (with `own_plays`, the listens Album Haven itself counted), and where
+    foobar2000's rating or love says something else than the song shows here, each by file path; for an account
+    that accepted its import (one read by the songs' keys)."""
+    plays: dict[str, dict[str, int]] = {}
+    taste: dict[str, dict[str, object]] = {}
+    for row in connection.execute(
+            """select files.private_path, plays.foobar_plays, plays.undated, plays.only_foobar, plays.uncertain,
+                      (select count(*) from integration.listen_history listens
+                       where plays.track_id is not null and listens.track_id = tracks.id
+                         and listens.account_id = sources.account_id
+                         and listens.scrobble_status = 'scrobbled') as own_plays,
+                      taste.rating,
+                      taste.rating is not null and preferences.rating is distinct from taste.rating
+                        and (taste.rating_applied is not null or preferences.rating is not null) as rating_differs,
+                      taste.loved and taste.love_applied
+                        and coalesce(preferences.love_tier, 'off') = 'off' as love_differs
+               from integration.foobar_sources sources
+               join library.local_track_files files on files.private_path = any(%s)
+               join library.local_tracks tracks on tracks.id = files.track_id and tracks.library_id = %s
+               left join integration.foobar_track_plays plays
+                 on plays.account_id = sources.account_id and plays.track_id = tracks.id
+               left join integration.foobar_track_taste taste
+                 on taste.account_id = sources.account_id and taste.track_id = tracks.id
+               left join app.track_preferences preferences
+                 on taste.track_id is not null
+                and preferences.account_id = sources.account_id and preferences.track_key = files.private_path
+               where sources.account_id = %s and sources.imported_at is not null
+                 and (plays.track_id is not null or taste.track_id is not null)""",
+            (list(track_refs), library_id, account_id)):
+        path = row["private_path"]
+        if row["foobar_plays"] is not None:
+            plays[path] = {name: row[name] for name in ("foobar_plays", "undated", "only_foobar", "uncertain", "own_plays")}
+        differs = {**({"rating": row["rating"]} if row["rating_differs"] else {}),
+                   **({"loved": True} if row["love_differs"] else {})}
+        if differs:
+            taste[path] = differs
+    return plays, taste
 
 
 def summary(connection: Any, account_id: int, record_ids: Sequence[int] | None = None) -> dict[str, int]:

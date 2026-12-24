@@ -511,10 +511,12 @@ class PlayMatcher:
                     found.update((song.id, song) for song in self._by_name[name, held]
                                  if not self._is_other_recording(song))
         songs = [found[song_id] for song_id in sorted(found)]
-        if len(self._distinct(songs)) != 1 or not songs[0].duration or len(heard) < HEARD_PLAYS:
+        if len({_song_title_key(song) for song in songs}) != 1 or len(heard) < HEARD_PLAYS:
             return []
-        as_long = sum(abs(songs[0].duration - length) <= HEARD_LENGTH_SECONDS for length in heard)
-        return songs if 2 * as_long >= len(heard) else []
+        # Several copies of that one title (an album's and a loose one): those as long as the plays.
+        songs = [song for song in songs if song.duration and 2 * sum(
+            abs(song.duration - length) <= HEARD_LENGTH_SECONDS for length in heard) >= len(heard)]
+        return self._distinct(songs)
 
     def _with_rewritten_title(self, artist: str, title: str) -> list[LocalSong]:
         """The artist's songs whose title this is with a number, the artist or another script beside it, or cut off."""
@@ -765,8 +767,10 @@ class PlayMatcher:
                 match, left = self._match_named(play, self._alike_on_album(play))
             if match.evidence == "not_in_library":
                 as_long = self._inside_and_as_long(play)
-                if as_long:
+                if len(as_long) == 1:
                     return self._placed(as_long[0], "title_length", as_long), []
+                if as_long:
+                    return self._unplaced("ambiguous", as_long), []
             if match.evidence == "not_in_library" and play.album:
                 # A soundtrack, a classical album or a collection: the library credits someone else for the song.
                 on_album = self._on_albums.get((album_key(play.album), title_key(play.title)), [])

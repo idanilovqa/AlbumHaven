@@ -244,7 +244,7 @@ test('every reviewed performance target invokes Playwright with one worker', () 
 
 test('a passing first performance run completes without recovery', (t) => {
   const result = runArtistFamilyCiPolicy(t, [
-    { processStatus: 0, actual: 200 },
+    { processStatus: 0, actual: 100 },
   ]);
 
   assert.deepEqual(result.attemptRecords.map((record) => record.attemptNumber), [1]);
@@ -296,7 +296,7 @@ test('a missing-metrics failure is authoritative and does not trigger timing rec
 test('a valid CI timing hard failure recovers on attempt two and retains both attempts', (t) => {
   const result = runArtistFamilyCiPolicy(t, [
     { processStatus: 1, actual: 301 },
-    { processStatus: 0, actual: 200 },
+    { processStatus: 0, actual: 100 },
   ]);
 
   assert.deepEqual(result.attemptRecords.map((record) => record.attemptNumber), [1, 2]);

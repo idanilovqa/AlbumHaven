@@ -11,6 +11,10 @@
 // it more than once (two cases, or a retried attempt) counts by its slowest passing value.
 //   node scripts/ci/performance-recorded-maxima.cjs check
 // prints every ceiling above its limit, widest first, and exits 1 when there is one.
+//   node scripts/ci/performance-recorded-maxima.cjs lower
+// rewrites the "ci" budgets of tests/ci/performance-times.json that are above their limit, and prints each change.
+// A budget only moves down: a ceiling at or under its limit, a measure the rule does not judge and the "local"
+// contract are left as they are.
 const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -97,6 +101,39 @@ function ceilingErrors(contract, maxima, rules) {
   return errors.sort((left, right) => right.slack - left.slack).map((error) => error.message);
 }
 
+// The readable step a target is rounded up to.
+const targetStepMs = (maximumMs) => (maximumMs < 100 ? 5 : maximumMs < 1000 ? 10 : 50);
+
+// Today's budget lowered to the rule, or today's budget itself when its ceiling is already within the limit. The
+// ceiling becomes the limit; the target becomes the recorded maximum rounded up to a readable step, never above
+// today's target; the grace is the rest.
+function loweredBudget(today, maximumMs, rules) {
+  const hardCeilingMs = allowedCeilingMs(maximumMs, rules);
+  if (today.hardCeilingMs <= hardCeilingMs) return today;
+  const step = targetStepMs(maximumMs);
+  const targetMs = Math.min(today.targetMs, Math.ceil(maximumMs / step) * step);
+  return { targetMs, graceMs: hardCeilingMs - targetMs, hardCeilingMs };
+}
+
+// The contract file's text with each judged measure's "ci" budget lowered; `changes` lists them.
+function lowerContractText(text, maxima, rules) {
+  const contract = JSON.parse(text);
+  const changes = [];
+  let lowered = text;
+  for (const [metricId, measure] of Object.entries(maxima.measures)) {
+    const today = contract[metricId]?.[CONTRACT_NAME];
+    if (!today || unjudged(metricId, measure, rules)) continue;
+    const next = loweredBudget(today, measure.maximumMs, rules);
+    if (next === today) continue;
+    const entryAt = lowered.indexOf(`"${metricId}"`);
+    const from = lowered.indexOf(`"${CONTRACT_NAME}":`, entryAt);
+    const to = lowered.indexOf('}', from) + 1;
+    lowered = `${lowered.slice(0, from)}"${CONTRACT_NAME}": { "targetMs": ${next.targetMs}, "graceMs": ${next.graceMs}, "hardCeilingMs": ${next.hardCeilingMs} }${lowered.slice(to)}`;
+    changes.push({ metricId, maximumMs: measure.maximumMs, from: today, to: next });
+  }
+  return { text: lowered, changes };
+}
+
 function record({ runs, artifacts }) {
   const rules = readJson(RULES_PATH);
   const resultsByRun = {};
@@ -136,9 +173,21 @@ function main(argv) {
     console.log(errors.length ? `${errors.length} ceilings are above their limit` : 'every judged ceiling is within its limit');
     return errors.length ? 1 : 0;
   }
-  throw new Error('usage: performance-recorded-maxima.cjs record|check');
+  if (command === 'lower') {
+    const contractPath = path.join(ROOT, 'tests', 'ci', 'performance-times.json');
+    const { text, changes } = lowerContractText(fs.readFileSync(contractPath, 'utf8'), readJson(MAXIMA_PATH), readJson(RULES_PATH));
+    fs.writeFileSync(contractPath, text);
+    for (const { metricId, maximumMs, from, to } of changes) {
+      console.log(`${metricId}: maximum ${maximumMs} ms; ${from.targetMs}/${from.graceMs}/${from.hardCeilingMs} -> ${to.targetMs}/${to.graceMs}/${to.hardCeilingMs}`);
+    }
+    console.log(`${changes.length} "ci" budgets lowered`);
+    return 0;
+  }
+  throw new Error('usage: performance-recorded-maxima.cjs record|check|lower');
 }
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, maximaFromRuns, runResults, unjudged };
+module.exports = {
+  MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, lowerContractText, loweredBudget, maximaFromRuns, runResults, unjudged,
+};

@@ -8,10 +8,13 @@
  "excludedRuns": {
   "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
    "runs": ["51261695357", "51309807004", "51451595324", "51516459140"],
-   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its ceiling follows the values from before; it comes down only together with the fix."
+   "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
   }
  },
  "exceptions": {
+  "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
+   "reason": "Its limit from before the regression above is 224 ms, under what the measure takes today; it keeps its ceiling until the regression is fixed, and comes down with the fix."
+  },
   "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
    "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
   }

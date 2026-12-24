@@ -3,6 +3,14 @@
  "margin": 1.5,
  "minimumRoomMs": 50,
  "minimumRoomReason": "A ceiling is at least this far above its recorded maximum, so a measure of a few milliseconds is not failed by one slow frame. 0 makes the rule 1.5 times exactly.",
+ "byteReports": {
+  "allArtistsLocal": "all-artists-local-managed-chrome",
+  "artistFamilyLocal": "artist-family-local-managed-chrome",
+  "searchAllArtistsLocal": "search-all-artists-local-managed-chrome",
+  "utilityProblematicFilesLocal": "utility-problematic-files-isolated-postgres",
+  "utilityRulesLocal": "utility-rules-local-managed-chrome"
+ },
+ "byteReportsReason": "A byte result names its report, not its benchmark: these are the benchmarks (tests/e2e/helpers/syntheticPerformanceBenchmark.js) whose byte ceilings the \"ci\" contract lowers (tests/ci/performance-byte-ceilings.json), 1.5 times exactly. The idle-memory target's two byte limits come from its fixture and are not judged.",
  "minimumRuns": 5,
  "minimumRunsReason": "A measure with fewer recorded runs keeps its ceiling until it has them.",
  "excludedRuns": {

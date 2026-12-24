@@ -14,7 +14,9 @@
 //   node scripts/ci/performance-recorded-maxima.cjs lower
 // rewrites the "ci" budgets of tests/ci/performance-times.json that are above their limit, and prints each change.
 // A budget only moves down: a ceiling at or under its limit, a measure the rule does not judge and the "local"
-// contract are left as they are.
+// contract are left as they are. The "ci" byte ceilings (tests/ci/performance-byte-ceilings.json) follow the same
+// rule without the minimum room: record keeps each byte measure's largest passing value, check judges the file, and
+// lower writes it (scripts/performance-byte-ceilings.cjs says how a benchmark reads it).
 //   node scripts/ci/performance-recorded-maxima.cjs report --artifacts <dir> [--summary <file>]
 // writes the measures of the run whose artifacts <dir> holds that left TARGET MET, each with its value in the last
 // recorded run and its recorded maximum (the Cloud Verification Gate's summary). It only reports and exits 0.
@@ -23,6 +25,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { BYTE_CEILINGS_PATH } = require('../performance-byte-ceilings.cjs');
 const timesContract = require('../performance-times-contract.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -34,8 +37,9 @@ const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
 
-// Every "ci" time row the performance-result-* artifacts under a directory hold, one per measure and attempt.
-function runRows(runDirectory) {
+// Every "ci" result the performance-result-* artifacts under a directory hold, one per measure and attempt, each with
+// the report it belongs to.
+function runReportResults(runDirectory) {
   const results = [];
   if (!fs.existsSync(runDirectory)) return results;
   for (const artifact of fs.readdirSync(runDirectory).filter((name) => name.startsWith('performance-result-')).sort()) {
@@ -48,12 +52,23 @@ function runRows(runDirectory) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
         for (const result of readJson(file).rawMetrics?.benchmarkValidation?.results || []) {
-          if (result.contractName === CONTRACT_NAME && result.units === 'ms' && result.metricId && Number.isFinite(result.actual)) results.push(result);
+          if (result.contractName === CONTRACT_NAME && Number.isFinite(result.actual)) results.push({ ...result, report });
         }
       }
     }
   }
   return results;
+}
+
+// The time rows among them.
+function runRows(runDirectory) {
+  return runReportResults(runDirectory).filter((result) => result.units === 'ms' && result.metricId);
+}
+
+// The passing byte rows among them: [{ report, key, actual }]. A byte row names no measure, only its report and key.
+function runByteResults(runDirectory) {
+  return runReportResults(runDirectory).filter((result) => result.units === 'bytes' && result.passed === true)
+    .map(({ report, key, actual }) => ({ report, key, actual }));
 }
 
 // The results one run's artifacts hold: [{ metricId, actual }] for every passing "ci" time measure.
@@ -108,6 +123,50 @@ function maximaFromRuns(resultsByRun, rules) {
   return Object.fromEntries(Object.keys(measures).sort().map((metricId) => [metricId, {
     values: measures[metricId], maximumMs: Math.max(...Object.values(measures[metricId])),
   }]));
+}
+
+// byteResultsByRun: { runId: [{ report, key, actual }] }. A byte measure is named after its benchmark, which the
+// rules give for its report (byteReports); other reports' byte rows are not benchmark ceilings and are left out.
+function byteMaximaFromRuns(byteResultsByRun, rules) {
+  const measures = {};
+  for (const [run, results] of Object.entries(byteResultsByRun)) {
+    for (const { report, key, actual } of results) {
+      if (!rules.byteReports[report]) continue;
+      const values = (measures[`${rules.byteReports[report]}.${key}`] ||= {});
+      values[run] = Math.max(values[run] ?? 0, actual);
+    }
+  }
+  return Object.fromEntries(Object.keys(measures).sort().map((metricId) => [metricId, {
+    values: measures[metricId], maximumBytes: Math.max(...Object.values(measures[metricId])),
+  }]));
+}
+
+const allowedCeilingBytes = (maximumBytes, rules) => Math.ceil(maximumBytes * rules.margin);
+const judgedByteMeasures = (maxima, rules) => Object.entries(maxima.byteMeasures)
+  .filter(([, measure]) => Object.keys(measure.values).length >= rules.minimumRuns);
+
+// Every "ci" byte ceiling above its limit, every judged byte measure without one, and every ceiling without a measure.
+function byteCeilingErrors(ceilings, maxima, rules) {
+  const errors = [];
+  for (const [metricId, measure] of judgedByteMeasures(maxima, rules)) {
+    const allowed = allowedCeilingBytes(measure.maximumBytes, rules);
+    if (ceilings[metricId] === undefined) {
+      errors.push(`${metricId}: no "${CONTRACT_NAME}" ceiling, though ${Object.keys(measure.values).length} runs recorded it (at most ${allowed} bytes)`);
+    } else if (ceilings[metricId] > allowed) {
+      errors.push(`${metricId}: its "${CONTRACT_NAME}" ceiling of ${ceilings[metricId]} bytes is above ${allowed}, ${rules.margin} times its recorded maximum of ${measure.maximumBytes}`);
+    }
+  }
+  for (const metricId of Object.keys(ceilings).filter((id) => !maxima.byteMeasures[id])) {
+    errors.push(`${metricId}: a "${CONTRACT_NAME}" ceiling for a measure no recorded run holds`);
+  }
+  return errors;
+}
+
+// The ceilings file's content: each judged byte measure at its limit, or at today's ceiling when that is lower.
+function loweredByteCeilings(today, maxima, rules) {
+  return Object.fromEntries(judgedByteMeasures(maxima, rules).map(([metricId, measure]) => [
+    metricId, Math.min(today[metricId] ?? Infinity, allowedCeilingBytes(measure.maximumBytes, rules)),
+  ]));
 }
 
 // The highest ceiling the rule allows a measure: margin times its recorded maximum, and at least minimumRoomMs
@@ -177,6 +236,7 @@ function lowerContractText(text, maxima, rules) {
 function record({ runs, artifacts }) {
   const rules = readJson(RULES_PATH);
   const resultsByRun = {};
+  const byteResultsByRun = {};
   for (const run of runs) {
     const directory = path.join(artifacts, run);
     if (!fs.existsSync(directory)) {
@@ -184,14 +244,16 @@ function record({ runs, artifacts }) {
       childProcess.execFileSync('gh', ['run', 'download', run, '--pattern', 'performance-result-*', '--dir', directory], { stdio: 'inherit' });
     }
     resultsByRun[run] = runResults(directory);
+    byteResultsByRun[run] = runByteResults(directory);
     if (!resultsByRun[run].length) throw new Error(`run ${run} holds no passing "${CONTRACT_NAME}" time measure`);
   }
   const payload = {
-    purpose: 'The slowest passing value of every measured "ci" time budget in the recorded full runs. Generated; do not edit.',
+    purpose: 'The slowest passing value of every measured "ci" time budget, and the largest of every benchmark byte measure, in the recorded full runs. Generated; do not edit.',
     command: COMMAND,
     contract: CONTRACT_NAME,
     runs,
     measures: maximaFromRuns(resultsByRun, rules),
+    byteMeasures: byteMaximaFromRuns(byteResultsByRun, rules),
   };
   fs.writeFileSync(MAXIMA_PATH, `${JSON.stringify(payload, null, 1)}\n`);
   return payload;
@@ -208,7 +270,10 @@ function main(argv) {
     return 0;
   }
   if (command === 'check') {
-    const errors = ceilingErrors(timesContract.loadPerformanceTimesContract(), readJson(MAXIMA_PATH), readJson(RULES_PATH));
+    const errors = [
+      ...ceilingErrors(timesContract.loadPerformanceTimesContract(), readJson(MAXIMA_PATH), readJson(RULES_PATH)),
+      ...byteCeilingErrors(readJson(BYTE_CEILINGS_PATH).ceilings, readJson(MAXIMA_PATH), readJson(RULES_PATH)),
+    ];
     for (const error of errors) console.error(error);
     console.log(errors.length ? `${errors.length} ceilings are above their limit` : 'every judged ceiling is within its limit');
     return errors.length ? 1 : 0;
@@ -221,6 +286,17 @@ function main(argv) {
       console.log(`${metricId}: maximum ${maximumMs} ms; ${from.targetMs}/${from.graceMs}/${from.hardCeilingMs} -> ${to.targetMs}/${to.graceMs}/${to.hardCeilingMs}`);
     }
     console.log(`${changes.length} "ci" budgets lowered`);
+    const today = fs.existsSync(BYTE_CEILINGS_PATH) ? readJson(BYTE_CEILINGS_PATH).ceilings : {};
+    const ceilings = loweredByteCeilings(today, readJson(MAXIMA_PATH), readJson(RULES_PATH));
+    fs.writeFileSync(BYTE_CEILINGS_PATH, `${JSON.stringify({
+      purpose: 'The "ci" contract\'s byte ceilings of the benchmarks: at most the rules\' margin times each measure\'s recorded maximum (tests/ci/performance-recorded-maxima.json). Generated; do not edit.',
+      command: 'node scripts/ci/performance-recorded-maxima.cjs lower',
+      contract: CONTRACT_NAME,
+      ceilings,
+    }, null, 1)}\n`);
+    for (const [metricId, ceiling] of Object.entries(ceilings)) {
+      if (ceiling !== today[metricId]) console.log(`${metricId}: byte ceiling ${today[metricId] ?? 'none'} -> ${ceiling}`);
+    }
     return 0;
   }
   if (command === 'report') {
@@ -235,6 +311,6 @@ function main(argv) {
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
-  MAXIMA_PATH, RULES_PATH, allowedCeilingMs, ceilingErrors, formatLeftTargetMet, lowerContractText, loweredBudget, maximaFromRuns,
-  runResults, runRows, unjudged,
+  MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
+  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, runResults, runRows, unjudged,
 };

@@ -1,3 +1,4 @@
+import byteCeilings from '../../../scripts/performance-byte-ceilings.cjs';
 import thresholdClassification from '../../../scripts/performance-threshold-classification.cjs';
 import {
   evaluateTimingBudget,
@@ -20,6 +21,15 @@ function defineBenchmark(benchmark) {
   return {
     ...benchmark,
     expectations: benchmark.expectations.map((expectation) => {
+      if (expectation.units === 'bytes') {
+        // The ceiling written below is the "local" one; the "ci" contract has its own, never above it.
+        return {
+          ...expectation,
+          maxAllowed: byteCeilings.performanceByteCeiling(
+            `${benchmark.id}.${expectation.key}`, selectedPerformanceContractName(), expectation.maxAllowed,
+          ),
+        };
+      }
       if (expectation.units !== 'ms') {
         return expectation;
       }

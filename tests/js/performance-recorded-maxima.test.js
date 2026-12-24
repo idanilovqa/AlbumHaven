@@ -154,3 +154,82 @@ test('the Cloud Verification Gate reports the measures that left TARGET MET from
   assert.match(step, /continue-on-error: true/);
   assert.match(step, /node scripts\/ci\/performance-recorded-maxima\.cjs report\s+--artifacts "\$RUNNER_TEMP\/flake-report-inputs"\s+--summary "\$GITHUB_STEP_SUMMARY"/);
 });
+
+// Byte ceilings. The benchmarks' own ceilings (tests/e2e/helpers/syntheticPerformanceBenchmark.js) were measured on a
+// full-size library and stay the "local" contract; a hosted run measures a third to a half of them, so the "ci"
+// contract has its own, generated from the recorded runs (tests/ci/performance-byte-ceilings.json).
+const byteCeilings = require('../../scripts/performance-byte-ceilings.cjs');
+
+test('a run counts for a byte measure by its largest passing value, under its benchmark\'s name', () => {
+  const rules = { byteReports: { reportA: 'benchmark-a' } };
+  assert.deepEqual(recorded.byteMaximaFromRuns({
+    1: [{ report: 'reportA', key: 'peakBytes', actual: 100 }, { report: 'reportA', key: 'peakBytes', actual: 140 }],
+    2: [{ report: 'reportA', key: 'peakBytes', actual: 120 }, { report: 'unlisted', key: 'peakBytes', actual: 999 }],
+  }, rules), { 'benchmark-a.peakBytes': { values: { 1: 140, 2: 120 }, maximumBytes: 140 } });
+});
+
+test('a ci byte ceiling above 1.5 times its recorded maximum, a missing one and a stale one fail by name', () => {
+  const rules = { margin: 1.5, minimumRuns: 2 };
+  const maxima = { byteMeasures: {
+    'a.peakBytes': { values: { 1: 100, 2: 101 }, maximumBytes: 101 },
+    'a.newBytes': { values: { 1: 100 }, maximumBytes: 100 },
+  } };
+  assert.equal(recorded.allowedCeilingBytes(101, rules), 152);
+  assert.deepEqual(recorded.byteCeilingErrors({ 'a.peakBytes': 152 }, maxima, rules), []);
+  assert.deepEqual(recorded.byteCeilingErrors({ 'a.peakBytes': 153 }, maxima, rules),
+    ['a.peakBytes: its "ci" ceiling of 153 bytes is above 152, 1.5 times its recorded maximum of 101']);
+  assert.deepEqual(recorded.byteCeilingErrors({}, maxima, rules),
+    ['a.peakBytes: no "ci" ceiling, though 2 runs recorded it (at most 152 bytes)']);
+  assert.deepEqual(recorded.byteCeilingErrors({ 'a.peakBytes': 150, 'a.goneBytes': 9 }, maxima, rules),
+    ['a.goneBytes: a "ci" ceiling for a measure no recorded run holds']);
+  assert.deepEqual(recorded.loweredByteCeilings({ 'a.peakBytes': 120, 'a.goneBytes': 9 }, maxima, rules), { 'a.peakBytes': 120 });
+  assert.deepEqual(recorded.loweredByteCeilings({ 'a.peakBytes': 900 }, maxima, rules), { 'a.peakBytes': 152 });
+});
+
+test('the checked-in ci byte ceilings are within their limit and cover every byte measure of the benchmarks', async () => {
+  const maxima = readJson(recorded.MAXIMA_PATH);
+  const rules = readJson(recorded.RULES_PATH);
+  const ceilings = readJson(byteCeilings.BYTE_CEILINGS_PATH).ceilings;
+  assert.deepEqual(recorded.byteCeilingErrors(ceilings, maxima, rules), []);
+  const benchmarks = await import('../../tests/e2e/helpers/syntheticPerformanceBenchmark.js');
+  const local = {};
+  for (const benchmark of Object.values(benchmarks).filter((value) => value?.id && Array.isArray(value.expectations))) {
+    for (const expectation of benchmark.expectations.filter((entry) => entry.units === 'bytes')) {
+      local[`${benchmark.id}.${expectation.key}`] = expectation.maxAllowed;
+    }
+  }
+  // Imported without a contract, the benchmarks carry the "local" ceilings, which this change does not move.
+  assert.equal(local['all-artists-local-managed-chrome.initialIdleMemoryBytes'], 18 * 1024 * 1024);
+  assert.deepEqual(Object.keys(ceilings).sort(), Object.keys(local).sort());
+  assert.deepEqual(Object.values(rules.byteReports).sort(), [...new Set(Object.keys(local).map((id) => id.split('.')[0]))].sort());
+  for (const [metricId, ceiling] of Object.entries(ceilings)) {
+    assert.ok(ceiling < local[metricId], `${metricId}: the "ci" ceiling is under the "local" one`);
+    assert.ok(ceiling > maxima.byteMeasures[metricId].maximumBytes, `${metricId}: above every recorded value`);
+  }
+});
+
+test('a benchmark resolves its byte ceiling from the selected contract and never above its own', async () => {
+  const metricId = 'all-artists-local-managed-chrome.initialIdleMemoryBytes';
+  const ceiling = readJson(byteCeilings.BYTE_CEILINGS_PATH).ceilings[metricId];
+  assert.equal(byteCeilings.performanceByteCeiling(metricId, 'local', 1e9), 1e9);
+  assert.equal(byteCeilings.performanceByteCeiling(metricId, 'ci', 1e9), ceiling);
+  assert.equal(byteCeilings.performanceByteCeiling(metricId, 'ci', 1000), 1000);
+  assert.equal(byteCeilings.performanceByteCeiling('unknown.peakBytes', 'ci', 1e9), 1e9);
+  const before = [process.env.PLAYWRIGHT_PERFORMANCE_CONTRACT, process.env.PLAYWRIGHT_PERFORMANCE_CONTRACT_TRUSTED];
+  process.env.PLAYWRIGHT_PERFORMANCE_CONTRACT = 'ci';
+  process.env.PLAYWRIGHT_PERFORMANCE_CONTRACT_TRUSTED = '1';
+  try {
+    const underCi = await import('../../tests/e2e/helpers/syntheticPerformanceBenchmark.js?contract=ci');
+    const expectation = underCi.ALL_ARTISTS_LOCAL_BENCHMARK.expectations.find((entry) => entry.key === 'initialIdleMemoryBytes');
+    assert.equal(expectation.maxAllowed, ceiling);
+    const judge = (bytes) => underCi.evaluateAllArtistsLocalBenchmark({ initialMemory: { peakBytes: bytes } })
+      .results.find((entry) => entry.key === 'initialIdleMemoryBytes');
+    assert.equal(judge(ceiling).passed, true);
+    assert.equal(judge(ceiling + 1).passed, false);
+    assert.equal(judge(ceiling + 1).hardCeiling, ceiling);
+  } finally {
+    for (const [index, name] of ['PLAYWRIGHT_PERFORMANCE_CONTRACT', 'PLAYWRIGHT_PERFORMANCE_CONTRACT_TRUSTED'].entries()) {
+      if (before[index] === undefined) delete process.env[name]; else process.env[name] = before[index];
+    }
+  }
+});

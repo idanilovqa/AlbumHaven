@@ -189,15 +189,19 @@ def edit_save_lock_wait(seconds: float | None):
 
 
 _edit_save_actor: ContextVar[int | None] = ContextVar("album_haven_edit_save_actor", default=None)
+# True while this thread persists an Edit Tags save, whether or not the save names an account.
+_edit_tags_save: ContextVar[bool] = ContextVar("album_haven_edit_tags_save", default=False)
 
 
 @contextmanager
 def edit_save_actor(account_id: int | None):
     """The account whose Edit Tags save this thread persists: its keep-together decisions name it."""
     token = _edit_save_actor.set(account_id)
+    save_token = _edit_tags_save.set(True)
     try:
         yield
     finally:
+        _edit_tags_save.reset(save_token)
         _edit_save_actor.reset(token)
 
 
@@ -2777,8 +2781,8 @@ class PostgresScanCacheAdapter:
             from music_app.services.saved_duplicate_results import write_saved_duplicate_results
 
             write_saved_duplicate_results(connection, self._config)
-            if "album" in changed_field_names and _edit_save_actor.get() is not None:
-                # The account's own save set these titles: the typo rule never joins them again (0494).
+            if "album" in changed_field_names and _edit_tags_save.get():
+                # The user's own save set these titles: the typo rule never joins them again (0494).
                 from music_app.services.user_titled_albums import record_titles_set_by_a_save
 
                 record_titles_set_by_a_save(connection, previous_file_entries, updated_file_entries,

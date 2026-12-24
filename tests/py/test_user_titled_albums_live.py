@@ -90,6 +90,7 @@ def test_live_a_saved_one_letter_split_stays_a_split_when_its_folder_is_built_ag
     paths = list(route.entries)
     chosen = paths[:4]
     status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/edit-tags", json_body={
+        "confirmed": True,
         "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM,
                   "album_artist": ARTIST, "year": 2026,
                   "tracks": [{"path": path, "title": entry["title"]} for path, entry in route.entries.items()]},
@@ -112,6 +113,12 @@ def test_live_a_saved_one_letter_split_stays_a_split_when_its_folder_is_built_ag
         assert {title: shown[1] for title, shown in _state(route).items()} == {ALBUM: 6, SPLIT: 4}
 
 
+def _rows_read(connection):
+    return int(connection.execute(
+        "select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0) as read "
+        "from pg_stat_xact_user_tables where relname = 'user_titled_albums'").fetchone()["read"])
+
+
 def test_live_a_build_reads_only_the_titles_it_builds_at_three_sizes(ten_track_album):
     """The read of the user's titles is keyed: with 2,000, 4,000 and 8,000 other titles recorded, one build
     reads the same rows of the table."""
@@ -132,11 +139,10 @@ def test_live_a_build_reads_only_the_titles_it_builds_at_three_sizes(ten_track_a
             connection.commit()
             connection.execute("analyze library.user_titled_albums")
             connection.commit()
+            before = _rows_read(connection)  # this transaction's own count, so far
             with titles_set_by_user_for_build(connection, route.entries.values()):
                 pass
-            read[size] = int(connection.execute(
-                "select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read "
-                "from pg_stat_xact_user_tables where relname = 'user_titled_albums'").fetchone()["read"])
+            read[size] = _rows_read(connection) - before
             connection.rollback()
     print("ROWS READ of user_titled_albums by one build:", read)
     assert read[2000] == read[4000] == read[8000] <= 2, read

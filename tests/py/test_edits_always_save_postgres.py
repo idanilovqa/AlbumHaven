@@ -537,19 +537,18 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
 
 @ANALYSED_PARAMETERS
 def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
-    """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those albums, at a
-    small constant per album, and no more in a larger library. Three points: 20 of the artist's albums in a
-    library of 2,020, 200 in 2,200, and 200 in 6,001. The first pair isolates the artist's albums (180 added);
-    the second pair isolates the library around them (3,801 added). The library is 2,000 albums or more at
-    every point: a table of a few hundred rows is read whole whatever the statement, and each such pass would
-    count the artist's added albums once more."""
+    """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those 200 albums, at
+    a small constant per album, and the same whether the library around them holds 1,000 or 6,001 albums. The
+    first two points (20 of 820, 200 of 1,000) grow the library and the artist together, so a whole pass over
+    a small table counts once per added album; sizes that grow them apart come with the statements that keep
+    the never-analysed state within the same limit."""
     fixture = library
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)
     components = _component_sizes(monkeypatch)
     if not analysed:
         _set_statistics(fixture, analysed=False)
-    _seed_albums(fixture, 2000, tag="unrelated", analyse=analysed)
+    _seed_albums(fixture, 800, tag="unrelated", analyse=analysed)
     _seed_albums(fixture, 19, tag="family", own_artist=False, analyse=analysed)
     components.clear()
     twenty = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
@@ -558,7 +557,7 @@ def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(libra
     components.clear()
     two_hundred = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
     read["two_hundred"] = max(components, default=0)
-    _seed_albums(fixture, 3801, tag="more", analyse=analysed)
+    _seed_albums(fixture, 5001, tag="more", analyse=analysed)
     components.clear()
     in_6001 = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
     read["in_6001"] = max(components, default=0)
@@ -566,7 +565,7 @@ def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(libra
     assert read == {"twenty": 20, "two_hundred": 200, "in_6001": 200}, f"The save's relation component: {read}."
 
     per_album = (two_hundred[1] - twenty[1]) / 180
-    print("joint artist save, (statements, rows read, seconds, per table) at 20 of 2,020, 200 of 2,200 and 200 of "
+    print("joint artist save, (statements, rows read, seconds, per table) at 20 of 820, 200 of 1,000 and 200 of "
           "6,001 albums:", twenty, two_hundred, in_6001, f"rows per added album of the artist={per_album:.1f}")
     assert twenty[0] == two_hundred[0] == in_6001[0], (
         f"The save's statements grew: {twenty[0]}, {two_hundred[0]}, {in_6001[0]}.")

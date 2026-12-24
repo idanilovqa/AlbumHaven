@@ -402,3 +402,10 @@ def test_the_worker_process_stops_its_library_as_it_exits_even_when_its_lanes_do
 
     assert worker_main.main(["--normal-priority"]) == exit_code
     assert order == ["lanes", "library"], "the lanes stop first, so a running scan hands its job back"
+
+
+def test_the_worker_library_cleanup_is_torn_down_before_monkeypatch_undoes_its_patches(request):
+    """Tests patch ``_ANNOUNCER`` to None; were monkeypatch undone first, the announcer they start would never
+    be stopped. The cleanup fixture pins the order by depending on monkeypatch."""
+    cleanup = request.session._fixturemanager.getfixturedefs("_no_worker_library_outlives_its_test", request.node)
+    assert cleanup and "monkeypatch" in cleanup[-1].argnames

@@ -19433,7 +19433,7 @@ def test_live_an_artist_deleted_while_referenced_journals_the_album_by_id_and_le
 
     def publish():
         drain_journaled_relations(fixture.config)
-        publish()
+        _run_queued_projection_refresh(fixture)
 
     fixture = watcher_repair_inventory
     _read_real_relation_alias_maps(monkeypatch, default_empty_relation_alias_projection)

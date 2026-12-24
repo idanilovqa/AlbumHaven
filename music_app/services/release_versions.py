@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from music_app.services.musicbrainz_evidence import (
     _CYRILLIC_NUMBER_WORDS, _DISC_MARKER, _NUMBER_WORDS, _ROMAN, _numbers_as_digits, fold)
 
-_WORD = r"\b(?:instrumentals?|instr|karaoke|инструментал\w*|инстр)\b"
+_WORD = r"\b(?:instrumentals?|instr?|karaoke|инструментал\w*|инстр)\b"
 _INSTRUMENTAL = re.compile(_WORD, re.IGNORECASE)
 _BRACKETED = re.compile(r"[(\[][^)\]]*[)\]]")
 # What may stand between the word and the end of a title it describes whole.
@@ -42,10 +42,11 @@ def _instrumental_title(title: object) -> bool:
 
 def is_instrumental(track: Mapping[str, object]) -> bool | None:
     """Whether a file or release track is instrumental, by its own title or as marked from what holds it
-    (``marked_instrumental``); None for a file whose album holds the title twice and says nothing of which it is."""
+    (``marked_instrumental``); None where it is unclear: a title with the word in one part of it, or a file whose
+    album holds the title twice and says nothing of which it is."""
     if track.get("instrumental") or _instrumental_title(track.get("title")):
         return True
-    return None if track.get("held_twice") else False
+    return None if track.get("held_twice") or names_instrumental(track.get("title")) else False
 
 
 def marked_instrumental(tracks: Iterable[dict[str, object]], *names: object) -> list[dict[str, object]]:
@@ -66,6 +67,28 @@ def may_pair(local: Mapping[str, object], remote: Mapping[str, object]) -> bool:
     """Both instrumental or neither, as far as each says."""
     ours, theirs = is_instrumental(local), is_instrumental(remote)
     return ours is None or theirs is None or ours == theirs
+
+
+def _song_named(title: object) -> str:
+    """A song's title without the words saying it is instrumental."""
+    text = _BRACKETED.sub(lambda bracket: "" if names_instrumental(bracket.group()) else bracket.group(), str(title or ""))
+    return fold(_TAKE.sub("", text)) or fold(title)
+
+
+def holds_other_take(remote_tracks: Iterable[Mapping[str, object]], remote: Mapping[str, object]) -> bool:
+    """Whether a release lists ``remote``'s song a second time as the other take, instrumental or vocal."""
+    song, take = _song_named(remote.get("title")), is_instrumental(remote)
+    return any(is_instrumental(other) != take and _song_named(other.get("title")) == song for other in remote_tracks)
+
+
+def without_added_take(current: object, proposed: str) -> str | None:
+    """``proposed`` without the instrumental note the old title of a vocal song lacks; None where the word is part
+    of the name itself."""
+    if names_instrumental(current) or not names_instrumental(proposed):
+        return proposed
+    text = _BRACKETED.sub(lambda bracket: "" if names_instrumental(bracket.group()) else bracket.group(), proposed)
+    text = " ".join(text.split())
+    return text if text and not names_instrumental(text) else None
 
 
 def mostly_other_recordings(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
@@ -153,7 +176,7 @@ def names_another_part(album_title: object, names: Iterable[object], *, disc: ob
 # The words that name a recording of its own, each with its Russian form. An edition's words ("remastered",
 # "deluxe") name a pressing and are none of them.
 _KEPT_WORDS = {kind: re.compile(rf"\b(?:{words})\b", re.IGNORECASE) for kind, words in {
-    "instrumental": r"instrumentals?|instr|karaoke|инструментал\w*|инстр|караоке",
+    "instrumental": r"instrumentals?|instr?|karaoke|инструментал\w*|инстр|караоке",
     "live": r"live|concert|en vivo|ao vivo|концерт\w*|живой звук|живьём|живьем",
     "remix": r"(?:re)?mix(?:es|ed)?|ремикс\w*|микс",
     "demo": r"demos?|демо",

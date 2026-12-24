@@ -29,7 +29,7 @@ def _listed(titles=SONGS, seconds=(200, 210, 220, 230), **mark):
     ("Seven Tides (Instrumental)", True), ("Seven Tides [instrumental version]", True), ("Seven Tides - Instrumental", True),
     ("Seven Tides (instrumental) (2020)", True), ("Семь волн (инструментал)", True), ("Семь волн (инстр.)", True),
     ("Seven Tides", False), ("Seven Tides (Live)", False),
-    ("Seven Tides: a. Shore (Instrumental), b. Bay", False)])
+    ("Seven Tides (Inst.)", True), ("Seven Tides: a. Shore (Instrumental), b. Bay", None)])
 def test_a_title_is_instrumental_when_it_says_so_of_the_whole_song(title, instrumental):
     assert is_instrumental({"title": title}) is instrumental
 
@@ -47,12 +47,24 @@ def test_an_instrumental_release_is_the_instrumental_album():
 
 
 @pytest.mark.parametrize("marked_side", ["file", "release"])
-def test_one_marked_song_stays_unpaired_and_the_album_keeps_its_release(marked_side):
+def test_one_marked_song_keeps_its_pairing_unless_the_lengths_disagree_or_the_release_holds_both_takes(marked_side):
     titles = [*SONGS[:3], "Paper Lighthouse (Instrumental)"]
     files, listed = (_files(titles), _listed()) if marked_side == "file" else (_files(), _listed(titles))
     assert {"track_list", "track_count"} <= release_signals({"title": "Lantern Gate", "tracks": files}, {"tracks": listed})
-    paired = pair_tracks(files, {"media": [{"position": 1, "tracks": listed}]})
-    assert [item["track_number"] for item in paired["pairing"]] == [1, 2, 3] and paired["quality"] == "order_exact"
+
+    def paired(tracks):
+        found = pair_tracks(files, {"media": [{"position": 1, "tracks": tracks}]})
+        assert found["quality"] == "order_exact" or len(found["pairing"]) < 4
+        return [(item["track_number"], item["release_position"]) for item in found["pairing"]]
+
+    in_place = [(1, 1), (2, 2), (3, 3)]
+    assert paired(listed) == [*in_place, (4, 4)]
+    assert paired([*listed[:3], {**listed[3], "length": None}]) == [*in_place, (4, 4)]
+    assert paired([*listed[:3], {**listed[3], "length": listed[3]["length"] + 60_000}]) == in_place
+    # With both takes on the release, only the file's own will do.
+    other = {**listed[3], "position": 5, "title": files[3]["title"]}
+    assert paired([*listed, other]) == [*in_place, (4, 5)]
+    assert paired([*listed, {**other, "length": listed[3]["length"] + 60_000}]) == in_place
 
 
 def test_a_song_the_album_holds_twice_pairs_with_either_take():
@@ -168,6 +180,16 @@ def _changes(album_title, release_title, titles, listed, source="musicbrainz", *
 def test_the_comparison_keeps_version_words_and_parts_and_applies_the_rest():
     changes = _changes("Harbour Vol. 2", "Harbour", ["Copper Lantrn (Live)", "Quiet Harbour (Live)", *SONGS[2:]], SONGS)
     assert changes == {("title", 1): "Copper Lantern (Live)"}
+
+
+def test_a_vocal_song_gains_no_instrumental_note():
+    listed = [*SONGS[:3], "Paper Lighthouse (instrumental)"]
+    assert _changes("Lantern Gate", "Lantern Gate", [*SONGS[:3], "Paper Lighthose"], listed) == {
+        ("title", 4): "Paper Lighthouse"}
+    assert _changes("Lantern Gate", "Lantern Gate", SONGS, listed) == {}
+    # The files of an album titled as instrumental are that take.
+    assert _changes("Lantern Gate: Instrumentals", "Lantern Gate: Instrumentals", SONGS, listed) == {
+        ("title", 4): "Paper Lighthouse (instrumental)"}
 
 
 def test_the_comparison_takes_only_the_capitals_the_language_writes():

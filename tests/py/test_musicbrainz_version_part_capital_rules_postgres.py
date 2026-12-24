@@ -53,7 +53,9 @@ def test_only_a_certain_match_the_new_rules_can_change_is_queued(decided, change
 @pytest.mark.parametrize(("source", "field", "current", "proposed", "kind", "marked"), [
     ("musicbrainz", "title", "Keys To The Harbour", "Keys to the Harbour", "case", False),
     ("musicbrainz", "title", "Keys to the Harbour", "Keys To The Harbour", "case", True),
-    ("musicbrainz", "title", "Shore (Live)", "Shore (live)", "case", True),
+    ("musicbrainz", "title", "Shore (Live)", "Shore (live)", "case", False),
+    ("discogs", "title", "Shore (Live)", "Shore (live)", "case", True),
+    ("musicbrainz", "title", "Shore", "Shore (instrumental)", "track_title", True),
     ("musicbrainz", "title", "Тихая гавань", "Тихая Гавань", "case", True),
     ("musicbrainz", "title", "Тихая Гавань", "Тихая гавань", "case", False),
     ("musicbrainz", "title", "Quiet Harbour", "QUIET HARBOUR", "case", True),

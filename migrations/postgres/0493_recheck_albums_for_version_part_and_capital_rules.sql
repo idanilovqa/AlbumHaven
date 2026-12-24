@@ -17,10 +17,10 @@ join library.local_albums albums
 left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
 where decision.decision_source = 'automatic' and decision.state = 'release'
   and (concat_ws(' ', albums.title, releases.title, releases.disambiguation, releases.media::text)
-         ~* '\m(instrumentals?|instr|karaoke|инструментал\w*|инстр)\M'
+         ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M'
        or exists (select 1 from library.local_tracks tracks
                   where tracks.library_id = albums.library_id and tracks.album_id = albums.id
-                    and tracks.title ~* '\m(instrumentals?|instr|karaoke|инструментал\w*|инстр)\M')
+                    and tracks.title ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M')
        or (lower(regexp_replace(albums.title, '[^[:alnum:]]+', '', 'g'))
              <> lower(regexp_replace(coalesce(releases.title, ''), '[^[:alnum:]]+', '', 'g'))
            and albums.title ~* ('\m(vol|volume|part|pt|chapter|book|episode|act|season|том|часть|ч|выпуск)\M'
@@ -70,13 +70,17 @@ begin
         or (stored.field in ('album', 'title') and (
           (stored.proposed_value = upper(stored.proposed_value) and stored.current_value <> upper(stored.current_value))
           -- A word that names the version, or a number, that the new title no longer has.
-          or (stored.current_value ~* ('\m(instrumentals?|instr|karaoke|live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged'
+          or (stored.current_value ~* ('\m(instrumentals?|instr?|karaoke|live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged'
                 || '|orchestral|cappella|capella|sessions?|rehearsals?|edit|radio|single|extended|re-?record(ed|ing)'
                 || '|инстр\w*|караоке|концерт\w*|ремикс\w*|микс|демо|акустич\w*|оркестров\w*|репетиц\w*|vivo|живой|живь[её]м)\M')
               and stored.kind not in ('case', 'spacing', 'case_spacing', 'punctuation', 'accents'))
           or (stored.current_value ~* '\m([0-9]{1,2}|[ivx]{1,5}|one|two|three|four|five|six|seven|eight|nine|ten)\M'
               and stored.kind not in ('case', 'spacing', 'case_spacing', 'punctuation', 'accents'))
-          -- A word recased against its language: a small English word or a Cyrillic one raised, another lowered.
+          -- A word that says the song is instrumental that only the new title has.
+          or (stored.proposed_value ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M'
+              and stored.current_value !~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M')
+          -- A word recased against its language: a small English word or a Cyrillic one raised, or by Discogs another
+          -- lowered (MusicBrainz lowers by its own guideline).
           or exists (
             select 1
             from regexp_split_to_table(stored.current_value, '[^[:alnum:]]+') own(word)
@@ -84,7 +88,8 @@ begin
               on lower(own.word) = lower(new.word) and own.word <> new.word
             where (left(own.word, 1) = lower(left(own.word, 1)) and left(new.word, 1) <> lower(left(new.word, 1))
                    and own.word ~ '^((a|an|the|and|but|or|nor|as|at|by|for|in|of|on|to|via|per)$|[а-яё])')
-               or (left(own.word, 1) <> lower(left(own.word, 1)) and new.word ~ '^[a-z]')))));
+               or (left(own.word, 1) <> lower(left(own.word, 1)) and new.word ~ '^[a-z]'
+                   and corrections.source = 'discogs')))));
     get diagnostics marked = row_count;
     update library.musicbrainz_correction_refresh_runs
     set total_albums = marked, completed_at = case when marked = 0 then now() end

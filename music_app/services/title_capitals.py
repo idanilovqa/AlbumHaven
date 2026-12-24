@@ -99,6 +99,10 @@ def _follows(own: str, title: str, word: re.Match[str], language: str, trusted: 
     if language == "cyrillic":
         # A bracket or a dash opens no new sentence.
         return not raised or not _CYRILLIC.search(own) or not re.search(r"[^.!?:/\"«“„\s]\s*$", before)
+    # An edited source lowers what its guideline does ("(live)", a title of another language): only a small word it
+    # raises inside a title breaks the rule.
+    if lowered and trusted:
+        return True
     first = not re.search(r"[\w,;&+]['’]?\s*$", before)
     last = not re.match(r"[\s,;&+'’]*\w", after)
     name = own.casefold()

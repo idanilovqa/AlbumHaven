@@ -24,6 +24,15 @@ def test_english_titles_capitalise_all_but_the_small_words(tag, source, taken):
     assert settled_capitals(tag, source, "en", trusted=False) == taken
 
 
+def test_an_edited_source_lowers_by_its_own_guideline_and_raises_no_small_word():
+    for tag, source in (("Shore (Live)", "Shore (live)"), ("Tide From the Shore", "Tide from the Shore"),
+                        ("Vela Serena", "Vela serena")):
+        assert settled_capitals(tag, source, "en", trusted=True) == source
+        assert settled_capitals(tag, source, "en", trusted=False) == tag
+    for tag, source in (("Tide of the Shore", "Tide Of The Shore"), ("Tide of the Shore", "TIDE OF THE SHORE")):
+        assert settled_capitals(tag, source, "en", trusted=True) == tag
+
+
 def test_only_an_edited_source_tells_an_adverb_from_a_preposition():
     assert settled_capitals("Come on over", "Come On Over", "en", trusted=True) == "Come On Over"
     assert settled_capitals("Come on Over", "Come On Over", "en", trusted=False) == "Come on Over"

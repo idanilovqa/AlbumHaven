@@ -6,6 +6,7 @@ import {
   expectPostgresLibraryBrowseTelemetry,
   measureActionTime,
   logBenchmarkTimingResults,
+  observeInteractionBreakdown,
   watchImageRequests,
 } from '../helpers/index.js';
 import {

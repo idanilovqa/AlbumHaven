@@ -136,6 +136,34 @@ def test_the_track_read_uses_the_album_index_not_the_library(library):
     assert "Seq Scan" not in plan, plan
 
 
+def test_the_family_reads_find_release_decisions_by_album_key_at_a_thousand_decisions(library):
+    """Both statements that read a family (the pass's and a write's own marks) look each album's release
+    decision up by (library_id, album_key), with the planner's own settings: at 1,000 stored decisions neither
+    reads the table through."""
+    setup_url, library_id, _root_id, albums = library
+    from music_app.services.album_separation_drain import _own_families_sql
+    from music_app.services.album_separation_postgres import _TRACKS_SQL, matching_parameters
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            """insert into library.local_albums (library_id, album_key, title)
+               select %s, 'vessel::decided-' || n, 'Decided ' || n from generate_series(1, 1000) n""", (library_id,))
+        connection.execute(
+            """insert into library.local_album_musicbrainz_releases
+                 (library_id, album_key, state, diagnostic, matcher_version, observed_at)
+               select %s, 'vessel::decided-' || n, 'unresolved', 'no_title_match', 1, now()
+               from generate_series(1, 1000) n""", (library_id,))
+        connection.execute("analyze library.local_album_musicbrainz_releases, library.local_albums")
+        plans = {
+            "the pass": ("explain " + _TRACKS_SQL, {"library_id": library_id, "album_ids": [albums["Solenium"]["id"]]}),
+            "a write's own marks": ("explain " + _own_families_sql(), {"limit": 1001}),
+        }
+        for name, (sql, parameters) in plans.items():
+            plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute(
+                sql, {**parameters, **matching_parameters(None)}).fetchall())
+            assert "Seq Scan on local_album_musicbrainz_releases" not in plan, f"{name}\n{plan}"
+        connection.rollback()
+
+
 def _family_track(track_id, folder, current_key, album_id, number, title):
     return {"album_key": "a::solenium", "current_key": current_key, "album_id": album_id, "track_id": track_id,
             "folder": folder, "disc_number": 1, "track_number": number, "title": title, "stored": False}

@@ -60,8 +60,11 @@ def _waiting_sql() -> str:
     -- artist's from before this album was scanned, is no answer for it: a scan does not queue the new job, the
     -- matching worker's sweep does, later.
     or (%(musicbrainz_answers)s
+        -- By key (offset 0): the planner cannot see which albums the family array holds and would otherwise
+        -- hash the whole table for this test.
         and not exists (select 1 from library.local_album_musicbrainz_releases decisions
-                        where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
+                        where decisions.library_id = family.library_id and decisions.album_key = family.album_key
+                        offset 0)
         and (case when family.artist_id is null
                   then (select count(*) from {album_tracks_sql("family")}
                         where tracks.library_id = family.library_id) >= 2

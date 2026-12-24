@@ -308,6 +308,16 @@ def test_the_refresh_job_starts_the_batch_on_the_workers_state_as_webs_route_doe
     assert len(submitted) == 1, "the batch is prepared and run on the cover executor, not in the job"
     assert worker_state["covers_in_progress"] is True and worker_state["covers_run_mode"] == "manual-bulk"
 
+    # The batch checks its albums against the worker's state before it writes: a cover web saved since the
+    # worker's last scan is read into it with the batch's own candidates, not taken for a conflict.
+    worker_state["file_cache"] = {"C:/m/a/1.flac": {"cover_path": "C:/m/a/old.jpg"}, "C:/m/z/1.flac": {"title": "kept"}}
+    monkeypatch.setattr(state_service, "unsuccessful_cover_candidate_entries",
+                        lambda _config: {"C:/m/a/1.flac": {"cover_path": "C:/m/a/saved-in-web.jpg"}})
+    start = submitted[0][0]
+    assert start.keywords["get_file_cache_snapshot"]() == {"C:/m/a/1.flac": {"cover_path": "C:/m/a/saved-in-web.jpg"}}
+    assert worker_state["file_cache"] == {"C:/m/a/1.flac": {"cover_path": "C:/m/a/saved-in-web.jpg"},
+                                          "C:/m/z/1.flac": {"title": "kept"}}
+
     worker_state.update({"covers_in_progress": False, "scan_in_progress": True})
     worker_library.run_refresh_job(_Context({"force_search": True}))
     assert len(submitted) == 1 and worker_state["pending_cover_refresh_after_scan"] is True, (

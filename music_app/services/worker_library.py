@@ -318,16 +318,28 @@ def run_refresh_job(context: Any) -> None:
     from music_app.services import state as state_service
     from music_app.services.cover_refresh_runtime import start_manual_cover_refresh_request
 
+    from music_app.services.library_album_index import merge_file_cache_entries
+
     config = worker_cover_config(context.config)
     library_state = worker_library_state()
     announcer = announce_cover_state(config, context.logger)
+
+    def candidate_entries() -> dict[str, dict[str, object]]:
+        # The batch checks each album against this state before it writes. Covers and tags web saved since the
+        # worker's last scan are not in it, so the albums the batch plans (the rows it reads anyway) are
+        # brought up to date here; without this it took every such album for one changed under it.
+        entries = state_service.unsuccessful_cover_candidate_entries(config)
+        with state_service._CACHE_LOCK:
+            merge_file_cache_entries(library_state, {path: dict(entry) for path, entry in entries.items()})
+        return entries
+
     try:
         start_manual_cover_refresh_request(
             cache_lock=state_service._CACHE_LOCK,
             config=config,
             logger=context.logger,
             get_state=lambda: library_state,
-            get_file_cache_snapshot=lambda: state_service.unsuccessful_cover_candidate_entries(config),
+            get_file_cache_snapshot=candidate_entries,
             submit_cover_job=state_service._COVER_EXECUTOR.submit,
             refresh_unsuccessful_cover_artwork=(
                 lambda *, force_search, prepared: state_service.refresh_unsuccessful_cover_artwork_for_state(

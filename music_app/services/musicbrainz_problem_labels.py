@@ -62,6 +62,10 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
                  "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions")
+# Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
+ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
+      or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
+ITEM_LABELLED_PARAMETERS = {"musicbrainz_label_fields": list(_LABEL_FIELDS), "musicbrainz_labels": sorted(LABELS)}
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
 # A flagged album's release tracks without a length (its compared disc, or every disc), each with the local track

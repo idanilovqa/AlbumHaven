@@ -1806,14 +1806,18 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
     if not album_key:
         return JSONResponse({"ok": False, "error": "Missing album_key."}, status_code=400)
     if _is_postgres_utility_projection_request(request):
-        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_file_detail_payload(album_key)
+        index_answer: dict[str, object] = {}
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_file_detail_payload(
+            album_key, answer=index_answer)
         if payload is None:
             return JSONResponse(
                 {"ok": False, "error": "Problematic album not found."},
                 status_code=404,
             )
         payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
-        project_album_problem_into_problematic_detail(request, payload)
+        # The album's MusicBrainz problem is read unless its current index item carries no label for it.
+        if not index_answer.get("musicbrainz_unlabelled"):
+            project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()
@@ -1853,14 +1857,18 @@ async def utilities_duplicate_copy_preview(request: Request) -> JSONResponse:
 @router.get("/utilities/problematic-files/{album_key:path}")
 def utilities_problematic_file_detail(request: Request, album_key: str) -> JSONResponse:
     if _is_postgres_utility_projection_request(request):
-        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_file_detail_payload(album_key)
+        index_answer: dict[str, object] = {}
+        payload = PostgresLibraryBrowseRepository(_app_config(request)).build_problematic_file_detail_payload(
+            album_key, answer=index_answer)
         if payload is None:
             return JSONResponse(
                 {"ok": False, "error": "Problematic album not found."},
                 status_code=404,
             )
         payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
-        project_album_problem_into_problematic_detail(request, payload)
+        # The album's MusicBrainz problem is read unless its current index item carries no label for it.
+        if not index_answer.get("musicbrainz_unlabelled"):
+            project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()

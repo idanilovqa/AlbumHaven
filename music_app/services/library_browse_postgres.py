@@ -4132,7 +4132,11 @@ class PostgresLibraryBrowseRepository:
                 return detail
         return None
 
-    def build_problematic_file_detail_payload(self, album_key: object) -> dict[str, object] | None:
+    def build_problematic_file_detail_payload(
+        self, album_key: object, *, answer: dict[str, object] | None = None,
+    ) -> dict[str, object] | None:
+        """``answer`` receives what the detail's look at the index found beside the album
+        (``problematic_index.listed_as_missing``)."""
         normalized_album_key = str(album_key or "")
         if normalized_album_key.startswith((problematic_index.CUE_SHEET_KEY_PREFIX,
                                             musicbrainz_problem_labels.ALBUM_ITEM_KEY_PREFIX)):
@@ -4158,7 +4162,7 @@ class PostgresLibraryBrowseRepository:
         # One pooled connection for every read (each new connection cost ~250 ms); an album
         # the index lists as present skips the missing-album query (~225 ms on a real library).
         with self._browse_connection_context() as connection:
-            listed_missing = problematic_index.listed_as_missing(self, normalized_album_key, connection)
+            listed_missing = problematic_index.listed_as_missing(self, normalized_album_key, connection, answer)
 
             def missing_detail() -> dict[str, object] | None:
                 missing_albums = _missing_album_projection_payloads(

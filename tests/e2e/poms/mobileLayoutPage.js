@@ -655,8 +655,9 @@ export class MobileLayoutPage {
     await expect(this.viewCluster).not.toHaveClass(/is-open/);
   }
 
+  // The tree row of exactly this artist, not one whose longer name contains it.
   artist(name) {
-    return this.page.locator('#sidebar-list [data-sidebar-artist]').filter({ hasText: name }).first();
+    return this.page.locator(`#sidebar-list [data-sidebar-artist=${JSON.stringify(name)}]`).first();
   }
 
   treeArtistNames() {

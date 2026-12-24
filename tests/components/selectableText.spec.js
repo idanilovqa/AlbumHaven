@@ -11,7 +11,7 @@ const css = ['runtime/base-layout.css', 'button-component.css', 'runtime/compact
 const js = ['runtime/browser-scheduling-helpers.js', 'button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js',
   'runtime/album-track-table.js', 'runtime/trigger-anchor.js'];
 
-async function mount(page, { controller = false } = {}) {
+async function mount(page, { controller = false, tableConfig = {} } = {}) {
   await page.setViewportSize({ width: 960, height: 720 });
   await page.route(url, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8',
@@ -33,9 +33,11 @@ async function mount(page, { controller = false } = {}) {
   for (const file of css) await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
   await page.addScriptTag({ content: `function escapeHtml(value) { return String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); }` });
   for (const file of js) await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
-  await page.evaluate((withController) => {
+  await page.evaluate(({ withController, config }) => {
     installPanelSelectionBoundary();
     const host = document.getElementById('table-host');
+    // Loose Tracks is a page, not a dialog: at the dialog's width its File path column is hidden.
+    if (config.showPath) document.body.append(host);
     host.innerHTML = buildAlbumTrackTableHtml({
       groups: [{ discNumber: 1, tracks: [
         { path: 'one.flac', title: 'Lantern Overture', trackNumber: 1, duration: '8:11', secondaryArtist: 'Fixture Folk Band' },
@@ -44,11 +46,12 @@ async function mount(page, { controller = false } = {}) {
         { path: 'four.flac', title: 'Fourth Harbour', trackNumber: 4, duration: '5:43' },
       ] }],
       totalLength: '24m',
+      ...config,
     });
     window.rowClicks = 0;
     host.querySelectorAll('[data-track-row-path]').forEach(row => row.addEventListener('click', () => { window.rowClicks += 1; }));
     if (withController) window.controller = new TrackSelectionController(host);
-  }, controller);
+  }, { withController: controller, config: tableConfig });
 }
 
 // Drags from the first character of `text` to its last, inside `locator`, with real mouse events.
@@ -150,6 +153,58 @@ test('a selectable-row table still clicks, holds and drags rows from off the tex
   await page.mouse.move(fourth.x, fourth.y, { steps: 8 });
   await page.mouse.up();
   await expect(page.locator('.album-track-table__row--selected')).toHaveCount(4);
+  expect(await selectedText(page)).toBe('');
+});
+
+// The Loose Tracks table: a two-line title cell (title, dimmed credit) beside the File path column.
+const LONG_TITLE = 'An Intentionally Long Fixture Harbour Title That Its Own Column Has To Cut Off '.repeat(3).trim();
+const looseTracksTable = titles => ({
+  showPath: true,
+  density: 'default',
+  groups: [{ discNumber: 1, tracks: titles.map((title, index) => ({
+    path: `loose-${index}.flac`, displayPath: `Fixture Duo\\Fixture Harbour Lights\\0${index + 1} - Fixture Harbour Track ${index + 1}.flac`,
+    title, trackNumber: index + 1, duration: '3:00', secondaryArtist: 'Fixture Duo',
+  })) }],
+});
+
+test('a Loose Tracks row drag starts on the blank space beside the title, and on a title or a path it highlights text', async ({ page }) => {
+  await mount(page, { controller: true, tableConfig: looseTracksTable(['First Harbour', 'Second Harbour', 'Third Harbour']) });
+  const rows = page.locator('[data-track-row-path]');
+  const selected = page.locator('.album-track-table__row--selected');
+  const middle = async (index) => { const box = await rows.nth(index).boundingBox(); return box.y + box.height / 2; };
+  const drag = async (x) => {
+    await page.mouse.move(x, await middle(0));
+    await page.mouse.down();
+    await page.mouse.move(x, await middle(2), { steps: 8 });
+    await page.mouse.up();
+  };
+  const cell = await rows.nth(0).locator('.album-track-table__title').boundingBox();
+  await drag(cell.x + cell.width - 20);
+  await expect(selected).toHaveCount(3);
+  expect(await selectedText(page)).toBe('');
+  await page.evaluate(() => window.controller.clear());
+
+  const filePath = await rows.nth(0).locator('.album-track-table__path').boundingBox();
+  await drag(filePath.x + 12);
+  await expect(selected).toHaveCount(0);
+  expect(await selectedText(page)).toContain('Fixture Harbour Track 2');
+});
+
+test('a Loose Tracks row drag starts in the space between a cut-off title and its path', async ({ page }) => {
+  await mount(page, { controller: true, tableConfig: looseTracksTable([LONG_TITLE, LONG_TITLE, LONG_TITLE]) });
+  const rows = page.locator('[data-track-row-path]');
+  const title = rows.nth(0).locator('.album-track-table__title');
+  expect(await title.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  const cell = await title.boundingBox();
+  const filePath = await rows.nth(0).locator('.album-track-table__path').boundingBox();
+  const x = (cell.x + cell.width + filePath.x) / 2;
+  const last = await rows.nth(2).boundingBox();
+  // On the title's own line, where its hidden characters would continue.
+  await page.mouse.move(x, cell.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(x, last.y + last.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator('.album-track-table__row--selected')).toHaveCount(3);
   expect(await selectedText(page)).toBe('');
 });
 

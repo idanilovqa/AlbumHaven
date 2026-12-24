@@ -2,8 +2,9 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 const root = path.resolve(__dirname, '../..');
-const source = fs.readFileSync(path.join(root, '.github/workflows/pr-gates.yml'), 'utf8');
+const source = readPrGates();
 function job(name) { return source.split(`\n  ${name}:`)[1].split(/\n  [a-z_]+:/)[0]; }
 
 test('complete Codex coverage is planned before any paid batch, with bounded independent jobs', () => {

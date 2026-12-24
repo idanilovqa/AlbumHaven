@@ -35,6 +35,8 @@ export class SaveCardFrames extends BasePage {
       requestAnimationFrame(sample);
       return {
         read: () => seen,
+        // The click on the page's wall clock, to set beside a time another process recorded.
+        clickedAtWallClock: () => (clickedAt === null ? null : new Date(performance.timeOrigin + clickedAt).toISOString()),
         finish() {
           running = false;
           return seen;
@@ -50,6 +52,11 @@ export class SaveCardFrames extends BasePage {
   async read() {
     // parity-check: allow-read-only-measurement-evaluate -- read the recorded frames
     return this.observation.evaluate(observation => observation.read());
+  }
+
+  async clickedAtWallClock() {
+    // parity-check: allow-read-only-measurement-evaluate -- read the recorded click time
+    return this.observation.evaluate(observation => observation.clickedAtWallClock());
   }
 
   async stop() {

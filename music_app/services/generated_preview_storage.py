@@ -171,17 +171,18 @@ def managed_preview_relative_path(preview_path: Path | str) -> Path | None:
     return None
 
 
-def record_generated_preview(repository, source_path: Path, preview_path: Path) -> None:
+def record_generated_preview(repository, source_path: Path, preview_path: Path) -> bool:
+    """Records the preview; returns whether a storage move is requested or running, so its worker is to be woken."""
     relative_path = managed_preview_relative_path(preview_path)
     if relative_path is None or not preview_path.is_file():
-        return
+        return False
     digest = hashlib.sha256()
     byte_count = 0
     with preview_path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
             byte_count += len(chunk)
-    repository.record_inventory(
+    recorded = repository.record_inventory(
         current_path=str(preview_path),
         album_preview_path=str(
             source_path.parent / ".album-haven" / Path(*relative_path.parts[1:])
@@ -190,6 +191,7 @@ def record_generated_preview(repository, source_path: Path, preview_path: Path) 
         byte_count=byte_count,
         sha256=digest.hexdigest(),
     )
+    return bool(recorded["move_pending"])
 
 
 def is_managed_preview_path(path: Path | str) -> bool:

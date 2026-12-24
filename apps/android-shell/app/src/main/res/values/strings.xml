@@ -7,8 +7,10 @@
     <string name="recovery_loading_title">Loading Album Haven…</string>
     <string name="recovery_loading_detail">Connecting to %1$s</string>
     <string name="recovery_loading_progress">Connecting to Album Haven</string>
-    <string name="recovery_error_title">Album Haven couldn’t load.</string>
-    <string name="recovery_error_message">Check your connection and try again.</string>
+    <string name="recovery_offline_title">Can’t connect to the server</string>
+    <string name="recovery_offline_message">Album Haven opens on its own as soon as it can.</string>
+    <string name="recovery_insecure_title">Can’t connect securely to the server</string>
+    <string name="recovery_insecure_message">The server’s certificate isn’t valid, so Album Haven won’t open it.</string>
     <string name="recovery_update_title">Update required</string>
     <string name="recovery_update_message">This version of Album Haven can’t open the current site. Install the latest app to continue.</string>
     <string name="recovery_retry">Retry</string>

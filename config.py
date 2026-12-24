@@ -269,6 +269,12 @@ class Config:
     ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (
         os.environ.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
     )
+    # A file the app takes out of the library (a broken file, a split's original) goes to the Windows Recycle Bin
+    # where that provably keeps it, else to the library root's trash folder. Off: always the trash folder (a
+    # server whose account's Recycle Bin nobody opens).
+    ALBUM_HAVEN_RECYCLE_BIN_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_RECYCLE_BIN_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+    )
     # Artists resolved at once by the enrichment worker (1-8). Each lane claims
     # its own jobs; claims skip locked rows and writes lock per artist.
     MUSICBRAINZ_ENRICHMENT_CONCURRENCY = max(1, min(8, int(

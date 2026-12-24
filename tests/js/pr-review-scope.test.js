@@ -4,7 +4,10 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
-const PERFORMANCE_SHARD_COUNT = Object.keys(require('../../scripts/ci/resolve-ci-shard.cjs').PERFORMANCE_SHARDS).length;
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+// A complete run selects every target of every profile; the planner (scripts/ci/plan-ci.cjs) makes the jobs.
+const ALL_PERFORMANCE = Object.fromEntries(Object.entries(PERFORMANCE_PROFILES).map(([profile, config]) => [profile, config.targets]));
 
 const classifierPath = path.resolve(__dirname, '..', '..', 'scripts', 'ci', 'classify-pr-review-scope.cjs');
 const {
@@ -247,7 +250,7 @@ test('full-review label forces a whole-PR review only when functional changes ex
   }).mode, 'none');
 });
 
-test('focused E2E labels select only named functional, Phase 7, and performance shards', () => {
+test('focused E2E labels select only named functional suites, Phase 7 targets, and performance profiles', () => {
   assert.deepEqual(classifyPipelineLabels([
     'ci:focused-e2e',
     'ci:e2e:gallery-search-visual',
@@ -263,7 +266,7 @@ test('focused E2E labels select only named functional, Phase 7, and performance 
     forceFullReview: false,
     focusedFunctionalSuites: ['gallery-search-visual'],
     focusedPhase7Targets: ['phase7-auth'],
-    focusedPerformanceShards: ['playback-media'],
+    focusedPerformanceProfiles: ['playback-media'],
   });
 });
 
@@ -275,14 +278,14 @@ test('functional family labels select their suites, not physical shards', () => 
   ]).focusedFunctionalSuites, ['cover-providers', 'playback-utilities']);
 });
 
-test('an exact performance target selects its owning shard without expanding the target', () => {
+test('an exact performance target selects no profile label, so it runs alone', () => {
   const request = parseFocusedE2eRequest(
     '<!-- album-haven-focused-e2e:{"performanceTargets":["scan-cached"]} -->',
   );
   const result = classifyPipelineLabels(['ci:focused-e2e'], request);
   assert.equal(result.focusedStage, 'exact');
   assert.deepEqual(result.focusedPerformanceTargets, ['scan-cached']);
-  assert.deepEqual(result.focusedPerformanceShards, ['scan-library']);
+  assert.deepEqual(result.focusedPerformanceProfiles, []);
 });
 
 test('a Phase 7 target accepts exact FTC cases without a functional area', () => {
@@ -367,7 +370,7 @@ test('full mode is the default and accepts the explicit full-review label', () =
     forceFullReview: false,
     focusedFunctionalSuites: [],
     focusedPhase7Targets: [],
-    focusedPerformanceShards: [],
+    focusedPerformanceProfiles: [],
   });
   assert.equal(classifyPipelineLabels(['ci:full-review']).forceFullReview, true);
 });
@@ -511,6 +514,7 @@ function runScopeCli({
   const filename = classifierPath;
   const localRequire = createRequire(filename);
   let output = '';
+  const written = {};
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     module, __dirname: path.dirname(filename),
@@ -524,6 +528,8 @@ function runScopeCli({
           return Object.hasOwn(repoFiles, repoFile) ? repoFiles[repoFile] : fs.readFileSync(file, encoding);
         },
         appendFileSync: (_filename, value) => { output += value; },
+        mkdirSync: () => {},
+        writeFileSync: (file, value) => { written[file] = value; },
       };
       if (name === 'node:child_process') return { execFileSync: (_command, args) => {
         if (args[0] === 'merge-base') return 'a'.repeat(40);
@@ -542,12 +548,14 @@ function runScopeCli({
     PR_BASE_SHA: 'b'.repeat(40), PR_HEAD_SHA: 'd'.repeat(40),
     PR_LAST_REVIEWED_SHA: numstatByBase['c'.repeat(40)] === undefined ? '' : 'c'.repeat(40),
     PR_LABELS_JSON: JSON.stringify(labels), PR_BODY: focusedBody, GITHUB_EVENT_PATH: 'event.json',
-    GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output',
+    GITHUB_REPOSITORY: 'owner/app', GITHUB_OUTPUT: 'output', FUNCTIONAL_CASES_FILE: 'functional-cases.json',
   });
-  return Object.fromEntries(output.trim().split('\n').map((line) => {
+  const values = Object.fromEntries(output.trim().split('\n').map((line) => {
     const split = line.indexOf('=');
     return [line.slice(0, split), line.slice(split + 1)];
   }));
+  // The selected functional cases the plan reads (plan-ci.cjs --functional-cases), from the file the classifier wrote.
+  return { ...values, functionalCases: JSON.parse(written[values.functional_cases_file] || 'null') };
 }
 
 test('Android jobs follow the whole pull request even when the review is incremental', () => {
@@ -632,6 +640,22 @@ test('a change to the performance library image job runs the performance job it 
   const select = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: pipeline, repo: imageRepo });
   assert.deepEqual(select(['.github/workflows/pr-gates.yml'], '@@ -10 +10 @@\n'), ['test_js', 'e2e_performance_ci']);
   assert.deepEqual(select(['scripts/ci/image-only.ps1']), ['test_js', 'e2e_performance_ci']);
+  assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
+});
+
+// A copy (tests/ci/ci-waves.json) runs its original's tests: a change to its needs, condition or list selects the original.
+test('a change to a split job\'s copy selects the job it copies', () => {
+  const pipeline = [
+    'name: PR Gates', 'on:', '  pull_request:', 'jobs:', //                                   1-4
+    '  review_scope:', '    run: node scripts/ci/classify-pr-review-scope.cjs', //           5-6
+    '  test_js:', '    run: npm run test:js:all', //                                         7-8
+    '  e2e_performance_ci:', '    steps: &performance-steps', '      - run: ./scripts/ci/shard-only.ps1', // 9-11
+    '  e2e_performance_ci_wave3:', '    needs:', '      - start_wave_three', '    steps: *performance-steps', // 12-15
+  ].join('\n');
+  const files = { ...REPO, 'scripts/ci/shard-only.ps1': '' };
+  const copyRepo = { files: Object.keys(files), read: (file) => files[file] ?? '', npmScripts: repo.npmScripts };
+  const select = (changedPaths, workflowDiff = '') => selectCiJobs({ changedPaths, workflowDiff, headWorkflow: pipeline, repo: copyRepo });
+  assert.deepEqual(select(['.github/workflows/pr-gates.yml'], '@@ -14 +14 @@\n'), ['test_js', 'e2e_performance_ci']);
   assert.deepEqual(select(['scripts/ci/shard-only.ps1']), ['test_js', 'e2e_performance_ci']);
 });
 
@@ -725,13 +749,13 @@ test('the classifier records the change class and per-job flags of each class', 
   const ciOnly = run('3\t1\tscripts/ci/shard-plan.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(ciOnly.change_class, 'ci-only');
   assert.deepEqual(jobs(ciOnly), ['test_js', 'e2e_functional']);
-  assert.equal(JSON.parse(ciOnly.functional_shards_json).length, 56);
+  assert.equal(ciOnly.functionalCases.length, 447, 'every functional case');
   const selector = run('3\t1\tscripts/ci/performance-change-impact.cjs\n', { workflow: PIPELINE, repoFiles: REPO });
   assert.equal(selector.change_class, 'full');
   const mixed = run('3\t1\tapps/android-shell/app/build.gradle.kts\n2\t0\tmusic_app/app.py\n');
   assert.equal(mixed.change_class, 'full');
   assert.deepEqual(jobs(mixed), TEST_JOBS);
-  assert.equal(JSON.parse(mixed.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
+  assert.deepEqual(JSON.parse(mixed.performance_selection_json), ALL_PERFORMANCE);
   const focused = run('3\t1\tdocs/guide.md\n', { labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations'] });
   assert.deepEqual(jobs(focused), [], 'focused runs select no full-matrix job');
   assert.equal(focused.run_functional, 'true');
@@ -752,7 +776,7 @@ test('the merge-candidate tier follows the event, draft state and ci:merge-candi
 });
 
 test('merge-queue groups run PR Gates in a group per queue ref, and heavy gates stay out of the queue', () => {
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  const workflow = readPrGates().replace(/\r\n/g, '\n');
   const triggers = workflow.slice(workflow.indexOf('\non:'), workflow.indexOf('\npermissions:'));
   assert.match(triggers, /\n {2}merge_group:\n {4}types:\n {6}- checks_requested\n/);
   const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
@@ -773,7 +797,7 @@ test('only CI-control labels restart the pipeline', () => {
     assert.equal(isCiControlLabel(label), false, label);
   }
   // The workflow's own expression names exactly these labels, so an ignored event never reaches the classifier.
-  const workflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   const ignored = "(github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'run_reviews' && github.event.label.name != 'skip_tests' && !startsWith(github.event.label.name, 'ci:')";
   const concurrency = workflow.slice(workflow.indexOf('concurrency:'), workflow.indexOf('jobs:'));
   assert.ok(concurrency.includes(ignored), 'ignored label events join no cancelling group');
@@ -802,18 +826,20 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     assert.equal(output.run_functional, 'false', 'no areas named');
     const targets = JSON.parse(output.focused_performance_targets_json);
     assert.ok(targets.includes('edit-tags-split-merge') && targets.includes('cover-lookup'), 'impact-selected targets');
-    assert.ok(JSON.parse(output.performance_shards_json).length < PERFORMANCE_SHARD_COUNT);
+    // Only the impact targets, each in its own profile.
+    const selection = JSON.parse(output.performance_selection_json);
+    assert.deepEqual(Object.values(selection).flat().sort(), [...targets].sort());
   }
   const areas = values({ focusedBody: '<!-- album-haven-focused-e2e:{"areas":["problematic-files"]} -->' });
   assert.equal(areas.run_functional, 'true');
   assert.deepEqual(JSON.parse(areas.focused_areas_json), ['problematic-files']);
   assert.equal(areas.focused_stage, 'related');
-  const { selectFunctionalCases } = require('../../scripts/ci/validate-functional-shards.cjs');
-  const areaSelection = selectFunctionalCases(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'ci', 'functional-shards.json'), 'utf8')), { areas: ['problematic-files'], suites: [] });
-  assert.deepEqual(JSON.parse(areas.functional_shards_json), areaSelection.shards.map((shard) => shard.name), 'only the named area');
-  const areaJobs = JSON.parse(areas.functional_jobs_json);
-  assert.deepEqual(areaJobs.flatMap((job) => job.lanes).sort(), areaSelection.shards.map((shard) => shard.name).sort(),
-    'each selected shard runs as a lane of its job, and no other shard does');
+  const { functionalUnit, readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const { functionalCaseAreas } = require('../../scripts/ci/validate-functional-shards.cjs');
+  const areaCases = readRegistry().cases.filter((ownedCase) => functionalCaseAreas(ownedCase).includes('problematic-files'));
+  assert.ok(areaCases.length > 0);
+  assert.deepEqual(areas.functionalCases, areaCases.map(functionalUnit), 'the named area\'s cases, and no other case');
+  assert.equal(areas.functional_case_count, String(areaCases.length));
   const quiet = runScopeCli({ numstatByBase: { [mergeBase]: '2\t1\tmusic_app/services/unmapped_helper.py\n' } });
   assert.equal(quiet.run_performance, 'false', 'no impact target, no performance shard');
   // The intermediate tier still prunes by class.
@@ -826,9 +852,9 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
     const output = values(options);
     assert.equal(output.pipeline_mode, 'full', JSON.stringify(options));
     assert.deepEqual(jobs(output), TEST_JOBS.filter((job) => !job.startsWith('test_android')));
-    assert.equal(JSON.parse(output.performance_shards_json).length, PERFORMANCE_SHARD_COUNT);
-    assert.equal(JSON.parse(output.functional_shards_json).length, 56);
-    assert.equal(JSON.parse(output.functional_jobs_json).length, 33);
+    assert.deepEqual(JSON.parse(output.performance_selection_json), ALL_PERFORMANCE);
+    assert.equal(output.functionalCases.length, 447, 'every functional case');
+    assert.equal(output.functional_case_count, '447');
   }
   const merged = values({ eventName: 'push', action: 'push', labels: ['run_reviews'] });
   assert.equal(merged.mode, 'none', 'the merged head has no hosted review');
@@ -838,4 +864,19 @@ test('intermediate pushes run the reduced tier and never the full E2E matrix', (
   assert.equal(values({ action: 'ready_for_review', labels: ['run_reviews'] }).mode, 'full');
   const focused = values({ labels: ['ci:focused-e2e', 'ci:e2e:metadata-mutations', MERGE_CANDIDATE_LABEL] });
   assert.equal(focused.pipeline_mode, 'focused-e2e', 'a focused request stays focused');
+});
+
+test('the planner receives labelled profiles whole and exact focused targets alone', () => {
+  const mergeBase = 'a'.repeat(40);
+  const docs = { numstatByBase: { [mergeBase]: '1\t0\tdocs/guide.md\n' } };
+  const selection = (options) => JSON.parse(runScopeCli({ ...docs, ...options }).performance_selection_json);
+  assert.deepEqual(selection({
+    labels: ['ci:focused-e2e'],
+    focusedBody: '<!-- album-haven-focused-e2e:{"performanceTargets":["scan-cached","cover-lookup"]} -->',
+  }), { 'synthetic-production-library': ['cover-lookup'], 'scan-library': ['scan-cached'] });
+  assert.deepEqual(selection({ labels: ['ci:focused-e2e', 'ci:e2e-performance:playback-media'] }),
+    { 'playback-media': ['playback-start', 'gapless-playback'] });
+  // A label names a profile; the planner's job names are not labels.
+  assert.throws(() => runScopeCli({ ...docs, labels: ['ci:focused-e2e', 'ci:e2e-performance:synthetic-production-library-3'] }),
+    /Unsupported focused E2E target label/);
 });

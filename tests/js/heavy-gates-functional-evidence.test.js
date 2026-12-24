@@ -51,3 +51,28 @@ test('the collection copies traces and blobs but no database state, credentials 
   assert.ok(fs.existsSync(path.join(collected, 'output', 'case', 'trace.zip')));
   assert.ok(fs.existsSync(path.join(collected, 'blob', 'report.zip')));
 });
+
+test('the collection also copies the run root\'s plan and lane blobs, so a red lane can be repeated with -Plan', {
+  skip: process.platform !== 'win32' && 'the gate runs on Windows',
+}, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-evidence-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const temp = path.join(root, 'temp');
+  const workspace = path.join(root, 'workspace');
+  const run = 'album-haven-functional-local-0123456789ab-run';
+  for (const file of ['ci-plan.json', 'blobs/functional-3/report.zip', 'postgres.env']) {
+    const target = path.join(temp, run, ...file.split('/'));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, 'synthetic');
+  }
+  fs.mkdirSync(workspace);
+
+  const result = spawnSync('powershell', ['-NoProfile', '-Command', collectionScript()], {
+    cwd: workspace, env: { ...process.env, TEMP: temp, TMP: temp }, encoding: 'utf8',
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  const collected = path.join(workspace, 'test-results', 'regression-gates', 'functional-shards', run);
+  assert.deepEqual(fs.readdirSync(collected).sort(), ['blobs', 'ci-plan.json']);
+  assert.ok(fs.existsSync(path.join(collected, 'blobs', 'functional-3', 'report.zip')));
+});

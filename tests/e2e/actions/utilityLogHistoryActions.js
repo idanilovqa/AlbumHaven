@@ -68,6 +68,16 @@ export class UtilityLogHistoryActions {
       .trim();
   }
 
+  // The page keeps its snapshot until Refresh; when it says new activity arrived, press Refresh as a person
+  // would, then read what it shows.
+  async readHistoryTextTakingNewActivity() {
+    if (await this.utilityLogHistoryTab.newActivityNotice.isVisible()) {
+      await this.utilityLogHistoryTab.refresh.click();
+      await this.waitForReady();
+    }
+    return this.readVisibleHistoryText();
+  }
+
   async readPersistedEntry(entryId) {
     return this.utilityLogHistoryTab.readPersistedEntry(String(entryId));
   }

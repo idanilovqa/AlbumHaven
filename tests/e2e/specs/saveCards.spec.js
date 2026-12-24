@@ -105,8 +105,8 @@ async function waitForSeededPair(galleryActions, album = TWIN) {
 
 const renameTo = album => actions => actions.setAlbumName(album);
 
-// Shown within the budget, and never anything else in a later frame.
-async function expectFromTheClick(frames, albums, { within = BUDGET_MS } = {}) {
+// Shown within the budget, and never anything else in a later frame; returns when it was first shown.
+async function expectFromTheClick(frames, albums, { within = BUDGET_MS, note = '' } = {}) {
   const wanted = JSON.stringify([...albums].sort());
   const shows = frame => JSON.stringify(frame.albums) === wanted;
   await expect.poll(async () => (await frames.read()).at(-1)?.at ?? 0).toBeGreaterThan(within + 500);
@@ -114,8 +114,9 @@ async function expectFromTheClick(frames, albums, { within = BUDGET_MS } = {}) {
   const first = seen.findIndex(shows);
   expect(first, `No frame showed ${wanted}; the last showed ${JSON.stringify(seen.at(-1)?.albums)}.`)
     .toBeGreaterThanOrEqual(0);
-  expect(seen[first].at, 'The cards changed too long after the Save click.').toBeLessThanOrEqual(within);
+  expect(seen[first].at, `The cards changed too long after the Save click.${note}`).toBeLessThanOrEqual(within);
   expect(seen.slice(first).filter(frame => !shows(frame)), 'A later frame went back on the change.').toEqual([]);
+  return seen[first].at;
 }
 
 async function finishSave(page) {
@@ -169,7 +170,7 @@ test.describe('Cards change at Save', () => {
     expect(shown.slice(saving).some(text => SAVED_NOTICE.test(text)), 'The save never said Saved.').toBe(true);
   });
 
-  test('FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-036 A copy that a save folds into another album leaves the gallery at Save, and no frame shows both cards afterwards', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);
@@ -179,7 +180,7 @@ test.describe('Cards change at Save', () => {
     await expect(galleryActions.galleryPage.albumCard.duplicateMarkerByAlbumName(TWIN)).toBeVisible();
   });
 
-  test('FTC-TAGS-037 A copy that a save unfolds gets its own card at Save', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-037 A copy that a save unfolds gets its own card at Save', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, COPY]);
@@ -191,7 +192,7 @@ test.describe('Cards change at Save', () => {
     await expectKeptThroughCompletion(frames, page, [NEW, TWIN]);
   });
 
-  test('FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-038 Clicking Save before the fold is decided still updates every other card at once; only the fold follows, when its decision arrives', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);
@@ -206,7 +207,7 @@ test.describe('Cards change at Save', () => {
     await expectKeptThroughCompletion(frames, page, [TWIN], { within: decidedAt + BUDGET_MS });
   });
 
-  test('FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-039 A failed fold decision is shown readably, an outdated one is asked again, and neither waits for the save to finish to change cards', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER, 'Third Release']);
@@ -232,10 +233,19 @@ test.describe('Cards change at Save', () => {
       if (outdated) {
         // Owner (2026-12-11, "Approve"): a commit landing while the fold is decided is asked about once
         // more, so the copy folds when that answer arrives, with no warning.
+        // The other writer's change is made now, so the release after decidedAt is only its COMMIT.
+        await decisionGate.prepare();
         const decidedAt = (await frames.read()).at(-1).at;
-        await decisionGate.release();
+        const { committedAt } = await decisionGate.release();
         decisionGate = null;
-        await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS });
+        // Information only (run 51282626774): where the commit fell between the click and the change.
+        const note = ` Save click ${await frames.clickedAtWallClock()}, decidedAt ${decidedAt.toFixed(1)} ms, `
+          + `the release committed ${committedAt} (Postgres clock).`;
+        const shownAt = await expectFromTheClick(frames, afterSave, { within: decidedAt + BUDGET_MS, note });
+        // Information only, on a pass too, so repeated runs show how close each came to the budget.
+        const margin = { decidedAtMs: decidedAt, shownAfterDecidedMs: shownAt - decidedAt, budgetMs: BUDGET_MS, committedAt };
+        test.info().annotations.push({ type: 'fold-outdated-margin', description: JSON.stringify(margin) });
+        console.log(`[fold-outdated-margin] ${JSON.stringify(margin)}`);
         await expect(foldUncheckedNotice).toHaveCount(0);
       } else {
         await expect(foldUncheckedNotice).toBeVisible();
@@ -254,7 +264,7 @@ test.describe('Cards change at Save', () => {
     }
   });
 
-  test('FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-040 A failed save puts cards, counts, markers and the artist tree back, and says why', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, COPY]);
@@ -302,7 +312,7 @@ test.describe('Cards change at Save', () => {
     await makeFixtureFilesWritable(ownedFixture);
   });
 
-  test('FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them', { tag: '@area:tag-edit' }, async ({
+  test('FTC-TAGS-041 A page opened during a save shows the edited albums as the save will leave them', { tag: ['@area:tag-edit', '@runner-exclusive'] }, async ({
     page, managedAppLifecycle, galleryActions, appBarActions, tagEditorActions,
   }) => {
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [TWIN, OTHER]);

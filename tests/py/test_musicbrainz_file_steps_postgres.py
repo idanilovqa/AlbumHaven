@@ -68,6 +68,31 @@ def test_a_step_is_planned_until_it_is_done_failed_or_cancelled_once(monkeypatch
         assert reason == "Renaming 01.flac to 02.flac would replace another file."
 
 
+def test_live_a_step_tried_and_left_open_goes_behind_the_others_and_a_fresh_one_is_left_to_its_request(monkeypatch):
+    from music_app.services.musicbrainz_file_steps import touch_steps
+
+    setup_url, *_rest = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _ids, library_id = _files(connection)
+        steps = [record_step(connection, library_id=library_id, album_key="rel-cedar", kind="rename", moves=_swap(),
+                             request_id=None) for _ in range(3)]
+        connection.execute("update library.musicbrainz_file_steps set updated_at = now() - interval '10 minutes' "
+                           "where id = any(%s)", (steps,))
+        assert [step["id"] for step in planned_steps(connection, idle_seconds=120)] == steps
+        # One pass tried the first and left it open (an offline drive, a locked file): the next pass starts with
+        # the others, so open steps never hold the queue's first places.
+        touch_steps(connection, [steps[0]])
+        assert [step["id"] for step in planned_steps(connection)] == [steps[1], steps[2], steps[0]]
+        assert [step["id"] for step in planned_steps(connection, limit=2)] == [steps[1], steps[2]]
+        # The periodic retry leaves a step touched within its idle time to whoever is making it.
+        assert [step["id"] for step in planned_steps(connection, idle_seconds=120)] == [steps[1], steps[2]]
+        finish_step(connection, steps[1], "done")
+        touch_steps(connection, steps)
+        state = connection.execute("select state from library.musicbrainz_file_steps where id = %s",
+                                   (steps[1],)).fetchone()["state"]
+        assert state == "done"
+
+
 def _steps_service(setup_url, tmp_path, published, remove):
     from datetime import date
 

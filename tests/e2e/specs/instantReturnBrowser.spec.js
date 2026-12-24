@@ -7,8 +7,8 @@ import { GalleryActions } from '../actions/index.js';
 import { GalleryPage, NavigationPanel } from '../poms/index.js';
 import { GallerySourceSwitch } from '../poms/gallerySourceSwitch.js';
 import {
-  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, requestedAlbumKeys,
-  slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
+  albumNeverRequested, failedStaticRequests, goOffline, primeCopy, keptPages, keptStaticPaths, recordOfflineLine,
+  requestedAlbumKeys, slowConnection, visibleAlbumNames, workerReady, LEGACY_LIBRARY_PATH, LIBRARY_PATH,
 } from '../helpers/instantReturnHelpers.js';
 import { startNetworkRelay } from '../helpers/networkRelay.js';
 import { TIMED_FUNCTIONAL_FAILURE_TRACE } from '../../../scripts/playwright-trace-options.cjs';
@@ -42,49 +42,69 @@ test('FTC-IAR-W01 a browser loads the library from the server and keeps a copy w
 
 test('FTC-IAR-W05 offline, the saved library appears at once, read-only, and recovers without a reload', {
   tag: ['@area:gallery-search', '@runner-exclusive'],
-}, async ({ page, context, galleryActions, appBarActions }) => {
+}, async ({ page, context, galleryActions, appBarActions }, testInfo) => {
   const { galleryPage } = galleryActions;
   const scanControl = appBarActions.appBar.scanIndicator;
-  await primeCopy(page, galleryActions);
-  const albumsOnline = await visibleAlbumNames(galleryPage);
-  expect(albumsOnline.length).toBeGreaterThan(0);
-  // The library's scan control, one of the changes the read-only view hides.
-  await expect(scanControl).toBeVisible();
+  // Through a real relay, which can hold the server's answers while the device comes back online.
+  const relay = await startNetworkRelay(Number(new URL(testInfo.project.use.baseURL).port));
+  try {
+    await primeCopy(page, galleryActions, relay.origin);
+    const albumsOnline = await visibleAlbumNames(galleryPage);
+    expect(albumsOnline.length).toBeGreaterThan(0);
+    // The library's scan control, one of the changes the read-only view hides.
+    await expect(scanControl).toBeVisible();
 
-  await context.setOffline(true);
-  const failedAssets = failedStaticRequests(page);
-  const started = Date.now();
-  await page.goto(LIBRARY_PATH);
-  await galleryActions.waitForGalleryReady();
-  expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, 'saved library view with the server unreachable');
-  // Every stylesheet and script the page loads comes from the copy, Settings' and Account's
-  // included, so those screens are styled offline too.
-  await page.waitForLoadState('load');
-  expect(failedAssets, 'page assets that failed offline').toEqual([]);
-  expect(await galleryPage.readUnloadedStylesheets(), 'page stylesheets without rules offline').toEqual([]);
+    await context.setOffline(true);
+    const failedAssets = failedStaticRequests(page);
+    const started = Date.now();
+    await page.goto(`${relay.origin}${LIBRARY_PATH}`);
+    await galleryActions.waitForGalleryReady();
+    expectTimingBudget(expect, Date.now() - started, UNREACHABLE_VIEW_BUDGET, 'saved library view with the server unreachable');
+    // Every stylesheet and script the page loads comes from the copy, Settings' and Account's
+    // included, so those screens are styled offline too.
+    await page.waitForLoadState('load');
+    expect(failedAssets, 'page assets that failed offline').toEqual([]);
+    expect(await galleryPage.readUnloadedStylesheets(), 'page stylesheets without rules offline').toEqual([]);
 
-  await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
-  await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
-  await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
-  // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
-  await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
-  await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
-  await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
-  // The same albums in the same order; the notice above them may push the last ones below the fold.
-  const albumsOffline = await visibleAlbumNames(galleryPage);
-  expect(albumsOffline.length).toBeGreaterThan(0);
-  expect(albumsOffline).toEqual(albumsOnline.slice(0, albumsOffline.length));
-  // Changes are off while the server cannot be reached.
-  await expect(scanControl).toBeHidden();
+    await expect(galleryPage.appCopyMarker).toHaveAttribute('content', 'cache');
+    await expect(galleryPage.appCopyOfflineNotice).toBeVisible();
+    await expect(galleryPage.appCopyOfflineNotice).toContainText('Offline');
+    // The device itself has no network: the line says Offline, never Server unavailable (owner, 2026-12-06).
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+    await expect(galleryPage.appCopyNoticeFullText).toHaveText("You're offline. Showing your library as last seen, changes are off until you reconnect");
+    await expect(galleryPage.appCopyNoticeShortText).toHaveText('Offline');
+    // The same albums in the same order; the notice above them may push the last ones below the fold.
+    const albumsOffline = await visibleAlbumNames(galleryPage);
+    expect(albumsOffline.length).toBeGreaterThan(0);
+    expect(albumsOffline).toEqual(albumsOnline.slice(0, albumsOffline.length));
+    // Changes are off while the server cannot be reached.
+    await expect(scanControl).toBeHidden();
 
-  // Back online: the notice goes and the same page stays (no reload).
-  const navigations = [];
-  page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
-  await context.setOffline(false);
-  await expect(galleryPage.appCopyOfflineNotice).toBeHidden({ timeout: 35_000 });
-  expect(navigations).toEqual([]);
-  expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
-  await expect(scanControl).toBeVisible();
+    // Back online: the notice goes and the same page stays (no reload). Coming online says nothing
+    // about the server, so while its answers are held the line keeps saying Offline, never Server
+    // unavailable (run 51309807004: it did for a moment, and the albums were read mid-recovery).
+    const navigations = [];
+    page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+    const line = await recordOfflineLine(page);
+    await relay.hang();
+    await context.setOffline(false);
+    await expect.poll(async () => (await line.read()).some(entry => entry.what === 'online')).toBe(true);
+    await expect(galleryPage.appCopyOfflineNotice).toHaveAttribute('data-reason', 'offline');
+    await relay.restore();
+    // The page takes changes again only once the server answered: read the albums then.
+    await expect(scanControl).toBeVisible({ timeout: 35_000 });
+    await expect(galleryPage.appCopyOfflineNotice).toBeHidden();
+    const record = await line.read();
+    const lineSinceOnline = record.slice(record.findIndex(entry => entry.what === 'online'));
+    expect(lineSinceOnline.filter(entry => entry.shown && entry.reason === 'server'), 'the line said Server unavailable while the server answered')
+      .toEqual([]);
+    expect(navigations).toEqual([]);
+    expect(await visibleAlbumNames(galleryPage)).toEqual(albumsOnline);
+  } finally {
+    await context.setOffline(false);
+    await relay.restore();
+    relay.close();
+  }
 });
 
 // The Offline notice never flashes while the network is on. A connection slower than the

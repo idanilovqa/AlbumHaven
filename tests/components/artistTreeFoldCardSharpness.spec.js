@@ -808,3 +808,30 @@ for (const [position, fromEnd] of [['far down', 2400], ['near its end', 120]]) {
     });
   }
 }
+
+// FTC-PLAYBACK-SEEK-001: every frame of the rail's motion restyled the whole page, the Artist Tree included.
+test('a frame of the view rail hiding restyles no more of the page with 1400 artists in the tree than with 40', async ({ page, browser }) => {
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await mountShellGallery(page);
+  const restyledPerPass = async (artists) => {
+    await page.evaluate((count) => {
+      setDesktopLibraryModeRailVisible(true);
+      document.getElementById('sidebar-list').innerHTML = Array.from({ length: count },
+        (_, index) => `<a class="sidebar-item" href="#"><span>Artist ${index}</span><span>${index}</span></a>`).join('');
+      return Promise.all(document.documentElement.getAnimations().map(animation => animation.finished));
+    }, artists);
+    await browser.startTracing(page, { categories: ['disabled-by-default-devtools.timeline', 'devtools.timeline'] });
+    await page.evaluate(() => new Promise((resolve) => {
+      window.addEventListener('album-haven:artist-tree-settled', resolve, { once: true });
+      setDesktopLibraryModeRailVisibleAndRefit(false);
+    }));
+    const { traceEvents } = JSON.parse((await browser.stopTracing()).toString());
+    const passes = traceEvents.filter(event => event.name === 'UpdateLayoutTree' && event.args?.elementCount > 0)
+      .map(event => event.args.elementCount).sort((a, b) => a - b);
+    expect(passes.length, 'the motion restyled the page').toBeGreaterThan(3);
+    return passes[Math.floor(passes.length / 2)];
+  };
+  const small = await restyledPerPass(40);
+  const large = await restyledPerPass(1400);
+  expect(large - small, `elements restyled in a typical pass: ${small} with 40 artists, ${large} with 1400`).toBeLessThanOrEqual(20);
+});

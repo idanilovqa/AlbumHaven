@@ -156,64 +156,27 @@ function validEntry(overrides = {}) {
   };
 }
 
-function validateFunctionalShards(contract, expectedCases) {
+// The functional registry owns each browser-functional case once, with no fixed lanes beside it: each run plans its
+// lanes from the registry (scripts/ci/plan-ci.cjs), and a case never depends on another case's order.
+function validateFunctionalRegistry(contract, expectedCases) {
   const errors = [];
   if (contract?.schemaVersion !== 2) errors.push('functional shard contract must use schemaVersion 2');
   if (contract?.browser !== 'chrome') errors.push('functional shards must use Chrome');
   if (contract?.workersPerInvocation !== 1) errors.push('functional shard invocations must use one worker');
-  if (!Array.isArray(contract?.shards) || contract.shards.length === 0 || contract.shards.length > 60) {
-    errors.push('functional contract must declare one to sixty shards');
+  for (const field of ['shards', 'jobs', 'assignment']) {
+    if (contract && Object.hasOwn(contract, field)) errors.push(`functional contract holds a fixed ${field}`);
+  }
+  if (!Array.isArray(contract?.cases) || contract.cases.length === 0) {
+    errors.push('functional contract must hold the case registry');
     return errors;
   }
-
   const owners = new Set();
-  const shardNames = new Set();
-  for (const shard of contract.shards) {
-    if (typeof shard.name !== 'string' || shard.name.trim() === '') {
-      errors.push('functional shard must have a name');
-    } else if (shardNames.has(shard.name)) {
-      errors.push(`duplicate functional shard name: ${shard.name}`);
-    } else {
-      shardNames.add(shard.name);
-    }
-    if (shard.fixtureProfile !== 'functional-core') {
-      errors.push(`functional shard ${shard.name || '<unnamed>'} must use functional-core`);
-    }
-    if (!Array.isArray(shard.suitePrerequisites) || shard.suitePrerequisites.length === 0) {
-      errors.push(`functional shard ${shard.name || '<unnamed>'} must declare suite prerequisites`);
-    }
-    if (shard.dependsOn || shard.runAfter) {
-      errors.push(`functional shard ${shard.name || '<unnamed>'} declares a test-order dependency`);
-    }
-    if (!Array.isArray(shard.invocations) || shard.invocations.length === 0) {
-      errors.push(`functional shard ${shard.name || '<unnamed>'} must not be empty`);
-      continue;
-    }
-    for (const invocation of shard.invocations) {
-      if (invocation.workers !== undefined && invocation.workers !== 1) {
-        errors.push(`${shard.name} invocation must use one worker`);
-      }
-      if (invocation.dependsOn || invocation.runAfter) {
-        errors.push(`${shard.name} invocation declares a test-order dependency`);
-      }
-      if (!Array.isArray(invocation.cases) || invocation.cases.length === 0) {
-        errors.push(`${shard.name} invocation must not be empty`);
-        continue;
-      }
-      for (const entry of invocation.cases) {
-        const identity = caseIdentity(entry);
-        if (entry.config !== invocation.config || entry.project !== invocation.project) {
-          errors.push(`${identity} disagrees with its functional invocation`);
-        }
-        if (entry.dependsOn || entry.runAfter) {
-          errors.push(`${identity} declares a test-order dependency`);
-        }
-        if (owners.has(identity)) errors.push(`duplicate functional ownership: ${identity}`);
-        owners.add(identity);
-      }
-    }
+  for (const entry of contract.cases) {
+    const identity = caseIdentity(entry);
+    if (entry.dependsOn || entry.runAfter) errors.push(`${identity} declares a test-order dependency`);
+    if (owners.has(identity)) errors.push(`duplicate functional ownership: ${identity}`);
+    owners.add(identity);
   }
-
   for (const identity of expectedCases) {
     if (!owners.has(identity)) errors.push(`missing functional test: ${identity}`);
   }
@@ -522,7 +485,7 @@ test('matrix validation accepts isolated database-only mutation ownership', () =
   assert.deepEqual(errors, []);
 });
 
-test('functional shard contract owns every browser-functional case exactly once', () => {
+test('functional case registry owns every browser-functional case exactly once', () => {
   const matrix = readJson(testDataMatrixPath);
   const expectedCases = new Set(
     matrix
@@ -536,11 +499,10 @@ test('functional shard contract owns every browser-functional case exactly once'
       .map(caseIdentity),
   );
   const contract = readJson(functionalShardsPath);
-  const errors = validateFunctionalShards(contract, expectedCases);
+  const errors = validateFunctionalRegistry(contract, expectedCases);
 
   assert.deepEqual(errors, []);
-  assert.equal(contract.shards.length, 56);
-  assert.equal(contract.shards.every((shard) => shard.invocations.length > 0), true);
+  assert.equal(contract.cases.length, expectedCases.size);
   assert.equal(contract.workersPerInvocation, 1);
 });
 
@@ -605,52 +567,20 @@ test('performance target contract owns every performance case across the approve
   );
 });
 
-test('functional shard validation rejects duplicate, missing, and empty ownership', () => {
+test('functional registry validation rejects duplicate, missing, ordered, empty and fixed-assignment ownership', () => {
   const first = validEntry();
   const second = validEntry({ case: 'second functional case' });
   const expectedCases = new Set([caseIdentity(first), caseIdentity(second)]);
-  const contract = {
-    schemaVersion: 2,
-    browser: 'chrome',
-    workersPerInvocation: 1,
-    shards: [
-      {
-        name: 'duplicate-owner',
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: ['fixture seed'],
-        invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first, first] }],
-      },
-      {
-        name: 'empty-owner',
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: ['fixture seed'],
-        invocations: [],
-      },
-      {
-        name: 'third-shard',
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: ['fixture seed'],
-        invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first] }],
-      },
-      {
-        name: 'fourth-shard',
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: ['fixture seed'],
-        invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first] }],
-      },
-      ...['fifth', 'sixth', 'seventh', 'eighth', 'ninth'].map((name) => ({
-        name: `${name}-shard`,
-        fixtureProfile: 'functional-core',
-        suitePrerequisites: ['fixture seed'],
-        invocations: [{ config: first.config, project: first.project, workers: 1, cases: [first] }],
-      })),
-    ],
-  };
-  const errors = validateFunctionalShards(contract, expectedCases);
+  const base = { schemaVersion: 2, browser: 'chrome', workersPerInvocation: 1 };
+  const errors = validateFunctionalRegistry({ ...base, cases: [first, first, { ...validEntry({ case: 'third functional case' }), runAfter: first.case }] },
+    new Set([...expectedCases, caseIdentity(validEntry({ case: 'third functional case' }))]));
 
   assert.equal(errors.some((error) => error.startsWith('duplicate functional ownership:')), true);
   assert.equal(errors.includes(`missing functional test: ${caseIdentity(second)}`), true);
-  assert.equal(errors.includes('functional shard empty-owner must not be empty'), true);
+  assert.equal(errors.some((error) => error.endsWith('declares a test-order dependency')), true);
+  assert.deepEqual(validateFunctionalRegistry({ ...base, cases: [] }, expectedCases), ['functional contract must hold the case registry']);
+  assert.deepEqual(validateFunctionalRegistry({ ...base, cases: [first, second], shards: [], jobs: [] }, expectedCases),
+    ['functional contract holds a fixed shards', 'functional contract holds a fixed jobs']);
 });
 
 test('performance validation rejects orphaned cases and invalid target contracts', () => {
@@ -767,7 +697,7 @@ test('read-only inventory command reports complete discovery and ownership total
   assert.deepEqual(inventory.categories, matrixCategories);
   assert.deepEqual(inventory.ownership, {
     testDataMatrix: matrixCategories.total,
-    functionalShards: matrixCategories.browserFunctional,
+    functionalCases: matrixCategories.browserFunctional,
     performanceTargets: matrixCategories.performance,
   });
 });

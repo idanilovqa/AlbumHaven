@@ -6,17 +6,24 @@ import pytest
 from tests.py import slow_test_report
 
 
-def test_an_overdue_test_is_named_once_with_its_own_stack():
+def test_an_overdue_test_is_named_at_60_s_at_300_s_and_every_300_s_after_with_its_own_stack():
+    """Python Tests 1/8, run 51353201199: one test ran for over 1,630 s and its only report came at 61 s. A test
+    that goes on running is named again at 300 s and every 300 s after, each time with its elapsed time and stack."""
     slow_test_report.begin("tests/py/test_x.py::test_stuck")
     try:
         started = slow_test_report._current["started"]
-        assert slow_test_report.report_if_overdue(started + slow_test_report.REPORT_AFTER_SECONDS - 1) is None
-        # A quarter second past the threshold: started + 60.0 - started can round to 59.99999999999,
+        first, repeat = slow_test_report.REPORT_AFTER_SECONDS, slow_test_report.REPEAT_EVERY_SECONDS
+        assert slow_test_report.report_if_overdue(started + first - 1) is None
+        # A quarter second past each threshold: started + 60.0 - started can round to 59.99999999999,
         # below it (18 times in 100,000 monotonic start times).
-        report = slow_test_report.report_if_overdue(started + slow_test_report.REPORT_AFTER_SECONDS + 0.25)
+        report = slow_test_report.report_if_overdue(started + first + 0.25)
         assert "tests/py/test_x.py::test_stuck has run for 60 s" in report
-        assert "test_an_overdue_test_is_named_once_with_its_own_stack" in report
-        assert slow_test_report.report_if_overdue(started + 3 * slow_test_report.REPORT_AFTER_SECONDS) is None
+        assert "test_an_overdue_test_is_named_at_60_s_at_300_s_and_every_300_s_after_with_its_own_stack" in report
+        assert slow_test_report.report_if_overdue(started + 3 * first) is None
+        assert "has run for 300 s" in slow_test_report.report_if_overdue(started + repeat + 0.25)
+        assert slow_test_report.report_if_overdue(started + 1.5 * repeat) is None
+        assert "has run for 600 s" in slow_test_report.report_if_overdue(started + 2 * repeat + 0.25)
+        assert "has run for 900 s" in slow_test_report.report_if_overdue(started + 3 * repeat + 0.25)
     finally:
         slow_test_report.end()
 
@@ -80,3 +87,35 @@ def test_the_watchdog_poll_never_reaches_a_patched_time_module(monkeypatch):
         ("monotonic", None),
         ("sleep", slow_test_report._POLL_SECONDS),
     ]
+
+
+class _ReportFailed(Exception):
+    pass
+
+
+def test_a_report_that_fails_does_not_end_the_watchdog(monkeypatch):
+    """A watchdog thread that raised would end silently, and with it every later report of its process."""
+    calls = []
+
+    def failing_report(now):
+        calls.append(now)
+        if len(calls) == 1:
+            raise _ReportFailed("a frame could not be formatted")
+        return None
+
+    def watchdog_sleep(seconds):
+        if len(calls) == 2:
+            raise _WatchStopped
+
+    monkeypatch.setattr(slow_test_report, "report_if_overdue", failing_report)
+    monkeypatch.setattr(slow_test_report, "_sleep", watchdog_sleep)
+    monkeypatch.setattr(slow_test_report, "_watchdog_ident", slow_test_report._watchdog_ident)
+    written = []
+    monkeypatch.setattr(slow_test_report, "_output_fd", 2)
+    monkeypatch.setattr(slow_test_report, "os", type("_Os", (), {"write": staticmethod(lambda fd, data: written.append(data))}))
+
+    with pytest.raises(_WatchStopped):
+        slow_test_report._watch()
+
+    assert len(calls) == 2
+    assert written == [b"\n[slow-test-report] a report failed: _ReportFailed: a frame could not be formatted\n"]

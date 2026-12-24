@@ -448,35 +448,60 @@ const PERFORMANCE_TARGETS = {
     grep: '(?:FTC-GALLERY-NAV-0(?:3(?:2|3|4|5|7)|52)|mobile continuous gallery pinch)',
     aliasNames: ['artist-tree-scroll-navigation', 'artist-tree-scroll', 'gallery-scroll-navigation'],
     casePattern: '(?:FTC-GALLERY-NAV-03(?:2|3|4|5|7)|mobile continuous gallery pinch)',
-    casePatterns: [
-      'search and Home destinations do not rebound after settling',
-      'far, consecutive, nearby, and reverse jumps retain exact artist ownership and complete groups',
-      'root continuation starts eight viewports early and never reaches a hard stop during its real request',
-      'a deep tree scrolls, selects and reloads by window without reading the whole tree',
-      'clearing a search keeps a deep selected artist revealed in the restored virtual tree',
-      'mobile Cards › long-press Scroll, album, Back restores an artist beyond the first root page',
-      'mobile Cards › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
-      'mobile Covers › long-press Scroll, album, Back restores an artist beyond the first root page',
-      'mobile Covers › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
-      'mobile Rows › long-press Scroll, album, Back restores an artist beyond the first root page',
-      'mobile Rows › long-press Scroll, ordinary scroll to another artist, album, Back retains the new position',
-      'desktop Cards › desktop Scroll, album, Close retains the jumped-to position',
-      'desktop Cards › desktop Scroll, ordinary scroll, album, Close retains the departure position',
-      'desktop Covers › desktop Scroll, album, Close retains the jumped-to position',
-      'desktop Covers › desktop Scroll, ordinary scroll, album, Close retains the departure position',
-      'Mobile Cards, covers and rows retain the jumped-to release',
-      'Desktop Cards and covers retain the jumped-to release',
-      'mobile Cards › native touch swipes track the commanded gesture without reverse movement or layout jitter',
-      'mobile Covers › native touch swipes track the commanded gesture without reverse movement or layout jitter',
-      'mobile Rows › native touch swipes track the commanded gesture without reverse movement or layout jitter',
-      'desktop Cards › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
-      'desktop Covers › native wheel input tracks the commanded gesture without reverse movement or layout jitter',
-      'real continuation response during held touch keeps gallery coordinates stable',
-      'full preserve-scroll response during wheel sequence keeps gallery coordinates stable',
-      'real continuation response during wheel sequence keeps gallery coordinates stable',
-      'cards: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
-      'covers: deep midpoint stays visible during pinch, paged continuation stays usable and returning to the top is complete',
-    ],
+    // Where the CI planner may cut this target into parts, each part in its own job with its own app
+    // start (scripts/ci/pack-performance-shards.cjs planPerformance). Groups run in this order and a group is never cut.
+    // Only the groups, their spec files and the cut points are written here: each registered case joins the group
+    // that holds its spec file, and the target's cases are theirs (splitGroupCases).
+    split: {
+      reason: 'ScrollNavigation\'s first test measures the HTML reload gate\'s first-load root response '
+        + '(rootHtmlResponseMs) after the ten Back cases have warmed the same app, so Desktop Back, Mobile Back '
+        + 'and ScrollNavigation stay one group, in this order. A cut is allowed only before a group marked '
+        + 'cutBefore: native-response-overlap waits for a hydrated gallery and its first refresh before it '
+        + 'measures, and its checks are orderings without a time budget. A new cut point is proved by a '
+        + 'focused heavy-gate run that compares its first test with the uncut times first.',
+      groups: [
+        {
+          name: 'back-and-scroll',
+          specs: ['artistTreeDesktopBack.spec.js', 'artistTreeMobileBack.spec.js', 'artistTreeScrollNavigation.spec.js'],
+        },
+        {
+          name: 'native-response-overlap',
+          cutBefore: true,
+          // Uncut, this group starts in the worker account's layout rows back-and-scroll leaves (its desktop
+          // Covers and mobile Rows cases), as the shard runner's guard printed them in heavy-gates run
+          // 51244663043. A piece that starts here starts from the same rows. It also starts a fresh app, which is
+          // faster (PR Gates run 51250441294: 11.4 s for the full preserve-scroll case against 15.9 s uncut on the
+          // same CPU model); the cases need no aged app, since each asserts that the response arrived between the
+          // input's start and end and that the app took the deferred path, and none has a time budget.
+          startsFrom: {
+            layout: {
+              web_desktop: {
+                shellLayoutPreferences: { artistTreeFolded: false, infoDrawerWidthPx: 360, contextualPaneWidthPx: 320 },
+                galleryDisplayPreferences: { defaultGalleryDisplayMode: 'covers', defaultGalleryScalePercent: 100 },
+              },
+              mobile: { galleryDisplayPreferences: { defaultGalleryDisplayMode: 'list', defaultGalleryScalePercent: 100 } },
+            },
+          },
+          specs: ['galleryNativeResponseOverlap.spec.js'],
+        },
+        {
+          name: 'native-scroll-stability',
+          specs: ['galleryNativeScrollStability.spec.js'],
+        },
+        {
+          name: 'presentation-anchor',
+          specs: ['galleryPresentationAnchor.spec.js'],
+        },
+        {
+          name: 'search-home-anchor',
+          specs: ['gallerySearchHomeAnchor.spec.js'],
+        },
+        {
+          name: 'mobile-pinch',
+          specs: ['mobileGalleryPinch.spec.js'],
+        },
+      ],
+    },
     measurementExpected: false,
     env: {
       ALBUM_HAVEN_PERSISTENCE_LIBRARY_BROWSE: 'postgres',
@@ -803,6 +828,43 @@ PERFORMANCE_TARGETS['search-during-scan'] = {
     ALBUM_HAVEN_SYNTHETIC_SCALE_PRESET: 'production-calibration',
   },
 };
+
+// A split target's cases from the registry (tests/ci/performance-targets.json, which validate-performance-matrix
+// holds to Playwright's own listing), in its order: each joins the group whose specs hold its spec file. A file that
+// no group lists, or that two groups list, needs a decision, so it is an error naming the case or the file.
+function splitGroupCases(name, definition, registered = listRegisteredCases()) {
+  const groups = definition.split.groups;
+  const groupOf = new Map();
+  for (const group of groups) {
+    for (const spec of group.specs) {
+      if (groupOf.has(spec)) {
+        throw new Error(`${spec} is in the split groups ${groupOf.get(spec).name} and ${group.name} of ${name}: a spec file belongs to one group`);
+      }
+      groupOf.set(spec, group);
+    }
+  }
+  const cases = new Map(groups.map((group) => [group.name, []]));
+  const owned = registered.filter((entry) => entry.target === name);
+  for (const entry of owned) {
+    const group = groupOf.get(path.posix.basename(entry.test));
+    if (!group) {
+      throw new Error(`performance case "${entry.case}" of ${name} is in ${entry.test}, which no split group lists: `
+        + 'add the file to a group (which one, and whether a cut may come before it, is a decision)');
+    }
+    cases.get(group.name).push(entry.case);
+  }
+  return {
+    groups: groups.map((group) => ({ ...group, cases: cases.get(group.name) })),
+    casePatterns: owned.map((entry) => entry.case),
+  };
+}
+
+for (const [name, definition] of Object.entries(PERFORMANCE_TARGETS)) {
+  if (!definition.split) continue;
+  const { groups, casePatterns } = splitGroupCases(name, definition);
+  definition.split.groups = groups;
+  definition.casePatterns = casePatterns;
+}
 
 const TARGETS_BY_ALIAS = new Map(
   Object.values(PERFORMANCE_TARGETS)
@@ -1303,7 +1365,60 @@ function resolvePathTarget(targetInput) {
   );
 }
 
+// Every way a target may run: whole, or cut at any subset of the cut points its split declares. Each
+// variant is a list of pieces in order; a whole target is one piece with groups null.
+function targetVariants(name, definition = PERFORMANCE_TARGETS[name]) {
+  const groups = definition?.split?.groups;
+  if (!groups) return [[{ target: name, groups: null }]];
+  const cuts = groups.map((group, index) => (index > 0 && group.cutBefore ? index : null)).filter((index) => index !== null);
+  const variants = [];
+  for (let mask = 0; mask < 2 ** cuts.length; mask += 1) {
+    const bounds = [0, ...cuts.filter((_, bit) => mask & (2 ** bit)), groups.length];
+    variants.push(mask === 0
+      ? [{ target: name, groups: null }]
+      : bounds.slice(0, -1).map((start, at) => ({ target: name, groups: groups.slice(start, bounds[at + 1]).map((group) => group.name) })));
+  }
+  return variants;
+}
+
+// `<target>#<group>+<group>` runs one declared piece of a split target: only its groups' spec files and
+// cases, under the target's own filter, budgets and report, with an artifact folder of its own.
+function resolvePerformancePiece(targetInput) {
+  const [name, groupList] = targetInput.split('#');
+  const base = resolveNamedTarget(name);
+  if (!base) throw new Error(`Unknown performance target in piece ${targetInput}.`);
+  const targetName = resolveTargetName(base);
+  if (!base.split) throw new Error(`Performance target ${targetName} declares no split.`);
+  const groups = groupList.split('+');
+  const declared = targetVariants(targetName, base).flat()
+    .some((piece) => piece.groups && piece.groups.join('+') === groups.join('+'));
+  if (!declared) throw new Error(`${targetInput} is not a declared piece of ${targetName}.`);
+  const owned = base.split.groups.filter((group) => groups.includes(group.name));
+  return {
+    ...base,
+    aliasNames: [`${targetName}#${groups.join('+')}`],
+    piece: { target: targetName, groups },
+    specPaths: owned.flatMap((group) => group.specs.map((spec) => `${base.specPath}/${spec}`)),
+    casePatterns: owned.flatMap((group) => group.cases),
+  };
+}
+
+// The worker account's layout rows a piece starts from: those its first group finds when the target runs
+// uncut. Null for a whole target and for a piece that starts with the target's first group.
+function pieceStartingLayout(targetInput) {
+  if (!String(targetInput).includes('#')) return null;
+  const target = resolvePerformancePiece(String(targetInput).trim());
+  const groups = target.split.groups;
+  const first = groups.findIndex((group) => group.name === target.piece.groups[0]);
+  if (first === 0) return null;
+  if (!groups[first].startsFrom?.layout) {
+    throw new Error(`${targetInput} starts at ${groups[first].name}, which declares no startsFrom layout.`);
+  }
+  return groups[first].startsFrom.layout;
+}
+
 function resolvePerformanceTarget(targetInput) {
+  if (String(targetInput).includes('#')) return resolvePerformancePiece(String(targetInput).trim());
   const namedTarget = resolveNamedTarget(targetInput);
   if (namedTarget) {
     return namedTarget;
@@ -1404,7 +1519,8 @@ function readMeasuredTestTimeouts() {
 function resolveMeasuredTestTimeoutMs(targets) {
   const table = readMeasuredTestTimeouts();
   return Math.max(...targets.map((target) => {
-    const timeoutMs = table[resolveTargetName(target)]?.timeoutMs;
+    // A piece of a split target runs under its target's timeout.
+    const timeoutMs = table[target.piece?.target || resolveTargetName(target)]?.timeoutMs;
     if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
       throw new Error(
         `No measured test timeout for performance target ${target.aliasNames?.[0] || target.specPath}; `
@@ -1434,7 +1550,7 @@ function buildMeasuredTimeoutEnv(options, targets) {
 }
 
 function buildTargetRunnerArgs(target, options) {
-  const args = ['test', target.specPath];
+  const args = ['test', ...(target.specPaths || [target.specPath])];
 
   if (target.kind === 'isolated') {
     args.push(
@@ -1624,14 +1740,38 @@ function createAttemptRecord(
   latestMetricsRecord,
   parsedTestResults = [],
   artifacts = {},
+  // The whole Playwright invocation this attempt ran in: every test it printed and every target it ran for (a batch
+  // passes all of them; a target run alone is its own invocation), and the run's --grep selection, if any.
+  invocation = {},
 ) {
   const benchmarkValidation = latestMetricsRecord?.runMetrics?.rawMetrics?.benchmarkValidation;
   const validationResults = benchmarkValidation?.results;
+  const ownTests = Array.isArray(parsedTestResults) ? parsedTestResults : [];
+  const invocationTests = invocation.tests || ownTests;
+  const invocationTargets = invocation.targets || [target];
+  // A test that ran is a measurement or a check someone must read: one that no target of its invocation claims fails.
+  const unattributedTests = invocationTests
+    .filter((entry) => !invocationTargets.some((member) => parsedTestMatchesTarget(member, entry)))
+    .map((entry) => ({ file: entry.filePath, title: entry.fullName, status: entry.status }));
+  // Every registered case the target selects needs a result; a quarantine (listTargetCasePatterns) or a --grep
+  // selection leaves cases out on purpose.
+  const expectedCasePatterns = listTargetCasePatterns(target);
+  const casesWithoutResult = String(invocation.selectionGrep || '').trim() ? []
+    : expectedCasePatterns.filter((pattern) => !ownTests.some((entry) => titleMatchesPatterns(parsedTestSearchText(entry), [pattern])));
+  const label = target.aliasNames?.[0] || target.specPath;
+  for (const entry of unattributedTests) {
+    console.error(`[performance-attribution] ${label}: ${entry.file} › ${entry.title} ran (${entry.status}) but no target claims it`);
+  }
+  for (const pattern of casesWithoutResult) {
+    console.error(`[performance-attribution] ${label}: registered case has no result: ${pattern}`);
+  }
   return {
     attemptNumber,
     status,
     measurementExpected: expectsMeasurement(target),
-    expectedCasePatterns: listTargetCasePatterns(target),
+    expectedCasePatterns,
+    unattributedTests,
+    casesWithoutResult,
     runId: latestMetricsRecord?.runMetrics?.runId || null,
     metricCaseId: latestMetricsRecord?.runMetrics?.caseId || null,
     metricCasePattern: target.metricCasePattern || latestMetricsRecord?.runMetrics?.caseId || null,
@@ -1653,7 +1793,7 @@ function createAttemptRecord(
     functionalChecksComplete: benchmarkValidation?.functionalChecksComplete === true,
     nonTimingChecksComplete: benchmarkValidation?.nonTimingChecksComplete === true,
     failureCategory: benchmarkValidation?.failureCategory || null,
-    parsedTestResults: Array.isArray(parsedTestResults) ? parsedTestResults : [],
+    parsedTestResults: ownTests,
     artifactRoot: artifacts.artifactRoot || null,
     artifactDir: artifacts.artifactDir || null,
   };
@@ -1755,13 +1895,18 @@ function parsedTestSearchText(entry) {
     .join('\n');
 }
 
+// Whether a test's title holds any of the patterns, both read with '>' for '›' (a nested case's own title may keep a '›').
+function titleMatchesPatterns(title, patterns) {
+  const text = normalizeTestHierarchy(title);
+  return patterns.some((pattern) => text.includes(normalizeTestHierarchy(pattern)));
+}
+
 function parsedTestMatchesTarget(target, entry) {
   const casePatterns = listTargetCasePatterns(target);
   if (casePatterns.length === 0) {
     return true;
   }
-  const searchableText = parsedTestSearchText(entry);
-  return casePatterns.some((casePattern) => searchableText.includes(normalizeTestHierarchy(casePattern)));
+  return titleMatchesPatterns(parsedTestSearchText(entry), casePatterns);
 }
 
 function filterParsedTestsForTarget(target, parsedTestResults = []) {
@@ -1858,7 +2003,26 @@ function shouldAutoRetryThresholdFailure(target, verificationGroup, attemptRecor
   return classifyPerformanceAttempt(attemptRecord, verificationGroup.selectedContract).eligibleForRecovery;
 }
 
+// The attempt's own evidence decides, and then what createAttemptRecord found about attribution: a test no target
+// claims, or a case without a result, fails the attempt and refuses a recovery run, which could settle neither. An
+// attempt that failed on its own keeps that cause first (a hard ceiling in a serial block leaves the cases after it
+// without a result), and the attribution failures are named beside it.
 function classifyPerformanceAttempt(attemptRecord = {}, selectedContract = 'local') {
+  const evidence = classifyAttemptEvidence(attemptRecord, selectedContract);
+  const attributionFailures = [
+    ...(attemptRecord.unattributedTests?.length ? ['unattributed-test'] : []),
+    ...(attemptRecord.casesWithoutResult?.length ? ['case-without-result'] : []),
+  ];
+  if (attributionFailures.length === 0) return evidence;
+  return {
+    outcome: 'failed',
+    eligibleForRecovery: false,
+    failureCategory: evidence.failureCategory || attributionFailures[0],
+    attributionFailures,
+  };
+}
+
+function classifyAttemptEvidence(attemptRecord, selectedContract) {
   const explicitCategory = attemptRecord.failureCategory || null;
   if (explicitCategory && explicitCategory !== 'timing-hard-ceiling') {
     return { outcome: 'failed', eligibleForRecovery: false, failureCategory: explicitCategory };
@@ -2126,9 +2290,11 @@ function printAggregatedThresholdSummary(target, summary) {
 
 function resolvePerformanceTargetArtifactRoot(target) {
   const targetName = String(target?.aliasNames?.[0] || target?.specPath || 'target');
+  // A piece of a split target keeps its '#' and '+' (<target>#<group>+<group>): the shard runner and the
+  // workflow name its folder and artifacts by that name.
   const targetId = targetName
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/[^a-z0-9#+]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'target';
   return path.join(performanceTargetArtifactsRoot, targetId);
 }
@@ -2626,6 +2792,7 @@ function runSinglePerformanceAttempt(target, options, verificationGroup, attempt
       latestMetricsRecord,
       terminalSummary.parsePlaywrightListResults(result.combinedOutput),
       result,
+      { selectionGrep: options.grep },
     );
   } catch (error) {
     processCleanupFailed = error?.exitCode === PROCESS_CLEANUP_FAILURE_EXIT_CODE;
@@ -2707,6 +2874,7 @@ function runBatchPerformanceAttempt(targets, options, verificationGroup, attempt
         latestMetricsRecord,
         filterParsedTestsForTarget(target, parsedTests),
         result,
+        { tests: parsedTests, targets, selectionGrep: options.grep },
       );
     });
   } catch (error) {
@@ -2772,13 +2940,13 @@ function runSharedAppBatch(targets, options) {
   const suiteSummaries = targets.map((target, index) => {
     const targetRoot = targetRoots[index];
     const targetArtifactDir = resolvePerformanceAttemptArtifactDir(targetRoot, 1);
-    const casePatterns = listTargetCasePatterns(target).map(normalizeTestHierarchy);
+    const casePatterns = listTargetCasePatterns(target);
     fs.mkdirSync(targetArtifactDir, { recursive: true });
     if (result.structuredJsonReport) {
       fs.writeFileSync(path.join(targetArtifactDir, 'report.json'), `${JSON.stringify(
         sharedAppBatch.filterJsonReportForTarget(
           result.structuredJsonReport,
-          (title) => casePatterns.some((pattern) => title.includes(pattern)),
+          (title) => titleMatchesPatterns(title, casePatterns),
         ),
         null,
         2,
@@ -2802,6 +2970,7 @@ function runSharedAppBatch(targets, options) {
         processStatus: status,
         structuredStatus: status === 0 ? 'passed' : 'failed',
       },
+      { tests: parsedTests, targets },
     );
     const targetResult = runTargetWithPolicy(target, options, targetPorts, { verificationGroup, attemptRecord });
     if (targetResult.exitCode !== 0 && exitCode === 0) exitCode = targetResult.exitCode;
@@ -2872,6 +3041,8 @@ function runTargetWithPolicy(target, options, targetPorts, batchAttempt = null) 
       runId: record.runId,
       metricsPath: record.metricsPath,
       reportPath: record.reportPath,
+      unattributedTests: record.unattributedTests,
+      casesWithoutResult: record.casesWithoutResult,
     })),
   };
   announceHardCeilingRecovery(policyResult, attemptRecords);
@@ -3169,7 +3340,10 @@ module.exports = {
     isQuarantinedPattern,
     listTargetCasePatterns,
     createAttemptRecord,
+    filterParsedTestsForTarget,
     setRegisteredPerformanceCases,
+    splitGroupCases,
+    titleMatchesPatterns,
     listDefaultPerformanceTargets,
     listGroupedPerformanceTargets,
     mean,
@@ -3207,6 +3381,8 @@ module.exports = {
     formatSuiteTerminalSummary,
   },
   PERFORMANCE_TARGETS,
+  targetVariants,
+  pieceStartingLayout,
 };
 
 if (require.main === module) {

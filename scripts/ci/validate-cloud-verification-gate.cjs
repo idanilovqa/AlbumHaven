@@ -3,6 +3,7 @@ const path = require('node:path');
 const { ANDROID_JOBS, LIBRARY_IMAGE_JOB, TEST_JOBS, validateClassSelection } = require('./pipeline-change-class.cjs');
 const { usesPerformanceLibraryImage } = require('./resolve-ci-shard.cjs');
 const { REUSABLE_JOBS } = require('./main-reuse.cjs');
+const ciWaves = require('./ci-waves.cjs');
 
 const CONTROL_JOBS = ['review_scope', 'review_prerequisites', 'pr_agent_review', 'codex_review'];
 const REQUIRED_JOBS = [...TEST_JOBS.filter((job) => !ANDROID_JOBS.includes(job)), ...CONTROL_JOBS];
@@ -76,29 +77,57 @@ function validateOwnership(input, trusted) {
 }
 
 /**
- * Start order: the short jobs wait for start_wave_two (WAVE_TWO_JOBS). It must succeed whenever one of them is
- * expected to succeed, so a failed, cancelled or missing wave job blocks under its own name instead of leaving its
- * jobs looking intentionally skipped; it is skipped when none of them runs.
+ * Split definitions (tests/ci/ci-waves.json): the planner puts each unit of a split job in its original or in its
+ * copy. Each unit is in exactly one list, a definition with units must succeed and one without must be skipped
+ * (ci-waves.cjs splitErrors). The original's gate result is then the two joined, for every check after this one.
  */
-const START_WAVE_JOB = 'start_wave_two';
-const WAVE_TWO_JOBS = Object.freeze([
-  'test_js', 'test_components', 'test_node_windows', 'test_python', 'e2e_production_parity', 'e2e_mobile', OWNERSHIP_JOB,
-]);
-
-function validateStartWave(input, ranInFork) {
-  const waveRan = WAVE_TWO_JOBS.some((job) => (job === OWNERSHIP_JOB
-    ? ranInFork(job) && OWNED_JOBS.some((owned) => input.selectedJobs?.includes?.(owned))
-    : ranInFork(job) && input.selectedJobs?.includes?.(job)));
-  const expected = waveRan ? 'success' : 'skipped';
-  return input.jobResults?.[START_WAVE_JOB] === expected ? [] : [`${START_WAVE_JOB} must be ${expected}`];
+function joinSplitDefinitions(input, runs) {
+  const errors = [];
+  const jobResults = { ...input.jobResults };
+  for (const [original, { unitsFrom }] of Object.entries(ciWaves.WAVES.split)) {
+    const universe = ciWaves.unitsOf(original) || input[unitsFrom];
+    if (!Array.isArray(universe)) {
+      errors.push(`${unitsFrom} must be an array`);
+      jobResults[original] = 'failure';
+      continue;
+    }
+    const split = ciWaves.splitErrors(original, { lists: input.waveLists, universe, results: input.jobResults, runs: runs(original) });
+    errors.push(...split.errors);
+    jobResults[original] = split.result;
+  }
+  return { errors, input: { ...input, jobResults } };
 }
 
-function validateFork(input) {
+/**
+ * Start order (tests/ci/ci-waves.json): wave k's jobs wait for its start job, and each start job waits for the one
+ * before. A start job must succeed whenever a job of its wave or a later one is expected to run, so a failed,
+ * cancelled or missing start job blocks under its own name instead of leaving its jobs looking intentionally skipped;
+ * it is skipped when none of them runs. A split definition runs only when its list has units.
+ */
+function validateStartWave(input, ranInFork) {
+  const runs = (definition) => {
+    const original = ciWaves.originalOf(definition);
+    if (original === OWNERSHIP_JOB) return ranInFork(original) && OWNED_JOBS.some((owned) => input.selectedJobs?.includes?.(owned));
+    if (!ranInFork(original) || !input.selectedJobs?.includes?.(original)) return false;
+    return !ciWaves.WAVES.split[original] || (input.waveLists?.[definition] || []).length > 0;
+  };
+  return Object.keys(ciWaves.WAVES.startJobs).flatMap((wave) => {
+    const start = ciWaves.startJobOf(wave);
+    const later = Object.entries(ciWaves.DEFINITION_WAVES).filter(([, own]) => own >= Number(wave)).map(([definition]) => definition);
+    const expected = later.some(runs) ? 'success' : 'skipped';
+    return input.jobResults?.[start] === expected ? [] : [`${start} must be ${expected}`];
+  });
+}
+
+function validateFork(forkInput) {
   // Android jobs need no secrets, so they run for forks too.
-  const errors = validateSelection(input, (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job));
+  const ranInFork = (job) => PORTABLE_FORK_JOBS.has(job) || ANDROID_JOBS.includes(job);
+  const { errors: splitErrors, input } = joinSplitDefinitions(forkInput,
+    (job) => ranInFork(job) && forkInput.selectedJobs?.includes?.(job));
+  const errors = [...splitErrors, ...validateSelection(input, ranInFork)];
   errors.push(...validateLibraryImage(input, false));
   errors.push(...validateOwnership(input, false));
-  errors.push(...validateStartWave(input, (job) => PORTABLE_FORK_JOBS.has(job)));
+  errors.push(...validateStartWave(input, ranInFork));
   if (!Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)) {
     errors.push(`invalid review mode: ${String(input.reviewMode)}`);
   }
@@ -142,24 +171,26 @@ function validateReuse(input) {
 }
 
 // P9-CI-041: a matrix job's result is success when every job it ran succeeded, so the gate also
-// checks that the run's matrix was every functional job of the contract, not a subset.
-const FUNCTIONAL_JOBS = require('../../tests/ci/functional-shards.json').jobs.map((job) => job.name);
-
-function validateTrusted(input) {
-  const reuse = validateReuse(input);
-  const errors = [...reuse.errors, ...validateSelection(input, () => true, reuse.reused)];
+// checks that the run's matrix was every functional job of the run's plan (plannedFunctionalJobs), not a subset.
+function validateTrusted(trustedInput) {
+  const reuse = validateReuse(trustedInput);
+  const { errors: splitErrors, input } = joinSplitDefinitions(trustedInput,
+    (job) => trustedInput.selectedJobs?.includes?.(job) && !reuse.reused.has(job));
+  const errors = [...reuse.errors, ...splitErrors, ...validateSelection(input, () => true, reuse.reused)];
   errors.push(...validateLibraryImage(input, true));
   errors.push(...validateOwnership(input, true));
   errors.push(...validateStartWave(input, () => true));
   if (input.selectedJobs?.includes?.('e2e_functional')) {
     const ran = reuse.reused.has('e2e_functional') ? [] : input.functionalJobs || [];
-    // Without reuse the matrix is the contract's list as it stands; with reuse the legs that ran and those reused
+    // Without reuse the matrix is the plan's list as it stands; with reuse the legs that ran and those reused
     // together are that list, each once.
     const legs = reuse.functionalLegs.length || reuse.reused.has('e2e_functional')
       ? [...ran, ...reuse.functionalLegs].sort() : ran;
-    const contract = legs === ran ? FUNCTIONAL_JOBS : [...FUNCTIONAL_JOBS].sort();
-    if (JSON.stringify(legs) !== JSON.stringify(contract)) {
-      errors.push(`e2e_functional must run all ${FUNCTIONAL_JOBS.length} functional jobs`);
+    const planned = input.plannedFunctionalJobs || [];
+    const expected = legs === ran ? planned : [...planned].sort();
+    if (!planned.length) errors.push('e2e_functional was selected, but the run\'s plan has no functional job');
+    else if (JSON.stringify(legs) !== JSON.stringify(expected)) {
+      errors.push(`e2e_functional must run all ${planned.length} functional jobs of the run's plan`);
     }
   }
   const reviewExpectations = Object.hasOwn(REVIEW_EXPECTATIONS, input.reviewMode)
@@ -216,4 +247,4 @@ function cli() {
 
 if (require.main === module) cli();
 
-module.exports = { ANDROID_JOBS, FUNCTIONAL_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, START_WAVE_JOB, WAVE_TWO_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };
+module.exports = { ANDROID_JOBS, OWNERSHIP_JOB, REQUIRED_JOBS, REVIEW_EXPECTATIONS, validateReviewPrerequisites, validateCloudVerificationGate };

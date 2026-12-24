@@ -6,15 +6,17 @@ const path = require('node:path');
 const batch = require('../../scripts/performance-shared-app-batch.cjs');
 const { PERFORMANCE_TARGETS } = require('../../scripts/run-performance-playwright.cjs');
 const runnerModule = require('../../scripts/run-performance-playwright.cjs');
-const { PERFORMANCE_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
+const { planPerformance } = require('../../scripts/ci/pack-performance-shards.cjs');
+const ciTimes = require('../../scripts/ci/ci-times.cjs');
 const { validateSharedAppBatchSelections } = require('../../scripts/ci/validate-performance-matrix.cjs');
 
 const targetsOf = (names) => names.map((name) => PERFORMANCE_TARGETS[name]);
 
-// The measured shard plan (pack-performance-shards.cjs) may put a batch's members in different jobs;
+// The planner (pack-performance-shards.cjs planPerformance) may put a batch's members in different jobs;
 // the members one job holds stay consecutive and in batch order, so they still share one app start.
 test('every shared-app batch member is a stateless target and each shard keeps its members consecutive', () => {
-  const shardTargets = Object.values(PERFORMANCE_SHARDS).map((shard) => shard.targets);
+  const shardTargets = planPerformance({ store: ciTimes.readStore(null).store }).jobs
+    .map((job) => job.targets.map((target) => (target.groups ? `${target.name}#${target.groups.join('+')}` : target.name)));
   for (const [name, members] of Object.entries(batch.SHARED_APP_BATCHES)) {
     assert.equal(batch.assertSharedAppBatch(targetsOf(members)), name);
     for (const shard of shardTargets) {
@@ -25,9 +27,8 @@ test('every shared-app batch member is a stateless target and each shard keeps i
       assert.deepEqual(batch.planSharedAppUnits(shard).filter((unit) => unit.includes(held[0])), [held]);
     }
   }
-  // Today's plan runs large-library-browse whole in one job. Under the 15-minute job cap
-  // artist-tree-scroll-navigation takes a job of its own, so the rest of production-library-browse
-  // shares one app start in another; playback-media runs whole.
+  // From the checked-in times the plan runs large-library-browse and playback-media whole in one job each, and
+  // search-all-artists with artist-family in one production-library job.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
     [

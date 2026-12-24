@@ -613,7 +613,7 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps
     from music_app.services.cue_external_writer import create_external_cue, reconcile_external_cue
     from music_app.services.musicbrainz_file_steps import finish_step, note_step, record_step
     from music_app.services.musicbrainz_one_file import cue_path_for, render_release_cue
-    from music_app.services.musicbrainz_one_file_steps import _PARTS_WAITING_SQL, OneFileSteps
+    from music_app.services.musicbrainz_one_file_steps import _HANDOFF_STATE_SQL, OneFileSteps
 
     fixture = watcher_repair_inventory
     image = fixture.entry("Harbor Ensemble/Tide Hours/Tide Hours.mp3", album="Tide Hours", artist="Harbor Ensemble")
@@ -646,14 +646,21 @@ def test_live_a_split_reads_its_songs_tracks_its_waiting_parts_and_notes_a_steps
         step = record_step(connection, library_id=library_id, album_key="tide", kind="split", moves=[], request_id=None)
         library_file_changes.hand_off(connection, library_id, step, None,
                                       [(segments[0]["track_id"], part, 0.0, image["path"])])
-        waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
-        assert waiting["waiting"] is True
+        def state():
+            row = connection.execute(_HANDOFF_STATE_SQL, {"library_id": library_id, "step_id": step}).fetchone()
+            return row["waiting"], row["published"]
+
+        assert state() == (True, False)
         # An open step's reason is noted once: the same reason again answers nothing, a new one is noted.
         assert note_step(connection, step, "tries again") is True
         assert note_step(connection, step, "tries again") is False
         assert note_step(connection, step, "another reason") is True
+        # Released unpublished: neither waiting nor published, so recovery moves nothing for it.
         library_file_changes.release_step(connection, library_id, step)
-        waiting = connection.execute(_PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step}).fetchone()
-        assert waiting["waiting"] is False
+        assert state() == (False, False)
+        # Published: the apply hands off its original's path.
+        connection.execute(library_file_changes._ORIGINALS_SQL, {
+            "library_id": library_id, "step_id": step, "album_id": None, "gone": [image["path"]]})
+        assert state() == (False, True)
         finish_step(connection, step, "done")
         assert note_step(connection, step, "after it was done") is False

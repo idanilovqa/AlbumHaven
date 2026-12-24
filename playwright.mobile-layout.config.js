@@ -3,6 +3,7 @@ const { defineConfig, devices } = require('@playwright/test');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
+const { withTimesReporter } = require('./scripts/ci/playwright-times-reporter.cjs');
 const python = resolvePlaywrightPython(process.env);
 const port = Number(process.env.MOBILE_LAYOUT_PORT || 6190);
 const smtpPort = Number(process.env.MOBILE_LAYOUT_SMTP_PORT || 6191);
@@ -17,7 +18,7 @@ module.exports = defineConfig({
   workers: 1, fullyParallel: false, ...FAILURE_ONLY_CAPTURE, forbidOnly: Boolean(process.env.CI),
   timeout: 90000, expect: { timeout: 15000 },
   // JUnit, not JSON: Playwright's JSON report copies the web server's whole environment.
-  reporter: [['list'], ['junit', { outputFile: 'test-results/mobile-layout-results.xml' }]],
+  reporter: withTimesReporter([['list'], ['junit', { outputFile: 'test-results/mobile-layout-results.xml' }]], 'mobile-layout'),
   use: {
     ...devices['Pixel 7'], ...resolveBrowserProjectUse(process.env.PLAYWRIGHT_BROWSER || 'chromium'),
     viewport: { width: 390, height: 844 }, deviceScaleFactor: 1,

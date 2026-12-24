@@ -63,7 +63,9 @@ class PostgresAdminAccountRepository:
     ) -> CreatedAccount:
         _positive_id(actor_account_id)
         _positive_id(library_id)
-        capability_keys = _capabilities(capability_keys)
+        # The keys of an assignment are its roles' own: a role's capability is held with that role.
+        capability_keys = _capabilities(capability_keys, role_keys=(
+            assignment.role_keys if isinstance(assignment, CapabilityAssignment) else ()))
         if assignment is not None and (not isinstance(assignment, CapabilityAssignment)
                                        or assignment.effective_keys != capability_keys):
             raise ValueError("Managed account assignment is invalid.")

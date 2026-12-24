@@ -142,7 +142,7 @@ def test_without_a_key_nothing_is_read_or_queued(catalogue):
 def test_a_page_read_stores_its_numbers_and_the_local_popularity(catalogue):
     band, other = catalogue.named("Band"), catalogue.named("Other Band")
     first = _add_album(catalogue, band, "First", ["Harbour", "Tide"])
-    copy = _add_album(catalogue, band, "Collected", ["Harbour"])
+    copy = _add_album(catalogue, band, "Collected", ["Harbour"], lengths_of="First")
     unlisted = _add_album(catalogue, band, "Unlisted", ["Shore"])
     _schedule(catalogue)
     pages = catalogue.pages
@@ -265,3 +265,23 @@ def test_requests_of_every_process_share_one_pace(catalogue, monkeypatch):
         connection.execute("update integration.lastfm_request_limit set next_request_at = now()")
         connection.commit()
     assert 25 < waits[0] <= 30 < waits[1] <= 60
+
+
+def test_a_songs_listens_are_read_by_its_file_and_an_unknown_song_is_left_out(catalogue):
+    from music_app.services.lastfm_popularity import track_listens
+
+    band = catalogue.named("Band")
+    known, unknown = _add_album(catalogue, band, "First", ["Harbour", "Shore"])
+    paths = {known: f"{band}/First/01.flac", unknown: f"{band}/First/02.flac"}
+    with catalogue.owner_connect() as connection:
+        for track_id, path in paths.items():
+            connection.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+                               (track_id, path))
+        connection.commit()
+    _schedule(catalogue)
+    catalogue.pages.totals[band] = ArtistTotals(band, "", 5000, 400)
+    catalogue.pages.tracks[band] = [PageItem("Harbour", 900, 90)]
+    _read(catalogue, band)
+
+    assert track_listens(catalogue.config, catalogue.library_id, [*paths.values(), "nowhere.flac"]) == {
+        paths[known]: (900, False)}

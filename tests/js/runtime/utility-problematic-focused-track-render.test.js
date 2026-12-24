@@ -1259,3 +1259,103 @@ test('a selected album that leaves the list leaves nothing selected and the list
   context.renderProblematicFiles();
   assert.equal(context.state.utility.selectedProblematicKey, '');
 });
+
+// What the list shows after its last row, and what a draw asks for, for a given paging state.
+function renderPagedProblematicList(utility, { rows = 3 } = {}) {
+  const items = Array.from({ length: rows }, (_, index) => ({ key: `album-${index}`, name: `Album ${index}`, detail_loaded: true }));
+  const seen = { footers: [], nearEnd: null, pageRequests: [] };
+  const elements = {
+    overlay: {},
+    list: { innerHTML: '', querySelector() { return null; } },
+    detail: { innerHTML: '', removeAttribute() {}, querySelector() { return null; } },
+    count: { textContent: '' },
+    search: { disabled: false, placeholder: '', value: '' },
+    problemFilterButton: { disabled: false, hidden: false },
+    tabs: [],
+  };
+  const context = {
+    window: { ProblematicFilesVirtualList: { create({ onNearEnd }) {
+      seen.nearEnd = onNearEnd;
+      return { render(_items, _key, { footer }) { seen.footers.push(footer); }, reveal() {}, dispose() {} };
+    } } },
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        focusedTrackPath: '',
+        loading: false,
+        problemDropdownOpen: false,
+        problematicFiles: items,
+        searchQuery: '',
+        selectedProblematicKey: items[0]?.key || '',
+        selectedProblemFilters: [],
+        showRepairedDisplay: true,
+        ...utility,
+      },
+    },
+    getUtilityModalElements() { return elements; },
+    getFilteredProblematicAlbums() { return items; },
+    renderProblemFilterControls() {},
+    getSelectedProblematicAlbumFrom(list) { return list[0] || null; },
+    buildProblematicAlbumListItem(album) { return `<button>${album.name}</button>`; },
+    initializeRepairSelections() {},
+    buildProblematicAlbumDetail(album) { return `<h2>${album.name}</h2>`; },
+    buildOnPageAlertHtml({ title, message }) { return `<div role="alert">${title}: ${message}</div>`; },
+    cssEscape(value) { return value; },
+    async loadProblematicAlbumDetail() {},
+    loadNextProblematicFilesPage() { seen.pageRequests.push('albums'); },
+    loadNextProblematicArtistPage() { seen.pageRequests.push('artists'); },
+    loadNextProblematicServerSearchPage() { seen.pageRequests.push('search'); },
+  };
+  vm.createContext(context);
+  runProblematicRenderer(context);
+  context.renderProblematicFiles();
+  return { context, elements, seen };
+}
+
+test('the list says Loading more results under its last row while a page is still to come', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true });
+  assert.deepEqual(seen.footers, ['Loading more results…']);
+});
+
+test('after a failed page the list says so under its last row instead of Loading more results', () => {
+  for (const more of [{ problematicArtistHasMore: true }, { problematicHasMore: true }]) {
+    const { seen, elements } = renderPagedProblematicList({ ...more, problematicPageLoadFailed: true });
+    assert.deepEqual(seen.footers, ['Unable to load problematic albums.'], JSON.stringify(more));
+    assert.doesNotMatch(elements.detail.innerHTML, /Problematic Files unavailable/, 'the open album stays shown');
+  }
+});
+
+test('after a failed page a draw at the end of the list asks for nothing; a scroll there asks once', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true, problematicHasMore: true, problematicPageLoadFailed: true });
+
+  seen.nearEnd({ scrolled: false });
+  seen.nearEnd();
+  assert.deepEqual(seen.pageRequests, [], 'a render at the end of the list does not ask a failed page again');
+
+  seen.nearEnd({ scrolled: true });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists'], 'the scroll asks each owner once');
+});
+
+test('without a failed page the end of the list asks for the next pages however it was reached', () => {
+  const { seen } = renderPagedProblematicList({ problematicArtistHasMore: true, problematicHasMore: true });
+  seen.nearEnd({ scrolled: false });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists']);
+});
+
+test('a list with no rows whose page failed shows the first page\'s failure and asks for nothing on any draw', () => {
+  const { context, elements, seen } = renderPagedProblematicList(
+    { problematicHasMore: true, problematicPageLoadFailed: true, problematicFiles: [] }, { rows: 0 });
+  context.renderProblematicFiles();
+  context.renderProblematicFiles();
+
+  assert.deepEqual(seen.pageRequests, [], 'three draws, no request');
+  assert.match(elements.list.innerHTML, /Unable to load problematic albums\./);
+  assert.match(elements.detail.innerHTML, /Problematic Files unavailable/);
+  assert.doesNotMatch(elements.list.innerHTML, /Loading more results/);
+});
+
+test('a list with no rows and a page still to come asks for it and says Loading more results', () => {
+  const { elements, seen } = renderPagedProblematicList({ problematicHasMore: true, problematicFiles: [] }, { rows: 0 });
+  assert.deepEqual(seen.pageRequests, ['albums', 'artists']);
+  assert.match(elements.list.innerHTML, /Loading more results…/);
+});

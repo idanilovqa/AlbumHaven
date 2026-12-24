@@ -3,6 +3,7 @@ const problematicDuplicateReviewContent = new WeakMap();
 const renderedProblematicDetails = new WeakMap();
 // Under the last result while the list or its search has more pages (owner, PF-FIRST-PAGE-LATEST).
 const PROBLEMATIC_LOADING_MORE_TEXT = 'Loading more results…';
+const PROBLEMATIC_LOAD_FAILED_TEXT = 'Unable to load problematic albums.';
 
 let problematicFilesVirtualList = null;
 
@@ -56,8 +57,11 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
         onRowMounted: (row, album, selected) => {
           problematicNavigationRowContent.set(row, getProblematicAlbumNavigationOptions(album, selected));
         },
-        onNearEnd: () => {
+        onNearEnd: ({ scrolled = false } = {}) => {
           if (problematicServerQuery().key) void loadNextProblematicServerSearchPage();
+          // After a failed list page only a scroll to the list's end asks again: a render there (the failure's
+          // own render included) would ask a failing server without end.
+          if (state.utility.problematicPageLoadFailed === true && !scrolled) return;
           void loadNextProblematicFilesPage();
           void loadNextProblematicArtistPage();
         },
@@ -67,12 +71,12 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
       });
     }
     if (problematicFilesVirtualList) {
-      problematicFilesVirtualList.render(items, selectedKey, { footer: moreToLoad ? PROBLEMATIC_LOADING_MORE_TEXT : '' });
+      problematicFilesVirtualList.render(items, selectedKey, { footer: listFooter });
       // A refresh can move the track's album; keep it in view until the user scrolls.
       if (state.utility.focusedTrackPath) problematicFilesVirtualList.reveal(selectedKey);
     } else if (!retainTree) {
       replaceListContents(items.map(album => buildProblematicAlbumListItem(album, album.key === selectedKey)).join('')
-        + (moreToLoad ? `<div class="utility-empty-state compact" data-problematic-list-footer>${PROBLEMATIC_LOADING_MORE_TEXT}</div>` : ''));
+        + (listFooter ? `<div class="utility-empty-state compact" data-problematic-list-footer>${listFooter}</div>` : ''));
       // Without virtualization every row is rendered: the next page follows.
       if (typeof loadMoreMusicBrainzCorrectionRows === 'function') loadMoreMusicBrainzCorrectionRows(items.length, items.length);
     }
@@ -148,13 +152,16 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
 
-  if (!items.length && state.utility.problematicLoadError) {
-    replaceListContents('<div class="utility-empty-state compact">Unable to load problematic albums.</div>');
+  const showListUnavailable = () => {
+    replaceListContents(`<div class="utility-empty-state compact">${PROBLEMATIC_LOAD_FAILED_TEXT}</div>`);
     els.detail.innerHTML = buildOnPageAlertHtml({
       severity: 'error',
       title: 'Problematic Files unavailable',
       message: 'Unable to load problematic albums. Try again.',
     });
+  };
+  if (!items.length && state.utility.problematicLoadError) {
+    showListUnavailable();
     return;
   }
 
@@ -164,9 +171,17 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const moreToLoad = serverQuery.key
     ? state.utility.problematicServerSearchHasMore === true
     : Boolean(state.utility.problematicHasMore || state.utility.problematicArtistHasMore);
+  // A later page of the list that failed (noteProblematicPageLoadFailed): rows are missing and none is loading.
+  const pageLoadFailed = !serverQuery.key && state.utility.problematicPageLoadFailed === true;
+  const listFooter = !moreToLoad ? '' : pageLoadFailed ? PROBLEMATIC_LOAD_FAILED_TEXT : PROBLEMATIC_LOADING_MORE_TEXT;
   if (!items.length && serverQuery.key && state.utility.problematicServerSearchSettledQuery !== serverQuery.key) {
     replaceListContents('<div class="utility-empty-state compact">Searching...</div>');
     els.detail.innerHTML = '<div class="utility-empty-state">Searching problematic albums...</div>';
+    return;
+  }
+  // No render asks for a failed page again: a failing server would be asked on every render.
+  if (!items.length && moreToLoad && pageLoadFailed) {
+    showListUnavailable();
     return;
   }
   if (!items.length && moreToLoad) {

@@ -112,8 +112,9 @@ test.describe('phone dropdowns', () => {
 
   test('FTC-ANCHOR-JOIN-002 every phone dropdown joins its trigger in one square outline at 390 px', {
     tag: '@area:settings',
-  }, async ({ page, galleryActions, stepLogger, utilityLogHistoryActions }) => {
+  }, async ({ page, galleryActions, stepLogger, utilityLogHistoryActions, chromeFailureDiagnostics }) => {
     test.setTimeout(240000);
+    chromeFailureDiagnostics.watch(page);
     const dropdowns = new AnchoredDropdowns(page);
     const actions = new AnchoredDropdownActions(dropdowns);
     const mobile = new MobileLayoutPage(page);

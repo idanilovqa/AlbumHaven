@@ -2644,7 +2644,13 @@ validatorTest('the media restore before a rerun charges the failed attempt its m
   const validator = loadValidator();
   const strayPath = 'media/Another Artist/track.mp3';
   const { output } = runImageVariantShard(validator, failingFirstAttempts(['mutates baseline A'], [strayPath]));
-  assert.deepEqual(reportLines(output, 'functional-shard-rerun').map((line) => line.cases), [['mutates baseline A']]);
+  const [rerunLine] = reportLines(output, 'functional-shard-rerun');
+  assert.deepEqual(rerunLine.cases, ['mutates baseline A']);
+  // The failed first attempt is not traced: the line says where its attachments are.
+  assert.equal(
+    rerunLine.evidence,
+    `${rerunLine.invocation}.zip (report.jsonl) in artifact functional-blob-${rerunLine.shard}-<run attempt>`,
+  );
   const charged = reportLines(output, 'functional-shard-media-ownership')
     .filter((line) => (line.unowned || []).includes(strayPath));
   assert.equal(charged.length, 1);

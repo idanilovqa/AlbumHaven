@@ -257,11 +257,18 @@ function formatRuntimeLogEntry(entry) {
   return `[${entry.timestamp}] ${entry.kind}/${entry.type}: ${entry.text}${location}`;
 }
 
+// An attached log is read outside this machine (a CI artifact): every query keeps its parameters' names and loses
+// their values, so no session, download or stream token and no searched name is written. Only the text attached is
+// cut; the entries a spec reads keep their full addresses. A stack frame's line and column after an address stay.
+function withoutQueryValues(text) {
+  return text.replace(/([?&][^=&#\s"'<>]+)=[^&#\s"'<>)]*?(?=(?::\d+){1,2}(?:[\s)"']|$)|[&#\s"'<>)]|$)/gm, '$1');
+}
+
 function formatRuntimeLogs(entries) {
   if (!entries.length) {
     return 'No runtime logs captured.';
   }
-  return entries.map(formatRuntimeLogEntry).join('\n');
+  return withoutQueryValues(entries.map(formatRuntimeLogEntry).join('\n'));
 }
 
 function observePageRuntimeLogs(page, configuredOrigin = '') {
@@ -884,6 +891,8 @@ export const test = base.extend({
 
   // For every test, asked for or not: a failing first attempt is never traced, so this is what it keeps. The page's
   // own log is the one specs read (getRuntimeLogs); another tab of the test's context keeps a log of its own.
+  // Evidence written on a developer's machine can hold that machine's folder paths: never paste or upload it into a
+  // pull request or an issue.
   testArtifacts: [async ({ context, page }, use, testInfo) => {
     const collector = createAttachmentCollector(testInfo);
     const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
@@ -913,7 +922,8 @@ export const test = base.extend({
         const closed = tab.page.isClosed();
         collector.queueTextAttachment(
           `${prefix}runtime-log.txt`,
-          `Tab${closed ? ' (closed)' : ''}: ${tab.page.url()}\n${formatRuntimeLogs(tab.observer.snapshot())}`,
+          `Tab${closed ? ' (closed)' : ''}: ${withoutQueryValues(tab.page.url())}\n`
+            + formatRuntimeLogs(tab.observer.snapshot()),
         );
         if (!closed) await queueFailureScreenshot(collector, tab.page, prefix);
       }

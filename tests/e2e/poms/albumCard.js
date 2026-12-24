@@ -7,7 +7,9 @@ function normalizedTextPattern(value) {
   return escaped.replace(/\\s+/g, '\\s+');
 }
 
+// A pattern is matched as given: a heading that may end in a dimmed qualifier ("Name (Country)").
 function exactNormalizedText(value) {
+  if (value instanceof RegExp) return value;
   return new RegExp(`^\\s*${normalizedTextPattern(value)}\\s*$`, 'u');
 }
 

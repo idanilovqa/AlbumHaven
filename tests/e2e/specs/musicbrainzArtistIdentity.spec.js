@@ -563,7 +563,10 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
       await utilityProblematicFilesActions.assignMusicBrainzAlbumArtist(UNDECIDED_ALBUM);
       // A fresh page: nothing here depends on the gallery's own refresh after the assignment.
       await openArtist({ galleryActions, searchToolbarActions }, UNDECIDED);
-      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
+      // The album is now the third band's: its section is headed by the name, with or without the dimmed
+      // qualifier that tells the same-named bands apart.
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(
+        new RegExp(`^\\s*${UNDECIDED}(\\s*\\(Swedish trio\\))?\\s*$`, 'u'), UNDECIDED_ALBUM);
       await trackModalActions.waitForInteractiveSummary();
       const { title } = await trackModalActions.readSummary();
       expect(title).toContain(`${UNDECIDED} (Swedish trio)`);

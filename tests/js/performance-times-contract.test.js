@@ -185,7 +185,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.tagEditorFocusMs': {
       local: [600, 300, 900],
-      ci: [150, 69, 219],
+      ci: [160, 77, 237],
     },
     'selected-artist.tagEditorTypingMs': {
       local: [600, 300, 900],

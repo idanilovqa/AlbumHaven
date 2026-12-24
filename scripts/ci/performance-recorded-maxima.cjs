@@ -21,6 +21,8 @@
 //   node scripts/ci/performance-recorded-maxima.cjs replay
 // prints every recorded value judged by today's "ci" budgets: how many are over a hard ceiling (none, unless a
 // ceiling was set under a value the app produced) and which measures are in grace in more than three of their runs.
+// Then leave-one-out: each recorded value judged by the limit the other runs give its measure, for the committed
+// margin and room and their neighbours. That count is how often runner variation alone would break a ceiling.
 //   node scripts/ci/performance-recorded-maxima.cjs report --artifacts <dir> [--summary <file>]
 // writes the measures of the run whose artifacts <dir> holds that left TARGET MET, each with its value in the last
 // recorded run and its recorded maximum (the Cloud Verification Gate's summary). It only reports and exits 0.
@@ -267,6 +269,47 @@ function formatReplay(rows, maxima, graceRuns = 3) {
   ].join('\n')}`;
 }
 
+// Each judged measure's recorded values against the limit made from its other runs.
+function leaveOneOut(maxima, rules) {
+  const failures = [];
+  let values = 0;
+  for (const [metricId, measure] of Object.entries(maxima.measures)) {
+    const entries = Object.entries(measure.values);
+    if (unjudged(metricId, measure, rules)) continue;
+    for (const [run, value] of entries) {
+      const limit = allowedCeilingMs(Math.max(...entries.filter(([other]) => other !== run).map(([, other]) => other)), rules);
+      values += 1;
+      if (value > limit) failures.push({ metricId, run, value, limit });
+    }
+  }
+  return { values, failures };
+}
+
+function formatLeaveOneOut(maxima, rules) {
+  const mark = (value, committed, unit) => `${value}${unit}${value === committed ? ' (committed)' : ''}`;
+  const pairs = [...new Set([rules.margin, 1.5, 2])].sort().flatMap((margin) => [...new Set([rules.minimumRoomMs, 50, 100])]
+    .sort((a, b) => a - b).map((minimumRoomMs) => ({ margin, minimumRoomMs })));
+  const committed = leaveOneOut(maxima, rules).failures;
+  return `${[
+    '## Leave-one-out: each recorded value against the limit from the other runs', '',
+    '| margin | minimum room | values over their limit | runs hit | of values |',
+    '|---|---|---|---|---|',
+    ...pairs.map((pair) => {
+      const { values, failures } = leaveOneOut(maxima, { ...rules, ...pair });
+      return `| ${mark(pair.margin, rules.margin, '')} | ${mark(pair.minimumRoomMs, rules.minimumRoomMs, ' ms')} | ${failures.length} | `
+        + `${new Set(failures.map((failure) => failure.run)).size} of ${maxima.runs.length} | ${values} |`;
+    }),
+    '',
+    ...(committed.length ? [
+      'Over their limit at the committed rule:', '',
+      '| measure | run | value | limit from the other runs |',
+      '|---|---|---|---|',
+      ...committed.map((failure) => `| ${failure.metricId} | ${failure.run} | ${failure.value} ms | ${failure.limit} ms |`),
+      '',
+    ] : ['Over their limit at the committed rule: none.', '']),
+  ].join('\n')}`;
+}
+
 function record({ runs, artifacts }) {
   const rules = readJson(RULES_PATH);
   const resultsByRun = {};
@@ -336,6 +379,7 @@ function main(argv) {
   if (command === 'replay') {
     const maxima = readJson(MAXIMA_PATH);
     process.stdout.write(formatReplay(replayRecorded(timesContract.loadPerformanceTimesContract(), maxima), maxima));
+    process.stdout.write(`\n${formatLeaveOneOut(maxima, readJson(RULES_PATH))}`);
     return 0;
   }
   if (command === 'report') {
@@ -351,5 +395,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
-  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, runResults, runRows, unjudged,
+  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged,
 };

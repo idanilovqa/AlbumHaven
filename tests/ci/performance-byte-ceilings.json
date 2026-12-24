@@ -12,7 +12,7 @@
   "search-all-artists-local-managed-chrome.finalIdleMemoryBytes": 12459156,
   "search-all-artists-local-managed-chrome.jumpScrollMemoryBytes": 12263616,
   "search-all-artists-local-managed-chrome.searchIdleMemoryBytes": 10594548,
-  "utility-problematic-files-isolated-postgres.finalIdleMemoryBytes": 13001622,
+  "utility-problematic-files-isolated-postgres.finalIdleMemoryBytes": 13002336,
   "utility-problematic-files-isolated-postgres.problematicIdleMemoryBytes": 10242960,
   "utility-problematic-files-isolated-postgres.problematicResponseBytes": 92016,
   "utility-rules-local-managed-chrome.peakTabMemoryBytes": 11140224

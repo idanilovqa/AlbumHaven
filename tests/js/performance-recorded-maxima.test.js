@@ -267,3 +267,39 @@ test('no recorded value is over its checked-in ci ceiling', () => {
   assert.ok(rows.length > 100);
   assert.deepEqual(rows.filter((row) => row.hardFails > 0), []);
 });
+
+// How often runner variation alone would break a ceiling: each recorded value judged by the limit the other runs
+// give its measure. It is what the rule's two constants are chosen by, so the choice can be redone at any time.
+test('leave-one-out judges each recorded value by the limit made from the other runs', () => {
+  const maxima = { runs: ['1', '2', '3'], measures: {
+    'a.openMs': { values: { 1: 100, 2: 100, 3: 151 }, maximumMs: 151 },
+    'a.tinyMs': { values: { 1: 4, 2: 5, 3: 60 }, maximumMs: 60 },
+    'a.onceMs': { values: { 1: 9 }, maximumMs: 9 },
+    'a.exceptMs': { values: { 1: 1, 2: 1, 3: 900 }, maximumMs: 900 },
+  } };
+  const rules = { margin: 1.5, minimumRoomMs: 50, minimumRuns: 2, exceptions: { 'a.exceptMs': { reason: 'listed' } } };
+  assert.deepEqual(recorded.leaveOneOut(maxima, rules), { values: 6, failures: [
+    { metricId: 'a.openMs', run: '3', value: 151, limit: 150 },
+    { metricId: 'a.tinyMs', run: '3', value: 60, limit: 55 },
+  ] });
+  assert.deepEqual(recorded.leaveOneOut(maxima, { ...rules, margin: 2 }).failures.map((failure) => failure.metricId), ['a.tinyMs']);
+  assert.deepEqual(recorded.leaveOneOut(maxima, { ...rules, minimumRoomMs: 100 }).failures, []);
+  assert.equal(recorded.formatLeaveOneOut(maxima, rules), [
+    '## Leave-one-out: each recorded value against the limit from the other runs',
+    '',
+    '| margin | minimum room | values over their limit | runs hit | of values |',
+    '|---|---|---|---|---|',
+    '| 1.5 (committed) | 50 ms (committed) | 2 | 1 of 3 | 6 |',
+    '| 1.5 (committed) | 100 ms | 0 | 0 of 3 | 6 |',
+    '| 2 | 50 ms (committed) | 1 | 1 of 3 | 6 |',
+    '| 2 | 100 ms | 0 | 0 of 3 | 6 |',
+    '',
+    'Over their limit at the committed rule:',
+    '',
+    '| measure | run | value | limit from the other runs |',
+    '|---|---|---|---|',
+    '| a.openMs | 3 | 151 ms | 150 ms |',
+    '| a.tinyMs | 3 | 60 ms | 55 ms |',
+    '',
+  ].join('\n'));
+});

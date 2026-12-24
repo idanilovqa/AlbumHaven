@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  buildCommands, evidenceErrors, nodeReportErrors, pytestReportErrors, runCommands,
+  buildCommands, evidenceErrors, keepReports, nodeReportErrors, pytestReportErrors, runCommands,
 } = require('../../scripts/run-bounded-interactions.cjs');
 
 const registry = {
@@ -218,4 +218,32 @@ test('node-evidence runs nothing and holds the complete suite\'s own reports to 
     ['drag-twin: its test "test drag-twin" did not run in the file its command names']);
   const missing = check(null, measured);
   assert.deepEqual(missing.errors, [`no Node suite report in ${missing.dir}`]);
+});
+
+test('the hosted gate keeps the stages\' JUnit files, so its tests\' times can be read from its artifact', () => {
+  const reports = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-runner-reports-'));
+  const kept = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-runner-kept-')), 'regression-gates', 'bounded-interactions');
+  // The report names are the ones the stages write.
+  const [nodeReport, pytestReport] = buildCommands({ registry, python: 'py', reportDir: reports })
+    .flatMap(([, commandArgs]) => commandArgs).map(String)
+    .flatMap(argument => argument.match(/bounded-interactions-(?:node|pytest)\.xml$/) ? [path.basename(argument.replace(/^.*=/, ''))] : []);
+  assert.deepEqual([nodeReport, pytestReport], ['bounded-interactions-node.xml', 'bounded-interactions-pytest.xml']);
+  fs.writeFileSync(path.join(reports, nodeReport), '<testsuites name="node"/>');
+  fs.writeFileSync(path.join(reports, pytestReport), '<testsuites name="pytest"/>');
+  fs.writeFileSync(path.join(reports, 'bounded-interaction-evidence.jsonl'), '{}');
+  keepReports(reports, kept);
+  assert.deepEqual(fs.readdirSync(kept).sort(), [nodeReport, pytestReport], 'the two JUnit files, and nothing else');
+  assert.equal(fs.readFileSync(path.join(kept, pytestReport), 'utf8'), '<testsuites name="pytest"/>');
+  // A stage that did not run left no report: nothing to keep, and no failure of its own.
+  fs.rmSync(path.join(reports, pytestReport));
+  keepReports(reports, path.join(kept, 'again'));
+  assert.deepEqual(fs.readdirSync(path.join(kept, 'again')), [nodeReport]);
+  keepReports(reports, null);
+  for (const directory of [reports, path.dirname(path.dirname(kept))]) fs.rmSync(directory, { recursive: true, force: true });
+
+  // The gate names a folder its results artifact already uploads.
+  const gate = fs.readFileSync(path.join(__dirname, '../../scripts/run-regression-gate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(gate, /\$env:BOUNDED_INTERACTION_REPORTS = Join-Path \$repositoryRoot 'test-results\\regression-gates\\bounded-interactions'\n    Invoke-Checked \{ & npm run test:bounded-interactions \}/);
+  const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/heavy-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(workflow, /- name: Upload gate results\n(?: .*\n)*? {12}test-results\/regression-gates\n/);
 });

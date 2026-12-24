@@ -1,4 +1,4 @@
-"""The passes that hold one connection for minutes lease it from their own small pool, never a request's.
+"""The passes that hold one connection for minutes lease it from the maintenance pool, never a request's.
 
 A lease held throughout keeps the start-up warm-up of its pool waiting its full limit, and the passes after it
 cold. The Loose Tracks build and the relation journal's replay are such holders.
@@ -19,8 +19,7 @@ from music_app.services import postgres_connections as pools
 from music_app.services import scan_cache_persistence as persistence
 from music_app.services import scoped_relation_projection
 
-# The workload of the held passes' pool.
-HELD_PASS_WORKLOAD = "maintenance"
+HELD_PASS_WORKLOAD = pools.MAINTENANCE_WORKLOAD
 _URL = "postgresql://held-pass-leases.invalid/album_haven"
 _CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": _URL}
 
@@ -205,3 +204,4 @@ def test_a_cache_updates_queued_drain_replays_the_journal_on_a_held_pass_lease(l
 
     assert _workloads(leases, "replay") == [HELD_PASS_WORKLOAD]
     assert replay.catch_up_connectors == [adapter._connect]
+

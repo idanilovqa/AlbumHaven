@@ -753,15 +753,15 @@ class LooseTrackStoreOwner:
 
     def prepare_now(self) -> float | None:
         """Prepare on the caller's thread and raise its failure (fixture loading publishes the store)."""
-        from music_app.services.postgres_connections import leased_connection
+        from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, leased_connection
 
         repository = self._repository()
         database_url = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
-        # The build's lock connection is held for the whole build: from the held passes' pool, never a request
+        # The build's lock connection is held for the whole build: from the maintenance pool, never a request
         # connection, which would keep the request pool's start-up warm-up waiting. A lease not served there
         # fails this preparation, and run_once retries it after its wait. Without a database (a test's own
         # repository) the lock stays on the repository's connection.
-        hold = {"hold": lambda: leased_connection(database_url, workload="maintenance")} if database_url else {}
+        hold = {"hold": lambda: leased_connection(database_url, workload=MAINTENANCE_WORKLOAD)} if database_url else {}
         return prepare(repository._inventory_repository, repository._owned_connection_context, **hold)
 
     def run_once(self) -> float | None:

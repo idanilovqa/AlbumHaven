@@ -3627,7 +3627,8 @@
       "area": "tag-edit",
       "suite": "metadata-mutations",
       "appEnvironment": {
-        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1"
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
       },
       "runnerExclusive": true
     },
@@ -3639,7 +3640,8 @@
       "area": "tag-edit",
       "suite": "metadata-mutations",
       "appEnvironment": {
-        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1"
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
       },
       "runnerExclusive": true
     },

@@ -5,6 +5,7 @@ import {
   listOneFileSplitFolder,
   matchOneFileSplitFixture,
   readOneFileAudio,
+  readTrashedOneFileOriginal,
   removeOneFileSplitFixture,
 } from '../helpers/oneFileSplitFixture.js';
 
@@ -79,6 +80,7 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
 }) => {
   test.setTimeout(420_000);
   await setUp({ appBarActions, galleryActions, managedAppLifecycle });
+  const original = await readOneFileAudio(fixture);
   let rating;
 
   await stepLogger.step('The album is one file, and a listener rates it on its card', async () => {
@@ -94,6 +96,8 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     expect(toast).not.toMatch(/could not be written/u);
     expect(await listOneFileSplitFolder(fixture), 'the new files alone: the original and the sheet it had are gone')
       .toEqual(fixture.parts.map((part) => part.split(/[\\/]/u).at(-1)).sort());
+    const kept = await readTrashedOneFileOriginal(fixture);
+    expect(kept?.equals(original), 'the original is kept whole in the library\'s trash folder, never deleted').toBe(true);
   });
 
   await stepLogger.step('Log History shows the CUE sheet written first, then the split', async () => {

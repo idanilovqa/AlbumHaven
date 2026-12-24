@@ -272,7 +272,8 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
 
     # The original is out of the album's folder, kept in the root's trash folder; never deleted.
     assert not source.exists() and [kept.read_bytes() == original for kept in _trashed(fixture, source.name)] == [True]
-    assert sorted(path.name for path in fixture.folder.iterdir() if path.suffix != ".cue") == [p.name for p in parts]
+    assert sorted(path.name for path in fixture.folder.iterdir()) == [p.name for p in parts], \
+        "the parts alone: the original and the app's own sheet are out"
 
     # Album details and search show the new files in the same step, with no scan after it.
     browse = PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
@@ -284,7 +285,7 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
     # Log History: the sheet first, then the split, with their texts.
     events = [entry for entry in _history(fixture, library_id) if entry[0] in ("cue_sheet_write", "file_split")]
     assert [entry[0] for entry in events] == ["cue_sheet_write", "file_split"]
-    assert events[1][2] is None or f"{source.name} → 3 files" in str(events[1])
+    assert f"{source.name} → 3 files" in str(events[1][2])
 
     # A second Write to files finds nothing left to do.
     assert _write_to_files(fixture, split_album["album_key"], account_id, monkeypatch) == 0

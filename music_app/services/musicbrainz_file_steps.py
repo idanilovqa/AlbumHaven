@@ -39,6 +39,10 @@ class FileStepFailed(RuntimeError):
     """The step stopped; the message says why, readably, and the files keep the names they had."""
 
 
+class FileStepMismatch(FileStepFailed):
+    """The file at a step's path is not the one the step recorded: nothing is moved."""
+
+
 def _paths(path: str):
     return ntpath if "\\" in path else posixpath
 
@@ -226,8 +230,77 @@ def recycle_bin_available(path: str) -> bool:
     return bool(drive) and ctypes.windll.shell32.SHQueryRecycleBinW(drive + "\\", ctypes.byref(info)) == 0
 
 
+def _bin_settings(path: str) -> dict[str, object] | None:
+    """The Recycle Bin's settings for the drive holding ``path``, as Explorer keeps them for this account: whether
+    it removes files immediately and its cap in bytes. None when they cannot be read."""
+    import ctypes
+    import winreg
+
+    buffer = ctypes.create_unicode_buffer(1024)
+    kernel = ctypes.windll.kernel32
+    if not kernel.GetVolumePathNameW(path, buffer, len(buffer)):
+        return None
+    mount = buffer.value
+    if not kernel.GetVolumeNameForVolumeMountPointW(mount, buffer, len(buffer)):
+        return None
+    volume = buffer.value.rstrip("\\").rsplit("Volume", 1)[-1]  # "{guid}"
+    explorer = "Software\\Microsoft\\Windows\\CurrentVersion"
+    try:
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, explorer + "\\Policies\\Explorer") as policy:
+                    if winreg.QueryValueEx(policy, "NoRecycleFiles")[0]:
+                        return {"nuke": True, "max_bytes": 0}
+            except FileNotFoundError:
+                pass
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, f"{explorer}\\Explorer\\BitBucket\\Volume\\{volume}") as key:
+            return {"nuke": bool(winreg.QueryValueEx(key, "NukeOnDelete")[0]),
+                    "max_bytes": int(winreg.QueryValueEx(key, "MaxCapacity")[0]) * 1024 * 1024}
+    except OSError:
+        return None
+
+
+def _own_desktop_session() -> bool:
+    """Whether this process runs in the desktop session a person is using: only then is its account's Recycle Bin
+    one the user sees (a service or a task run in the background has a bin nobody opens)."""
+    import ctypes
+
+    session = ctypes.c_uint32()
+    kernel = ctypes.windll.kernel32
+    if not kernel.ProcessIdToSessionId(kernel.GetCurrentProcessId(), ctypes.byref(session)):
+        return False
+    return session.value != 0 and session.value == kernel.WTSGetActiveConsoleSessionId()
+
+
+_SHELL_PATH_LIMIT = 260
+
+
+def recycle_bin_keeps(path: str, *, settings=_bin_settings, own_session=_own_desktop_session, enabled: bool = True,
+                      size=os.path.getsize) -> bool:
+    """Whether the Recycle Bin provably keeps ``path``. Windows deletes a file for good, reporting success, when it
+    is larger than the bin's cap or the bin is set to remove files immediately, so the bin is used only when its
+    settings were read and rule both out, the path fits the shell's call, and the bin is the user's own; in any
+    doubt the file goes to its root's trash folder instead. ``enabled``: the operator's switch."""
+    if not enabled or os.name != "nt" or len(path) >= _SHELL_PATH_LIMIT:
+        return False
+    try:
+        if not own_session():
+            return False
+        found = settings(path)
+        return found is not None and not found["nuke"] and size(path) < int(found["max_bytes"])
+    except Exception:
+        return False
+
+
+def recycle_bin_for(config: Mapping[str, object]):
+    """``recycle_bin_keeps`` under the operator's switch (ALBUM_HAVEN_RECYCLE_BIN_ENABLED, on unless set off)."""
+    enabled = config.get("ALBUM_HAVEN_RECYCLE_BIN_ENABLED") is not False
+    return lambda path: recycle_bin_keeps(path, enabled=enabled)
+
+
 def move_to_recycle_bin(path: str) -> None:
-    """``path`` to the Recycle Bin, with no window shown; OSError when the shell refused."""
+    """``path`` to the Recycle Bin, with no window shown; OSError when the shell refused. Only for a file
+    ``recycle_bin_keeps`` answered for: the call itself cannot tell a recycled file from one deleted for good."""
     import ctypes
     from ctypes import wintypes
 
@@ -256,19 +329,87 @@ def has_audio(path: str) -> bool:
 
 
 def plan_removal(path: str, root_path: str, *, today, recycle_bin=recycle_bin_available) -> dict[str, object]:
-    """A broken file's removal, as recorded: to the Recycle Bin where its drive has one, otherwise to its root's
-    trash folder, under the day's date and its place in the root."""
+    """A file's removal, as recorded: to the Recycle Bin where its drive has one (and, when it is moved, the bin
+    provably keeps it), otherwise to its root's trash folder, under the day's date and its place in the root. The
+    file is recorded by its identity, size and time, so another file that takes its name is never moved for it."""
     from music_app.services.library_trash import TRASH_FOLDER
 
     identity = _identity(path)
     paths = _paths(path)
     relative_folder = paths.dirname(paths.relpath(path, root_path))
+    try:
+        status = os.stat(path)
+        size, modified = status.st_size, status.st_mtime_ns
+    except OSError:
+        size = modified = None
     return {"source": path, "recycle": bool(recycle_bin(path)),
             "trash_folder": paths.join(root_path, TRASH_FOLDER, today.isoformat(), relative_folder),
-            "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None}
+            "volume_id": identity[0] if identity else None, "object_id": identity[1] if identity else None,
+            "size": size, "mtime_ns": modified}
 
 
-def remove_broken_file(move: Mapping[str, object], *, has_audio=has_audio, recycle=move_to_recycle_bin) -> None:
+def _is_recorded_file(move: Mapping[str, object]) -> bool:
+    """Whether the file at the removal's path is the one recorded: by its drive's file ID where it has one, and by
+    its size and time where they were recorded."""
+    source = str(move["source"])
+    try:
+        status = os.stat(source)
+    except OSError:
+        return False
+    if move.get("object_id") is not None and _identity(source) != (move.get("volume_id"), move["object_id"]):
+        return False
+    return ((move.get("size") is None or status.st_size == move["size"])
+            and (move.get("mtime_ns") is None or status.st_mtime_ns == move["mtime_ns"]))
+
+
+def _long(path: str) -> str:
+    """``path`` as Windows takes it past its short limit (a trash path is longer than the file's own)."""
+    if os.name != "nt" or len(path) < 248 or path.startswith("\\\\?\\"):
+        return path
+    path = os.path.abspath(path)
+    return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+
+
+_TRASH_NAMES = 1000
+
+
+def move_out(move: Mapping[str, object], *, recycle=move_to_recycle_bin, bin_keeps=recycle_bin_keeps,
+             fall_back: bool = False) -> str:
+    """Move a file out of the library, never deleting it and never another file under its name: to the Recycle Bin
+    ("bin") where its removal names it and the bin provably keeps it, else to its root's trash folder ("trash"),
+    which also takes a file the bin refused when ``fall_back``. ``FileStepFailed`` says why it stayed, naming no
+    local path; ``FileStepMismatch`` that the file there is another one."""
+    source = str(move["source"])
+    name = _name(source)
+    if not os.path.isfile(source):
+        raise FileStepFailed(f"{name} is no longer in its folder.")
+    if not _is_recorded_file(move):
+        raise FileStepMismatch(f"{name} has been replaced by another file, so it was left where it is.")
+    if move["recycle"] and bin_keeps(source):
+        try:
+            recycle(source)
+            return "bin"
+        except OSError as error:
+            if not fall_back:
+                raise FileStepFailed(f"{name} could not be moved to the Recycle Bin: "
+                                     f"{error.strerror or type(error).__name__}.") from error
+    folder = str(move["trash_folder"])
+    stem, extension = os.path.splitext(name)
+    try:
+        os.makedirs(_long(folder), exist_ok=True)
+        for copy in range(1, _TRASH_NAMES):
+            target = _long(_paths(folder).join(folder, name if copy == 1 else f"{stem} ({copy}){extension}"))
+            if not os.path.lexists(target):
+                _rename(_long(source), target)
+                return "trash"
+        reason = "too many files of that name are already there"
+    except OSError as error:
+        reason = error.strerror or type(error).__name__
+    raise FileStepFailed(f"{name} could not be moved to the library's trash folder: {reason}.")
+
+
+def remove_broken_file(move: Mapping[str, object], *, has_audio=has_audio, recycle=move_to_recycle_bin,
+                       bin_keeps=recycle_bin_keeps) -> None:
     """Move a broken file out of the library, never deleting it for good; ``FileStepFailed`` says why it stayed."""
     source = str(move["source"])
     name = _name(source)
@@ -276,24 +417,7 @@ def remove_broken_file(move: Mapping[str, object], *, has_audio=has_audio, recyc
         raise FileStepFailed(f"{name} is no longer in its folder.")
     if has_audio(source):
         raise FileStepFailed(f"{name} plays now, so it was not removed.")
-    if move["recycle"]:
-        try:
-            recycle(source)
-        except OSError as error:
-            raise FileStepFailed(f"{name} could not be moved to the Recycle Bin: {error.strerror or error}.") from error
-        return
-    folder = str(move["trash_folder"])
-    stem, extension = os.path.splitext(name)
-    try:
-        os.makedirs(folder, exist_ok=True)
-        for copy in range(1, 1000):
-            target = _paths(folder).join(folder, name if copy == 1 else f"{stem} ({copy}){extension}")
-            if not os.path.lexists(target):
-                _rename(source, target)
-                return
-        raise FileExistsError(folder)
-    except OSError as error:
-        raise FileStepFailed(f"{name} could not be moved to the trash: {error.strerror or error}.") from error
+    move_out(move, recycle=recycle, bin_keeps=bin_keeps)
 
 
 # The step's record, on the caller's connection: one keyed statement each.
@@ -312,10 +436,18 @@ _NOTE_SQL = """
     where id = %(id)s and state = 'planned' and reason is distinct from %(reason)s
     returning id
 """
-# The partial index on planned steps answers this.
+# The partial index on planned steps answers both: the open steps are few. The one touched longest ago first, so a
+# step a pass left open (an offline drive, a locked file) goes behind the others; ``idle_seconds`` leaves out the
+# steps touched since, which a request is still making.
 _PLANNED_SQL = """
     select id, library_id, album_key, kind, moves, request_id::text as request_id
-    from library.musicbrainz_file_steps where state = 'planned' order by id limit %(limit)s
+    from library.musicbrainz_file_steps
+    where state = 'planned' and updated_at <= now() - make_interval(secs => %(idle_seconds)s)
+    order by updated_at, id limit %(limit)s
+"""
+_TOUCH_SQL = """
+    update library.musicbrainz_file_steps set updated_at = now()
+    where id = any(%(ids)s::bigint[]) and state = 'planned'
 """
 # The unique private_path index answers this.
 _RELATIVE_PATHS_SQL = """
@@ -344,8 +476,14 @@ def note_step(connection, step_id: int, reason: str) -> bool:
     return connection.execute(_NOTE_SQL, {"id": int(step_id), "reason": reason}).fetchone() is not None
 
 
-def planned_steps(connection, limit: int = 50) -> list[Mapping[str, object]]:
-    return [dict(_mapping(row)) for row in connection.execute(_PLANNED_SQL, {"limit": int(limit)}).fetchall()]
+def planned_steps(connection, limit: int = 50, *, idle_seconds: int = 0) -> list[Mapping[str, object]]:
+    return [dict(_mapping(row)) for row in connection.execute(
+        _PLANNED_SQL, {"limit": int(limit), "idle_seconds": int(idle_seconds)}).fetchall()]
+
+
+def touch_steps(connection, step_ids: list[int]) -> None:
+    """The steps a pass tried: those still open are tried after the others next time."""
+    connection.execute(_TOUCH_SQL, {"ids": [int(step_id) for step_id in step_ids]})
 
 
 def repoint_renamed(connection, moves: list[Mapping[str, object]], *, library_id: int | None = None,
@@ -456,7 +594,8 @@ class FileStepsPostgres:
         self._roots = roots
         self._retire = retire
         self._today = today or date.today
-        self._remove = remove
+        self._remove = remove if remove is not remove_broken_file else (
+            lambda move: remove_broken_file(move, bin_keeps=recycle_bin_for(config)))
         self._count = count
 
     def _root_of(self, path: str) -> tuple[str, str] | None:
@@ -730,14 +869,18 @@ class FileStepsPostgres:
         queue_journaled_relation_drain(self._config)
         return None
 
-    def recover(self) -> list[tuple[int, str | None]]:
-        """Finish or cancel the planned steps a crash left, by their tag save's outcome; (step, reason) for each
-        one resolved. Run only by the writer's own task, between albums."""
+    def recover(self, *, idle_seconds: int = 0) -> list[tuple[int, str | None]]:
+        """Finish or cancel the planned steps a crash left, by their tag save's outcome, and try again the ones
+        left open (an original still to take out); (step, reason) for each one handled. Run only by the writer's
+        own task, between albums; its periodic retry passes ``idle_seconds`` so a step another request is making
+        right now is left to it."""
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
         with self._connect(self._database_url) as connection:
-            steps = planned_steps(connection)
+            steps = planned_steps(connection, idle_seconds=idle_seconds)
+            if steps:
+                touch_steps(connection, [int(step["id"]) for step in steps])
         if not steps:
             return []
         statuses = PostgresTagEditIntentRepository(self._config).request_statuses(

@@ -46,6 +46,10 @@ _PAGE = 50
 _SHEET_PAGE = 20
 # A catch-up page that failed is tried again from the kept place an hour later, once each hour.
 _SHEET_RETRY = timedelta(hours=1)
+# Unfinished file steps (an original still to take out, a crash's leftovers) are tried again by the writer's task:
+# every five minutes, doubling up to an hour while one stays open; only steps untouched for two minutes, so none
+# another request is making right now.
+_STEP_RETRY, _STEP_RETRY_MAX, _STEP_IDLE_SECONDS = timedelta(minutes=5), timedelta(hours=1), 120
 WRITES_OFF = "Writing to files is turned off on this server."
 
 
@@ -114,6 +118,8 @@ class MusicBrainzCorrectionsWriter:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._catching_up = True
         self._catch_up_retry_at: datetime | None = None
+        self._steps_retry_at: datetime | None = None  # Due at the first pass.
+        self._steps_retry_wait = _STEP_RETRY
         # What each album's sheet was last tried for (its row and file): a refresh after a failed try hands the
         # album over again, and it is not tried again until one of them changes.
         self._sheet_tried: dict[tuple[str, int], tuple] = {}
@@ -203,6 +209,17 @@ class MusicBrainzCorrectionsWriter:
         if tag_requested is not None:
             await self._write_tag_job(*tag_requested)
         await self._write_sheets()
+        await self._retry_file_steps_if_due()
+
+    async def _retry_file_steps_if_due(self) -> None:
+        """Try the unfinished file steps again when their wait is over (never while writing to files is off): the
+        open steps are few and read by their index, each handled by its own keys."""
+        now = self._now()
+        if not file_writes_enabled(self._config) or (self._steps_retry_at is not None and now < self._steps_retry_at):
+            return
+        handled = await self._recover_file_steps(idle_seconds=_STEP_IDLE_SECONDS)
+        self._steps_retry_wait = min(self._steps_retry_wait * 2, _STEP_RETRY_MAX) if handled else _STEP_RETRY
+        self._steps_retry_at = now + self._steps_retry_wait
 
     async def _write_sheets(self) -> None:
         """The CUE sheets handed over, then one page of the catch-up; while it has more, the task comes back for it
@@ -324,7 +341,9 @@ class MusicBrainzCorrectionsWriter:
 
     async def _write(self, run, actor_account_id: int, picked: list[Mapping[str, object]] | None) -> None:
         try:
-            await self._recover_file_steps()
+            if file_writes_enabled(self._config):  # With writing off nothing is finished, moved or taken out.
+                await self._recover_file_steps()
+                self._steps_retry_at = self._now() + self._steps_retry_wait
             async for album_key, album_picked in self._albums(picked):
                 while self._scan_in_progress():
                     await asyncio.sleep(_SCAN_WAIT_SECONDS)  # Resume after the scan publishes.
@@ -345,17 +364,21 @@ class MusicBrainzCorrectionsWriter:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
 
-    async def _recover_file_steps(self) -> None:
-        """A crash may have left an album's renames half done: its tag save's outcome finishes or cancels them."""
+    async def _recover_file_steps(self, **options) -> int:
+        """A crash may have left an album's renames half done: its tag save's outcome finishes or cancels them. A
+        split's original still in its folder is taken out. How many steps were handled."""
         try:
-            for _step, reason in await run_in_threadpool(_file_steps(self._config).recover):
+            handled = await run_in_threadpool(_file_steps(self._config).recover, **options)
+            for _step, reason in handled:
                 if reason:
                     _LOGGER.warning("MusicBrainz corrections could not finish renaming files: %s", reason)
+            return len(handled)
         except asyncio.CancelledError:
             raise
         except Exception as error:
             await log_caught_off_event_loop(
                 _LOGGER.exception, "MusicBrainz corrections could not check for unfinished renames.", error=error)
+            return 0
 
     async def _albums(self, picked):
         """Each album to write once, with its picked rows (None: all of them)."""

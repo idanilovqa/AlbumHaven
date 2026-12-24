@@ -394,7 +394,8 @@ const FUNCTIONAL_SUITES = Object.freeze({
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
-const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE', 'ALBUM_HAVEN_MB_FILE_WRITES_ENABLED']);
+const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE', 'ALBUM_HAVEN_MB_FILE_WRITES_ENABLED',
+  'ALBUM_HAVEN_RECYCLE_BIN_ENABLED']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
 const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';

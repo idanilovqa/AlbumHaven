@@ -119,6 +119,26 @@ export async function readOneFileAudio(fixture) {
   return fs.readFile(fixture.audio);
 }
 
+// Where the root's trash folder keeps this case's files: under each day's date, at their place in the root.
+async function trashedCaseFolders(fixture) {
+  const root = resolveWritableFixtureMediaRoot();
+  const trash = path.join(root, '.album-haven-trash');
+  const days = await fs.readdir(trash).catch(() => []);
+  return days.map((day) => path.join(trash, day, path.relative(root, fixture.owned)));
+}
+
+// The split's original as the app kept it in the root's trash folder (the Recycle Bin is switched off for these
+// cases, so no test file reaches a real one): its bytes, or null when it is not there.
+export async function readTrashedOneFileOriginal(fixture) {
+  for (const folder of await trashedCaseFolders(fixture)) {
+    const kept = await fs.readFile(path.join(folder, fixture.artist, fixture.album, path.basename(fixture.audio)))
+      .catch(() => null);
+    if (kept) return kept;
+  }
+  return null;
+}
+
 export async function removeOneFileSplitFixture(fixture) {
   await fs.rm(fixture.owned, { recursive: true, force: true });
+  for (const folder of await trashedCaseFolders(fixture)) await fs.rm(folder, { recursive: true, force: true });
 }

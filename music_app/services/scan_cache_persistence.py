@@ -11018,16 +11018,13 @@ def _load_file_entries_sql(
         left join library.local_albums on library.local_albums.id = library.local_tracks.album_id
         left join library.local_artists album_owner on album_owner.id = library.local_albums.artist_id
         left join library.local_artists track_artists on track_artists.id = library.local_tracks.artist_id
-        -- A song a bonus-only join put on its main album (album_bonus_joins): the few joined songs, hashed once.
-        left join (
-          select joins.library_id, joins.main_album_key, joins.bonus_album_key, joined.track_id
-          from library.album_bonus_joins joins
-          cross join lateral unnest(joins.bonus_track_ids) joined(track_id)
-          where joins.state = 'joined'
-        ) bonus_joins
+        -- A song a bonus-only join put on its main album (album_bonus_joins): the record of the track's album, by
+        -- album_bonus_joins_main_album_idx, that lists the track (a track is in one record).
+        left join library.album_bonus_joins bonus_joins
           on bonus_joins.library_id = library.local_tracks.library_id
-         and bonus_joins.track_id = library.local_tracks.id
          and bonus_joins.main_album_key = library.local_albums.album_key
+         and bonus_joins.state = 'joined'
+         and library.local_tracks.id = any(bonus_joins.bonus_track_ids)
         where library.local_track_files.metadata #>> '{scan_cache,source}' = %(source)s
           and coalesce((library.local_track_files.metadata #>> '{scan_cache,stale}')::boolean, false) is false
           __TARGETED_ALBUM_FILTER__

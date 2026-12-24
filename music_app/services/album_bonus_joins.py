@@ -145,13 +145,14 @@ def _whole(value: object) -> int | None:
 def set_joined_aside(albums: list[dict[str, object]]) -> dict[object, tuple[list[dict[str, object]], list]]:
     """Each main album's joined bonus songs (its ``bonus_joins`` records), taken out of its tracks so that they
     take no part in choosing its edition; by album id, the songs and the records. ``put_joined_back`` returns
-    them once the edition is chosen."""
+    them once the edition is chosen. An album left with none of its own songs keeps them: no album is matched
+    without tracks, and the pass ends such a join (album_bonus_join_apply)."""
     aside = {}
     for album in albums:
         records = [record for record in album.get("bonus_joins") or [] if isinstance(record, Mapping)]
         ids = {int(track_id) for record in records for track_id in record.get("track_ids") or []}
         songs = [track for track in album.get("tracks") or [] if int(track.get("id") or 0) in ids]
-        if songs:
+        if songs and len(songs) < len(album["tracks"]):
             album["tracks"] = [track for track in album["tracks"] if int(track.get("id") or 0) not in ids]
             aside[album.get("id")] = (songs, records)
     return aside

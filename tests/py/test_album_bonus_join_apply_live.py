@@ -1,9 +1,10 @@
 """The separation pass applies a stored bonus-only join on real isolated PostgreSQL (album_bonus_join_apply): the
-bonus songs move onto the main album in one change, no file moves, the empty bonus album is retired and one Log
-History entry names the join for Undo; differing user choices keep the albums apart; a join whose main album is
-gone ends; a join the user took apart puts its songs back on their own album, and the matcher's next decision
-does not join them again. The bonus album keeps its row, id and key throughout, and an album rating carried to
-a main album that held none goes back with it unless it was changed since."""
+bonus songs move onto the main album in one change, no file moves, the empty bonus album's row is kept and one
+Log History entry names the join for Undo; while user choices differ the join stays decided and not applied; a
+join whose main album is gone ends, and an applied one puts its songs back; a join the user took apart puts
+its songs back on their own album, the matcher's next decision does not join them again, and the pass never
+overwrites it. The bonus album keeps its row, id and key throughout, and an album rating carried to a main album
+that held none goes back with it unless it was changed since."""
 from __future__ import annotations
 
 import os
@@ -115,7 +116,7 @@ def test_live_a_stored_join_moves_the_bonus_songs_onto_the_main_album_in_one_cha
         assert _album(connection, library_id, bonus["album_key"])["id"] == bonus["id"], "the bonus album row stays"
         assert _album(connection, library_id, main["album_key"])["title"] == "Solenium"
         stored = _stored(connection, library_id, bonus)
-        assert stored["state"] == "joined" and stored["bonus_album"]["title"] == "Solenium Extras"
+        assert stored["state"] == "joined"
         (entry,) = _logged(connection, library_id, "album_bonus_join")
         assert entry["album"] == "Solenium" and entry["count"] == 2
         assert entry["undo_ref"] == f"bonus_join:{stored['id']}"
@@ -159,7 +160,41 @@ def test_live_differing_ratings_keep_the_albums_apart(pair):
 
         assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
         stored = _stored(connection, library_id, bonus)
-        assert (stored["state"], stored["reason"]) == ("apart", "choices_differ")
+        assert (stored["state"], stored["applied_at"]) == ("joined", None), "decided, and not applied"
+
+        # The differing rating gone, the pass applies the join the next time it sees the albums.
+        connection.execute("delete from app.album_ratings where library_id = %s and album_key = %s",
+                           (library_id, bonus["album_key"]))
+        assert apply_bonus_joins(connection, library_id, [bonus["id"]]) != ()
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        connection.rollback()
+
+
+def test_live_a_join_decided_again_while_not_applied_queues_its_albums_for_the_pass(pair):
+    """The matcher's next decision of a join the pass could not apply makes the pass look again (0484); the pass's
+    own record of applying one does not."""
+    setup_url, library_id, main, bonus = pair
+
+    def queued(connection):
+        return {row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s and album_id = any(%s)",
+            (library_id, [main["id"], bonus["id"]])).fetchall()}
+
+    def clear(connection):
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        assert queued(connection) == {main["id"], bonus["id"]}, "a new decision"
+        clear(connection)
+        connection.execute("update library.album_bonus_joins set decided_at = now() + interval '1 minute'"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        assert queued(connection) == {main["id"], bonus["id"]}, "decided again, still not applied"
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        clear(connection)
+        connection.execute("update library.album_bonus_joins set carried = null"
+                           " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        assert queued(connection) == set(), "the pass's own bookkeeping queues nothing"
         connection.rollback()
 
 
@@ -205,6 +240,80 @@ def test_live_a_join_whose_main_album_is_gone_ends(pair):
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
         connection.rollback()
+
+
+def test_live_an_applied_join_whose_main_album_takes_another_key_puts_the_songs_back(pair):
+    """The main album re-keyed in place (a scan adopting another key): the change queues the bonus album (0484),
+    the join ends, the songs are on the same bonus album again and one Log History line says why."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("update library.local_albums set album_key = album_key || ' (remaster)' where id = %s",
+                           (main["id"],))
+        assert connection.execute("select count(*) as count from library.album_separation_due"
+                                  " where library_id = %s and album_id = %s",
+                                  (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the new key"
+
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+
+        assert _on(connection, bonus["track_ids"]) == {bonus["album_key"]}
+        assert _album(connection, library_id, bonus["album_key"])["id"] == bonus["id"], "the same album"
+        assert _on(connection, main["track_ids"]) == {main["album_key"] + " (remaster)"}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
+        (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
+        assert ended["message"] == ("The bonus songs of Solenium Extras are on their own album again: "
+                                    "its main album was renamed or removed. No file was moved.")
+        connection.rollback()
+
+
+def test_live_the_pass_never_overwrites_a_join_the_user_takes_apart_meanwhile(pair):
+    """Undo records user_apart in its own transaction while a write's pass reads the record: the pass waits for
+    the record, reads it as committed, and leaves the user's decision."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        connection.execute("update library.local_albums set album_key = album_key || ' (remaster)' where id = %s",
+                           (main["id"],))
+        connection.commit()  # joined, never applied, its main album gone: the pass would record it apart
+
+    def pass_step():
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("set local lock_timeout = '30s'")
+            changed = apply_bonus_joins(connection, library_id, [bonus["id"]])
+            connection.commit()
+            return changed
+
+    with isolatedPostgres._connect(setup_url) as undo, ThreadPoolExecutor(max_workers=1) as pool:
+        undo.execute("update library.album_bonus_joins set state = 'apart', reason = 'user_apart'"
+                     " where library_id = %s and bonus_album_key = %s", (library_id, bonus["album_key"]))
+        waiting = pool.submit(pass_step)
+        assert not waiting.done() and _waits_for_a_lock(setup_url), "the pass waits for the record"
+        undo.commit()
+        assert waiting.result(timeout=60) == ()
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["reason"]) == ("apart", "user_apart")
+        connection.execute("delete from library.album_bonus_joins where library_id = %s and bonus_album_key = %s",
+                           (library_id, bonus["album_key"]))
+        connection.commit()
+
+
+def _waits_for_a_lock(setup_url, seconds=20):
+    import time
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.autocommit = True
+        for _attempt in range(seconds * 10):
+            if connection.execute("select count(*) as count from pg_locks where not granted").fetchone()["count"]:
+                return True
+            time.sleep(0.1)
+    return False
 
 
 def test_live_a_join_taken_apart_puts_the_songs_back_and_the_matcher_does_not_join_it_again(pair):

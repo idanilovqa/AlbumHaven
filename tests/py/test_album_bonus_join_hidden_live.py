@@ -1,8 +1,10 @@
 """While a bonus-only join is applied, the bonus album keeps its row (so Undo gives back the same album) but holds no
-song, and that row shows nowhere: not in the gallery, its artist's counts or search, Problematic Files or the Edits
-Queue, and the matcher and the Discogs lookup do not take it as an album to match. An old link to it opens the main
-album. Its main album removed, the empty row goes too. A rating given to the joined album stays on the main album
-through Undo, and the bonus album gets back its own. All on isolated PostgreSQL, through real scans."""
+song, and that row shows nowhere: not in the gallery, its artist's counts (a split name's albums per MusicBrainz
+artist included) or search, Problematic Files (also when it holds a label of its own) or the Edits Queue, and the
+matcher and the Discogs lookup do not take it as an album to match. An old link to it opens the main album, and a
+listen of a bonus song counts for the main album. Its main album's row removed, the empty row goes too. A rating
+given to the joined album stays on the main album through Undo, and the bonus album gets back its own. All on
+isolated PostgreSQL, through real scans."""
 from __future__ import annotations
 
 import asyncio
@@ -67,6 +69,14 @@ def test_live_a_joined_bonus_album_shows_nowhere_and_an_old_link_opens_the_main_
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
     monkeypatch.setenv("ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED", "1")
     monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        # A label of its own, which alone lists an album in Problematic Files, and the mark that reads it again.
+        connection.execute("""insert into library.musicbrainz_contribution_flags
+            (library_id, target_kind, album_key, source, reason)
+            values (%s, 'album', %s, 'automatic', 'missing_from_musicbrainz')""", (library_id, bonus["album_key"]))
+        connection.execute("""insert into library.problematic_index_dirty_albums (library_id, album_id)
+            values (%s, %s) on conflict do nothing""", (library_id, bonus["id"]))
+        connection.commit()
     problematic_index.refresh(browse.PostgresLibraryBrowseRepository(fixture.config))
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
@@ -132,28 +142,88 @@ def test_live_a_joined_bonus_album_is_not_matched_and_its_corrections_wait_for_u
         assert _correction_rows(connection, library_id, bonus) > 0, "back on its album, its corrections come back"
 
 
-def test_live_a_bonus_album_whose_main_album_is_deleted_leaves_no_empty_row(watcher_repair_inventory):
+def test_live_the_row_of_a_main_album_deleted_while_joined_queues_its_bonus_album_which_leaves_too(
+        watcher_repair_inventory):
+    """0484's trigger on a deleted album row, whichever writer deletes it (a removed library folder cascades to
+    its albums): here by SQL, the trigger being what is under test. The pass then ends the join and retires the
+    bonus album's empty row. (A main album whose files go missing ends its join before any removal:
+    test_album_bonus_join_scan_live.)"""
     fixture = watcher_repair_inventory
-    main_entries, bonus_entries, library_id, main, bonus = _join(fixture)
-    loaded, _last_scan, _relations, _built_at, error = fixture.adapter.load_snapshot("watcher-repair")
-    assert error is None
-    gone = {entry["path"] for entry in (*main_entries, *bonus_entries)}
-    fixture.adapter.save_snapshot({path: entry for path, entry in loaded.items() if path not in gone},
-                                  "watcher-repair", 3.0, observed_library_root_ids={root["id"] for root in fixture.roots})
-    drain(fixture.config, connect=isolatedPostgres._connect)
-
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
-        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == set()
-        left = _albums(connection, "Solenium", "Solenium Extras")
-        assert "Solenium Extras" not in left or "Solenium" in left, "the bonus row never outlives its main album"
-        # The main album's row removed with its songs (as the removal of an album whose files are gone does).
         connection.execute("delete from library.local_tracks where album_id = %s", (main["id"],))
         connection.execute("delete from library.local_albums where id = %s", (main["id"],))
+        assert connection.execute(
+            "select count(*) as count from library.album_separation_due where library_id = %s and album_id = %s",
+            (library_id, bonus["id"])).fetchone()["count"] == 1, "queued by the deletion"
         connection.commit()
     drain(fixture.config, connect=isolatedPostgres._connect)
 
     with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _albums(connection, "Solenium", "Solenium Extras") == {}, "no ghost of the bonus album"
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == set()
+        stored = connection.execute("select state, reason, applied_at from library.album_bonus_joins"
+                                    " where library_id = %s and bonus_album_key = %s",
+                                    (library_id, bonus["album_key"])).fetchone()
+        assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
+
+
+def test_live_a_split_name_counts_the_joined_album_once_for_its_musicbrainz_artist(watcher_repair_inventory):
+    """The artist header of a name whose albums belong to two MusicBrainz artists counts each one's albums: the
+    emptied bonus album, which keeps its own identity row, is not one of them."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from tests.py.test_isolated_postgres_live import _find_artist_projections
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(
+        fixture, fixture.entry("Library/Farside/01.flac", album="Farside"),
+        fixture.entry("Library/Open/01.flac", album="Open"))
+    northern, southern = "00000000-0000-4000-8000-000000000b01", "00000000-0000-4000-8000-000000000b02"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        farside = _albums(connection, "Farside")["Farside"]
+        artist_id = connection.execute("select artist_id from library.local_albums where id = %s",
+                                       (main["id"],)).fetchone()["artist_id"]
+        for mbid, disambiguation in ((northern, "northern band"), (southern, "southern band")):
+            connection.execute("insert into integration.musicbrainz_artists (mbid, canonical_name, disambiguation,"
+                               " refreshed_at) values (%s, 'Twin Name', %s, now())", (mbid, disambiguation))
+        for album, mbid in ((main, northern), (bonus, northern), (farside, southern)):
+            connection.execute("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid,"
+                               " matcher_version) values (%s, %s, %s, 4)", (library_id, album["album_key"], mbid))
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, state, decision_source,"
+            " evidence_summary) values (%s, %s, 'per_album', 'automatic', 'Your albums belong to 2 MusicBrainz artists.')",
+            (library_id, artist_id))
+        connection.commit()
+
+    payload = PostgresLibraryBrowseRepository(fixture.config).build_selected_artist_payload(
+        query_params={"artist": "Owner"})
+
+    identities = [projection["identities"] for projection in _find_artist_projections(payload)
+                  if "identities" in projection]
+    assert identities and all(
+        {(item["artist_mbid"], item["album_count"]) for item in found} == {(northern, 1), (southern, 1)}
+        for found in identities), identities
+
+
+def test_live_a_listen_of_a_bonus_song_counts_for_the_album_it_is_on(watcher_repair_inventory):
+    """Listens name songs: Recently played shows the main album while the join is applied, and the bonus album
+    again after Undo."""
+    from music_app.services.recent_albums import PostgresRecentAlbums
+
+    fixture = watcher_repair_inventory
+    _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        account_id = connection.execute("select account_id from app.bootstrap_owners"
+                                        " where owner_key = 'local-bootstrap-owner'").fetchone()["account_id"]
+        connection.execute("insert into integration.listen_history (library_id, account_id, track_id, track_key,"
+                           " played_at) values (%s, %s, %s, 'bonus-song', now())",
+                           (library_id, account_id, bonus["track_ids"][0]))
+        connection.commit()
+    recent = PostgresRecentAlbums(fixture.config, connect=_connect(fixture))
+
+    assert [album["key"] for album in recent.load(account_id=account_id, library_id=library_id)] == [main["album_key"]]
+    _undo_join(fixture, library_id)
+    assert [album["key"] for album in recent.load(account_id=account_id, library_id=library_id)] == [bonus["album_key"]]
 
 
 def test_live_a_rating_given_to_the_joined_album_stays_on_the_main_album_through_undo(watcher_repair_inventory):

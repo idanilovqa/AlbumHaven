@@ -1412,7 +1412,7 @@ _BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
 """
 
 # Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
-# album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the
+# album that now has none (no larger album in its group) goes. A joined bonus album, emptied, is not in the
 # job, so its decision stays; one the user took apart (user_apart) is neither replaced nor removed.
 _STORE_BONUS_JOINS = """
     with incoming as (

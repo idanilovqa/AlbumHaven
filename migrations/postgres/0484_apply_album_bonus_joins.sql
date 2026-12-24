@@ -4,18 +4,16 @@
 -- - an id, which its Log History entry names for Undo;
 -- - when the join was applied (applied_at): until its songs are back, the empty bonus album row is kept (never
 --   retired as empty albums are), so it keeps its id, key and everything it holds for itself;
--- - the bonus album as it was when joined (bonus_album: artist, title, year, metadata), to make the row again
---   should it be gone all the same;
 -- - the album ratings carried to the main album, which held none for that account (carried: account, rating,
 --   updated_at): one still unchanged leaves the main album again when the songs go back;
--- - the reasons the pass and the user end a join with: the bonus album holds a user choice the main one lacks or
---   holds otherwise (choices_differ), the main album is gone (album_changed), the user took it apart (user_apart).
--- A record written or changed queues its albums for the pass. The main album index covers every state: the
--- songs of a join that ended are found by it. A bonus album row kept for a join is found by
+-- - the reasons the pass and the user end a join with: the main album is gone or holds none of its own songs
+--   (album_changed), the user took it apart (user_apart).
+-- A record written or changed queues its albums for the pass, and so does a join decided again while it is not
+-- applied (its songs changed since, or the two albums hold user choices that differ: the pass looks again). A
+-- main album removed or given another key queues the bonus albums joined to it. The main album index covers
+-- every state: the songs of a join that ended are found by it. A bonus album row kept for a join is found by
 -- album_bonus_joins_pkey (the empty-album retirement predicate).
 alter table library.album_bonus_joins add column if not exists id bigint generated always as identity;
--- jsonb-bound: per album (one album row's own fields)
-alter table library.album_bonus_joins add column if not exists bonus_album jsonb;
 alter table library.album_bonus_joins add column if not exists applied_at timestamptz;
 -- jsonb-bound: per account (one album rating each)
 alter table library.album_bonus_joins add column if not exists carried jsonb;
@@ -23,8 +21,7 @@ create unique index if not exists album_bonus_joins_id_idx on library.album_bonu
 
 alter table library.album_bonus_joins drop constraint if exists album_bonus_joins_reason_check;
 alter table library.album_bonus_joins add constraint album_bonus_joins_reason_check check (reason in (
-  'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'choices_differ', 'album_changed',
-  'user_apart'));
+  'uncertain_match', 'songs_overlap', 'not_on_one_edition', 'several_mains', 'album_changed', 'user_apart'));
 
 drop index if exists library.album_bonus_joins_main_idx;
 create index if not exists album_bonus_joins_main_album_idx on library.album_bonus_joins (library_id, main_album_key);
@@ -35,7 +32,8 @@ declare
   library_ids bigint[];
   album_keys text[];
 begin
-  -- A decision written or changed; the pass's own record of applying a join (bonus_album, applied_at) is not one.
+  -- A decision written or changed, or a join not applied decided again; the pass's own record of applying a
+  -- join (applied_at, carried) is neither.
   -- (A statement on the insert trigger cannot name old_rows, so each operation has its own.)
   if tg_op = 'INSERT' then
     select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
@@ -49,7 +47,8 @@ begin
     cross join lateral (values (rows.library_id, rows.bonus_album_key), (rows.library_id, rows.main_album_key),
                                (earlier.library_id, earlier.main_album_key)) changed(library_id, album_key)
     where (earlier.state, earlier.main_album_key, earlier.bonus_signature, earlier.main_signature)
-          is distinct from (rows.state, rows.main_album_key, rows.bonus_signature, rows.main_signature);
+          is distinct from (rows.state, rows.main_album_key, rows.bonus_signature, rows.main_signature)
+       or (rows.state = 'joined' and rows.applied_at is null and rows.decided_at is distinct from earlier.decided_at);
   end if;
   if album_keys is not null then
     perform library.queue_album_separation_families(library_ids, album_keys, false);
@@ -94,3 +93,23 @@ create trigger album_bonus_joins_queue_removed_mains after delete on library.loc
   execute function library.queue_album_bonus_joins_of_removed_mains();
 
 revoke all on function library.queue_album_bonus_joins_of_removed_mains() from public;
+
+-- The same for a main album given another key in place (a scan adopting its canonical key): per re-keyed row, one
+-- lookup by the key it had.
+create or replace function library.queue_album_bonus_joins_of_rekeyed_main()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  perform library.queue_album_separation_families(array_agg(joins.library_id), array_agg(joins.bonus_album_key), false)
+  from library.album_bonus_joins joins
+  where joins.library_id = old.library_id and joins.main_album_key = old.album_key and joins.applied_at is not null
+  having count(*) > 0;
+  return null;
+end
+$$;
+
+drop trigger if exists album_bonus_joins_queue_rekeyed_main on library.local_albums;
+create trigger album_bonus_joins_queue_rekeyed_main after update of album_key on library.local_albums
+  for each row when (old.album_key is distinct from new.album_key)
+  execute function library.queue_album_bonus_joins_of_rekeyed_main();
+
+revoke all on function library.queue_album_bonus_joins_of_rekeyed_main() from public;

@@ -60,12 +60,17 @@ _RELOCATED = "relocate"
 
 NOT_RECORDED = "This write is no longer recorded, so it cannot be undone."
 ALREADY_APART = "These bonus songs are already back on their own album."
+LIBRARY_BUSY = "The library is being updated. Try again in a moment."
 
 
 def parse_ref(value: object) -> tuple[str, list[int]] | None:
     """An entry's ``undo_ref`` as (kind, record ids), or None when it names none."""
     match = _REF.match(value) if isinstance(value, str) else None
-    return (match.group(1), [int(part) for part in match.group(2).split(",")]) if match else None
+    if not match:
+        return None
+    ids = [int(part) for part in match.group(2).split(",")]
+    # A bonus-only join is one record.
+    return None if match.group(1) == "bonus_join" and len(ids) != 1 else (match.group(1), ids)
 
 
 def ref(kind: str, ids) -> str | None:
@@ -629,7 +634,7 @@ class HistoryUndo:
             row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["ids"][0])}))
             if context is None or row is None:
                 connection.rollback()
-                return ALREADY_APART
+                return LIBRARY_BUSY if context is None else ALREADY_APART
             row = _mapping(row)
             songs = [str(path) for path in row["paths"] or []]
             changed = apply_bonus_joins(connection, library_id, [int(album_id) for album_id in row["album_ids"] or []])
@@ -644,12 +649,14 @@ class HistoryUndo:
                                                          context=context)
             except relations.RelationReconciliationRequired:
                 connection.rollback()
-                return "The library is being updated. Try again in a moment."
+                return LIBRARY_BUSY
             title = str(record["album"].get("album_title") or "")
             logged = append_params(history.entry(
                 "album_bonus_join_undo", album=record["album"], files=songs, count=len(songs),
-                message=f"{len(songs)} bonus songs are on {title} again, apart from the album they were joined to."
-                        " They are not joined again by themselves. No file was moved."),
+                message=(f"1 bonus song is on {title} again, apart from the album it was joined to. It is not"
+                         " joined again by itself. No file was moved.") if len(songs) == 1 else (
+                    f"{len(songs)} bonus songs are on {title} again, apart from the album they were joined to."
+                    " They are not joined again by themselves. No file was moved.")),
                 scope=history.scope(library_id=library_id, account_id=actor_account_id))
             connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
                                              "actor": actor_account_id, **logged})

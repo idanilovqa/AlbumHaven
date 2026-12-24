@@ -1,6 +1,7 @@
 """Size contract of the separation pass's bonus-only join step (album_bonus_join_apply.apply_bonus_joins) on real
 isolated PostgreSQL: one join and twenty, in a small and a large library. Its statements do not grow with the
-joins or the library, and the rows Postgres reads grow with the joins applied only, never with the library."""
+joins or the library, and the rows Postgres reads grow with the joins applied only, never with the library or
+the decisions it has stored (every other album holds one)."""
 from __future__ import annotations
 
 import os
@@ -37,6 +38,14 @@ def _library(connection, *, pairs: int, others: int):
                                           track_number, duration_seconds)
         select %(library_id)s, albums.id, %(artist_id)s, %(token)s || '-' || albums.id, 'Song', 1, 1, 180
         from albums""", {"library_id": library_id, "artist_id": artist_id, "token": token, "others": others})
+    # A stored decision for every other album too, as bonus album of its neighbour: the step reads the records of
+    # its own albums by key, whatever the library has stored.
+    connection.execute("""
+        insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, main_album_key,
+                                               bonus_track_ids, bonus_signature, main_signature)
+        select %(library_id)s, %(token)s || '::other ' || n, 'apart', 'songs_overlap',
+               %(token)s || '::other ' || (n %% %(others)s + 1), '{}', '', ''
+        from generate_series(1, %(others)s) n""", {"library_id": library_id, "token": token, "others": others})
     bonus_ids = []
     for index in range(pairs):
         ids = {}
@@ -59,6 +68,7 @@ def _library(connection, *, pairs: int, others: int):
         bonus_ids.append(bonus_id)
     connection.execute("analyze library.local_albums")
     connection.execute("analyze library.local_tracks")
+    connection.execute("analyze library.album_bonus_joins")
     return library_id, bonus_ids
 
 

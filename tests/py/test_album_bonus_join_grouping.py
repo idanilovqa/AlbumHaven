@@ -8,7 +8,7 @@ from music_app.services.library import build_albums_from_file_cache
 
 
 def _entry(folder, album, number, **extra):
-    path = f"C:/Music/{folder}/{number:02d}.flac"
+    path = f"/vessel-library/{folder}/{number:02d}.flac"
     return path, {"path": path, "mtime": 1.0, "size": 1, "album": album, "album_artist": "Vessel Choir",
                   "artist": "Vessel Choir", "title": f"{album} {number}", "track_number": number,
                   "disc_number": 1, "disc_number_raw": "1", "year": 2020, "duration_seconds": 100, **extra}

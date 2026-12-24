@@ -1,42 +1,50 @@
 """What the separation pass does with a stored bonus-only join (album_bonus_join_apply.bonus_join_steps): it joins
-the bonus songs to their main album while both sides are the songs decided and no user choice of the bonus album
-would be lost; a join whose main album is gone ends; songs of a join that ended go back to their own album."""
+the bonus songs to their main album while both sides are the songs decided and no user choice of either album
+would be lost; an applied join stands while its main album holds a song of its own; one whose main album is gone
+or holds none ends, and its songs go back to their own album unless their album tag names the album they are on;
+the songs of a join the user took apart go back."""
 from __future__ import annotations
 
-from music_app.services.album_bonus_join_apply import bonus_join_steps
-from music_app.services.album_bonus_joins import songs_signature
+from music_app.services.album_bonus_join_apply import Step, bonus_join_steps, songs_text
+from music_app.services.album_bonus_joins import set_joined_aside, songs_signature
 
 MAIN, BONUS = "vessel choir::solenium", "vessel choir::solenium extras"
 
 
-def _song(track_id, number, on):
+def _song(track_id, number, on, **more):
     return {"track_id": track_id, "title": f"Song {track_id}", "disc_number": 1, "track_number": number,
-            "duration_seconds": 200.0, "current_key": on}
+            "duration_seconds": 200.0, "current_key": on, "current_album_id": 7 if on == MAIN else 8,
+            "tag_names_album": False, **more}
 
 
 def _record(**changes):
     main = [_song(1, 1, MAIN), _song(2, 2, MAIN), _song(3, 3, MAIN)]
     bonus = [_song(11, 1, BONUS), _song(12, 2, BONUS)]
-    record = {"bonus_album_key": BONUS, "main_album_key": MAIN, "state": "joined", "reason": None,
+    record = {"bonus_album_key": BONUS, "main_album_key": MAIN, "state": "joined", "reason": None, "applied": False,
               "bonus_track_ids": [11, 12], "bonus_signature": songs_signature(bonus),
-              "main_signature": songs_signature(main), "main_exists": True, "bonus_songs": bonus,
-              "main_songs": main, "choices_differ": False}
+              "main_signature": songs_signature(main), "main_exists": True, "main_own_live": True,
+              "bonus_exists": True, "bonus_songs": bonus, "main_songs": main, "choices_differ": False}
     return {**record, **changes}
 
 
+def _applied(on=MAIN, **changes):
+    record = _record(applied=True, **changes)
+    record["bonus_songs"] = [{**song, "current_key": on, **changes.get("song", {})} for song in record["bonus_songs"]]
+    return record
+
+
 def test_a_decided_join_moves_the_bonus_songs_onto_the_main_album():
-    assert bonus_join_steps([_record()]) == [("join", BONUS, [11, 12], MAIN)]
+    assert bonus_join_steps([_record()]) == [Step("join", BONUS, (11, 12))]
 
 
-def test_a_join_already_applied_changes_nothing():
-    record = _record()
-    record["bonus_songs"] = [{**song, "current_key": MAIN} for song in record["bonus_songs"]]
+def test_an_applied_join_stands_while_its_main_album_holds_a_song_of_its_own():
+    assert bonus_join_steps([_applied()]) == []
+    # Its songs changed since: an applied join is not decided again, so it stands all the same.
+    assert bonus_join_steps([_applied(main_signature="other")]) == []
 
-    assert bonus_join_steps([record]) == []
 
-
-def test_differing_user_choices_keep_the_albums_apart():
-    assert bonus_join_steps([_record(choices_differ=True)]) == [("apart", BONUS, "choices_differ")]
+def test_differing_user_choices_leave_the_join_decided_and_not_applied():
+    assert bonus_join_steps([_record(choices_differ=True)]) == []
 
 
 def test_songs_changed_since_the_decision_wait_for_the_next_decision():
@@ -53,16 +61,50 @@ def test_a_bonus_song_gone_or_on_another_album_is_not_joined():
     assert bonus_join_steps([{**record, "bonus_songs": elsewhere}]) == []
 
 
-def test_a_join_whose_main_album_is_gone_ends():
-    assert bonus_join_steps([_record(main_exists=False, main_songs=[])]) == [("apart", BONUS, "album_changed")]
+def test_a_join_never_applied_whose_main_album_is_gone_ends():
+    assert bonus_join_steps([_record(main_exists=False, main_songs=[])]) == [
+        Step("apart", BONUS, (), "album_changed")]
 
 
-def test_the_songs_of_a_join_that_ended_go_back_to_their_own_album():
-    record = _record(state="apart", reason="user_apart")
-    record["bonus_songs"] = [{**song, "current_key": MAIN} for song in record["bonus_songs"]]
+def test_an_applied_join_whose_main_album_is_gone_ends_and_its_songs_go_back():
+    """The main album re-keyed in place: the songs are on another key and their tags still name the bonus album."""
+    renamed = "vessel choir::solenium (remaster)"
+    assert bonus_join_steps([_applied(on=renamed, main_exists=False)]) == [
+        Step("end", BONUS, (11, 12), "album_changed")]
 
-    assert bonus_join_steps([record]) == [("back", BONUS, [11, 12], MAIN)]
+
+def test_songs_whose_album_tag_names_the_album_they_are_on_stay_there():
+    """Edit Tags renamed the joined album: the bonus songs were retagged with it and are that album's songs now."""
+    record = _applied(on="vessel choir::solenium ii", main_exists=False, song={"tag_names_album": True})
+
+    assert bonus_join_steps([record]) == [Step("end", BONUS, (), "album_changed")]
+
+
+def test_an_applied_join_whose_main_album_holds_none_of_its_own_songs_ends():
+    """The main album's own files are gone: the bonus songs are their own album again."""
+    assert bonus_join_steps([_applied(main_own_live=False)]) == [Step("end", BONUS, (11, 12), "album_changed")]
+
+
+def test_the_songs_of_a_join_the_user_took_apart_go_back_to_their_own_album():
+    assert bonus_join_steps([_applied(state="apart", reason="user_apart")]) == [Step("back", BONUS, (11, 12))]
     assert bonus_join_steps([_record(state="apart", reason="songs_overlap")]) == []
+    # Without the bonus album's row there is no album to go back to.
+    assert bonus_join_steps([_applied(state="apart", reason="user_apart", bonus_exists=False)]) == []
+
+
+def test_one_song_is_one_bonus_song():
+    assert (songs_text(1), songs_text(2)) == ("1 bonus song", "2 bonus songs")
+
+
+def test_a_main_album_left_with_only_its_joined_songs_keeps_them_for_the_matcher():
+    """Its own files gone, nothing is set aside: the matcher is never handed an album without tracks."""
+    albums = [{"id": 5, "tracks": [{"id": 11}, {"id": 12}], "bonus_joins": [{"track_ids": [11, 12]}]},
+              {"id": 6, "tracks": [{"id": 1}, {"id": 11}], "bonus_joins": [{"track_ids": [11]}]}]
+
+    aside = set_joined_aside(albums)
+
+    assert [track["id"] for track in albums[0]["tracks"]] == [11, 12] and 5 not in aside
+    assert [track["id"] for track in albums[1]["tracks"]] == [1] and [song["id"] for song in aside[6][0]] == [11]
 
 
 def test_the_join_triggers_name_no_table_old_or_new():

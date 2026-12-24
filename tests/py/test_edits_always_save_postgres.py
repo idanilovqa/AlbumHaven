@@ -650,18 +650,14 @@ def _counting_adapter(fixture):
         def execute(self, sql, *args, **kwargs):
             statement = " ".join(str(sql).split())
             counted.append(statement[:80])
-            try:
-                before = self._inventory_rows_read()
-            except Exception:
-                before = None
+            # Both reads run in the statement's own transaction, where its counts are visible at once. A
+            # failing read fails the test here, with its own error: swallowed, it would leave that
+            # transaction aborted and the save failing later under another name.
+            before = self._inventory_rows_read()
             cursor = self._connection.execute(sql, *args, **kwargs)
-            if before is not None:
-                try:
-                    read = self._inventory_rows_read() - before
-                except Exception:
-                    read = 0
-                if read >= 20:
-                    counted.heavy.append((int(read), f"{_app_caller()} | {statement[:200]}"))
+            read = self._inventory_rows_read() - before
+            if read >= 20:
+                counted.heavy.append((int(read), f"{_app_caller()} | {statement[:200]}"))
             return cursor
 
     class Counted(list):

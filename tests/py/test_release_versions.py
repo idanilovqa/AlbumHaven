@@ -7,7 +7,7 @@ from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_correction_kinds import compare_album
 from music_app.services.musicbrainz_discogs_fallback import release_by_lengths
 from music_app.services.musicbrainz_release_identity import (
-    _is_another_part, _is_another_version_s_disc, _release_or_disc)
+    _is_another_part, _is_another_version, _is_another_version_s_disc, _release_or_disc)
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words)
@@ -182,14 +182,44 @@ def test_the_comparison_keeps_version_words_and_parts_and_applies_the_rest():
     assert changes == {("title", 1): "Copper Lantern (Live)"}
 
 
-def test_a_vocal_song_gains_no_instrumental_note():
-    listed = [*SONGS[:3], "Paper Lighthouse (instrumental)"]
-    assert _changes("Lantern Gate", "Lantern Gate", [*SONGS[:3], "Paper Lighthose"], listed) == {
-        ("title", 4): "Paper Lighthouse"}
-    assert _changes("Lantern Gate", "Lantern Gate", SONGS, listed) == {}
-    # The files of an album titled as instrumental are that take.
-    assert _changes("Lantern Gate: Instrumentals", "Lantern Gate: Instrumentals", SONGS, listed) == {
-        ("title", 4): "Paper Lighthouse (instrumental)"}
+@pytest.mark.parametrize("word", ["live", "demo", "acoustic", "remix", "instrumental"])
+def test_a_title_gains_the_version_the_release_names_and_never_loses_its_own(word):
+    marked = [*SONGS[:3], f"Paper Lighthouse ({word})"]
+    assert _changes("Lantern Gate", "Lantern Gate", SONGS, marked) == {("title", 4): f"Paper Lighthouse ({word})"}
+    assert _changes("Lantern Gate", "Lantern Gate", marked, SONGS) == {}
+
+
+def test_a_live_song_pairs_with_the_plain_one_only_while_their_lengths_agree():
+    files, listed = _files([*SONGS[:3], "Paper Lighthouse (Live)"]), _listed()
+
+    def paired(tracks, **release):
+        return [item["track_number"] for item in pair_tracks(files, {"media": [{"position": 1, "tracks": tracks}], **release})["pairing"]]
+
+    longer = [*listed[:3], {**listed[3], "length": listed[3]["length"] + 20_000}]
+    assert paired(listed) == [1, 2, 3, 4] and paired(longer) == [1, 2, 3]
+    # On a live release every song is live, whether its title says so or not.
+    assert paired(longer, title="Lantern Gate (live)") == [1, 2, 3, 4]
+
+
+@pytest.mark.parametrize(("title", "songs", "release", "group", "signals", "refused"), [
+    ("Lantern Gate (Live)", SONGS, {}, {}, ["track_list"], True),
+    ("Lantern Gate", [f"{song} (Demo)" for song in SONGS], {}, {}, ["track_list"], True),
+    ("Lantern Gate (Live)", SONGS, {}, {}, ["track_list", "durations"], False),
+    ("Lantern Gate (Live)", SONGS, {}, {"secondary_types": ["Live"]}, ["track_list"], False),
+    ("Lantern Gate (Acoustic)", SONGS, {"disambiguation": "acoustic"}, {}, ["track_list"], False),
+    ("Lantern Gate", [*SONGS[:3], "Paper Lighthouse (Live)"], {}, {}, ["track_list"], False)])
+def test_a_whole_album_of_other_versions_is_not_the_plain_album(title, songs, release, group, signals, refused):
+    album = {"title": title, "tracks": _files(songs)}
+    found = {"title": "Lantern Gate", "media": [{"position": 1, "tracks": _listed()}], **release}
+    assert _is_another_version(album, {"signals": signals}, found, {"title": "Lantern Gate", **group}) is refused
+
+
+def test_no_tag_loses_an_accent():
+    bare = {"release_credit": "Ada North", "release_credit_parts": [{"name": "Ada North"}]}
+    assert _changes("Lantern Gâte", "Lantern Gate", ["Copper Läntern", *SONGS[1:]], SONGS) == {}
+    assert _changes("Lantern Gate", "Lantern Gâte", ["Copper Läntrn", *SONGS[1:]], ["Copper Lantern", *SONGS[1:]]) == {
+        ("album", 0): "Lantern Gâte", ("title", 1): "Copper Lantern"}
+    assert _changes("Harbour", "Harbour", SONGS, SONGS, artist_name="Áda North", **bare) == {}
 
 
 def test_the_comparison_takes_only_the_capitals_the_language_writes():

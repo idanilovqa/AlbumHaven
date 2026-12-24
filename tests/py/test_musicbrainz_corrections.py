@@ -605,6 +605,21 @@ def test_0493_only_inserts_jobs_marks_and_its_run_for_rules_version_13():
     assert "'rules-13'" in code and COMPARE_RULES_VERSION >= 13
 
 
+def test_the_original_year_applies_when_only_the_release_group_is_known():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    year = {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "2004", "proposed_value": "1998",
+            "kind": "original_year", "extra": False}
+    row = {"album_key": "ember", "title": "Ember", "artist_name": "Ada North", "proposals": [year], "tracks": []}
+    modes = lambda state, **more: [(item["field"], item["mode"]) for item in compare_stored_album(
+        {**row, "state": state, **more})["rows"]]
+    assert modes("release_group") == [("year", "auto")]
+    # A Discogs release found for it, uncertain itself, changes nothing about the group's year.
+    found = {"discogs_release_id": 7, "discogs_title": "Embers", "discogs_artists": [], "discogs_tracks": []}
+    assert dict(modes("release_group", **found)) == {"year": "auto", "album": "review"}
+    assert dict(modes(None, **found))["year"] == "review"
+
+
 def test_the_queue_says_how_far_a_refresh_of_every_compared_album_is_from_the_settings_read():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)

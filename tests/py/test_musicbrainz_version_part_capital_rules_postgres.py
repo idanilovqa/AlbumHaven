@@ -45,6 +45,8 @@ def _run(setup_url, *statements):
     ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-cedar-1'", 1),
     ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-harbor-1'", 0),
     ("update integration.musicbrainz_releases set disambiguation = 'instrumental'", 1),
+    ("update library.local_albums set title = 'Amber Cedar (Live)' where album_key = 'rel-cedar'", 1),
+    ("update library.local_tracks set title = 'Harbour' where track_key = 'rel-cedar-1'", 0),
 ])
 def test_only_a_certain_match_the_new_rules_can_change_is_queued(decided, change, queued):
     assert _run(decided, (change,)) == (queued, [], (0, False))
@@ -55,7 +57,10 @@ def test_only_a_certain_match_the_new_rules_can_change_is_queued(decided, change
     ("musicbrainz", "title", "Keys to the Harbour", "Keys To The Harbour", "case", True),
     ("musicbrainz", "title", "Shore (Live)", "Shore (live)", "case", False),
     ("discogs", "title", "Shore (Live)", "Shore (live)", "case", True),
-    ("musicbrainz", "title", "Shore", "Shore (instrumental)", "track_title", True),
+    ("musicbrainz", "title", "Shore", "Shore (instrumental)", "edition_suffix", False),
+    ("musicbrainz", "artist", "Björn Vale", "Bjorn Vale", "accents", True),
+    ("musicbrainz", "artist", "Bjorn Vale", "Björn Vale", "accents", False),
+    ("musicbrainz", "title", "Зелёный мыс", "Зеленый мыс", "accents", True),
     ("musicbrainz", "title", "Тихая гавань", "Тихая Гавань", "case", True),
     ("musicbrainz", "title", "Тихая Гавань", "Тихая гавань", "case", False),
     ("musicbrainz", "title", "Quiet Harbour", "QUIET HARBOUR", "case", True),
@@ -77,3 +82,19 @@ def test_only_an_album_with_a_row_against_the_rules_is_marked(decided, source, f
          " proposed_value, kind, mode) select library_id, album_key, %s, %s, %s, %s, 'auto'"
          f" from library.local_albums {key}", (field, current, proposed, kind)))
     assert found == (0, ["rel-cedar"] if marked else [], (int(marked), marked))
+
+
+@pytest.mark.parametrize(("state", "marked"), [("release_group", ["rel-cedar"]), ("release", [])])
+def test_a_waiting_original_year_is_marked_only_for_a_release_group_alone(decided, state, marked):
+    key = "where album_key = 'rel-cedar'"
+    assert _run(
+        decided,
+        (f"update library.local_album_musicbrainz_releases set state = %s, release_mbid = case when %s = 'release'"
+         f" then release_mbid end {key}", (state, state)),
+        (f"delete from library.local_album_musicbrainz_correction_rows {key}",),
+        ("insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature, correction_count,"
+         f" computed_at) select library_id, album_key, 's', 1, now() from library.local_albums {key}"
+         " on conflict (library_id, album_key) do nothing",),
+        ("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, current_value,"
+         " proposed_value, kind, mode) select library_id, album_key, 'year', '1994', '1977', 'original_year', 'review'"
+         f" from library.local_albums {key}",))[1] == marked

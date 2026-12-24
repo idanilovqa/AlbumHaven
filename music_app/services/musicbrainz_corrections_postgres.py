@@ -82,7 +82,8 @@ DECISIONS = frozenset({"undone", "approved"})
 # album's title, year and album artist are corrected together by the match's stored certainty, and a title keeps its
 # own wording where the source's would end inside its bracket (0489 marks every compared album once); 13, a title
 # keeps its version words and part number (release_versions.py) and takes only the capitals its language writes
-# (title_capitals.py; 0493 marks the albums with such a row).
+# (title_capitals.py), no tag loses an accent, and a known release group's original year applies (0493 marks the
+# albums with such a row).
 COMPARE_RULES_VERSION = 13
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
@@ -1541,13 +1542,14 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
                                  "approved": approved, "artist_name": row.get("artist_name"),
+                                 "group_known": row.get("state") == "release_group",
                                  "artist_rename": rename and {**rename, "tracks": _json(row.get("tracks")) or []}}),
                 "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
         remote = discogs_remote({"title": row.get("discogs_title"), "tracks": _json(row.get("discogs_tracks")),
                                  "artists": _json(row.get("discogs_artists"))})
         # A release group's original year still holds (the matcher's own year proposal).
-        local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
+        local = {"group_known": row.get("state") == "release_group", "pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
                  "proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                if proposal.get("field") == "year"]}
     else:

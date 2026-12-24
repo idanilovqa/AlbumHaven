@@ -1,12 +1,14 @@
 -- depends on: 0456_add_musicbrainz_correction_refresh_runs.sql
 -- MusicBrainz Delivery 2: release rules version 14 and compare rules version 13 reach the albums they can change.
 --
--- 1. An instrumental take never matches the vocal one and a numbered part needs its number on the release. The
---    idle sweep makes the less than certain decisions again by their version; the certain ones these two rules can
---    change are queued here, one album-release job per artist (or per album without one), never over an active job.
--- 2. A title keeps the words naming its version and its part number, and takes only the capitals its language
---    writes. Only an album with a stored row that breaks one of these is marked to be compared again, as one run
---    per library (0456), so the Edits Queue shows how far it is.
+-- 1. An instrumental take never matches the vocal one, an album of live, remixed, demo or acoustic versions never
+--    the plain album, and a numbered part needs its number on the release. The idle sweep makes the less than
+--    certain decisions again by their version; the certain ones these rules can change are queued here, one
+--    album-release job per artist (or per album without one), never over an active job.
+-- 2. A title keeps the words naming its version and its part number and takes only the capitals its language
+--    writes, no tag loses an accent, and a known release group's original year applies. Only an album with a stored
+--    row that breaks one of these is marked to be compared again, as one run per library (0456), so the Edits Queue
+--    shows how far it is.
 -- Data only: jobs, marks and run rows are inserted; no decision, correction row or tag is changed here.
 
 create temporary table rechecked_albums on commit drop as
@@ -25,6 +27,16 @@ where decision.decision_source = 'automatic' and decision.state = 'release'
              <> lower(regexp_replace(coalesce(releases.title, ''), '[^[:alnum:]]+', '', 'g'))
            and albums.title ~* ('\m(vol|volume|part|pt|chapter|book|episode|act|season|том|часть|ч|выпуск)\M'
              || '|\m([0-9]{1,2}|[ivx]{2,5}|one|two|three|four|five|six|seven|eight|nine|ten)\M\s*($|[:(\[]|\s[-–—]\s)'))
+       -- Live, remixed, demo or acoustic versions: an album of them decided without agreeing lengths, or a song whose
+       -- length differs from the one it is paired with.
+       or ((not 'durations' = any(decision.signals)
+            or exists (select 1 from jsonb_array_elements(decision.track_pairing) pairs(pair)
+                       where abs((pairs.pair ->> 'length_delta_s')::numeric) > 3))
+           and (concat_ws(' ', albums.title, releases.media::text)
+                  ~* '\m(live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged|концерт\w*|ремикс\w*|демо|акуст\w*)\M'
+                or exists (select 1 from library.local_tracks tracks
+                           where tracks.library_id = albums.library_id and tracks.album_id = albums.id and tracks.title
+                             ~* '\m(live|concert|(re)?mix(es|ed)?|demos?|acoustic|unplugged|концерт\w*|ремикс\w*|демо|акуст\w*)\M')))
        -- One disc whose title's year the release may lack.
        or (decision.disc_position is not null and albums.title ~ '\m(19|20)[0-9]{2}\M'));
 
@@ -61,12 +73,20 @@ begin
       on corrections.library_id = stored.library_id and corrections.album_key = stored.album_key
     join library.local_albums albums
       on albums.library_id = stored.library_id and albums.album_key = stored.album_key
-    where stored.library_id = library
-      and stored.field in ('album', 'album_artist', 'title', 'artist')
+    where stored.library_id = library and (
+      -- The original year of an album known by its release group alone, still waiting.
+      stored.field = 'year' and stored.mode = 'review' and exists (
+        select 1 from library.local_album_musicbrainz_releases decision
+        where decision.library_id = stored.library_id and decision.album_key = stored.album_key
+          and decision.state = 'release_group')
+      or stored.field in ('album', 'album_artist', 'title', 'artist')
       and stored.kind not in ('placeholder', 'sequence_title', 'suite_part', 'artist_rename')
       and (
+        -- An accent the new value leaves out.
+        length(regexp_replace(stored.current_value, '[^À-ÖØ-öø-žёЁ]', '', 'g'))
+          > length(regexp_replace(stored.proposed_value, '[^À-ÖØ-öø-žёЁ]', '', 'g'))
         -- Discogs changing capitals alone, or a title written in capitals whole.
-        (corrections.source = 'discogs' and stored.kind in ('case', 'case_spacing'))
+        or (corrections.source = 'discogs' and stored.kind in ('case', 'case_spacing'))
         or (stored.field in ('album', 'title') and (
           (stored.proposed_value = upper(stored.proposed_value) and stored.current_value <> upper(stored.current_value))
           -- A word that names the version, or a number, that the new title no longer has.
@@ -76,9 +96,6 @@ begin
               and stored.kind not in ('case', 'spacing', 'case_spacing', 'punctuation', 'accents'))
           or (stored.current_value ~* '\m([0-9]{1,2}|[ivx]{1,5}|one|two|three|four|five|six|seven|eight|nine|ten)\M'
               and stored.kind not in ('case', 'spacing', 'case_spacing', 'punctuation', 'accents'))
-          -- A word that says the song is instrumental that only the new title has.
-          or (stored.proposed_value ~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M'
-              and stored.current_value !~* '\m(instrumentals?|instr?|karaoke|инструментал\w*|инстр)\M')
           -- A word recased against its language: a small English word or a Cyrillic one raised, or by Discogs another
           -- lowered (MusicBrainz lowers by its own guideline).
           or exists (
@@ -89,7 +106,7 @@ begin
             where (left(own.word, 1) = lower(left(own.word, 1)) and left(new.word, 1) <> lower(left(new.word, 1))
                    and own.word ~ '^((a|an|the|and|but|or|nor|as|at|by|for|in|of|on|to|via|per)$|[а-яё])')
                or (left(own.word, 1) <> lower(left(own.word, 1)) and new.word ~ '^[a-z]'
-                   and corrections.source = 'discogs')))));
+                   and corrections.source = 'discogs'))))));
     get diagnostics marked = row_count;
     update library.musicbrainz_correction_refresh_runs
     set total_albums = marked, completed_at = case when marked = 0 then now() end

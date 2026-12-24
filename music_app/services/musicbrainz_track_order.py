@@ -55,7 +55,8 @@ from music_app.services.musicbrainz_evidence import (
     work_titles,
 )
 from music_app.services.musicbrainz_musical_keys import keys_differ
-from music_app.services.release_versions import holds_other_take, marked_files, may_pair, mostly_other_recordings
+from music_app.services.release_versions import (
+    holds_other_take, marked_files, may_pair, mostly_other_recordings, one_sided_performance, whole_performance)
 from music_app.services.track_transliteration import romaji_reads_as
 from music_app.services.tracklist_sections import local_disc_number, local_discs, untagged_disc
 
@@ -227,17 +228,21 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     (``disc_number``, ``track_number``), and ``unconfirmed`` lists such files. ``cause``: why a
     reordered album differs (``_order_cause``)."""
     remote = _flat_remote(release)
+    whole = whole_performance(local_tracks) | whole_performance(remote, *(
+        source.get(key) for source in (release, *(release.get("media") or ())) if isinstance(source, dict)
+        for key in ("title", "disambiguation")))
 
     def same_take(index: int, other: int) -> bool:
-        """An instrumental song and a vocal one never pair, but where one side may only have left the word out: their
-        lengths do not disagree and the release holds no other take of the song."""
+        """A version (live, demo, instrumental) one title alone names may only have been left out of the other: the
+        songs pair unless their lengths disagree or, for an instrumental, the release holds the other take too."""
         local, listed = local_tracks[index], remote[other]
-        if may_pair(local, listed):
+        either_take = may_pair(local, listed)
+        if either_take and not one_sided_performance(local, listed, whole):
             return True
         difference = _difference(local, listed)
         return (difference is None or abs(difference) <= max(
             _LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * float(listed["length"]) / 1000)) \
-            and not holds_other_take(remote, listed)
+            and (either_take or not holds_other_take(remote, listed))
 
     works = work_titles(track.get("title") for track in remote) | work_titles(
         track.get("title") for track in local_tracks)

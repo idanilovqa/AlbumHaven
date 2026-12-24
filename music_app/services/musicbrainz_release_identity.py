@@ -87,7 +87,7 @@ from music_app.services.musicbrainz_track_order import (
     same_tracklist,
     track_length_agrees,
 )
-from music_app.services.release_versions import marked_files, names_another_part
+from music_app.services.release_versions import is_other_performance, marked_files, names_another_part
 from music_app.services.track_transliteration import needs_transliteration, transliteration_media
 from music_app.services.tracklist_sections import (
     discogs_sections,
@@ -710,6 +710,12 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
             continue
         release = _choose_edition(album, result, release, mirror, releases, asked, names,
                                   original_year=year_of(group.get("first_release_date")))
+        if _is_another_version(album, result, release, group):
+            # The plain album's group is no more this album than its release is.
+            refused = _unresolved(album, "title_only")
+            result.clear()
+            result.update(refused)
+            continue
         if _is_another_part(album, result, release, group) or _is_another_version_s_disc(album, result, release, group):
             # The group named like the album stays its group; no release of it is the album.
             grouped = title_agreement(album.get("title"), group.get("title"), names)
@@ -785,6 +791,19 @@ def _is_another_part(album: dict[str, object], result: dict[str, object], releas
     return names_another_part(album.get("title"), [
         release.get("title"), release.get("disambiguation"), group.get("title"), *discs, *series],
         disc=disc, release_title=release.get("title"))
+
+
+def _is_another_version(album: dict[str, object], result: dict[str, object], release: dict[str, object],
+                        group: dict[str, object]) -> bool:
+    """Whether an album whole of live, remixed, demo or acoustic versions is decided, without agreeing lengths, to a
+    release that is none."""
+    if "durations" in result["signals"]:
+        return False
+    disc = result.get("disc_position")
+    media = [medium for medium in release.get("media") or [] if disc in (None, int(medium.get("position") or 0))]
+    return is_other_performance(album, [track for medium in media for track in medium.get("tracks") or []],
+                                release.get("title"), release.get("disambiguation"), group.get("title"),
+                                *(group.get("secondary_types") or ()), *(medium.get("title") for medium in media))
 
 
 def _is_another_version_s_disc(album: dict[str, object], result: dict[str, object], release: dict[str, object],

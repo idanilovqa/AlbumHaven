@@ -81,16 +81,6 @@ def holds_other_take(remote_tracks: Iterable[Mapping[str, object]], remote: Mapp
     return any(is_instrumental(other) != take and _song_named(other.get("title")) == song for other in remote_tracks)
 
 
-def without_added_take(current: object, proposed: str) -> str | None:
-    """``proposed`` without the instrumental note the old title of a vocal song lacks; None where the word is part
-    of the name itself."""
-    if names_instrumental(current) or not names_instrumental(proposed):
-        return proposed
-    text = _BRACKETED.sub(lambda bracket: "" if names_instrumental(bracket.group()) else bracket.group(), proposed)
-    text = " ".join(text.split())
-    return text if text and not names_instrumental(text) else None
-
-
 def mostly_other_recordings(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """Whether more than half of the songs that could pair by count cannot, one side's being instrumental."""
     ours, theirs = (Counter(map(is_instrumental, tracks)) for tracks in (local_tracks, remote_tracks))
@@ -213,3 +203,31 @@ def with_version_words(current: object, proposed: str) -> str | None:
     if dash and not brackets and lost <= _versions_named(text[dash[-1].end():]):
         return proposed + text[dash[-1].start():]
     return None
+
+
+# The versions whose songs are other performances or mixes of the plain ones, under the same titles.
+_OTHER_PERFORMANCES = frozenset({"live", "remix", "demo", "acoustic"})
+
+
+def _performances(*titles: object) -> set[str]:
+    return set().union(*map(_versions_named, titles)) & _OTHER_PERFORMANCES
+
+
+def whole_performance(tracks: Iterable[Mapping[str, object]], *names: object) -> set[str]:
+    """The versions ("live", "remix", "demo", "acoustic") an album or release is whole: named by its own ``names``
+    or by more than half of its tracks."""
+    songs = list(tracks)
+    named = Counter(kind for track in songs for kind in _performances(track.get("title")))
+    return _performances(*names) | {kind for kind, count in named.items() if 2 * count > len(songs)}
+
+
+def is_other_performance(album: Mapping[str, object], tracks: Iterable[Mapping[str, object]], *names: object) -> bool:
+    """Whether an album whole of live, remixed, demo or acoustic versions meets a release that says so nowhere: the
+    plain album, whose songs share their titles."""
+    ours = whole_performance(album.get("tracks") or (), album.get("title"))
+    return bool(ours) and not ours & whole_performance(tracks, *names)
+
+
+def one_sided_performance(local: Mapping[str, object], remote: Mapping[str, object], whole: set[str]) -> bool:
+    """Whether one title alone names a live, remix, demo or acoustic version that its album is not ``whole`` of."""
+    return bool((_performances(local.get("title")) ^ _performances(remote.get("title"))) - whole)

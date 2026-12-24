@@ -1,4 +1,5 @@
-"""Which capital letters of a source's title a tag takes: those the title's language writes.
+"""Which capital letters of a source's title a tag takes: those the title's language writes; and which accents it
+keeps: all its own.
 
 A program cannot know every name, so a rule judges only what it can: Cyrillic titles capitalise the first word and
 names, English titles every word but the small ones. A word whose proposed capital breaks its language's rule keeps
@@ -82,6 +83,28 @@ def settled_capitals(current: object, proposed: str, language: str | None, *, tr
                 settled += proposed[end:word.start()], own
                 end = word.end()
     return "".join(settled) + proposed[end:]
+
+
+def with_accents(current: object, proposed: str) -> str:
+    """``proposed`` with each accent the tag writes where the source has the bare letter ("Björn" for "Bjorn", "ё" for
+    "е"): leaving accents out is a lack of the source. An accent the source adds or writes otherwise is its own."""
+    current, proposed = (unicodedata.normalize("NFC", str(text or "")) for text in (current, proposed))
+    tag, words = list(_WORD.finditer(current)), list(_WORD.finditer(proposed))
+    matching = SequenceMatcher(None, [_folded(word) for word in tag], [_folded(word) for word in words], autojunk=False)
+    letters = list(proposed)
+    for block in matching.get_matching_blocks():
+        for ours, theirs in zip(tag[block.a:block.a + block.size], words[block.b:block.b + block.size]):
+            if len(ours.group()) == len(theirs.group()):
+                for place, (own, bare) in enumerate(zip(ours.group(), theirs.group()), start=theirs.start()):
+                    if _without_accent(own).casefold() == bare.casefold() != own.casefold():
+                        letters[place] = own.upper() if bare.isupper() else own.lower()
+    return "".join(letters)
+
+
+def _without_accent(letter: str) -> str:
+    """A Latin or Greek letter, or "ё", without its accents; every other letter ("й", "が") is one of its own."""
+    base = unicodedata.normalize("NFD", letter)[0]
+    return base if letter in "ёЁ" or unicodedata.name(base, "").startswith(("LATIN", "GREEK")) else letter
 
 
 def _folded(word: re.Match[str]) -> str:

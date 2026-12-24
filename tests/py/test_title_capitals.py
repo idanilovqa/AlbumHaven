@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from music_app.services.title_capitals import settled_capitals, title_language, voted_language
+from music_app.services.title_capitals import settled_capitals, title_language, voted_language, with_accents
 
 
 @pytest.mark.parametrize(("tag", "source", "taken"), [
@@ -69,3 +69,11 @@ def test_a_title_s_own_words_name_its_language_before_its_album_s():
     assert title_language("Les bateaux et la mer", album) == "fr"
     assert title_language("Tystnaden är här", album) != "en" and title_language("Étoile", album) is None
     assert voted_language(["Copper Lantern"]) is None
+
+
+@pytest.mark.parametrize(("tag", "source", "kept"), [
+    ("Björn", "Bjorn", "Björn"), ("björn", "Bjorn", "Björn"), ("Bjorn", "Björn", "Björn"), ("Étoile", "ETOILE", "ÉTOILE"),
+    ("Зелёный мыс", "Зеленый мыс", "Зелёный мыс"), ("Мой", "Мои", "Мои"), ("Élan", "Èlan", "Èlan"),
+    ("が", "か", "か"), ("Läntern (Live)", "The Lantern", "The Läntern")])
+def test_an_accent_the_source_leaves_out_stays(tag, source, kept):
+    assert with_accents(tag, source) == kept

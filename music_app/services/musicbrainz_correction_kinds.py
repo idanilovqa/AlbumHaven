@@ -21,13 +21,12 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
-from music_app.services.release_versions import (
-    album_loses_part, is_instrumental, marked_files, song_loses_part, with_version_words, without_added_take)
+from music_app.services.release_versions import album_loses_part, song_loses_part, with_version_words
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
     suite_heads, suite_key, suite_name_in, suite_title)
 from music_app.services.suite_titles import fold as suite_fold
-from music_app.services.title_capitals import settled_capitals, title_language, voted_language
+from music_app.services.title_capitals import settled_capitals, title_language, voted_language, with_accents
 from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
@@ -536,15 +535,13 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
 
 
 def _settled_text(field: str, current: object, proposed: str, language: str | None, *, trusted: bool,
-                  suite: bool, vocal: bool) -> str | None:
+                  suite: bool) -> str | None:
     """A proposed title keeps the tag's version words ("(live)") and part number, and takes only the capitals its
-    language writes (``language``: its album's); a ``vocal`` song gains no "(instrumental)"; a name takes the capitals
-    of a ``trusted`` source alone. None for no change."""
+    language writes (``language``: its album's); a name takes the capitals of a ``trusted`` source alone. No tag loses
+    an accent the source left out. None for no change."""
     titled = field in ("album", "title")
     if titled and not _placeholder(field, str(current or "")):
         kept = with_version_words(current, proposed)
-        if kept is not None and vocal:
-            kept = without_added_take(current, kept)
         if kept is None or not suite and (
                 album_loses_part if field == "album" else song_loses_part)(current, kept):
             return None
@@ -553,7 +550,7 @@ def _settled_text(field: str, current: object, proposed: str, language: str | No
         # A plain title tagged without one capital, in no language known: any capitals are better than none.
         if language is None and str(current or "").islower() and proposed.isascii():
             language = "en"
-    return settled_capitals(current, proposed, language if titled else None, trusted=trusted)
+    return settled_capitals(current, with_accents(current, proposed), language if titled else None, trusted=trusted)
 
 
 def _bracket_depths(title: object) -> list[int]:
@@ -863,10 +860,6 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     shared = shared_places(album)
     untagged = untagged_disc([local.get("disc_number") for local in album.get("tracks") or ()])
 
-    # The files that say they are no instrumental take: neither their title nor the album's does, and it is held once.
-    vocal = {id(track) for track, marked in zip(
-        album.get("tracks") or (), marked_files(album.get("tracks") or (), album.get("title")))
-        if is_instrumental(marked) is False}
     language = voted_language(track.get("title") for tracks in (
         album.get("tracks") or (), *(medium.get("tracks") or () for medium in album.get("media") or ())) for track in tracks)
 
@@ -896,8 +889,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if kind is None:
                 proposed = _proposed_value(field, current, proposed, album, remote, local, suite=suite)
                 if proposed is not None and field in _TAG_FIELDS:
-                    proposed = _settled_text(field, current, proposed, language, trusted=trusted, suite=suite,
-                                             vocal=id(local) in vocal)
+                    proposed = _settled_text(field, current, proposed, language, trusted=trusted, suite=suite)
                 if proposed is None:
                     return
                 change = (field, disc, track, str(current or ""), proposed)
@@ -1057,7 +1049,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         kept = row.pop("kept")
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
-            row["mode"] = "auto" if certain and not review_whole and not kept else "review"
+            # The original year is the release group's: known, it needs no certain release.
+            row["mode"] = "auto" if (certain or row["field"] == "year" and album.get("group_known")) \
+                and not review_whole and not kept else "review"
         else:
             row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year

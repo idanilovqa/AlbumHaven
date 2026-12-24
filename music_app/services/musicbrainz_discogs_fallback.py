@@ -41,7 +41,7 @@ from music_app.services.musicbrainz_track_order import (
     release_signals,
 )
 from music_app.services.release_versions import (
-    is_instrumental, marked_files, mostly_other_recordings, names_another_part)
+    is_instrumental, is_other_performance, marked_files, mostly_other_recordings, names_another_part)
 from music_app.services.tracklist_sections import discogs_sections, local_discs
 
 _MAX_ARTISTS = 3
@@ -190,6 +190,9 @@ def _certain_album(album, agreement, release, year) -> dict[str, object] | None:
         if _another_part(album, release, disc):
             continue
         signals = release_signals(album, {"first_release_date": year, "tracks": tracks})
+        if "durations" not in signals and is_other_performance(album, tracks, release["title"], *{
+                track.get("section") for track in tracks}):
+            continue
         # A few files that are the whole release, each several of its tracks, are named as no song: the exact title decides.
         if album_level(agreement, signals) == "strong" and _CERTAIN <= signals \
                 or RELEASE_IN_SEVERAL_FILES in signals and agreement == "exact":

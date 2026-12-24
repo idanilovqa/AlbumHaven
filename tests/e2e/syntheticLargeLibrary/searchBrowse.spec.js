@@ -318,6 +318,33 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
     });
 
     searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      SEARCH_BROWSE_BUDGET.metricId,
+      'searchBrowseReadyMs',
+      expectTimingBudget(
+        expect.soft,
+        searchReadyMs,
+        SEARCH_BROWSE_BUDGET,
+        'Normal search committed-query readiness',
+      ),
+    );
+    await searchBrowseFocusedLocalReport.recordTimingCheckpoint({
+      key: 'search-browse-populated',
+      label: 'Matching gallery and visible covers ready',
+      timingMs: searchPopulatedReadyMs,
+      details: { query: searchQuery, expectedAlbum: expectedAlbums[0] },
+    });
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
+      SEARCH_POPULATED_BUDGET.metricId,
+      'searchPopulatedReadyMs',
+      expectTimingBudget(
+        expect.soft,
+        searchPopulatedReadyMs,
+        SEARCH_POPULATED_BUDGET,
+        'Search matching album and visible artwork readiness',
+      ),
+    );
+    // After the two rows above: the published page shows a report's first row.
+    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
       FIRST_USE_AUTO_SELECTION_BUDGET.metricId,
       'firstUseSearchAutoSelectionMs',
       expectTimingBudget(
@@ -355,33 +382,6 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
         warmSearchGalleryReadyMs,
         REPEATED_GALLERY_BUDGET,
         'Repeated search structurally correct gallery readiness',
-      ),
-    );
-
-    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
-      SEARCH_BROWSE_BUDGET.metricId,
-      'searchBrowseReadyMs',
-      expectTimingBudget(
-        expect.soft,
-        searchReadyMs,
-        SEARCH_BROWSE_BUDGET,
-        'Normal search committed-query readiness',
-      ),
-    );
-    await searchBrowseFocusedLocalReport.recordTimingCheckpoint({
-      key: 'search-browse-populated',
-      label: 'Matching gallery and visible covers ready',
-      timingMs: searchPopulatedReadyMs,
-      details: { query: searchQuery, expectedAlbum: expectedAlbums[0] },
-    });
-    searchBrowseFocusedLocalReport.recordTerminalTimingOutcome(
-      SEARCH_POPULATED_BUDGET.metricId,
-      'searchPopulatedReadyMs',
-      expectTimingBudget(
-        expect.soft,
-        searchPopulatedReadyMs,
-        SEARCH_POPULATED_BUDGET,
-        'Search matching album and visible artwork readiness',
       ),
     );
     searchBrowseFocusedLocalReport.recordContractCompletion();

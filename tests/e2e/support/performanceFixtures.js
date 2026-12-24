@@ -1423,12 +1423,12 @@ export const test = base.extend({
       intro: 'This synthetic performance report captures the visible search UI flow through the selected library_browse repository after choosing a query from the root sidebar. It is a focused seam checkpoint inside the broader synthetic performance suite.',
       buildSummaryCards: buildSearchBrowseFocusedLocalSummaryCards,
       expectedTimingMetricIds: [
+        'search-browse.searchBrowseReadyMs',
+        'search-browse.searchPopulatedReadyMs',
         'search-browse.firstUseSearchAutoSelectionMs',
         'search-browse.firstUseSearchGalleryReadyMs',
         'search-browse.repeatedSearchAutoSelectionMs',
         'search-browse.repeatedSearchGalleryReadyMs',
-        'search-browse.searchBrowseReadyMs',
-        'search-browse.searchPopulatedReadyMs',
       ],
     });
   },

@@ -365,6 +365,8 @@ test('the measures those specs judge are written as report rows, each under its 
     ['repeatedSearchAutoSelectionMs', 'warmSearchAutoSelectionMs'], ['repeatedSearchGalleryReadyMs', 'warmSearchGalleryReadyMs'],
   ]);
   assert.equal([...search.matchAll(/expectTimingBudget\(/g)].length, 6, 'no timing is judged without a row');
+  // The published page shows a report's first row: it stays the committed-query readiness it has always shown.
+  assert.deepEqual(rows.map(([, , key]) => key).slice(0, 2), ['searchBrowseReadyMs', 'searchPopulatedReadyMs']);
 
   // The search and re-entry case of Problematic Files has a report of its own: one row a measure, its slowest value.
   const problems = read('e2e', 'utilityProblematicFiles', 'utilityProblematicFiles.spec.js');

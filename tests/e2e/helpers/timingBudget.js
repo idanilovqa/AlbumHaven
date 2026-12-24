@@ -137,7 +137,9 @@ export function evaluateTimingBudget(actualMs, contract) {
   };
 }
 
-export function formatTimingBudgetOutcome(label, outcome) {
+// A caller that gives no label still gets a line that names its measure, never "undefined took ...".
+export function formatTimingBudgetOutcome(givenLabel, outcome) {
+  const label = givenLabel || outcome.metricId || 'the measured interaction';
   const actualText = Number.isFinite(outcome.actualMs)
     ? `${Math.round(outcome.actualMs)} ms`
     : 'an invalid timing value';

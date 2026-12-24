@@ -1643,7 +1643,8 @@ function showListenStatistics(utility, owner, data) {
 
 // The import's section, read from its state row. A first import runs for minutes, so the section follows it
 // while it is on screen; `start` begins the import, or from a finished one has every play matched again.
-async function loadLastfmHistoryImport({ start = false } = {}) {
+// `start` begins the import or matches again; `unloveRemoved` saves that choice instead.
+async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
   const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
   const section = () => document.querySelector('#utility-modal [data-lastfm-history]');
   const show = () => {
@@ -1655,10 +1656,11 @@ async function loadLastfmHistoryImport({ start = false } = {}) {
     show();
   }
   try {
-    const response = await fetch('/utilities/integrations/lastfm/history-import', start ? {
+    const saving = typeof unloveRemoved === 'boolean';
+    const response = await fetch('/utilities/integrations/lastfm/history-import', start || saving ? {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
+      body: saving ? JSON.stringify({ unlove_removed: unloveRemoved }) : JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
     } : { headers: { Accept: 'application/json' } });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the Last.fm import.');

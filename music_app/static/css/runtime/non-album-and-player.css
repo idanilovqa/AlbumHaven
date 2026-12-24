@@ -446,6 +446,27 @@ button.love-button::after { content: ""; position: absolute; inset: -6px -8px; }
 .love-button[data-love-tier="obsessed"] .love-icon__flame { display: block; }
 /* The flame rises above the heart: together they sit in the middle of the row. */
 .love-button[data-love-tier="obsessed"] .love-icon { transform: translateY(2px); }
+/* Loved here, removed on Last.fm: the left half stays filled, the right half is an outline. */
+.love-icon__half { display: none; stroke: none; }
+.love-button[data-love-differs] .love-icon__half { display: block; fill: #f15d75; }
+.love-button[data-love-differs] .love-icon__heart { fill: none; stroke: #f15d75; stroke-width: 1.8; }
+.love-difference {
+  position: fixed;
+  z-index: 1200;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: var(--appearance-card, var(--panel));
+  color: var(--appearance-ink, var(--text));
+  font-size: 0.8rem;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+}
+.love-difference[hidden] { display: none; }
+.love-difference__note { margin: 0 0 8px; }
+.love-difference__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 @media (hover: hover) { button.love-button[data-love-tier="off"]:hover { color: #f15d75; } }
 .player-love { flex: 0 0 auto; color: var(--appearance-player-ink, var(--text)); }
 .player-love .love-icon { width: 21px; height: 21px; }

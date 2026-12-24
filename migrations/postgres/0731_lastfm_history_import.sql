@@ -23,6 +23,8 @@ create table if not exists integration.lastfm_import_state (
   matched_at timestamptz,
   plays_counted_at timestamptz,
   library_seen_at timestamptz,
+  -- The account's choice: a love removed on Last.fm is removed here too.
+  unlove_removed boolean not null default false,
   last_error text,
   updated_at timestamptz not null default now()
 );
@@ -100,6 +102,8 @@ create table if not exists integration.lastfm_loves (
   artist_key text not null default '',
   loved_at bigint not null default 0,
   loved_here boolean not null default false,
+  -- Last.fm's own list showed this love; only such a love can later be found removed there.
+  listed_at timestamptz,
   seen_at timestamptz not null default now(),
   removed_at timestamptz
 );

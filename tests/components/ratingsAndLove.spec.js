@@ -20,7 +20,7 @@ function albumFixture() {
   };
 }
 
-async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', mode = 'dark', refuse = false, owner = true } = {}) {
+async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', mode = 'dark', refuse = false, owner = true, differs = false } = {}) {
   const saves = [];
   const errors = await mountPageRuntime(page, ({ path, method, body }) => {
     if (method === 'POST' && ['/album-ratings', '/track-preferences'].includes(path)) {
@@ -37,7 +37,7 @@ async function openAlbum(page, { width = 1280, height = 800, edge = 'enabled', m
     if (usesMobilePageLayout()) document.getElementById('track-modal').classList.add('is-mobile-page');
     initRatingsAndLove();
     openTrackModal(album);
-  }, [albumFixture(), edge, mode, owner]);
+  }, [differs ? { ...albumFixture(), track_rows: albumFixture().track_rows.map((row, index) => (index ? row : { ...row, lastfm_love_removed_on: '2026-12-20' })) } : albumFixture(), edge, mode, owner]);
   await expect(page.locator('#track-modal-list [data-track-row-path]')).toHaveCount(3);
   return { errors, saves };
 }
@@ -149,6 +149,79 @@ test('the heart and the stars work from the keyboard', async ({ page }) => {
   await expect(rowOf(page, 0).locator('.star.filled')).toHaveCount(5);
 
   await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual({ rating: 5, love_tier: 'obsessed' });
+});
+
+// The first song is Loved here and its love was removed on Last.fm.
+async function openAlbumWithDifferingLove(page, options) {
+  const opened = await openAlbum(page, { ...options, differs: true });
+  const heart = rowOf(page, 0).locator('.love-button');
+  await expect(heart).toHaveAttribute('data-love-differs', '2026-12-20');
+  return { ...opened, heart };
+}
+
+test('a love removed on Last.fm shows a half heart whose clicks cycle and whose love is sent again when whole', async ({ page }) => {
+  const { saves, heart } = await openAlbumWithDifferingLove(page);
+  const half = heart.locator('.love-icon__half');
+  await expect(half).toBeVisible();
+  expect(await heart.locator('.love-icon__heart').evaluate((path) => getComputedStyle(path).fill)).toBe('none');
+  expect((await half.boundingBox()).width).toBeLessThan((await heart.locator('.love-icon__heart').boundingBox()).width * 0.6);
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'obsessed');
+  await expect(half).toBeVisible();
+  await expect(heart.locator('.love-icon__flame')).toBeVisible();
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'off');
+  await expect(heart).not.toHaveAttribute('data-love-differs');
+  await expect(half).toBeHidden();
+
+  await heart.click();
+  await expect(heart).toHaveAttribute('data-love-tier', 'loved');
+  await expect(half).toBeHidden();
+  await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual({ rating: 4, love_tier: 'loved' });
+});
+
+for (const { choice, sent, tier } of [
+  { choice: 'Love back on Last.fm', sent: { rating: 4, love_tier: 'loved', love_on_lastfm: true }, tier: 'loved' },
+  { choice: 'Unlove here', sent: { rating: 4, love_tier: 'off' }, tier: 'off' },
+]) {
+  test(`hovering the half heart explains it and "${choice}" settles it`, async ({ page }) => {
+    const { saves, heart } = await openAlbumWithDifferingLove(page);
+    const popup = page.locator('#love-difference');
+
+    await heart.hover();
+    await expect(popup).toBeVisible();
+    await expect(popup.locator('.love-difference__note'))
+      .toHaveText('Love differs from Last.fm. You removed it there by December 20. It is still Loved here.');
+    const box = await popup.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize().width);
+
+    await popup.getByRole('button', { name: choice }).click();
+
+    await expect(popup).toBeHidden();
+    await expect(heart).toHaveAttribute('data-love-tier', tier);
+    await expect(heart).not.toHaveAttribute('data-love-differs');
+    await expect(heart.locator('.love-icon__half')).toBeHidden();
+    await expect.poll(() => saves.at(-1)?.[1].track_preference).toEqual(sent);
+  });
+}
+
+test('the half heart\'s choices are reached and left with the keyboard', async ({ page }) => {
+  const { saves, heart } = await openAlbumWithDifferingLove(page);
+  const popup = page.locator('#love-difference');
+
+  await heart.focus();
+  await expect(popup).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(popup.getByRole('button', { name: 'Love back on Last.fm' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(popup.getByRole('button', { name: 'Unlove here' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(popup).toBeHidden();
+  await expect(heart).toBeFocused();
+  expect(saves).toEqual([]);
 });
 
 test('a refused save returns the old stars and says why', async ({ page }) => {

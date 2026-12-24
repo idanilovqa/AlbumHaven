@@ -72,15 +72,25 @@ def history_import_status(config: Any, account_id: int) -> dict[str, object]:
     with leased_connection(database_url(config)) as connection:
         state = store.load_state(connection, account_id)
     if state is None:
-        return {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": ""}
+        return {"phase": "not_started", "plays_stored": 0, "plays_expected": 0, "error": "", "unlove_removed": False}
     phase = "reading" if not state["history_complete"] else "matching" if state["matched_at"] is None else "ready"
     return {"phase": phase, "plays_stored": state["plays_stored"],
             "plays_expected": max(state["plays_expected"], state["plays_stored"]),
-            "error": IMPORT_FAILED if state["last_error"] else ""}
+            "error": IMPORT_FAILED if state["last_error"] else "", "unlove_removed": state["unlove_removed"]}
+
+
+def set_unlove_removed(config: Any, account_id: int, chosen: bool) -> None:
+    """Saves whether a love removed on Last.fm is removed here too, for an account that has imported."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url
+
+    with leased_connection(database_url(config)) as connection:
+        store.save_state(connection, account_id, unlove_removed=chosen)
+        connection.commit()
 
 
 def imported_track_plays(config: Any, account_id: int, library_id: int,
-                         track_refs: Sequence[str]) -> dict[str, tuple[int, bool]]:
+                         track_refs: Sequence[str]) -> dict[str, tuple[int, bool, Any]]:
     """The listed songs' plays for an account with an imported history (one read by the songs' keys)."""
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import database_url
@@ -193,7 +203,9 @@ def _read_loves(context, connection: Any, state: dict[str, Any], session: Lastfm
         context.progress(phase="loves", pages_done=page_number - 1, pages_total=pages)
     if complete:
         # One transaction: a read that fails part way marks nothing removed.
-        store.mark_loves_removed(connection, account_id, started)
+        removed = store.mark_loves_removed(connection, account_id, started)
+        if removed and state["unlove_removed"]:
+            store.unlove_removed(connection, account_id, removed)
         store.save_state(connection, account_id, loves_read_at=started)
     connection.commit()
 

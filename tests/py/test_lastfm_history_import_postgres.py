@@ -256,7 +256,7 @@ def test_a_long_first_import_is_read_in_parts_that_give_the_lane_back(library, m
 
     assert 2 < runs < 8
     assert history.history_import_status(library.config, library.account_id) == {
-        "phase": "ready", "plays_stored": 6, "plays_expected": 6, "error": ""}
+        "phase": "ready", "plays_stored": 6, "plays_expected": 6, "error": "", "unlove_removed": False}
     assert _track_plays(library) == {song: (6, 0)}
 
 
@@ -337,11 +337,11 @@ def test_a_songs_shown_plays_add_the_plays_made_here_since_the_import_to_the_imp
     listen("now() - interval '1 hour'", "scrobbled")
     _start(library)
     _run(library)
-    assert shown() == {overture_path: (3, True), arrival_path: (1, False)}
+    assert shown() == {overture_path: (3, True, None), arrival_path: (1, False, None)}
 
     listen("now() + interval '1 minute'", "scrobbled")
     listen("now() + interval '1 minute'", "pending")
-    assert shown()[arrival_path] == (2, False)
+    assert shown()[arrival_path] == (2, False, None)
 
 
 def test_a_love_marks_every_song_of_its_title_and_a_complete_read_shows_a_removed_one(library):
@@ -367,6 +367,70 @@ def test_a_love_marks_every_song_of_its_title_and_a_complete_read_shows_a_remove
     removed = {row["title"]: row["removed_at"] is not None for row in _rows(
         library, "select title, removed_at from integration.lastfm_loves where account_id = %s")}
     assert removed == {"Overture": False, "Arrival": True}
+
+
+def _read_all_loves_again(library) -> None:
+    with library.owner_connect() as connection:
+        connection.execute("update integration.lastfm_import_state set loves_read_at = loves_read_at - interval "
+                           "'2 days' where account_id = %s", (library.account_id,))
+        connection.commit()
+    _run(library)
+
+
+def _love_removed_on(library, path: str) -> object:
+    return history.imported_track_plays(library.config, library.account_id, library.library_id, [path])[path][2]
+
+
+def test_a_love_removed_on_lastfm_stays_here_and_differs_until_it_is_loved_there_again_from_here(library):
+    from music_app.services.track_preferences import save_track_preference
+
+    [overture] = _add_album(library, "Northern Lights", "Dawn", ["Overture"])
+    [path] = _add_files(library, [overture])
+    _connect_lastfm(library)
+    library.lastfm.loves = [LastfmScrobble(START, "Northern Lights", "Overture")]
+    _start(library)
+    _run(library)
+    assert _love_removed_on(library, path) is None
+
+    library.lastfm.loves = []
+    _read_all_loves_again(library)
+
+    assert _preferences(library) == {path: ("loved", None)}
+    assert _love_removed_on(library, path) is not None
+
+    save_track_preference(library.config, path, {"love_tier": "loved", "love_on_lastfm": True},
+                          account_id=library.account_id, library_id=library.library_id)
+
+    assert _waiting(library) == [("Northern Lights", "Overture", True)]
+    assert _love_removed_on(library, path) is None
+    # Until Last.fm has taken the love, a complete read does not call it removed again.
+    _read_all_loves_again(library)
+    assert _love_removed_on(library, path) is None
+
+
+def test_an_account_that_chose_so_loses_the_love_removed_on_lastfm_and_gets_it_back_with_it(library):
+    loved, obsessed = _add_album(library, "Northern Lights", "Dawn", ["Overture", "Arrival"])
+    loved_path, obsessed_path = _add_files(library, [loved, obsessed])
+    _connect_lastfm(library)
+    library.lastfm.loves = [LastfmScrobble(START, "Northern Lights", "Overture"),
+                            LastfmScrobble(START, "Northern Lights", "Arrival")]
+    _start(library)
+    _run(library)
+    _love(library, obsessed_path, "obsessed")
+    history.set_unlove_removed(library.config, library.account_id, True)
+    assert history.history_import_status(library.config, library.account_id)["unlove_removed"] is True
+
+    kept, library.lastfm.loves = library.lastfm.loves, []
+    _read_all_loves_again(library)
+
+    assert _preferences(library) == {loved_path: ("off", None), obsessed_path: ("obsessed", None)}
+    assert _love_removed_on(library, obsessed_path) is not None
+
+    library.lastfm.loves = kept
+    _read_all_loves_again(library)
+
+    assert _preferences(library) == {loved_path: ("loved", None), obsessed_path: ("obsessed", None)}
+    assert _love_removed_on(library, obsessed_path) is None
 
 
 def _add_files(library, track_ids: list[int]) -> list[str]:

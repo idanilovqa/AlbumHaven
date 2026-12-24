@@ -430,6 +430,12 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
+  if (unloveRemoved) {
+    await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+    return;
+  }
+
   if (event.target.closest('[data-lastfm-history-import="1"]')) {
     event.preventDefault();
     await loadLastfmHistoryImport({ start: true });

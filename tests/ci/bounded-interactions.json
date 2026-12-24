@@ -8300,8 +8300,14 @@
       "action": "One delegated click, double-click and arrow-key listener for every star and heart; each acts on the one control it hit",
       "entrypoints": [
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:click",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:contextmenu",
         "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:dblclick",
-        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown"
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:focusin",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:focusout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:keydown",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseout",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:mouseover",
+        "js:music_app/static/js/runtime/ratings-and-love.js#initRatingsAndLove:event:scroll"
       ],
       "owners": [
         "music_app/static/js/runtime/ratings-and-love.js"

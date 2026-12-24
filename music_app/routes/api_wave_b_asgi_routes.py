@@ -59,7 +59,7 @@ from music_app.services.lastfm import (
     update_now_playing,
 )
 from music_app.services.lastfm_history_import import (
-    history_import_status, request_history_import, resume_after_connecting,
+    history_import_status, request_history_import, resume_after_connecting, set_unlove_removed,
 )
 from music_app.services.lastfm_love_sync import forget_love_changes
 from music_app.services.lastfm_listen_sync import has_heard_scrobble_threshold
@@ -577,8 +577,8 @@ async def utilities_lastfm_history_import_status(request: Request) -> JSONRespon
 
 @router.post("/utilities/integrations/lastfm/history-import")
 async def utilities_lastfm_history_import(request: Request) -> JSONResponse:
-    """Starts the import of the signed-in person's Last.fm history and loved songs, or with `rematch` has every
-    stored play matched to the library again."""
+    """Starts the import of the signed-in person's Last.fm history and loved songs, with `rematch` has every
+    stored play matched to the library again, or with `unlove_removed` only saves that choice."""
     config = _app_config(request)
     scope = await history_scope_for_request(request)
     payload = await _json_payload(request) or {}
@@ -587,10 +587,13 @@ async def utilities_lastfm_history_import(request: Request) -> JSONResponse:
     session = await run_in_threadpool(get_saved_lastfm_session, config, account_id=scope.account_id)
     if session is None:
         return _json_response(({"ok": False, "error": "Last.fm account is not connected."}, 409))
-    await run_in_threadpool(
-        request_history_import, config, scope.account_id, scope.library_id, session.username,
-        rematch=payload.get("rematch") is True,
-    )
+    if isinstance(payload.get("unlove_removed"), bool):
+        await run_in_threadpool(set_unlove_removed, config, scope.account_id, payload["unlove_removed"])
+    else:
+        await run_in_threadpool(
+            request_history_import, config, scope.account_id, scope.library_id, session.username,
+            rematch=payload.get("rematch") is True,
+        )
     status = await run_in_threadpool(history_import_status, config, scope.account_id)
     return JSONResponse({"ok": True, **status, "can_import": True})
 

@@ -160,12 +160,19 @@ def replace_track_plays(connection: Any, account_id: int, counts: Mapping[int, S
 
 
 def read_track_plays(connection: Any, account_id: int, library_id: int,
-                     track_refs: Sequence[str]) -> dict[str, tuple[int, bool]]:
+                     track_refs: Sequence[str]) -> dict[str, tuple[int, bool, Any]]:
     """These songs' plays for an account whose history is imported, by file path: the plays Last.fm had at the
-    last import plus the plays Album Haven sent since, each with whether part of it is an estimate. Empty for an
+    last import plus the plays Album Haven sent since, each with whether part of it is an estimate and,
+    for a song whose love Last.fm no longer lists, the day that was found. Empty for an
     account without a counted import; its songs keep Album Haven's own count."""
-    return {row["private_path"]: (row["plays"], row["estimated"]) for row in connection.execute(
+    return {row["private_path"]: (row["plays"], row["estimated"], row["love_removed_on"]) for row in connection.execute(
         """select f.private_path, coalesce(p.estimated, 0) > 0 as estimated,
+                  (select case when bool_and(loves.removed_at is not null and loves.listed_at is not null)
+                               then max(loves.removed_at)::date end
+                   from integration.lastfm_love_tracks ties
+                   join integration.lastfm_loves loves on loves.id = ties.love_id
+                   where ties.track_id = t.id and ties.removed_here_at is null
+                     and loves.account_id = s.account_id) as love_removed_on,
                   coalesce(p.plays, 0) + coalesce(p.estimated, 0) + (
                     select count(*) from integration.listen_history h
                     where h.track_id = t.id and h.account_id = s.account_id
@@ -216,20 +223,39 @@ def artists_added_since(connection: Any, library_id: int, since: object) -> list
 def add_loves(connection: Any, account_id: int, loves: Sequence[LastfmScrobble]) -> None:
     """Stores loves Last.fm lists; one listed again is no longer removed."""
     connection.execute(
-        """insert into integration.lastfm_loves (account_id, artist, title, artist_key, loved_at)
-           select distinct on (artist, title) %s, artist, title, artist_key, loved_at
+        """insert into integration.lastfm_loves (account_id, artist, title, artist_key, loved_at, listed_at)
+           select distinct on (artist, title) %s, artist, title, artist_key, loved_at, now()
            from unnest(%s::text[], %s::text[], %s::text[], %s::bigint[]) as sent(artist, title, artist_key, loved_at)
            on conflict (account_id, md5(artist || chr(31) || title))
-           do update set seen_at = now(), removed_at = null""",
+           do update set seen_at = now(), removed_at = null, listed_at = now()""",
         (account_id, [love.artist for love in loves], [love.track for love in loves],
          [sent_artist_key(love.artist) for love in loves], [love.timestamp for love in loves]))
 
 
-def mark_loves_removed(connection: Any, account_id: int, read_started: object) -> None:
-    """After a complete read: loves it did not list were removed on Last.fm."""
+def mark_loves_removed(connection: Any, account_id: int, read_started: object) -> list[int]:
+    """After a complete read: loves it did not list were removed on Last.fm, unless Album Haven's own love of
+    one still waits to be sent. Says which of them Last.fm had listed before."""
+    return [row["id"] for row in connection.execute(
+        """update integration.lastfm_loves loves set removed_at = now()
+            where account_id = %s and seen_at < %s and removed_at is null
+              and not exists (select 1 from integration.lastfm_love_changes changes
+                              where changes.account_id = loves.account_id and changes.loved
+                                and md5(changes.artist || chr(31) || changes.title)
+                                  = md5(loves.artist || chr(31) || loves.title))
+            returning id, listed_at""", (account_id, read_started)) if row["listed_at"] is not None]
+
+
+def unlove_removed(connection: Any, account_id: int, love_ids: Sequence[int]) -> None:
+    """Turns Love off for the songs these removed loves marked, for an account that chose so. Obsessed stays.
+    The ties wait to be applied again, so loving the song on Last.fm again brings Love back."""
     connection.execute(
-        """update integration.lastfm_loves set removed_at = now()
-           where account_id = %s and seen_at < %s and removed_at is null""", (account_id, read_started))
+        """with ties as (
+             update integration.lastfm_love_tracks set applied_at = null
+             where love_id = any(%s) and removed_here_at is null returning track_id)
+           update app.track_preferences preferences set love_tier = 'off', updated_at = now()
+           from ties join library.local_track_files files on files.track_id = ties.track_id
+           where preferences.account_id = %s and preferences.track_key = files.private_path
+             and preferences.love_tier = 'loved'""", (list(love_ids), account_id))
 
 
 def read_loves(connection: Any, account_id: int, artist_keys: Sequence[str] | None = None) -> list[dict[str, Any]]:

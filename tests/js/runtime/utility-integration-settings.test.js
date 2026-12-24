@@ -88,6 +88,12 @@ test('the Last.fm history section follows the import from start to ready and off
  assert.match(shown(),/225,745 plays imported\. New plays are added about every 30 minutes\.</);
  assert.match(shown(),/>Match again</);
  assert.equal(timers.length,1);
+ // The choice appears once an import exists, starts off, and a tick saves only itself.
+ assert.match(shown(),/data-lastfm-unlove-removed="1"> <span>Unlove tracks unloved on Last\.fm</);
+ answers.push({ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true,unlove_removed:true});
+ await c.loadLastfmHistoryImport({unloveRemoved:true});
+ assert.deepEqual(requests.at(-1),['/utilities/integrations/lastfm/history-import','POST','{"unlove_removed":true}']);
+ assert.match(shown(),/data-lastfm-unlove-removed="1" checked>/);
 });
 
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {

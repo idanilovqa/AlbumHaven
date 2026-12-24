@@ -267,7 +267,9 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
             if key in track_list_keys and isinstance(item, list):
                 changes[key] = [
                     {**row, "track_stats": {**(row.get("track_stats") or {}), "scrobble_count": plays[row["path"]][0],
-                                            "estimated": plays[row["path"]][1]}}
+                                            "estimated": plays[row["path"]][1]},
+                     # The day a love of the song was found removed on Last.fm, while it is still loved here.
+                     "lastfm_love_removed_on": plays[row["path"]][2] and plays[row["path"]][2].isoformat()}
                     if isinstance(row, dict) and row.get("path") in plays else row for row in item]
             elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
                 changes[key] = projected

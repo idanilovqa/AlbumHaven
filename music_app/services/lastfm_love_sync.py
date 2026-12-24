@@ -94,6 +94,9 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
                 (love["id"],)).fetchone() is None:
             to_send.append(love)
     for love in to_send:
+        if loved:
+            # Loved again from here: no longer a love that differs from Last.fm.
+            connection.execute("update integration.lastfm_loves set removed_at = null where id = %s", (love["id"],))
         connection.execute(
             f"""insert into integration.lastfm_love_changes (account_id, artist, title, loved)
                 values (%s, %s, %s, %s)

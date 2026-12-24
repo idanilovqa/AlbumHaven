@@ -335,7 +335,9 @@ def save_track_preference(
             stored_overlay,
             account_id=account_id,
             library_id=library_id,
-            love_turned=None if was_loved == is_loved else is_loved,
+            # `love_on_lastfm` sends a kept love again, after it was removed on Last.fm.
+            love_turned=True if is_loved and track_preference.get("love_on_lastfm") is True
+            else None if was_loved == is_loved else is_loved,
         ):
             from music_app.services.lastfm_love_sync import request_love_send
 

@@ -16843,6 +16843,38 @@
       "proof": "static"
     },
     {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh",
+      "action": "Run refresh BulkSaveStatistics._may_refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics._may_refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/bulk_save_statistics.py#BulkSaveStatistics.refresh",
+      "action": "Run refresh BulkSaveStatistics.refresh",
+      "entrypoints": [
+        "py:music_app/services/bulk_save_statistics.py#BulkSaveStatistics.refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/bulk_save_statistics.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/cache.py#_refresh_local_cover_inventory_after_selection",
       "action": "Run refresh _refresh_local_cover_inventory_after_selection",
       "entrypoints": [

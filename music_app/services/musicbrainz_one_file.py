@@ -117,12 +117,14 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
         if not isinstance(entry, Mapping):
             continue
         now = entry.get("file_part")
-        if now is not None and int(now) in found and int(now) not in written:
+        # Its file is still one of the album's files to write (the one file of an album that now shows as its
+        # songs is no longer ``one_file``: its written sheet is what ties it to its rows).
+        if now is not None and int(now) not in written:
             written[int(now)] = entry
         else:
             apart.append(entry)
     decided = {(key[0], key[3], key[4]) for key in exceptions if len(key) == 5 and key[1] == 0}
-    rows = [row for part in sorted(found)
+    rows = [row for part in sorted({*found, *written})
             for row in _file_rows(written.get(part) or found[part], written=part in written, part=part,
                                   source=source, decided=decided)]
     # A sheet whose file is no longer one of the album's files keeps only its own row, with its Undo.

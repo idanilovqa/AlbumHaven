@@ -97,11 +97,13 @@ _DECISION_MATCH = """
 # Both are shown in place of the tag at once; only an undone or kept row is not. A kept row
 # is a correction removed from the Edits Queue (a Tag exception): a suggestion until approved.
 _SHOWN_STATES = "('applied', 'pending')"
-# A CUE sheet row whose sheet the app wrote (0459, by the album's key): written, listed with its Undo, never written
-# again and no correction needed.
+# A CUE sheet row whose sheet the app wrote (0459, by the album's key; the sheet of the row's own file, by the name
+# the row shows): written, listed with its Undo, never written again and no correction needed. Another file of the
+# album keeps its own row waiting for its own sheet.
 _WRITTEN_SQL = f"""(correction.kind = '{CUE_KIND}' and exists (
       select 1 from library.musicbrainz_written_cue_sheets written
-      where written.library_id = correction.library_id and written.album_key = correction.album_key))"""
+      where written.library_id = correction.library_id and written.album_key = correction.album_key
+        and {path_ends_with_sql("written.audio_path", "correction.current_value")}))"""
 _STATE_SQL = f"""
     case
       when {_WRITTEN_SQL} then 'written'

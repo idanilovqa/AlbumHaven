@@ -46,16 +46,21 @@ def _one_file_album(monkeypatch, *, name="Amber Cedar.mp3", signals=("durations"
     return setup_url, repository, library_id
 
 
+# An MP3 in one file: its CUE sheet applies by itself, its split waits for approval.
+MP3_ROWS = [("one_file_cue", "cue", "Amber Cedar.mp3", "3", "auto", "applied"),
+            ("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+
+
 def _one_file_rows(repository):
     return [(row["kind"], row["field"], row["current_value"], row["proposed_value"], row["mode"], row["state"])
             for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
 
 
-def test_an_mp3_in_one_file_gets_one_split_waiting(monkeypatch):
+def test_an_mp3_in_one_file_gets_its_sheet_applied_and_one_split_waiting(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch)
     repository.refresh(observed_at=NOW)
 
-    assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+    assert sorted(_one_file_rows(repository)) == MP3_ROWS
 
 
 def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_its_plain_name(monkeypatch):
@@ -75,7 +80,7 @@ def test_a_leftover_track_whose_only_file_is_stale_leaves_the_one_file_row_with_
             " where tracks.track_key = 'rel-cedar-left'")
     repository.refresh(observed_at=NOW)
 
-    assert _one_file_rows(repository) == [("one_file_split", "split", "Amber Cedar.mp3", "3", "review", "pending")]
+    assert sorted(_one_file_rows(repository)) == MP3_ROWS
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=0)["path"] == \
         "/fixture-library/Amberline/Amber Cedar/Amber Cedar.mp3"
 
@@ -143,10 +148,10 @@ def test_an_approval_cleared_for_a_changed_file_is_left_alone_by_the_next_write_
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar")["approved"] is None
 
 
-def test_a_flac_in_one_file_gets_its_cue_sheet_waiting(monkeypatch):
+def test_a_flac_in_one_file_gets_its_cue_sheet_applied_by_itself(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=FLAC)
     repository.refresh(observed_at=NOW)
-    assert _one_file_rows(repository) == [("one_file_cue", "cue", FLAC, "3", "review", "pending")]
+    assert _one_file_rows(repository) == [("one_file_cue", "cue", FLAC, "3", "auto", "applied")]
 
 
 def test_without_the_whole_release_signal_the_album_gets_no_one_file_row(monkeypatch):
@@ -155,15 +160,16 @@ def test_without_the_whole_release_signal_the_album_gets_no_one_file_row(monkeyp
     assert _one_file_rows(repository) == []
 
 
-@pytest.mark.parametrize("name,kind,field", [("Amber Cedar.mp3", "one_file_split", "split"),
-                                             (FLAC, "one_file_cue", "cue")])
-def test_approve_all_never_approves_a_one_file_row_and_it_is_approved_alone(monkeypatch, name, kind, field):
+def test_approve_all_never_approves_a_split_row_and_it_is_approved_alone(monkeypatch):
+    name, kind, field = "Amber Cedar.mp3", "one_file_split", "split"
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, name=name)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     repository.refresh(observed_at=NOW)
 
     service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None)
-    assert dict((row[0], row[-1]) for row in _one_file_rows(repository))[kind] == "pending"
+    # The sheet row never waits for approval; the split row is left to its Split dialog.
+    assert dict((row[0], row[-1]) for row in _one_file_rows(repository)) == {
+        "one_file_cue": "applied", kind: "pending"}
 
     split = {"album_key": "rel-cedar", "field": field, "disc_number": 0, "track_number": 0,
              "current_value": name, "proposed_value": "3"}
@@ -266,7 +272,7 @@ def test_a_sheet_the_scan_indexed_beside_the_file_waits_as_its_replacement(monke
             " values (%s, %s, 'external', 'Amberline/Amber Cedar/Amber Cedar.cue', %s, %s, false, false, 'invalid')",
             (library_id, root_id, b"FILE \"Other.wav\" WAVE", "b" * 64))
     repository.refresh(observed_at=NOW)
-    assert _one_file_rows(repository) == [("one_file_cue", "cue_replace", FLAC, "3", "review", "pending")]
+    assert _one_file_rows(repository) == [("one_file_cue", "cue_replace", FLAC, "3", "auto", "applied")]
 
 
 def test_a_sheet_found_when_writing_waits_as_its_replacement_without_a_failure_reason(monkeypatch):
@@ -280,7 +286,7 @@ def test_a_sheet_found_when_writing_waits_as_its_replacement_without_a_failure_r
     repository.refresh(album_ids=[album_id], observed_at=NOW)
     rows = [row for row in repository.album_rows(album_key="rel-cedar") if row["kind"] == "one_file_cue"]
     assert [(row["field"], row["mode"], row["state"], row.get("reason")) for row in rows] == [
-        ("cue_replace", "review", "pending", None)]
+        ("cue_replace", "auto", "applied", None)]
 
 
 def test_a_replaced_sheet_reads_written_as_its_replacement(monkeypatch):
@@ -515,9 +521,10 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
                           "count": 2}]),))
     repository.refresh(observed_at=NOW)
 
-    rows = [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"])
-            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
-    assert rows == [("one_file_split", 1, "Side A.mp3", "5"), ("one_file_split", 2, "Side B.mp3", "2")]
+    rows = sorted((row["track_number"], row["kind"], row["current_value"], row["proposed_value"])
+                  for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file"))
+    assert rows == [(1, "one_file_cue", "Side A.mp3", "5"), (1, "one_file_split", "Side A.mp3", "5"),
+                    (2, "one_file_cue", "Side B.mp3", "2"), (2, "one_file_split", "Side B.mp3", "2")]
     plan = repository.one_file_plan(library_id=None, album_key="rel-cedar", part=2)
     assert (plan["path"], plan["part"], [track["title"] for track in plan["tracks"]]) == (
         f"{folder}/Side B.mp3", 2, ["Ferry Song 1", "Ferry Song 2"])
@@ -545,9 +552,10 @@ def test_an_album_of_several_long_files_gets_a_row_a_plan_and_a_sheet_record_per
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=1)["written"]["cue_path"] == \
         f"{folder}/Side B.cue"
     assert repository.one_file_plan(library_id=None, album_key="rel-cedar", part=2)["written"] is None
-    rows = [(row["kind"], row["track_number"], row["current_value"])
-            for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file")]
-    assert rows == [("one_file_cue", 1, "Side B.mp3"), ("one_file_split", 2, "Side A.mp3")]
+    rows = sorted((row["track_number"], row["kind"], row["current_value"], row["state"])
+                  for row in repository.album_rows(album_key="rel-cedar") if row["kind"].startswith("one_file"))
+    assert rows == [(1, "one_file_cue", "Side B.mp3", "written"), (1, "one_file_split", "Side B.mp3", "pending"),
+                    (2, "one_file_cue", "Side A.mp3", "applied"), (2, "one_file_split", "Side A.mp3", "pending")]
 
 
 def test_two_files_of_one_album_with_the_same_name_show_and_undo_by_their_folder(monkeypatch):

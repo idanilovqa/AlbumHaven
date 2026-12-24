@@ -552,6 +552,9 @@ validatorTest(name, () => {
     // compiled test files: the lane names one folder for them, so only its first invocation compiles.
     const compileCaches = new Set(playwrightCalls.map((call) => call.options.env.PWTEST_CACHE_DIR));
     assert.deepEqual([...compileCaches], [path.join(fixtureWorkRoot, 'playwright-compile-cache')]);
+    // The same for Node's own compiled modules, which the wrapper, Playwright and its worker each load.
+    const nodeCaches = new Set(playwrightCalls.map((call) => call.options.env.NODE_COMPILE_CACHE));
+    assert.deepEqual([...nodeCaches], [path.join(fixtureWorkRoot, 'node-compile-cache')]);
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }

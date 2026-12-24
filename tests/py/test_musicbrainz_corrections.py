@@ -592,6 +592,19 @@ def test_0489_marks_every_compared_album_once_for_rules_version_12_and_changes_n
     assert "'rules-12'" in code and COMPARE_RULES_VERSION >= 12
 
 
+def test_0493_only_inserts_jobs_marks_and_its_run_for_rules_version_13():
+    from music_app.services.musicbrainz_corrections_postgres import COMPARE_RULES_VERSION
+
+    sql = (__import__("pathlib").Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+           / "0493_recheck_albums_for_version_part_and_capital_rules.sql").read_text(encoding="utf-8")
+    code = " ".join(line for line in sql.lower().splitlines() if line.strip() and not line.lstrip().startswith("--"))
+    assert sql.startswith("-- depends on: 0456_add_musicbrainz_correction_refresh_runs.sql")
+    assert not any(word in code for word in ("delete ", "truncate", "alter ", "drop table"))
+    assert code.count("create ") == 1 and "create temporary table rechecked_albums on commit drop" in code
+    assert code.count("update ") == 1 and "update library.musicbrainz_correction_refresh_runs" in code
+    assert "'rules-13'" in code and COMPARE_RULES_VERSION >= 13
+
+
 def test_the_queue_says_how_far_a_refresh_of_every_compared_album_is_from_the_settings_read():
     repository = Repository()
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)

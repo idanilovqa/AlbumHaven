@@ -21,10 +21,12 @@ from music_app.services.musicbrainz_evidence import collaboration_participants, 
 from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.release_versions import album_loses_part, song_loses_part, with_version_words
 from music_app.services.suite_titles import (
     SuitePart, album_suites, headed_suite_title, parse_suite_title, richer_title, roman_numeral, song_separator,
     suite_heads, suite_key, suite_name_in, suite_title)
 from music_app.services.suite_titles import fold as suite_fold
+from music_app.services.title_capitals import settled_capitals, title_language, voted_language
 from music_app.services.tracklist_sections import local_disc_number, local_medium, musicbrainz_disc_names, untagged_disc
 
 KINDS = (
@@ -532,6 +534,25 @@ def _proposed_value(field: str, current: object, proposed: object, album: Mappin
     return proposed
 
 
+def _settled_text(field: str, current: object, proposed: str, language: str | None, *, trusted: bool,
+                  suite: bool) -> str | None:
+    """A proposed title keeps the tag's version words ("(live)") and part number, and takes only the capitals its
+    language writes (``language``: its album's); a name takes those of a ``trusted`` source alone. None for
+    no change."""
+    titled = field in ("album", "title")
+    if titled and not _placeholder(field, str(current or "")):
+        kept = with_version_words(current, proposed)
+        if kept is None or not suite and (
+                album_loses_part if field == "album" else song_loses_part)(current, kept):
+            return None
+        proposed = kept
+        language = title_language(proposed, language)
+        # A plain title tagged without one capital, in no language known: any capitals are better than none.
+        if language is None and str(current or "").islower() and proposed.isascii():
+            language = "en"
+    return settled_capitals(current, proposed, language if titled else None, trusted=trusted)
+
+
 def _bracket_depths(title: object) -> list[int]:
     """How deep in round or square brackets each bracket of the title sits, in order: equal for two titles
     bracketed alike, and never so once one of them closes a bracket the other leaves open."""
@@ -839,6 +860,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     shared = shared_places(album)
     untagged = untagged_disc([local.get("disc_number") for local in album.get("tracks") or ()])
 
+    language = voted_language(track.get("title") for tracks in (
+        album.get("tracks") or (), *(medium.get("tracks") or () for medium in album.get("media") or ())) for track in tracks)
+
     # A file of several songs takes no song's title, artist or number: its songs come from its CUE sheet or split.
     several = several_song_files(album)
     several_places = {
@@ -852,7 +876,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         place = (local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0))
         return local.get("track_id") if place in shared else None
 
-    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False):
+    def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
+            trusted=source != "discogs"):
         if kind is None and (field, disc, track) in proposed_places:
             return
         if field in _SONG_FIELDS and (int(track_id) in several if track_id else (disc, track) in several_places):
@@ -863,6 +888,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 return
             if kind is None:
                 proposed = _proposed_value(field, current, proposed, album, remote, local, suite=suite)
+                if proposed is not None and field in _TAG_FIELDS:
+                    proposed = _settled_text(field, current, proposed, language, trusted=trusted, suite=suite)
                 if proposed is None:
                     return
                 change = (field, disc, track, str(current or ""), proposed)
@@ -939,8 +966,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("title", disc, number, local.get("title"), proposed, remote=remote, local=local, track_id=own(local),
                 suite=True)
         else:
-            add("title", disc, number, local.get("title"), _richer_discogs_title(album, local, remote) or proposed,
-                remote=remote, local=local, track_id=own(local))
+            richer = _richer_discogs_title(album, local, remote)
+            add("title", disc, number, local.get("title"), richer or proposed,
+                remote=remote, local=local, track_id=own(local), trusted=source != "discogs" and not richer)
         credit = _track_credit(remote, album.get("release_credit_parts"))
         if credit != list(remote.get("artist_credit") or []):
             recorded_elsewhere.add((disc, number))

@@ -1,0 +1,77 @@
+"""0493 on a real isolated Postgres queues again only the certain matches the instrumental and part rules can change,
+and marks for comparing only the albums with a stored row that breaks a version-word, part or capitals rule."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_release_group_title_marks_postgres import _clear, _decided, _marked
+
+MIGRATION = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0493_*.sql"))
+
+
+@pytest.fixture(scope="module")
+def decided():
+    with pytest.MonkeyPatch.context() as patch:
+        yield _decided(patch)
+
+
+def _run(setup_url, *statements):
+    """What 0493 queues and marks after ``statements``, all undone again."""
+    connection = isolatedPostgres._connect(setup_url)
+    try:
+        connection.execute("delete from ops.metadata_enrichment_jobs")
+        _clear(connection)
+        for statement in statements:
+            connection.execute(*statement)
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        jobs = connection.execute("select reason, job_kind from ops.metadata_enrichment_jobs"
+                                  " where reason = 'version_and_part_rules'").fetchall()
+        run = connection.execute("select total_albums, completed_at is null as open from"
+                                 " library.musicbrainz_correction_refresh_runs order by id desc limit 1").fetchone()
+        return len(jobs), _marked(connection), (run["total_albums"], run["open"])
+    finally:
+        connection.rollback()
+        connection.close()
+
+
+@pytest.mark.parametrize(("change", "queued"), [
+    ("update library.local_albums set title = title", 0),
+    ("update library.local_albums set title = 'Amber Cedar: Instrumentals' where album_key = 'rel-cedar'", 1),
+    ("update library.local_albums set title = 'Amber Cedar, Vol. 2' where album_key = 'rel-cedar'", 1),
+    ("update library.local_albums set title = 'Amber Cedar II' where album_key = 'rel-cedar'", 1),
+    ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-cedar-1'", 1),
+    ("update library.local_tracks set title = 'Song (instrumental)' where track_key = 'rel-harbor-1'", 0),
+    ("update integration.musicbrainz_releases set disambiguation = 'instrumental'", 1),
+])
+def test_only_a_certain_match_the_new_rules_can_change_is_queued(decided, change, queued):
+    assert _run(decided, (change,)) == (queued, [], (0, False))
+
+
+@pytest.mark.parametrize(("source", "field", "current", "proposed", "kind", "marked"), [
+    ("musicbrainz", "title", "Keys To The Harbour", "Keys to the Harbour", "case", False),
+    ("musicbrainz", "title", "Keys to the Harbour", "Keys To The Harbour", "case", True),
+    ("musicbrainz", "title", "Shore (Live)", "Shore (live)", "case", True),
+    ("musicbrainz", "title", "Тихая гавань", "Тихая Гавань", "case", True),
+    ("musicbrainz", "title", "Тихая Гавань", "Тихая гавань", "case", False),
+    ("musicbrainz", "title", "Quiet Harbour", "QUIET HARBOUR", "case", True),
+    ("musicbrainz", "artist", "Ada north", "Ada North", "case", False),
+    ("discogs", "artist", "Ada north", "Ada North", "case", True),
+    ("musicbrainz", "title", "Shore (Live)", "Shore", "edition_suffix", True),
+    ("musicbrainz", "album", "Harbour Vol. 2", "Harbour", "album_title", True),
+    ("musicbrainz", "title", "Quiet Harbur", "Quiet Harbour", "small_edit", False),
+])
+def test_only_an_album_with_a_row_against_the_rules_is_marked(decided, source, field, current, proposed, kind, marked):
+    key = "where album_key = 'rel-cedar'"
+    found = _run(
+        decided,
+        (f"delete from library.local_album_musicbrainz_correction_rows {key}",),
+        ("insert into library.local_album_musicbrainz_corrections (library_id, album_key, signature, correction_count,"
+         f" computed_at, source) select library_id, album_key, 's', 1, now(), %s from library.local_albums {key}"
+         " on conflict (library_id, album_key) do update set source = excluded.source", (source,)),
+        ("insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, current_value,"
+         " proposed_value, kind, mode) select library_id, album_key, %s, %s, %s, %s, 'auto'"
+         f" from library.local_albums {key}", (field, current, proposed, kind)))
+    assert found == (0, ["rel-cedar"] if marked else [], (int(marked), marked))

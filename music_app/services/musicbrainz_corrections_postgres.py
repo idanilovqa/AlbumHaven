@@ -80,8 +80,10 @@ DECISIONS = frozenset({"undone", "approved"})
 # MusicBrainz is kept or proposed, a suite keeps its name and index, a track another artist recorded takes that
 # artist, and an artist's other name on its release is no rename (0455; 0456 marks every compared album once); 12, an
 # album's title, year and album artist are corrected together by the match's stored certainty, and a title keeps its
-# own wording where the source's would end inside its bracket (0489 marks every compared album once).
-COMPARE_RULES_VERSION = 12
+# own wording where the source's would end inside its bracket (0489 marks every compared album once); 13, a title
+# keeps its version words and part number (release_versions.py) and takes only the capitals its language writes
+# (title_capitals.py; 0493 marks the albums with such a row).
+COMPARE_RULES_VERSION = 13
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (

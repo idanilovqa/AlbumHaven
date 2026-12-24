@@ -1,0 +1,184 @@
+"""An instrumental take, a part of a series and a title's own words: what never matches and what never goes."""
+from __future__ import annotations
+
+import pytest
+
+from music_app.services.musicbrainz_client import MusicBrainzClient
+from music_app.services.musicbrainz_correction_kinds import compare_album
+from music_app.services.musicbrainz_discogs_fallback import release_by_lengths
+from music_app.services.musicbrainz_release_identity import (
+    _is_another_part, _is_another_version_s_disc, _release_or_disc)
+from music_app.services.musicbrainz_track_order import pair_tracks, release_signals
+from music_app.services.release_versions import (
+    album_loses_part, is_instrumental, marked_files, names_another_part, song_loses_part, with_version_words)
+
+SONGS = ("Copper Lantern", "Quiet Harbour", "Seven Tides", "Paper Lighthouse")
+
+
+def _files(titles=SONGS, seconds=(200, 210, 220, 230)):
+    return [{"id": number, "disc_number": 1, "track_number": number, "title": title, "duration_seconds": length}
+            for number, (title, length) in enumerate(zip(titles, seconds), 1)]
+
+
+def _listed(titles=SONGS, seconds=(200, 210, 220, 230), **mark):
+    return [{"position": number, "title": title, "length": length * 1000, **mark}
+            for number, (title, length) in enumerate(zip(titles, seconds), 1)]
+
+
+@pytest.mark.parametrize(("title", "instrumental"), [
+    ("Seven Tides (Instrumental)", True), ("Seven Tides [instrumental version]", True), ("Seven Tides - Instrumental", True),
+    ("Seven Tides (instrumental) (2020)", True), ("Семь волн (инструментал)", True), ("Семь волн (инстр.)", True),
+    ("Seven Tides", False), ("Seven Tides (Live)", False),
+    ("Seven Tides: a. Shore (Instrumental), b. Bay", False)])
+def test_a_title_is_instrumental_when_it_says_so_of_the_whole_song(title, instrumental):
+    assert is_instrumental({"title": title}) is instrumental
+
+
+@pytest.mark.parametrize(("album_title", "mark"), [("Lantern Gate: Instrumentals", {}), ("Lantern Gate", {"instrumental": True})])
+def test_an_instrumental_and_a_vocal_release_share_no_tracklist(album_title, mark):
+    signals = release_signals({"title": album_title, "tracks": _files()}, {"tracks": _listed(**mark)})
+    assert "tracks_differ" in signals and not signals & {"track_list", "durations"}
+
+
+def test_an_instrumental_release_is_the_instrumental_album():
+    signals = release_signals({"title": "Lantern Gate: Instrumentals", "tracks": _files()},
+                              {"tracks": _listed(instrumental=True)})
+    assert {"track_list", "track_count", "durations"} <= signals
+
+
+@pytest.mark.parametrize("marked_side", ["file", "release"])
+def test_one_marked_song_stays_unpaired_and_the_album_keeps_its_release(marked_side):
+    titles = [*SONGS[:3], "Paper Lighthouse (Instrumental)"]
+    files, listed = (_files(titles), _listed()) if marked_side == "file" else (_files(), _listed(titles))
+    assert {"track_list", "track_count"} <= release_signals({"title": "Lantern Gate", "tracks": files}, {"tracks": listed})
+    paired = pair_tracks(files, {"media": [{"position": 1, "tracks": listed}]})
+    assert [item["track_number"] for item in paired["pairing"]] == [1, 2, 3] and paired["quality"] == "order_exact"
+
+
+def test_a_song_the_album_holds_twice_pairs_with_either_take():
+    files = marked_files([*_files(), *({**track, "id": track["id"] + 4, "disc_number": 2} for track in _files())], "Lantern Gate")
+    paired = pair_tracks(files, {"media": [{"position": 1, "tracks": _listed()},
+                                           {"position": 2, "tracks": _listed(instrumental=True)}]})
+    assert [(item["disc_number"], item["release_disc"]) for item in paired["pairing"]] == [(1, 1)] * 4 + [(2, 2)] * 4
+
+
+def test_the_instrumental_disc_of_a_set_is_chosen_over_the_vocal_one():
+    release = {"id": "set", "release_group_id": "group", "title": "Lantern Gate", "date": "2020"}
+    full = {**release, "media": [{"position": 1, "title": "Songs", "tracks": _listed()},
+                                 {"position": 2, "title": "Songs (instrumental)", "tracks": _listed(instrumental=True)}]}
+    found = _release_or_disc({"title": "Lantern Gate Instrumental", "tracks": _files()}, release, full, "tracks")
+    assert found["disc"] == 2
+
+
+@pytest.mark.parametrize(("signals", "disc_title", "refused"), [
+    (["track_count", "track_list"], "Far Shore", True), (["durations", "track_count", "track_list"], "Far Shore", False),
+    (["track_count", "track_list"], "Far Shore 2021", False)])
+def test_a_disc_of_another_year_s_version_needs_agreeing_lengths(signals, disc_title, refused):
+    release = {"title": "Lantern Gate + Far Shore", "date": "2019", "media": [
+        {"position": 1, "title": "Lantern Gate"}, {"position": 2, "title": disc_title}]}
+    result = {"disc_position": 2, "signals": signals}
+    assert _is_another_version_s_disc({"title": "Far Shore (2021 Version)"}, result, release, {}) is refused
+
+
+def test_the_client_marks_an_instrumental_release_disc_or_recording():
+    def track(title, note=""):
+        return {"title": title, "length": 1000, "recording": {"id": "0" * 8 + "-0000-4000-8000-" + "0" * 12, "disambiguation": note}}
+    payload = {"title": "Lantern Gate", "media": [
+        {"position": 1, "format": "CD", "track-count": 2, "tracks": [track("Shore"), track("Bay", "instrumental version")]},
+        {"position": 2, "format": "CD", "title": "Instrumentals", "track-count": 1, "tracks": [track("Shore")]}]}
+    client = MusicBrainzClient(user_agent="Test", get_json=lambda *_args, **_kwargs: (payload, {}))
+    media = client.lookup_release_tracklist("11111111-1111-4111-8111-111111111111")["release"]["media"]
+    assert [[bool(item.get("instrumental")) for item in medium["tracks"]] for medium in media] == [[False, True], [True]]
+
+
+@pytest.mark.parametrize(("title", "names", "disc", "refused"), [
+    ("Harbour Vol. 2", ["Harbour"], None, True),
+    ("Harbour Vol. 2", ["Harbour, Volume 3"], None, True),
+    ("Harbour Vol. 2", ["Harbour, Part II"], None, False),
+    ("Harbour (Tide Road III)", ["Harbour", "Harbour (Tide Road III)"], None, False),
+    ("Harbour 2 (Glass)", ["Harbour"], None, True),
+    ("Harbour II: Far Shore", ["Far Shore"], None, True),
+    ("Harbour Volume 3: Far Shore", ["Harbour"], 3, False),
+    ("Harbour Volume 3: Far Shore", ["Harbour"], 2, True),
+    ("Гавань. Часть 1", ["Гавань. Часть первая"], None, False),
+    ("Гавань 2", ["Гавань"], None, True),
+    ("Harbour", ["Harbour, Vol. 1"], None, False),
+    ("Harbour (CD 2)", ["Harbour"], None, False),
+    ("CD 2 - Harbour", ["Harbour"], None, False),
+    ("Harbour 86", ["Harbour"], None, False),
+    ('Harbour 10"', ["Harbour"], None, False),
+    ("Concerto No. 3", ["Concerto"], None, False),
+    ("ABCDE-1", ["Harbour"], None, False),
+])
+def test_a_numbered_part_needs_its_number_on_the_release(title, names, disc, refused):
+    assert names_another_part(title, names, disc=disc, release_title=names[0]) is refused
+
+
+def test_a_release_names_its_part_in_its_group_note_disc_or_series():
+    album, plain = {"title": "Harbour Vol. 2"}, {"title": "Harbour"}
+    assert _is_another_part(album, {}, plain, {"title": "Harbour"})
+    for release, group in ((plain, {"title": "Harbour, Volume 2"}), ({**plain, "disambiguation": "volume II"}, {}),
+                           ({**plain, "media": [{"position": 1, "title": "Harbour 2"}]}, {}),
+                           ({**plain, "series": [{"name": "Tides", "number": "2"}]}, {})):
+        assert not _is_another_part(album, {}, release, group)
+
+
+def test_a_discogs_release_of_the_same_lengths_is_no_other_part_or_take():
+    release = {"id": 5, "title": "Harbour", "year": "1999", "artists": [{"name": "Ada North"}], "barcodes": [],
+               "tracks": [{**track, "disc": 1, "position": str(track["position"]), "title": f"Song {track['position']}"}
+                          for track in _listed()]}
+    album = {"id": 1, "title": "Harbour", "local_name": "Ada North", "tracks": _files()}
+    assert release_by_lengths(album, [("title", release)])["discogs_release_id"] == 5
+    for title in ("Harbour Vol. 2", "Harbour (Instrumental)"):
+        assert release_by_lengths({**album, "title": title}, [("title", release)]) is None
+
+
+@pytest.mark.parametrize(("tag", "source", "kept"), [
+    ("Shore (Live)", "The Shore", "The Shore (Live)"),
+    ("Shore (Live) [Deluxe Edition]", "Shore", "Shore (Live)"),
+    ("Shore - Live at the Pier", "Shore", "Shore - Live at the Pier"),
+    ("Shore (Demo)", "Shore (demo version)", "Shore (demo version)"),
+    ("Shore (Unplugged)", "Shore (acoustic)", "Shore (acoustic)"),
+    ("Берег (концертная запись)", "Берег", "Берег (концертная запись)"),
+    ("Shore (Original Mix)", "Shore", "Shore"),
+    ("Shore (2005 Remastered)", "Shore", "Shore"),
+    ("Live at the Pier", "The Pier", None),
+])
+def test_a_title_never_loses_the_words_that_name_its_version(tag, source, kept):
+    assert with_version_words(tag, source) == kept
+
+
+def test_a_title_never_loses_its_part_number():
+    assert album_loses_part("Harbour Vol. 2", "Harbour") and not album_loses_part("Harbour Vol. 2", "Harbour, Volume II")
+    assert song_loses_part("Harbour, Pt. 2", "Harbour")
+    assert not song_loses_part("Harbour 2", "Harbour") and not song_loses_part("Harbour, Pt. 2", "Harbour (3)")
+
+
+def _changes(album_title, release_title, titles, listed, source="musicbrainz", **album):
+    files = [{**track, "track_id": track["id"], "artist": "Ada North"} for track in _files(titles)]
+    credit = [{"name": "Ada North"}]
+    found = compare_album({
+        "title": album_title, "release_title": release_title, "artist_name": "Ada North", "release_credit": "Ada North",
+        "release_credit_parts": credit, "tracks": files, "source": source, "certain_match": True,
+        "media": [{"position": 1, "tracks": [{**track, "artist_credit": credit} for track in _listed(listed)]}],
+        "pairing": {"match_quality": "order_exact"}, **album})
+    return {(row["field"], row["track_number"]): row["proposed_value"] for row in found["rows"]}
+
+
+def test_the_comparison_keeps_version_words_and_parts_and_applies_the_rest():
+    changes = _changes("Harbour Vol. 2", "Harbour", ["Copper Lantrn (Live)", "Quiet Harbour (Live)", *SONGS[2:]], SONGS)
+    assert changes == {("title", 1): "Copper Lantern (Live)"}
+
+
+def test_the_comparison_takes_only_the_capitals_the_language_writes():
+    tags = ["The Copper of the Lantern", "the quiet harbour", "Тихая Гавань", "Семь волн"]
+    listed = ["The Copper Of The Lantern", "The Quiet Harbour", "Тихая гавань", "Семь Волн"]
+    for source in ("musicbrainz", "discogs"):
+        assert _changes("Harbour of the Tides", "Harbour Of The Tides", tags, listed, source) == {
+            ("title", 2): "The Quiet Harbour", ("title", 3): "Тихая гавань"}
+
+
+def test_discogs_never_recases_a_name():
+    lower = {"release_credit": "ADA NORTH", "release_credit_parts": [{"name": "ADA NORTH"}]}
+    assert _changes("Harbour", "Harbour", SONGS, SONGS, "discogs", **lower) == {}
+    assert _changes("Harbour", "Harbour", SONGS, SONGS, **lower) == {("album_artist", 0): "ADA NORTH"}

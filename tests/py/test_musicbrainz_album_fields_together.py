@@ -17,7 +17,7 @@ def _modes(album):
 
 def _lantern(**extra):
     """An album whose title, year and album artist all differ from its release, and one song by case alone."""
-    return _album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Sessions",
+    return _album(["sail out", "Low Tide"], ["Sail Out", "Low Tide"], pairing=ORDER_EXACT, title="Lantern Evenings",
                   release_title="Harbour Lantern", artist_name="Robin Example",
                   release_credit="Robin Example & Sam Fixture", proposals=[_YEAR], **extra)
 

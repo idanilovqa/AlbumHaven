@@ -13,15 +13,13 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 13
-# Recorded again under 13 for two changes that alter no decision: an artist's context brings its albums' folders
-# in its own statement, and a job that left albums waiting queues the artist's next job.
-PINNED_FINGERPRINT = "42db293c7e27c4749a6150fadbb2c3dc5838d44ed54bf45f31aca5a28117bbe8"
+PINNED_VERSION = 14
+PINNED_FINGERPRINT = "828b1e3f90d1d3413651b132336919de90ba14c78ee4e0355984d207821bf1be"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
                     "musicbrainz_track_order", "musicbrainz_album_credit_match", "musicbrainz_leftovers",
-                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy")
+                    "tracklist_sections", "musicbrainz_musical_keys", "album_one_copy", "release_versions")
 _SERVICES = Path(__file__).resolve().parents[2] / "music_app" / "services"
 
 

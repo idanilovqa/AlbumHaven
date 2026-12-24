@@ -55,6 +55,7 @@ from music_app.services.musicbrainz_evidence import (
     work_titles,
 )
 from music_app.services.musicbrainz_musical_keys import keys_differ
+from music_app.services.release_versions import marked_files, may_pair, mostly_other_recordings
 from music_app.services.track_transliteration import romaji_reads_as
 from music_app.services.tracklist_sections import local_disc_number, local_discs, untagged_disc
 
@@ -186,7 +187,7 @@ def track_length_agrees(local: dict[str, object], remote: dict[str, object]) -> 
 def same_tracklist(local_tracks: list[dict[str, object]], remote_tracks: list[dict[str, object]]) -> bool:
     """Every song and every length the same, in order: the same recordings, whoever is credited."""
     return bool(local_tracks) and len(local_tracks) == len(remote_tracks) and all(
-        same_track_title(local.get("title"), remote.get("title")) and _fits(local, remote)
+        may_pair(local, remote) and same_track_title(local.get("title"), remote.get("title")) and _fits(local, remote)
         for local, remote in zip(local_tracks, remote_tracks))
 
 
@@ -198,7 +199,8 @@ def same_recordings(local_tracks: list[dict[str, object]], remote_tracks: list[d
     """The same recordings, in order, written another way (matcher 12): from five songs, every title agrees
     in place, a title inside the other with its length counting, but for at most one whose length agrees
     within 3 s, and the lengths agree in place as "durations" has it (within 3 s or 3 %)."""
-    if len(local_tracks) < _SAME_RECORDINGS_SONGS or not lengths_agree_in_place(local_tracks, remote_tracks):
+    if len(local_tracks) < _SAME_RECORDINGS_SONGS or not lengths_agree_in_place(local_tracks, remote_tracks) \
+            or not all(map(may_pair, local_tracks, remote_tracks)):
         return False
     renamed = [(local, remote) for local, remote in zip(local_tracks, remote_tracks)
                if not (same_track_title(local.get("title"), remote.get("title"))
@@ -228,7 +230,8 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     works = work_titles(track.get("title") for track in remote) | work_titles(
         track.get("title") for track in local_tracks)
     titled = {index: [other for other in range(len(remote))
-                      if same_track_title(track.get("title"), remote[other].get("title"), works)]
+                      if may_pair(track, remote[other])
+                      and same_track_title(track.get("title"), remote[other].get("title"), works)]
               for index, track in enumerate(local_tracks)}
     # Every length off by one offset (another master, trimmed gaps) is measured from that offset.
     offset = consistent_offset([difference for index, others in titled.items() if len(others) == 1
@@ -280,7 +283,8 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
     # A title nearly another's ("Sledge", "The Sledge") pairs with the release leftover it names
     # best, when that one names it best too; where the lengths agree, as for a title pair.
     near = {index: {other: near_title(local_tracks[index].get("title"), remote[other].get("title"))
-                    for other in range(len(remote)) if other not in taken and length_agrees(index, other)}
+                    for other in range(len(remote)) if other not in taken and length_agrees(index, other)
+                    and may_pair(local_tracks[index], remote[other])}
             for index in range(len(local_tracks)) if index not in pairs and index not in misnamed}
     for index, scores in near.items():
         best = max(scores.values(), default=0)
@@ -315,7 +319,7 @@ def pair_tracks(local_tracks: list[dict[str, object]], release: dict[str, object
         local_tracks[index].get("title"), remote[other].get("title"))} for index in left}
 
     def leftover_fits(index: int, other: int) -> bool:
-        if versions[index] - {other}:
+        if versions[index] - {other} or not may_pair(local_tracks[index], remote[other]):
             return False
         if _difference(local_tracks[index], remote[other]) is None:
             return title_share(local_tracks[index].get("title"), remote[other].get("title")) >= _LOOSE_TITLE_SHARE
@@ -426,17 +430,22 @@ _ONE_SPEED_AGREEMENT = 0.015
 _NOT_BY_SONG_LENGTHS = frozenset({"whole_release_in_one_file", RELEASE_IN_SEVERAL_FILES, "long_works_in_place",
                                   "tracks_differ"})
 
+_TRACKLIST_EVIDENCE = frozenset({"track_list", "durations", "superset", "incomplete", "renamed_track", "lengths_proven"})
+
 
 def release_signals(album: dict[str, object], remote: dict[str, object]) -> set[str]:
     """``album_signals`` for deciding on a release: one whose lengths refuse it (``refusing_lengths``) shows no
     tracklist evidence, "tracks_differ" and "lengths_refused" instead, the latter also with its counts
-    ("lengths_refused:8/12": the songs fitting no track of those with a known length)."""
+    ("lengths_refused:8/12": the songs fitting no track of those with a known length). An instrumental release of a
+    vocal album, or the other way round, shows none either, whatever its titles and lengths."""
     signals = album_signals(album, remote)
+    if mostly_other_recordings(marked_files(album.get("tracks") or [], album.get("title")), remote.get("tracks") or []):
+        return (signals - _TRACKLIST_EVIDENCE - _NOT_BY_SONG_LENGTHS - {"album_version"}) | {"tracks_differ"}
     refused = None if signals & _NOT_BY_SONG_LENGTHS else refusing_lengths(
         album.get("tracks") or [], remote.get("tracks") or [])
     if refused is None:
         return signals
-    return (signals - {"track_list", "durations", "superset", "incomplete", "renamed_track", "lengths_proven"}) \
+    return (signals - _TRACKLIST_EVIDENCE) \
         | {"tracks_differ", "lengths_refused", "lengths_refused:{}/{}".format(*refused)}
 
 

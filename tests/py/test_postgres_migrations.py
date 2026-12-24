@@ -782,6 +782,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0486_analyze_tables_during_bulk_scan_saves.sql",
         "0487_record_discogs_lookup_step_and_requests.sql",
         "0489_mark_compared_albums_for_rules_version_12.sql",
+        "0493_recheck_albums_for_version_part_and_capital_rules.sql",
     ]
 
 

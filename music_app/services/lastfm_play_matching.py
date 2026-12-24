@@ -109,7 +109,8 @@ class Play:
 class Match:
     """`evidence` says what decided: mbid, album, only_song, neighbours, length, full_title (the other
     songs carry a label the play lacks), album_order (played in the album's order, each as long as its song) or
-    repeated_song (a library song played from a compilation, single or reissue the library lacks). A match without a song
+    repeated_song (a library song played from a compilation, single or reissue the library lacks) or foobar (a
+    foobar2000 play settled a play the history left undecided). A match without a song
     says why: other_album, ambiguous or not_in_library."""
     evidence: str
     song_id: int | None = None

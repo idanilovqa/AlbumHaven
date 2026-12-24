@@ -9,7 +9,7 @@ from music_app.services.non_album_view_payloads import (
 )
 from music_app.services.opinion_read_seams import resolve_viewer_opinion_preferences
 from music_app.services.track_stats import (
-    build_scrobbled_play_count_lookup,
+    build_track_play_numbers,
     normalize_track_ref,
 )
 from music_app.services.track_rows import build_album_gallery_list_block, build_track_rows
@@ -41,10 +41,15 @@ def _attach_album_detail_track_rows(
             track.get("path") if isinstance(track, dict) else getattr(track, "path", "")
             for track in tracks
         ]
-        scrobble_count_lookup = _safe_scrobble_count_lookup(
+        scrobble_count_lookup, lastfm_lookup = _safe_track_play_numbers(
             resolved_config,
             track_refs,
         )
+        tracks = [
+            {**track, "track_lastfm": lastfm_lookup[normalize_track_ref(track.get("path"))]}
+            if isinstance(track, dict) and normalize_track_ref(track.get("path")) in lastfm_lookup else track
+            for track in tracks
+        ]
         track_preference_lookup = build_track_preference_overlay_lookup(
             resolved_config,
             client_surface_class=client_surface_class,
@@ -133,17 +138,17 @@ def _attach_album_detail_track_rows(
     return album_payload
 
 
-def _safe_scrobble_count_lookup(
+def _safe_track_play_numbers(
     config: dict[str, object],
     track_refs: list[object],
-) -> dict[str, int]:
+) -> tuple[dict[str, int], dict[str, dict[str, object]]]:
     try:
-        return build_scrobbled_play_count_lookup(
+        return build_track_play_numbers(
             config,
             track_refs,
         )
     except Exception:
-        return {}
+        return {}, {}
 
 
 def _attach_shared_track_rows(

@@ -6084,13 +6084,17 @@ def test_the_owners_payload_is_returned_without_a_read(monkeypatch):
     assert calls == []
 
 
-def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_changing_the_payload(monkeypatch):
+def test_a_member_gets_their_own_imported_plays_in_one_read_and_never_the_owners_marks(monkeypatch):
     from datetime import date
 
     from music_app.routes import api_read_asgi_routes as routes
 
     payload = {
-        "track_rows": [{"path": "a.flac", "track_stats": {"scrobble_count": 1, "last_played": "x"}}],
+        "track_rows": [
+            {"path": "a.flac", "track_stats": {"scrobble_count": 1, "last_played": "x"}},
+            # The owner's numbers, from the album's own query.
+            {"path": "d.flac", "track_stats": {"scrobble_count": 40, "estimated": True},
+             "lastfm_love_removed_on": "2026-12-01"}],
         "view": {"non_album_tracks": [{"path": "b.flac"}, {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]},
     }
     reads = []
@@ -6101,15 +6105,37 @@ def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_c
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config={})),
         state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7, current_library_id=2)))
+    monkeypatch.setattr(routes, "is_current_library_owner", lambda actor: False)
 
     projected = routes._project_imported_plays_for_request(request, payload)
 
-    assert reads == [(7, 2, ["a.flac", "b.flac", "c.flac"])]
+    assert reads == [(7, 2, ["a.flac", "b.flac", "c.flac", "d.flac"])]
     assert projected["track_rows"] == [
         {"path": "a.flac", "track_stats": {"scrobble_count": 9, "last_played": "x", "estimated": False},
-         "lastfm_love_removed_on": None}]
+         "lastfm_love_removed_on": None},
+        {"path": "d.flac", "track_stats": {"scrobble_count": 40}}]
     assert projected["view"]["non_album_tracks"] == [
         {"path": "b.flac", "track_stats": {"scrobble_count": 3, "estimated": True},
          "lastfm_love_removed_on": "2026-12-20"},
         {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]
+    assert projected["view"]["non_album_tracks"][1] is payload["view"]["non_album_tracks"][1]
     assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}
+
+    # The owner's album rows already carry the numbers, so only the Loose Tracks are read and changed.
+    monkeypatch.setattr(routes, "is_current_library_owner", lambda actor: True)
+    owners = routes._project_imported_plays_for_request(request, payload)
+    assert reads[1:] == [(7, 2, ["b.flac", "c.flac"])]
+    assert owners["track_rows"] is payload["track_rows"]
+    assert owners["view"]["non_album_tracks"][0]["track_stats"] == {"scrobble_count": 3, "estimated": True}
+    assert routes._project_imported_plays_for_request(request, {"track_rows": payload["track_rows"]}) == {
+        "track_rows": payload["track_rows"]}
+    assert len(reads) == 2
+
+
+def test_a_track_row_shows_the_imported_plays_its_query_carried():
+    from music_app.services.lastfm_track_numbers import lastfm_track_stats
+
+    assert lastfm_track_stats({"track_lastfm": {"plays": 12, "estimated": True, "love_removed_on": "2026-12-20"}}) == {
+        "track_stats": {"scrobble_count": 12, "estimated": True}, "lastfm_love_removed_on": "2026-12-20"}
+    # No imported history: the row keeps Album Haven's own count.
+    assert lastfm_track_stats({"track_lastfm": None, "track_scrobble_count": 3}) == {}

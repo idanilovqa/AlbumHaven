@@ -925,7 +925,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return { ok: true, report };
   };
   // Freezes ready after one settled start (P9-CI-033 fix b), with the shared albums' playback caches, as the
-  // started image, its rows and the media it wrote together. The start must leave both one-time backfills
+  // started image, its rows and the media it wrote together. The start must leave every one-time backfill
   // complete in the database and mark no track file missing: no case then pays for a backfill, and the seeded
   // tracks without a file stay as the fixture has them. On the proving shard only, a second start then
   // shows it writes nothing new (reported; a write there is work that never settles), and a third start's
@@ -945,7 +945,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     if (!settled.ok || !settled.report.complete
       || settled.report.missing_track_files !== before.report.missing_track_files) {
       process.stderr.write(`functional-shards: the settled start left ${JSON.stringify(settled.report || null)}; `
-        + `it needs both backfills complete and ${before.report.missing_track_files} missing track files.\n`);
+        + `it needs every backfill complete and ${before.report.missing_track_files} missing track files.\n`);
       return { ok: false };
     }
     // The shared albums' playback caches, built by the app's own playback writers after the report so it

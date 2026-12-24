@@ -122,14 +122,19 @@ def test_a_listener_of_announcements_only_is_woken_on_its_own_channel(database):
     assert runner.heard == []
 
 
-def test_a_stop_that_cannot_send_its_notice_still_returns(database):
+def test_a_stop_that_cannot_send_its_notice_returns_within_its_join_with_only_a_debug_line(database, caplog):
+    """The shutdown order may close the pool first, or the database may be gone: the stop is bounded by its join."""
     listener = _started(_Runner())
     database.gone = True
 
     started = time.monotonic()
-    listener.stop(0.2)
+    with caplog.at_level(logging.DEBUG, logger=_Runner.logger.name):
+        listener.stop(0.2)
 
     assert time.monotonic() - started < 2.0
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("DEBUG", "Background job listener could not be woken for its stop."),
+    ]
     database.connection.notify(listener_module.CHANNEL, "anything")  # lets the test's thread end
     listener._thread.join(5)
     assert not listener._thread.is_alive()

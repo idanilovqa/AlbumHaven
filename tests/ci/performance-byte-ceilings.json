@@ -1,5 +1,5 @@
 {
- "purpose": "The \"ci\" contract's byte ceilings of the benchmarks: at most the rules' margin times each measure's recorded maximum (tests/ci/performance-recorded-maxima.json). Generated; do not edit.",
+ "purpose": "The \"ci\" contract's byte ceilings of the benchmarks: at most the rules' margin times each measure's recorded maximum (tests/ci/performance-recorded-maxima.json). problematicResponseBytes follows the fixture: a fixture release that grows it past its ceiling needs the runs recorded again. Generated; do not edit.",
  "command": "node scripts/ci/performance-recorded-maxima.cjs lower",
  "contract": "ci",
  "ceilings": {

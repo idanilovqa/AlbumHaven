@@ -123,9 +123,9 @@ test('the report lists each measure that left TARGET MET with the last recorded 
     assert.equal(recorded.formatLeftTargetMet(recorded.runRows(directory), maxima), [
       '## Measures that left TARGET MET',
       '',
-      '3 of 4 measured times are above their target. A target is about the slowest value of the recorded runs '
-        + '(tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
-        + 'a measure over its hard ceiling fails in its own job.',
+      '3 of 4 measured times are above their target. Compared with run 8, the last of the 2 recorded runs '
+        + '(tests/ci/performance-recorded-maxima.json), and with the slowest value in all of them; a target is about that '
+        + 'slowest value. Report only: a measure over its hard ceiling fails in its own job.',
       '',
       '| measure | this run | status | target | hard ceiling | run 8 | recorded maximum |',
       '|---|---|---|---|---|---|---|',
@@ -191,6 +191,8 @@ test('the checked-in ci byte ceilings are within their limit and cover every byt
   const rules = readJson(recorded.RULES_PATH);
   const ceilings = readJson(byteCeilings.BYTE_CEILINGS_PATH).ceilings;
   assert.deepEqual(recorded.byteCeilingErrors(ceilings, maxima, rules), []);
+  // The response size follows the fixture, so the file says what a fixture release that grows it needs.
+  assert.match(readJson(byteCeilings.BYTE_CEILINGS_PATH).purpose, /problematicResponseBytes follows the fixture: a fixture release that grows it past its ceiling needs the runs recorded again/);
   const benchmarks = await import('../../tests/e2e/helpers/syntheticPerformanceBenchmark.js');
   const local = {};
   for (const benchmark of Object.values(benchmarks).filter((value) => value?.id && Array.isArray(value.expectations))) {

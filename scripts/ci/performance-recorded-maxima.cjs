@@ -94,9 +94,9 @@ function formatLeftTargetMet(rows, maxima) {
   const ms = (value) => `${round(value)} ms`;
   const lastRun = maxima.runs.at(-1);
   return `${[
-    `${heading}${left.length} of ${measures.size} measured times are above their target. A target is about the slowest value of the `
-      + 'recorded runs (tests/ci/performance-recorded-maxima.json); the last two columns set this run against them. Report only: '
-      + 'a measure over its hard ceiling fails in its own job.',
+    `${heading}${left.length} of ${measures.size} measured times are above their target. Compared with run ${lastRun}, the last of the `
+      + `${maxima.runs.length} recorded runs (tests/ci/performance-recorded-maxima.json), and with the slowest value in all of them; `
+      + 'a target is about that slowest value. Report only: a measure over its hard ceiling fails in its own job.',
     '',
     `| measure | this run | status | target | hard ceiling | run ${lastRun} | recorded maximum |`,
     '|---|---|---|---|---|---|---|',
@@ -290,7 +290,7 @@ function main(argv) {
     const today = fs.existsSync(BYTE_CEILINGS_PATH) ? readJson(BYTE_CEILINGS_PATH).ceilings : {};
     const ceilings = loweredByteCeilings(today, readJson(MAXIMA_PATH), readJson(RULES_PATH));
     fs.writeFileSync(BYTE_CEILINGS_PATH, `${JSON.stringify({
-      purpose: 'The "ci" contract\'s byte ceilings of the benchmarks: at most the rules\' margin times each measure\'s recorded maximum (tests/ci/performance-recorded-maxima.json). Generated; do not edit.',
+      purpose: 'The "ci" contract\'s byte ceilings of the benchmarks: at most the rules\' margin times each measure\'s recorded maximum (tests/ci/performance-recorded-maxima.json). problematicResponseBytes follows the fixture: a fixture release that grows it past its ceiling needs the runs recorded again. Generated; do not edit.',
       command: 'node scripts/ci/performance-recorded-maxima.cjs lower',
       contract: CONTRACT_NAME,
       ceilings,

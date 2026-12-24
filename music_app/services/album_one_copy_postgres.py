@@ -106,7 +106,9 @@ def mark_copies(connection: Any, job_id: int, albums: list[dict[str, object]], c
     ``copy`` the stored result puts it in, None where that says nothing or is out of date.
 
     While a stored result is being brought up to date the job waits (``CopiesOutOfDate``), at most a day from when it was
-    queued; a look-up the user asked for (``priority``) never does, nor one with ``wait`` False."""
+    queued; a look-up the user asked for (``priority``) never does, nor one with ``wait`` False. The wait asks for the
+    pass it waits for: no save, watcher pass or open app has to."""
+    from music_app.services import problematic_index
     from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION, duplicate_results_kept_current
 
     if not albums:
@@ -119,6 +121,9 @@ def mark_copies(connection: Any, job_id: int, albums: list[dict[str, object]], c
         "version": DUPLICATE_RESULTS_VERSION}).fetchall()}
     if wait and job["recent"] and not job["priority"] and any(row["out_of_date"] for row in rows.values()) \
             and duplicate_results_kept_current(config):
+        from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+
+        problematic_index.queue_maintenance(PostgresLibraryBrowseRepository(dict(config)))
         raise CopiesOutOfDate
     for album in albums:
         row = rows.get(int(album["id"])) or {}

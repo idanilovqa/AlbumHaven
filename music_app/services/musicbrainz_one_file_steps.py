@@ -360,7 +360,8 @@ class OneFileSteps:
         self._connect = connect or leased_connection
         # A sheet read from disk (reconcile_cue), then, in the transaction that records the step, the file change
         # begun (begin_change: both publication locks and the inventory revision, library_file_changes), the sheet
-        # indexed (publish_cue) and its album published (publish_change): one commit, which reads no file.
+        # indexed (publish_cue: whether a library row changed) and its album published (publish_change): one commit,
+        # which reads no file.
         self._begin_change = begin_change or begin_file_change
         self._reconcile_cue = reconcile_cue or (lambda **kwargs: discover_external_cue(config, **kwargs))
         self._publish_cue = publish_cue or (lambda connection, found: index_external_cue_in(config, connection, found))
@@ -536,11 +537,12 @@ class OneFileSteps:
                     read = self._reconcile_cue(root_path=Path(root[1]), root_id=root[0], source_path=Path(cue_path),
                                                media_durations={}, checked=False)
         # Indexed, forgotten, recorded undone and the album published: one transaction. A failure leaves the write
-        # recorded; Undo again finds the sheet already gone (or put back) and finishes it.
+        # recorded; Undo again finds the sheet already gone (or put back) and finishes it. An Undo whose indexing
+        # changed no library row (the sheet was never in the index, or could not be read) publishes nothing: no
+        # album is published and no relation pass starts.
         with self._connect(self._database_url) as connection:
             self._begin_change(connection, library_id)
-            if read is not None:
-                self._publish_cue(connection, read)
+            changed = read is not None and bool(self._publish_cue(connection, read))
             connection.execute(_UNDONE_CUE_SQL, {"library_id": library_id, "album_key": album_key,
                                                  "cue_path": cue_path,
                                                  "part": int(written.get("part") or 0),
@@ -548,7 +550,8 @@ class OneFileSteps:
                                                  "current": str(written.get("shown") or file_name(audio)),
                                                  "proposed": str(len(tracks)), "actor": actor_account_id,
                                                  "undo_ref": undo_ref, **logged})
-            self._publish_change(connection, library_id, album_key, "CUE sheet undone", written.get("album_id"))
+            if changed:
+                self._publish_change(connection, library_id, album_key, "CUE sheet undone", written.get("album_id"))
         self._queue(audio)
         return None
 

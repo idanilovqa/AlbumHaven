@@ -154,6 +154,31 @@ def test_a_flac_in_one_file_gets_its_cue_sheet_applied_by_itself(monkeypatch):
     assert _one_file_rows(repository) == [("one_file_cue", "cue", FLAC, "3", "auto", "applied")]
 
 
+def test_the_sheet_migration_marks_each_album_with_a_one_file_row_once_and_nothing_without_one(monkeypatch):
+    """0485: albums stored with a one-file row are marked for the keyed refresh, once however often it runs, and a
+    library with no such row gets no mark. It changes no stored row."""
+    from pathlib import Path
+
+    migration = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+                 / "0485_mark_albums_in_one_file_for_their_cue_sheet.sql").read_text(encoding="utf-8")
+    setup_url, repository, _library_id = _one_file_album(monkeypatch)
+    marks = ("select albums.album_key from library.musicbrainz_correction_refresh_marks marks"
+             " join library.local_albums albums on albums.id = marks.album_id order by 1")
+    rows = "select kind, mode from library.local_album_musicbrainz_correction_rows where kind like 'one_file%' order by 1"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration)
+        assert connection.execute(marks).fetchall() == [], "no stored one-file row: nothing is marked"
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = [tuple(row.values()) for row in connection.execute(rows).fetchall()]
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(migration)
+        connection.execute(migration)
+        assert [row["album_key"] for row in connection.execute(marks).fetchall()] == ["rel-cedar"]
+        assert [tuple(row.values()) for row in connection.execute(rows).fetchall()] == stored
+
+
 def test_without_the_whole_release_signal_the_album_gets_no_one_file_row(monkeypatch):
     _setup_url, repository, _library_id = _one_file_album(monkeypatch, signals=("durations",))
     repository.refresh(observed_at=NOW)

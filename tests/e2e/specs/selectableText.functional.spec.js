@@ -1,4 +1,5 @@
 import { expect, test } from '../support/baseFixtures.js';
+import { GalleryRegressions } from '../poms/galleryRegressions.js';
 import {
   INTERVIEW_TRACKS,
   LIBRARY_WIDE_LOOSE_TRACKS as LIBRARY_WIDE,
@@ -13,21 +14,9 @@ import {
 // and a click still opens or selects what it did.
 
 // Drags with real mouse events from the first character of `text` to its last, inside `scope`.
-async function dragAcross(page, scope, text) {
-  const box = await scope.evaluate((element, wanted) => {
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const start = node.data.indexOf(wanted);
-      if (start < 0) continue;
-      const range = document.createRange();
-      range.setStart(node, start); range.setEnd(node, start + 1);
-      const first = range.getBoundingClientRect();
-      range.setStart(node, start + wanted.length - 1); range.setEnd(node, start + wanted.length);
-      const last = range.getBoundingClientRect();
-      return { x0: first.left + 1, x1: last.right - 0.5, y: (first.top + first.bottom) / 2 };
-    }
-    return null;
-  }, text);
+async function dragAcross(ui, scope, text) {
+  const { page } = ui;
+  const box = await ui.textSpan(scope, text);
   expect(box, `"${text}" is drawn`).not.toBeNull();
   await page.mouse.move(box.x0, box.y);
   await page.mouse.down();
@@ -35,17 +24,12 @@ async function dragAcross(page, scope, text) {
   await page.mouse.up();
 }
 
-const selectedText = page => page.evaluate(() => String(document.getSelection()).trim());
+const selectedText = async ui => (await ui.selection()).trim();
 
 // A point on a row's own space, right of its title text.
-async function offTextPoint(row) {
+async function offTextPoint(ui, row) {
   const rowBox = await row.boundingBox();
-  const title = await row.locator('.album-track-table__title').evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    return range.getBoundingClientRect().right;
-  });
-  return { x: title + 24, y: rowBox.y + rowBox.height / 2 };
+  return { x: await ui.titleTextRight(row) + 24, y: rowBox.y + rowBox.height / 2 };
 }
 
 test.describe('Selectable text on the web', () => {
@@ -53,78 +37,79 @@ test.describe('Selectable text on the web', () => {
 
   test('FTC-TEXT-SELECT-001 gallery cards, Album Details and Loose Tracks rows highlight and copy their text while clicks, holds and row drags still work', { tag: '@area:gallery-search' }, async ({
     artistPageSettingsActions,
+    context,
     galleryActions,
     page,
     stepLogger,
     trackModalActions,
   }) => {
+    const ui = new GalleryRegressions(page);
+    const { albumCard } = galleryActions.galleryPage;
+    const cardFor = album => albumCard.cards.filter({ hasText: album }).first();
     await stepLogger.step('Gallery: the card title, artist and track count highlight; none opens the album', async () => {
       await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(RARITY_ARTIST)}`);
       await galleryActions.waitForGalleryReady();
-      const card = page.locator('#albums-scroll .album-card').filter({ hasText: RARITY_ALBUM }).first();
+      const card = cardFor(RARITY_ALBUM);
       await expect(card).toBeVisible();
       for (const text of ['Track Rarity', RARITY_ARTIST, '1 track']) {
-        await dragAcross(page, card, text);
-        expect(await selectedText(page), `gallery "${text}"`).toBe(text);
+        await dragAcross(ui, card, text);
+        expect(await selectedText(ui), `gallery "${text}"`).toBe(text);
       }
       await expect(trackModalActions.trackModal.dialog).toBeHidden();
     });
 
     await stepLogger.step('Gallery: a click on the card title still opens Album Details', async () => {
-      const card = page.locator('#albums-scroll .album-card').filter({ hasText: RARITY_ALBUM }).first();
-      await page.evaluate(() => document.getSelection().removeAllRanges());
-      await card.locator('.album-title-button').click();
+      const card = cardFor(RARITY_ALBUM);
+      // The track count is still highlighted; the click itself lets it go.
+      await card.locator(albumCard.titleButtonSelector).click();
       expect((await trackModalActions.waitForInteractiveSummary()).trackRows).toBe(1);
     });
 
     await stepLogger.step('Album Details: the header and a track row\'s title and length highlight, and Ctrl+C copies them', async () => {
       const modal = trackModalActions.trackModal.dialog;
-      await dragAcross(page, modal.locator('.album-details-header'), RARITY_ALBUM);
-      expect(await selectedText(page)).toBe(RARITY_ALBUM);
-      const row = modal.locator('[data-track-row-path]').first();
-      const length = String(await row.locator('[data-cdt-column="duration"]').innerText()).trim();
+      await dragAcross(ui, trackModalActions.trackModal.header, RARITY_ALBUM);
+      expect(await selectedText(ui)).toBe(RARITY_ALBUM);
+      const row = trackModalActions.trackModal.trackRows.first();
+      const length = String(await ui.duration(row).innerText()).trim();
       expect(length).toMatch(/^\d+:\d\d$/);
-      for (const text of [await row.locator('.album-track-table__title').innerText(), length]) {
-        await dragAcross(page, row, text.trim());
-        expect(await selectedText(page)).toBe(text.trim());
+      for (const text of [await ui.title(row).innerText(), length]) {
+        await dragAcross(ui, row, text.trim());
+        expect(await selectedText(ui)).toBe(text.trim());
       }
-      await page.evaluate(() => {
-        window.__copiedText = '';
-        document.addEventListener('copy', () => { window.__copiedText = String(document.getSelection()); }, { once: true, capture: true });
-      });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(page.url()).origin });
       await page.keyboard.press('Control+C');
-      expect(await page.evaluate(() => String(window.__copiedText || '').trim())).toBe(length);
+      // parity-check: allow-read-only-measurement-evaluate -- read the clipboard after the real native copy gesture
+      expect((await page.evaluate(() => navigator.clipboard.readText())).trim()).toBe(length);
       await expect(modal).toBeVisible();
       await trackModalActions.close();
     });
 
-    const rowByTitle = title => page.locator('[data-track-row-path]').filter({
-      has: page.locator('.album-track-table__title', { hasText: new RegExp(`^${title}$`) }),
-    });
-    const selectedRows = page.locator('[data-track-row-path].album-track-table__row--selected');
+    const { artistPageSettings } = artistPageSettingsActions;
+    const rowByTitle = title => artistPageSettings.nonAlbumTrackRowByTitle(title);
+    const selectedRows = artistPageSettings.selectedNonAlbumTrackRows;
 
     await stepLogger.step('Loose Tracks: a row title highlights without selecting the row, also across rows', async () => {
       await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
       await artistPageSettingsActions.expectLibraryWideLooseTracksRoute(LIBRARY_WIDE);
-      await dragAcross(page, rowByTitle(RARITY_TRACK), RARITY_TRACK);
-      expect(await selectedText(page)).toBe(RARITY_TRACK);
+      await dragAcross(ui, rowByTitle(RARITY_TRACK), RARITY_TRACK);
+      expect(await selectedText(ui)).toBe(RARITY_TRACK);
       await expect(selectedRows).toHaveCount(0);
 
-      const from = rowByTitle(INTERVIEW_TRACKS[2]).locator('.album-track-table__title');
-      const to = rowByTitle(INTERVIEW_TRACKS[3]).locator('.album-track-table__title');
+      const from = ui.title(rowByTitle(INTERVIEW_TRACKS[2]));
+      const to = ui.title(rowByTitle(INTERVIEW_TRACKS[3]));
       const a = await from.boundingBox();
       const b = await to.boundingBox();
       await page.mouse.move(a.x + 2, a.y + a.height / 2);
       await page.mouse.down();
       await page.mouse.move(b.x + 40, b.y + b.height / 2, { steps: 10 });
       await page.mouse.up();
-      expect(await selectedText(page)).toMatch(new RegExp(`^${INTERVIEW_TRACKS[2]}[\\s\\S]+Rarity`));
+      expect(await selectedText(ui)).toMatch(new RegExp(`^${INTERVIEW_TRACKS[2]}[\\s\\S]+Rarity`));
       await expect(selectedRows).toHaveCount(0);
     });
 
     await stepLogger.step('Loose Tracks: a hold selects a row, a click adds one, a drag off the text selects a range', async () => {
-      await page.evaluate(() => document.getSelection().removeAllRanges());
-      const held = await offTextPoint(rowByTitle(INTERVIEW_TRACKS[0]));
+      // The titles above are still highlighted, as they are for a user.
+      const held = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[0]));
       await page.mouse.move(held.x, held.y);
       await page.mouse.down();
       await page.waitForTimeout(800);
@@ -133,16 +118,16 @@ test.describe('Selectable text on the web', () => {
       await expect(rowByTitle(INTERVIEW_TRACKS[0])).toHaveClass(/album-track-table__row--selected/);
 
       // With a selection, a click on another row's text adds that row.
-      const title = await rowByTitle(INTERVIEW_TRACKS[1]).locator('.album-track-table__title').boundingBox();
+      const title = await ui.title(rowByTitle(INTERVIEW_TRACKS[1])).boundingBox();
       await page.mouse.click(title.x + 4, title.y + title.height / 2);
       await expect(selectedRows).toHaveCount(2);
       await expect(rowByTitle(INTERVIEW_TRACKS[1])).toHaveClass(/album-track-table__row--selected/);
 
-      await page.locator('[data-clear-non-album-track-selection="1"]').click();
+      await artistPageSettings.clearNonAlbumSelectionButton.click();
       await expect(selectedRows).toHaveCount(0);
 
-      const start = await offTextPoint(rowByTitle(INTERVIEW_TRACKS[4]));
-      const end = await offTextPoint(rowByTitle(INTERVIEW_TRACKS[7]));
+      const start = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[4]));
+      const end = await offTextPoint(ui, rowByTitle(INTERVIEW_TRACKS[7]));
       await page.mouse.move(start.x, start.y);
       await page.mouse.down();
       await page.mouse.move(end.x, end.y, { steps: 12 });
@@ -151,7 +136,7 @@ test.describe('Selectable text on the web', () => {
       for (const index of [4, 5, 6, 7]) {
         await expect(rowByTitle(INTERVIEW_TRACKS[index])).toHaveClass(/album-track-table__row--selected/);
       }
-      expect(await selectedText(page)).toBe('');
+      expect(await selectedText(ui)).toBe('');
     });
   });
 });

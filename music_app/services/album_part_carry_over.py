@@ -221,13 +221,11 @@ def repair_earlier_splits(connection, *, apply: bool, report, commit: bool = Tru
 
 # --- An automatic join (the separation pass putting a family's parts back on one album) ---------------------
 
-_FAMILY = "split_part({alias}.album_key, '::part::', 1) = families.base_key"
-_PAIR = f"""from library.local_albums one
-    join library.local_albums other
-      on other.library_id = one.library_id and other.id <> one.id and {_FAMILY.format(alias="other")}"""
-_IN_FAMILY = f"one.library_id = %(library_id)s and {_FAMILY.format(alias='one')}"
+# `families.albums` holds the family's albums, read once by separation_tracks_sql.
+_ONE = "unnest(families.albums) one"
+_PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 
-# Two albums of the family (`families.base_key`) hold different choices a join would have to drop one of: an
+# Two albums of the family (a row of `families`) hold different choices a join would have to drop one of: an
 # album rating or disc rating of one account, an artist identity one of them was given by hand, different
 # additional artwork, or different covers the user chose. Equal choices, and a choice only one holds, are no
 # difference: the join carries those (carry_on_join, retire_vacated_local_albums).
@@ -236,41 +234,40 @@ CHOICES_DIFFER_SQL = f"""(
             join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
             join app.album_ratings others on others.library_id = other.library_id
              and others.album_key = other.album_key and others.account_id = rated.account_id
-            where {_IN_FAMILY} and rated.rating is distinct from others.rating)
+            where rated.rating is distinct from others.rating)
     or exists (select 1 {_PAIR}
                join app.album_disc_ratings rated
                  on rated.library_id = one.library_id and rated.album_key = one.album_key
                join app.album_disc_ratings others on others.library_id = other.library_id
                 and others.album_key = other.album_key and others.account_id = rated.account_id
                 and others.disc_key = rated.disc_key
-               where {_IN_FAMILY} and rated.rating is distinct from others.rating)
+               where rated.rating is distinct from others.rating)
     or exists (select 1 {_PAIR}
                join library.local_album_artist_identities chosen
                  on chosen.library_id = one.library_id and chosen.album_key = one.album_key
                 and chosen.decision_source = 'manual'
                join library.local_album_artist_identities others
                  on others.library_id = other.library_id and others.album_key = other.album_key
-               where {_IN_FAMILY} and chosen.artist_mbid <> others.artist_mbid)
-    or (select count(distinct artworks.chosen) from library.local_albums one
+               where chosen.artist_mbid <> others.artist_mbid)
+    or (select count(distinct artworks.chosen) from {_ONE}
         cross join lateral (select jsonb_agg(jsonb_build_array(art.slot, art.position, art.source_kind, art.cover_path,
                                                                art.remote_url) order by art.slot, art.position)
                             from library.local_album_additional_artworks art where art.album_id = one.id) as artworks(chosen)
-        where {_IN_FAMILY} and artworks.chosen is not null) > 1
+        where artworks.chosen is not null) > 1
     or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
                                                 one.metadata ->> 'selected_local_cover_source_path'))
-        from library.local_albums one
-        where {_IN_FAMILY} and one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
+        from {_ONE}
+        where one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
 
 # The family's release decisions made by hand.
 MANUAL_DECISIONS_SQL = f"""(
     select jsonb_agg(jsonb_build_object('album_key', decisions.album_key, 'state', decisions.state,
                                         'release', decisions.release_mbid::text,
                                         'release_group', decisions.release_group_mbid::text))
-    from library.local_albums one
+    from {_ONE}
     join library.local_album_musicbrainz_releases decisions
       on decisions.library_id = one.library_id and decisions.album_key = one.album_key
-     and decisions.decision_source = 'manual'
-    where {_IN_FAMILY})"""
+     and decisions.decision_source = 'manual')"""
 
 
 def choices_conflict(row, covering: tuple[str, str] | None) -> bool:

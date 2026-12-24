@@ -688,6 +688,11 @@ export class TrackModal extends BasePage {
     return this.trackRowAt(index).locator('.album-track-table__secondary').first();
   }
 
+  // A credited name that has no gallery in the library: text with a tooltip.
+  creditOutsideLibraryAt(index, name) {
+    return this.secondaryArtistAt(index).locator('span[title="Not in your library"]', { hasText: name });
+  }
+
   async readTrackCreditColorsAt(index) {
     const title = this.trackTitleAt(index);
     const secondaryArtist = this.secondaryArtistAt(index);

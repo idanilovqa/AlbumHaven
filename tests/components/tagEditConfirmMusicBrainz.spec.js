@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Delivery 2 tag warnings, rows 7-8 (approved E5): an edit that moves an album away from its MusicBrainz
 // match asks first, with No, Continue and Continue & Unlink.

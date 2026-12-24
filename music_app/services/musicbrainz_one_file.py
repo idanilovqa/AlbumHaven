@@ -26,26 +26,6 @@ WHOLE_RELEASE_SIGNAL = "whole_release_in_one_file"
 # The matcher's signal on an album decided as several files, each holding a run of the release's tracks, its
 # lengths adding up; the decision's ``file_runs`` names each file's run.
 SEVERAL_FILES_SIGNAL = "release_in_several_files"
-
-
-
-def shown_file_name_sql(path: str, album_id: str) -> str:
-    """SQL: the name the rows of the file at ``path`` (an SQL expression) show, and their removal, Undo and undone
-    marks use: its name, or when another file of the album ``album_id`` has the same name ("CD1/CDImage.flac" and
-    "CD2/CDImage.flac"), its folder and name, so one never takes the other's away (``path_ends_with_sql``)."""
-    name = f"regexp_replace({path}, '^.*[\\\\/]', '')"
-    return f"""(case when exists (select 1 from library.local_tracks other_track
-                               join library.local_track_files other_file on other_file.track_id = other_track.id
-                               where other_track.album_id = {album_id} and other_file.private_path <> {path}
-                                 and regexp_replace(other_file.private_path, '^.*[\\\\/]', '') = {name})
-                 then replace(regexp_replace({path}, '^(.*[\\\\/])?([^\\\\/]+[\\\\/][^\\\\/]*)$', '\\2'), '\\', '/')
-                 else {name} end)"""
-
-
-def path_ends_with_sql(path: str, shown: str) -> str:
-    """SQL: whether the file at ``path`` is the one a row shows as ``shown`` (``shown_file_name_sql``): its name, or
-    its folder and name."""
-    return f"right('/' || replace({path}, '\\', '/'), length({shown}) + 1) = '/' || replace({shown}, '\\', '/')"
 CUE_KIND = "one_file_cue"
 SPLIT_KIND = "one_file_split"
 CUE_FIELD = "cue"
@@ -59,12 +39,6 @@ FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # (".iso.wv", PCM or DSD) is converted, its parts written in the library's "Convert rare lossless formats to" choice
 # (FLAC or MP3). FLAC, WAV, other WavPack, TTA and APE stay whole.
 SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert"}
-
-
-def part_format(how: str, chosen: str | None) -> str:
-    """The format of a split's parts, "flac" or "mp3": an MP3 cut as it is stays MP3; a converted file takes the
-    format its approval kept (or the setting's, ``chosen``), FLAC when none is given."""
-    return "mp3" if how == "copy" else "mp3" if chosen == "mp3" else "flac"
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.
@@ -72,6 +46,31 @@ CUE_STEP = "cue"
 SPLIT_STEP = "split"
 _FRAMES = 75
 
+
+def shown_file_name_sql(path: str, album_id: str) -> str:
+    """SQL: the name the rows of the file at ``path`` (an SQL expression) show, and their removal, Undo and undone
+    marks use: its name, or when another file of the album ``album_id`` has the same name ("CD1/CDImage.flac" and
+    "CD2/CDImage.flac"), its folder and name, so one never takes the other's away (``path_ends_with_sql``)."""
+    name = f"regexp_replace({path}, '^.*[\\\\/]', '')"
+    return f"""(case when exists (select 1 from library.local_tracks other_track
+                               join library.local_track_files other_file on other_file.track_id = other_track.id
+                               where other_track.album_id = {album_id} and other_file.private_path <> {path}
+                                 and other_file.scan_cache_stale is false
+                                 and regexp_replace(other_file.private_path, '^.*[\\\\/]', '') = {name})
+                 then replace(regexp_replace({path}, '^(.*[\\\\/])?([^\\\\/]+[\\\\/][^\\\\/]*)$', '\\2'), '\\', '/')
+                 else {name} end)"""
+
+
+def path_ends_with_sql(path: str, shown: str) -> str:
+    """SQL: whether the file at ``path`` is the one a row shows as ``shown`` (``shown_file_name_sql``): its name, or
+    its folder and name."""
+    return f"right('/' || replace({path}, '\\', '/'), length({shown}) + 1) = '/' || replace({shown}, '\\', '/')"
+
+
+def part_format(how: str, chosen: str | None) -> str:
+    """The format of a split's parts, "flac" or "mp3": an MP3 cut as it is stays MP3; a converted file takes the
+    format its approval kept (or the setting's, ``chosen``), FLAC when none is given."""
+    return "mp3" if how == "copy" else "mp3" if chosen == "mp3" else "flac"
 
 def file_name(path: str) -> str:
     return posixpath.basename(str(path).replace("\\", "/"))

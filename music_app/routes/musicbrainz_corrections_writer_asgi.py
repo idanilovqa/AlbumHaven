@@ -32,6 +32,7 @@ from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD,
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity)
+from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_history import change_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
@@ -312,8 +313,9 @@ class MusicBrainzCorrectionsWriter:
                                         album)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            _LOGGER.exception("An edition's Combine could not write its tags.")
+        except Exception as error:
+            await log_caught_off_event_loop(
+                _LOGGER.exception, "An edition's Combine could not write its tags.", error=error)
         finally:
             if job["saved"] < job["albums"]:
                 job["error"] = (f'The tags of "{title}" were not written. ' if title else
@@ -337,8 +339,8 @@ class MusicBrainzCorrectionsWriter:
                     run["albums"] += 1
         except asyncio.CancelledError:
             raise
-        except Exception:
-            _LOGGER.exception("MusicBrainz corrections could not be written.")
+        except Exception as error:
+            await log_caught_off_event_loop(_LOGGER.exception, "MusicBrainz corrections could not be written.", error=error)
         finally:
             run["running"] = False
             run["finished_at"] = self._now().isoformat()
@@ -351,8 +353,9 @@ class MusicBrainzCorrectionsWriter:
                     _LOGGER.warning("MusicBrainz corrections could not finish renaming files: %s", reason)
         except asyncio.CancelledError:
             raise
-        except Exception:
-            _LOGGER.exception("MusicBrainz corrections could not check for unfinished renames.")
+        except Exception as error:
+            await log_caught_off_event_loop(
+                _LOGGER.exception, "MusicBrainz corrections could not check for unfinished renames.", error=error)
 
     async def _albums(self, picked):
         """Each album to write once, with its picked rows (None: all of them)."""
@@ -391,15 +394,15 @@ class MusicBrainzCorrectionsWriter:
             renames = await run_in_threadpool(file_renames, album, picked, exists=os.path.lexists)
         except AlbumNotWritable as error:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
-            return self._failed(album, actor_account_id, str(error))
+            return await self._failed(album, actor_account_id, str(error))
 
-        def log(event: str, *, rows=(), **entry) -> None:
+        async def log(event: str, *, rows=(), **entry) -> None:
             """The write's Log History entry, and the rows it wrote under its reference (for its Undo)."""
-            record(self._config, event, library_id=int(album["library_id"]), account_id=actor_account_id,
-                   album=album, **entry)
+            await run_in_threadpool(record, self._config, event, library_id=int(album["library_id"]),
+                                    account_id=actor_account_id, album=album, **entry)
             if rows and entry.get("undo_ref"):
-                record_write_rows(self._config, library_id=int(album["library_id"]), undo_ref=entry["undo_ref"],
-                                  rows=rows, album_key=album_key)
+                await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
+                                        undo_ref=entry["undo_ref"], rows=rows, album_key=album_key)
 
         broken = broken_files(album, picked)
         relocations = folder_moves(album, picked) + album_folder_moves(album, picked)
@@ -424,17 +427,17 @@ class MusicBrainzCorrectionsWriter:
             renamed_steps: list[int] = []
             if await self._write_tags(album, album_key, updates, renames, actor_account_id, track_ids=track_ids,
                                       recorded=renamed_steps) is False:
-                return self._failed(album, actor_account_id, "Its tags or file names were not saved.")
+                return await self._failed(album, actor_account_id, "Its tags or file names were not saved.")
             after = await run_in_threadpool(read_fields, {renamed.get(path, path): fields
                                                           for path, fields in updates.items()})
             tag_ref = await run_in_threadpool(
                 record_tag_write, self._config, library_id=int(album["library_id"]), album_key=album_key,
                 fields=tag_write_fields({renamed.get(path, path): values for path, values in before.items()}, after,
                                         track_ids))
-            log("musicbrainz_correction", files=updates, message=change_text(tag_rows), count=len(tag_rows),
+            await log("musicbrainz_correction", files=updates, message=change_text(tag_rows), count=len(tag_rows),
                 undo_ref=tag_ref, rows=tag_rows)
             if renames:
-                log("file_rename", files=[target for _source, target in renames], count=len(renames),
+                await log("file_rename", files=[target for _source, target in renames], count=len(renames),
                     message="; ".join(" → ".join(file_names(pair)) for pair in renames),
                     undo_ref=ref("steps", renamed_steps))
         # The tracks a CUE sheet plays: their corrections saved as the CUE editor saves them, and the sheet written.
@@ -445,8 +448,8 @@ class MusicBrainzCorrectionsWriter:
                                              recorded=sheets)
             if reason:
                 _LOGGER.warning("MusicBrainz corrections for one album were not written into its CUE sheet: %s", reason)
-                return self._failed(album, actor_account_id, reason)
-            log("musicbrainz_correction", message=change_text(tag_rows), count=len(tag_rows),
+                return await self._failed(album, actor_account_id, reason)
+            await log("musicbrainz_correction", message=change_text(tag_rows), count=len(tag_rows),
                 undo_ref=ref("cue_tags", sheets), rows=tag_rows)
         # Approved broken files leave the library once the album's tags are written; one that stays keeps its row
         # waiting, with its reason on its removal step.
@@ -462,7 +465,7 @@ class MusicBrainzCorrectionsWriter:
                 removed += 1
                 gone.append(track["path"])
         if gone:
-            log("file_remove", files=gone, count=len(gone))
+            await log("file_remove", files=gone, count=len(gone))
         # Approved found tracks move into the album folder the user named, and an album's files outside its folder
         # into it, after the album's tags are written.
         for move in relocations:
@@ -476,14 +479,36 @@ class MusicBrainzCorrectionsWriter:
                 moved.append((move["source"], move.get("target") or ntpath.join(
                     str(move.get("parent_path") or ""), str(move.get("folder_name") or ""), str(move.get("file_name") or ""))))
         if moved:
-            log("file_move", files=[target for _source, target in moved], count=len(moved), message=move_text(moved),
+            await log("file_move", files=[target for _source, target in moved], count=len(moved), message=move_text(moved),
                 undo_ref=ref("steps", moved_steps),
                 rows=[row for row in album["rows"] if row["field"] == "folder"
                       and (wanted is None or row_identity(row) in wanted)])
         # An album in one file: split when approved (its CUE sheet then goes with the file), else its CUE sheet written.
-        # Of several files, each file on its own (its rows' track number), one Log History entry each.
-        for part in sorted({int(row.get("track_number") or 0) for row in one_file}):
+        # Of several files, each file on its own (its rows' track number), one Log History entry each. A file to split
+        # is cut at its published sheet's songs: each one lacking them gets its sheet first, as a step of its own, and
+        # no file is cut until every one has them.
+        parts = sorted({int(row.get("track_number") or 0) for row in one_file})
+        uncut: set[int] = set()
+        for part in parts:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
+            if not any(row["kind"] == SPLIT_KIND for row in file_rows):
+                continue
+            written_sheets = []
+            needed, reason = await run_in_threadpool(self._sheet_before_split, album, album_key, file_rows,
+                                                     written_sheets)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not write the CUE sheet a split needs: %s", reason)
+                refused.append(reason)
+                uncut.update(parts)
+            elif needed:
+                row = file_rows[0]
+                await log("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", files=[row["current_value"]],
+                    count=int(row["proposed_value"]), message=f"{row['current_value']} → {row['proposed_value']} tracks",
+                    undo_ref=ref("cue_sheet", written_sheets))
+        for part in parts:
+            file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
+            if part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows):
+                continue
             written_sheets: list[int] = []
             reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets)
             if reason:
@@ -495,7 +520,7 @@ class MusicBrainzCorrectionsWriter:
                 event = ("file_split" if row["kind"] == SPLIT_KIND
                          else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
                 # A split's original is gone: it has no Undo.
-                log(event, files=[row["current_value"]], count=int(row["proposed_value"]),
+                await log(event, files=[row["current_value"]], count=int(row["proposed_value"]),
                     message=f"{row['current_value']} → {row['proposed_value']} "
                             f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
                     undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets))
@@ -509,18 +534,51 @@ class MusicBrainzCorrectionsWriter:
         # leave the queue.
         await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
         if refused:
-            return self._failed(album, actor_account_id, " ".join(dict.fromkeys(refused)))
+            return await self._failed(album, actor_account_id, " ".join(dict.fromkeys(refused)))
         return (count if updates or cue else 0) + removed + applied
 
-    def _failed(self, album, actor_account_id: int, reason: str) -> None:
+    async def _failed(self, album, actor_account_id: int, reason: str) -> None:
         """An album not written: its rows stay as they were, and Log History holds why."""
-        record(self._config, "musicbrainz_write_failed", library_id=int(album["library_id"]),
-               account_id=actor_account_id, album=album, reason=reason)
+        await run_in_threadpool(record, self._config, "musicbrainz_write_failed", library_id=int(album["library_id"]),
+                                account_id=actor_account_id, album=album, reason=reason)
         return None
+
+    def _sheet_before_split(self, album, album_key: str, rows, recorded: list[int]) -> tuple[str | None, str | None]:
+        """The CUE sheet a file to split lacks (OneFileSteps.sheet_needed: "write", or "replace" for a broken sheet or
+        another file's), written, indexed and published as its own step before any cut: (what it needed, the readable
+        reason it was not written), (None, None) when the file has its sheet's songs."""
+        from music_app.services.musicbrainz_one_file import CUE_STEP
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+        repository = _repository(self._config)
+        plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
+                                        part=int(rows[0].get("track_number") or 0))
+        if plan is None:
+            return None, "The album's file is no longer in the library."
+        steps = OneFileSteps(self._config)
+        needed = steps.sheet_needed(plan)
+        if needed is None:
+            return None, None
+        reason = steps.outdated(plan, CUE_STEP) or steps.write_cue(plan, replace=needed == "replace",
+                                                                    recorded=recorded)
+        self._outdated_approval(repository, album_key, rows, reason)
+        return needed, reason
+
+    def _outdated_approval(self, repository, album_key: str, rows, reason) -> None:
+        """The file differs from the one the dialog showed, before the step or during it: its approval goes, and the
+        row waits again."""
+        from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated
+
+        if isinstance(reason, ApprovalOutdated):
+            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
+                              observed_at=datetime.now(timezone.utc),
+                              rows=[{"album_key": album_key, **{key: row[key] for key in (
+                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
+                                    for row in rows])
 
     def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
         from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
-        from music_app.services.musicbrainz_one_file_steps import ApprovalOutdated, OneFileSteps
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
         repository = _repository(self._config)
         plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
@@ -533,14 +591,7 @@ class MusicBrainzCorrectionsWriter:
                   or (steps.split(plan) if splitting
                       else steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows),
                                            recorded=recorded)))
-        if isinstance(reason, ApprovalOutdated):
-            # The file differs from the one the dialog showed, before the step or during it: its approval goes, and
-            # the row waits again.
-            repository.decide(decision=None, from_states=("approved",), actor_account_id=None,
-                              observed_at=datetime.now(timezone.utc),
-                              rows=[{"album_key": album_key, **{key: row[key] for key in (
-                                  "field", "disc_number", "track_number", "current_value", "proposed_value")}}
-                                    for row in rows])
+        self._outdated_approval(repository, album_key, rows, reason)
         return reason
 
     async def _write_bonus_disc(self, album, album_key: str, row, actor_account_id: int) -> bool:
@@ -570,9 +621,10 @@ class MusicBrainzCorrectionsWriter:
                                       kind="move", recorded=moved_steps):
             return False
         moves_ref = ref("steps", moved_steps)
-        record(self._config, "file_move", library_id=int(album["library_id"]), account_id=actor_account_id,
-               album=album, files=[target for _source, target in writes["moves"]], count=len(writes["moves"]),
-               message=move_text(writes["moves"]), undo_ref=moves_ref)
+        await run_in_threadpool(record, self._config, "file_move", library_id=int(album["library_id"]),
+                                account_id=actor_account_id, album=album,
+                                files=[target for _source, target in writes["moves"]], count=len(writes["moves"]),
+                                message=move_text(writes["moves"]), undo_ref=moves_ref)
         await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
                                 undo_ref=moves_ref, rows=[row], album_key=album_key)
         for folder in writes["bonus_folders"]:
@@ -662,8 +714,8 @@ class MusicBrainzCorrectionsWriter:
                 await self.write_requested()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                _LOGGER.exception("MusicBrainz corrections could not be written.")
+            except Exception as error:
+                await log_caught_off_event_loop(_LOGGER.exception, "MusicBrainz corrections could not be written.", error=error)
 
     async def auto_submit_if_due(self) -> dict[str, object] | None:
         """Every hour while Auto submit is on, write every row as whoever switched it on, while that account

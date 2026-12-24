@@ -1889,6 +1889,8 @@ def _link_duplicate_album_sources(
         album_folder_keys.append(folder_keys)
     identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
     folder_identities = {}
+    # A group's container key: a separate copy's container is its folder and its album, so its key is not its path.
+    container_key_of_group: dict[int, str] = {}
     for count, (folder, tracks_by_path) in enumerate(containers.items(), start=1):
         _cooperative_album_build_yield(count, enabled=cooperative)
         tracks = list(tracks_by_path.values())
@@ -1896,6 +1898,7 @@ def _link_duplicate_album_sources(
         folder_identities[folder] = identity
         if identity is not None:
             identities.setdefault(identity, []).append((folder_paths[folder], tracks))
+            container_key_of_group[id(tracks)] = folder
     if aliases := _cross_artist_duplicate_aliases(identities, related_artists):
         joined_identities: dict[tuple[str, str, int], list[tuple[str, list[Track]]]] = {}
         for identity, groups in identities.items():
@@ -1914,7 +1917,8 @@ def _link_duplicate_album_sources(
         if len(groups) > 1
     }
     duplicate_groups_by_identity = {identity: groups for identity, groups in duplicate_groups_by_identity.items() if len(groups) > 1}
-    duplicate_folders = {os.path.normcase(folder) for groups in duplicate_groups_by_identity.values() for folder, _ in groups}
+    duplicate_folders = {
+        container_key_of_group[id(tracks)] for groups in duplicate_groups_by_identity.values() for _, tracks in groups}
     sources_by_identity: dict[tuple[str, str, int], list[dict[str, object]]] = {}
 
     def materialize_identity_sources(identity: tuple[str, str, int]) -> list[dict[str, object]]:

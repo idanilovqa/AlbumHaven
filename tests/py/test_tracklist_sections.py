@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from music_app.services import musicbrainz_release_identity as release_identity
-from music_app.services.discogs_metadata import DiscogsMetadataClient
+from music_app.services.discogs_metadata import DiscogsMetadataClient, duration_ms
 from music_app.services.library_browse_postgres import _apply_disc_names, _apply_track_sections, _leftover_placement
 from music_app.services.musicbrainz_client import MusicBrainzClient
 from music_app.services.musicbrainz_discogs_fallback import resolve_with_discogs
@@ -147,10 +147,10 @@ def test_a_slash_title_asks_discogs_unless_musicbrainz_names_its_media():
 
 
 def _velmora_tracks() -> list[dict[str, object]]:
-    """A library's files: one disc, tracks 1-13, local spellings with curly apostrophes."""
-    titles = [item["title"] for item in _discogs_release_payload()["tracklist"] if item["type_"] == "track"]
-    return [{"title": title.replace("'", "’"), "duration_seconds": 200, "disc_number": 1, "track_number": number}
-            for number, title in enumerate(titles, start=1)]
+    """A library's files: one disc, tracks 1-13 at the release's lengths, local spellings with curly apostrophes."""
+    songs = [item for item in _discogs_release_payload()["tracklist"] if item["type_"] == "track"]
+    return [{"title": song["title"].replace("'", "’"), "duration_seconds": duration_ms(song["duration"]) / 1000,
+             "disc_number": 1, "track_number": number} for number, song in enumerate(songs, start=1)]
 
 
 class _Repository:
@@ -280,10 +280,9 @@ def test_a_discogs_fallback_album_keeps_the_releases_headings():
             return {"name": "Velmora", "namevariations": [], "aliases": []}
         return FIXTURE["discogs"][path]
 
-    tracks = [{**track, "title": item["title"]} for track, item in zip(
-        _tracks(13), [item for item in payload["tracklist"] if item["type_"] == "track"])]
     outcome = resolve_with_discogs(
-        {"local_name": "Velmora", "albums": [{"id": 5, "title": VELMORA_TITLE, "year": 2002, "tracks": tracks}]},
+        {"local_name": "Velmora", "albums": [{"id": 5, "title": VELMORA_TITLE, "year": 2002,
+                                               "tracks": _velmora_tracks()}]},
         discogs=DiscogsMetadataClient(get_json), musicbrainz=_NoMusicBrainz())
     assert outcome["albums"][0]["track_sections"] == VELMORA_SECTIONS
 

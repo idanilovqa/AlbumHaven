@@ -351,25 +351,89 @@ test('foundation validator rejects every test family losing its review-success d
   }
 });
 
-test('the short jobs start in wave two, after the long jobs have taken the first slots', () => {
+test('each job starts in its wave of tests/ci/ci-waves.json, after the longer jobs have taken the first slots', () => {
   const validator = require(validatorPath);
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   assert.deepEqual(validator.validateWorkflowContract(workflow), []);
   assertWorkflowDrift(validator, workflow,
-    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
-    /test_python must start in wave two/);
+    replaceInJob(workflow, 'test_android_instrumentation_wave2', /      - start_wave_two\r?\n/, ''),
+    /test_android_instrumentation_wave2 must start in wave 2: it needs start_wave_two alone/);
   assertWorkflowDrift(validator, workflow,
-    replaceInJob(workflow, 'e2e_mobile', /needs\.start_wave_two\.result == 'success' && /, ''),
-    /e2e_mobile must start in wave two/);
+    replaceInJob(workflow, 'test_python', /      - start_wave_two\r?\n/, ''),
+    /test_python must start in wave 2/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'test_js', /needs\.start_wave_three\.result == 'success' && /, ''),
+    /test_js must start in wave 3/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'ci_ownership', /      - start_wave_three\r?\n/, '      - start_wave_two\n'),
+    /ci_ownership must start in wave 3/);
   assertWorkflowDrift(validator, workflow,
     replaceInJob(workflow, 'e2e_functional', /      - codex_review\r?\n/, '      - codex_review\n      - start_wave_two\n'),
-    /e2e_functional is a long job and must not wait for start_wave_two/);
+    /e2e_functional starts in wave one and must not wait for start_wave_two/);
   assertWorkflowDrift(validator, workflow,
-    replaceInJob(workflow, 'start_wave_two', /run: sleep 45/, 'run: npm ci && sleep 45'),
-    /start_wave_two must only wait, on ubuntu-latest/);
+    replaceInJob(workflow, 'start_wave_two', /run: echo "[^"]*"/, 'run: npm ci'),
+    /start_wave_two must only order the waves, on ubuntu-latest: one step that echoes, no timer/);
+  // A timer is back.
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_three', /run: echo "[^"]*"/, 'run: sleep 45'),
+    /start_wave_three must only order the waves, on ubuntu-latest: one step that echoes, no timer/);
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'start_wave_three', /      - start_wave_two\r?\n/, ''),
+    /start_wave_three must need only review_scope, review_prerequisites, start_wave_two/);
   assertWorkflowDrift(validator, workflow,
     replaceInJob(workflow, 'start_wave_two', /  start_wave_two:/, '  start_wave_2:'),
     /must keep the start_wave_two job/);
+  // A test job the waves file does not name, and a name it holds that the workflow does not define.
+  assertWorkflowDrift(validator, workflow,
+    replaceInJob(workflow, 'e2e_production_parity', /  e2e_production_parity:/, '  e2e_production_parity_two:'),
+    /names e2e_production_parity, which pr-gates.yml does not define\ne2e_production_parity_two runs with the tests but has no wave/);
+});
+
+// One source. A copy differs from its original only in its id,
+// needs, if and matrix list; every other key is an alias of the original's anchor, so a change to the original is a
+// change to the copy, and each definition reads its own list behind the empty-list guard.
+test('a split job and its copy are one source but for id, needs, if and matrix list', () => {
+  const validator = require(validatorPath);
+  // A Windows checkout ends its lines with CRLF (core.autocrlf): the rule holds on both, and each drift below is
+  // written on LF lines and checked with either line end, so no mutation passes because its text was not found.
+  const checkedOut = fs.readFileSync(workflowPath, 'utf8');
+  const workflow = checkedOut.replace(/\r\n/g, '\n');
+  for (const lineEnds of [workflow, workflow.replace(/\n/g, '\r\n')]) assert.deepEqual(validator.splitDefinitionErrors(lineEnds), []);
+  const drift = (job, pattern, replacement, expected) => {
+    const changed = replaceInJob(workflow, job, pattern, replacement);
+    assert.notEqual(changed, workflow);
+    for (const lineEnds of [changed, changed.replace(/\n/g, '\r\n')]) {
+      assert.match(validator.splitDefinitionErrors(lineEnds).join('\n'), expected);
+    }
+  };
+  // A key written out instead of aliased, though the same today.
+  drift('test_android_instrumentation_wave2', /    runs-on: \*instrumentation-runs-on\n/, '    runs-on: ubuntu-latest\n',
+    /test_android_instrumentation_wave2's runs-on must be an alias of test_android_instrumentation's/);
+  // A key the copy changes, adds or drops: services, env and permissions are shared as much as the steps.
+  drift('test_android_instrumentation_wave2', /    timeout-minutes: \*instrumentation-timeout-minutes\n/, '    timeout-minutes: 45\n',
+    /test_android_instrumentation_wave2 must keep test_android_instrumentation's timeout-minutes/);
+  drift('test_android_instrumentation_wave2', /    services: \*instrumentation-services\n/, '',
+    /test_android_instrumentation_wave2 must keep test_android_instrumentation's services/);
+  drift('test_android_instrumentation_wave2', /    env: \*instrumentation-env\n/, '    env:\n      UPDATE_LEG: false\n',
+    /test_android_instrumentation_wave2 must keep test_android_instrumentation's env/);
+  drift('test_android_instrumentation_wave2', /    permissions: \*instrumentation-permissions\n/, '    permissions: *instrumentation-permissions\n    concurrency: one\n',
+    /test_android_instrumentation_wave2 must keep test_android_instrumentation's concurrency/);
+  drift('e2e_performance_ci_wave3', /    defaults: \*performance-defaults\n/, '', /e2e_performance_ci_wave3 must keep e2e_performance_ci's defaults/);
+  drift('e2e_performance_ci_wave3', /      fail-fast: \*performance-fail-fast\n/, '      fail-fast: true\n', /must keep e2e_performance_ci's strategy fail-fast/);
+  drift('e2e_performance_ci_wave3', /      fail-fast: \*performance-fail-fast\n/, '      fail-fast: *performance-fail-fast\n      max-parallel: 2\n', /must keep e2e_performance_ci's strategy max-parallel/);
+  // The condition differs from the original's by more than its start job and list; the needs by more than the start job.
+  drift('test_android_instrumentation_wave2', /needs\.review_scope\.outputs\.run_android == 'true'/, "needs.review_scope.outputs.run_test_js == 'true'",
+    /test_android_instrumentation_wave2's condition must be test_android_instrumentation's but for its start job and its list/);
+  drift('e2e_performance_ci_wave3', /      - codex_review\n/, '', /e2e_performance_ci_wave3 must need what e2e_performance_ci needs but for its start job/);
+  // A definition that reads another's list, has no empty-list guard, or loses the placeholder of an empty matrix.
+  drift('test_android_instrumentation_wave2', /fromJSON\(needs\.review_scope\.outputs\.test_android_instrumentation_wave2_json != '\[\]' && needs\.review_scope\.outputs\.test_android_instrumentation_wave2_json/,
+    "fromJSON(needs.review_scope.outputs.test_android_instrumentation_wave1_json != '[]' && needs.review_scope.outputs.test_android_instrumentation_wave1_json",
+    /test_android_instrumentation_wave2's matrix must read only its own list, test_android_instrumentation_wave2_json/);
+  drift('e2e_performance_ci', / && needs\.review_scope\.outputs\.e2e_performance_ci_wave1_json != '\[\]' /, ' ', /e2e_performance_ci must be skipped when its list is empty/);
+  drift('e2e_performance_ci_wave3', / \|\| '\["none"\]'\) \}\}/, ') }}', /e2e_performance_ci_wave3's matrix must read only its own list/);
+  // A missing copy.
+  drift('test_android_instrumentation_wave2', /  test_android_instrumentation_wave2:/, '  test_android_instrumentation_two:',
+    /pr-gates.yml must define test_android_instrumentation and its copy test_android_instrumentation_wave2/);
 });
 
 test('workflow rules find each job by name, so reordering jobs changes no result', () => {

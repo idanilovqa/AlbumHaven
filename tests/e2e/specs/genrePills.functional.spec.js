@@ -77,7 +77,7 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
 
         await stepLogger.step('A card with genres is as tall as one without: its genres sit on the tracks line', async () => {
           const withGenres = await pills.readCardLayout(manyCard);
-          const plain = await pills.readCardLayout(pills.cards.filter({ hasNot: page.locator('[data-metadata-pill-list]') }).first());
+          const plain = await pills.readCardLayout(pills.cardsWithoutGenres.first());
           expect(plain.genre).toBeNull();
           expect(Math.abs(withGenres.info.height - plain.info.height), 'the card keeps its old height').toBeLessThanOrEqual(0.5);
           const { tracks, length, pill } = withGenres;
@@ -155,7 +155,7 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
           const cover = pills.albumDetailsCoverGenres;
           await expect(cover).toBeVisible();
           await expect(pills.albumDetailsHeaderGenres).toBeHidden();
-          await expect(pills.mobilePageSummary.locator('[data-metadata-pill-list]')).toHaveCount(0);
+          await expect(pills.mobilePageSummaryGenres).toHaveCount(0);
           expectCompactList(await pills.readList(cover), EVERY_GENRE);
           await expectRestInPopover(pills, cover, EVERY_GENRE);
         });

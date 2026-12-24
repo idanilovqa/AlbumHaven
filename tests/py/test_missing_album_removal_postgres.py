@@ -4,6 +4,7 @@ from collections.abc import Iterable
 
 import pytest
 
+from music_app.services.album_separation_drain import _DROP_GONE_OWN_SQL
 from tests.py.asgi_testing import (
     collect_route_paths,
     create_test_asgi_app,
@@ -115,9 +116,14 @@ def test_confirm_removal_deletes_only_missing_album_inventory_and_advances_revis
     assert [sql for sql, _params in connection.operations] == [
         "select pg_advisory_xact_lock(hashtext('album-haven:local-inventory-publication'));",
         "select pg_advisory_xact_lock( hashtextextended('album-haven:local-relation-projection', 0) );",
+        # The function's lookups are planned by key, and only its own.
+        "set local enable_seqscan = off",
         "select * from library.confirm_missing_album_removal(%(album_key)s);",
+        "set local enable_seqscan to default",
+        # Nothing of the removed album is left in the separation queue its own deletes filled (0464).
+        " ".join(_DROP_GONE_OWN_SQL.split()),
     ]
-    assert ALBUM_KEY in _flatten_values(connection.operations[2][1])
+    assert ALBUM_KEY in _flatten_values(_removal_operation(connection)[1])
     # The removal publishes its own relation journal before commit, as every inventory writer does.
     assert published_removals == [{
         "events": ["begin", "begin"], "album_keys": (ALBUM_KEY,), "reason": "missing_album_removal",

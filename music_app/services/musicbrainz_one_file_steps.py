@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import subprocess
 from collections.abc import Callable, Mapping
@@ -28,8 +29,9 @@ from music_app.services.cue_external_writer import (
 from music_app.services import musicbrainz_history as history
 from music_app.services.audio_conversion import (
     SOURCE_CHANGED, ConversionPlan, ConversionRefused, Part, SourceFile, convert_album, flush, temp_path, write_tags)
-from music_app.services.library_file_changes import FileChange, apply_file_change, begin_file_change
-from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services import library_file_changes
+from music_app.services.library_file_changes import FileChange, FileChangeConflict, apply_file_change, begin_file_change
+from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, record_step
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
@@ -40,6 +42,7 @@ from music_app.services.musicbrainz_one_file import (
     file_name, part_format, part_names, path_ends_with_sql, render_release_cue, shown_file_name_sql, song_starts,
     split_format)
 
+_logger = logging.getLogger(__name__)
 CUE_FAILED = "The CUE sheet could not be written."
 _FRAMES = 75
 _LENGTH_TOLERANCE_SECONDS = 1.0
@@ -74,6 +77,27 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
                 else {path_ends_with_sql("written.audio_path", "%(file)s::text")} end)
     order by (written.part = %(part)s) desc, written.id desc
     limit 1
+"""
+# The album's file's songs as its published sheet holds them: each segment's track and start, by the file's path.
+_SEGMENT_TRACKS_SQL = """
+    select segments.track_id, segments.start_frame
+    from library.cue_media_sources media
+    join library.cue_track_segments segments on segments.media_source_id = media.id
+    where media.library_id = %(library_id)s and media.private_path = %(path)s
+    order by segments.start_frame, segments.track_id
+"""
+# A handed-off split's parts still waiting for their apply (library.track_file_handoffs, by its step).
+_PARTS_WAITING_SQL = """
+    select exists (select 1 from library.track_file_handoffs
+                   where library_id = %(library_id)s and step_id = %(step_id)s and kind = 'new') as waiting
+"""
+# The originals done splits keep handed off, each still on disk when its split was finished (the Recycle Bin refused
+# it): its split's done step by its key, and its path.
+_KEPT_ORIGINALS_SQL = """
+    select handoffs.library_id, handoffs.step_id, handoffs.path
+    from library.musicbrainz_file_steps steps
+    join library.track_file_handoffs handoffs on handoffs.step_id = steps.id and handoffs.kind = 'original'
+    where steps.kind = 'split' and steps.state = 'done'
 """
 _FORGET_CUE_SQL = """
     delete from library.musicbrainz_written_cue_sheets
@@ -326,7 +350,9 @@ class OneFileSteps:
                  begin_change=None, publish_change=None,
                  queue_reconcile: Callable[[str], object] | None = None, ffmpeg: Callable[[], str | None] | None = None,
                  cut=cut_mp3, convert=None, length=decoded_length, tag=write_tags, remove_original=None,
-                 today=None, stored_levels: Callable[[Path], object | None] | None = None) -> None:
+                 today=None, stored_levels: Callable[[Path], object | None] | None = None,
+                 file_changes=None, read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
+                 ) -> None:
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -348,6 +374,11 @@ class OneFileSteps:
         self._remove_original = remove_original
         self._today = today or date.today
         self._stored_levels = stored_levels
+        # A split's parts handed off, proven and published as one file change (library_file_changes), each part's
+        # scan entry read as the keyed reconcile reads it (read_entry: a path and its (root id, root path)).
+        self._file_changes = file_changes or library_file_changes
+        self._read_entry = read_entry or self._library_entry
+        self._exception_overrides: dict[str, str] | None = None
 
     def outdated(self, plan: Mapping[str, object], kind: str) -> str | None:
         """Why an approval no longer holds, or None: the file its plan was made for (0467: size and modification time)
@@ -566,7 +597,12 @@ class OneFileSteps:
         folder = os.path.dirname(source)
         ffmpeg = self._ffmpeg() if self._ffmpeg is not None else _resolve_ffmpeg()
         found = self.song_starts(plan, tracks, measure_with=ffmpeg)
-        lead_in, starts = found.refusal, found.starts
+        lead_in = found.refusal
+        # Cut where the published sheet's songs start, each part playing the one track whose segment starts there.
+        segments = self._segments(library_id, source)
+        frames = [int(segment["start_frame"]) for segment in segments]
+        matched = bool(found.starts) and _one_track_per_song(segments, tracks)
+        starts = frames if matched else found.starts
         made = part_format(how, plan.get("format"))
         names = part_names(tracks, f".{made}")
         targets = [os.path.join(folder, part) for part in names]
@@ -576,6 +612,7 @@ class OneFileSteps:
         refused = (f"{name} has a hidden track before its first song, so it was not split." if lead_in == HIDDEN_TRACK
                    else f"The start of {name} could not be checked, so it was not split." if lead_in
                    else f"The release's track lengths do not fit {name}, so it was not split." if not starts
+                   else f"The songs of {name} do not match its CUE sheet, so it was not split." if not matched
                    else f"{name} was not split: ffmpeg is not available." if not ffmpeg
                    else f"{clash} already exists, so {name} was not split." if clash is not None
                    else f"{name} is not in a library folder, so it was not split." if root is None else None)
@@ -596,12 +633,24 @@ class OneFileSteps:
         from music_app.services.musicbrainz_file_steps import plan_removal
 
         removal = plan_removal(source, root[1], today=self._today())
-        step = self._record(library_id, album_key, SPLIT_STEP, [{
-            "source": source, "format": made, "parts": parts, "removal": removal,
+        move = {
+            "source": source, "format": made, "parts": parts, "removal": removal, "handed_off": True,
+            "album_id": plan.get("album_id"), "root": list(root),
             # The converter's temporary cover file, by either picture type (``audio_conversion._cover_file``).
             "covers": [str(temp_path(conversion, 0, Path(targets[0]).with_suffix(extension)))
                        for extension in (".jpg", ".png")] if how != "copy" else [],
-            "cue": {"path": str(written["cue_path"]), "sha256": digest(bytes(written["content"]))} if written else None}])
+            "cue": {"path": str(written["cue_path"]), "sha256": digest(bytes(written["content"]))} if written else None}
+        # Recorded with its parts handed off to their tracks, before any part is written: scans leave those paths.
+        try:
+            with self._connect(self._database_url) as connection:
+                step = record_step(connection, library_id=library_id, album_key=album_key, kind=SPLIT_STEP,
+                                   moves=[move], request_id=None)
+                self._file_changes.hand_off(connection, library_id, step, plan.get("album_id"), [
+                    (int(segment["track_id"]), str(part["target"]), float(part["start"]), source)
+                    for segment, part in zip(segments, parts)])
+        except FileChangeConflict as conflict:
+            return self._failed(self._record(library_id, album_key, SPLIT_STEP, [{**move, "parts": []}]),
+                                str(conflict))
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.save_tasks import (
             acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
@@ -614,24 +663,97 @@ class OneFileSteps:
             with suppress_library_watch_events(paths):
                 try:
                     self._write_parts(how, made, ffmpeg, parts, tracks, plan, conversion)
-                    self._original_removed(removal)
                 except FileStepFailed as error:
                     _remove_parts(parts)
+                    with self._connect(self._database_url) as connection:
+                        self._file_changes.release_step(connection, library_id, step)
                     reason = self._failed(step, str(error))
                     return ApprovalOutdated(reason) if isinstance(error, _OutdatedDuringStep) else reason
+                with self._connect(self._database_url) as connection:
+                    self._file_changes.prove_handoff(connection, library_id, step)
         finally:
             reservation.release()
-        if written:
-            with contextlib.suppress(CueExternalWriteConflict, OSError):
-                remove_external_cue(Path(str(written["cue_path"])), expected_source=bytes(written["content"]))
-        with self._connect(self._database_url) as connection:
-            if written:
-                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
-                                                     "cue_path": str(written["cue_path"])})
-            finish_step(connection, step, "done")
-        for path in (source, *targets, *([str(written["cue_path"])] if written else [])):
-            self._queue(path)
+        self._apply_split(step, {**move, "library_id": library_id, "album_key": album_key})
         return None
+
+    def sheet_needed(self, plan: Mapping[str, object]) -> str | None:
+        """What the album's file needs before it is split at its sheet's songs: None when its published sheet has one
+        track per song, "replace" when a sheet beside it does not (a broken sheet, or another file's), else "write"."""
+        source = str(plan["path"])
+        tracks = list((plan.get("written") or {}).get("tracks") or plan.get("tracks") or ())
+        if _one_track_per_song(self._segments(int(plan["library_id"]), source), tracks):
+            return None
+        return "replace" if os.path.lexists(cue_path_for(source)) else "write"
+
+    def _segments(self, library_id: int, source: str) -> list[Mapping[str, object]]:
+        with self._connect(self._database_url) as connection:
+            return [_mapping(row) for row in connection.execute(
+                _SEGMENT_TRACKS_SQL, {"library_id": int(library_id), "path": source}).fetchall()]
+
+    def _apply_split(self, step: int, move: Mapping[str, object]) -> None:
+        """The proven parts published in one transaction (each its track, the original's row gone), then the original
+        to the Recycle Bin and the step done. While a client plays the original the step waits, proven: recovery
+        finishes it. A scan that read every part first has applied it already."""
+        library_id, album_key, source = int(move["library_id"]), str(move["album_key"]), str(move["source"])
+        root = tuple(move["root"])
+        entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), root) for part in move["parts"]}
+        with self._connect(self._database_url) as connection:
+            applied = self._file_changes.apply_handed_off(connection, library_id, step, entries, action="Split",
+                                                          config=self._config)
+            if applied is None and self._file_changes.originals_playing(connection, library_id, {source},
+                                                                        config=self._config):
+                return
+        try:
+            self._original_removed(move["removal"])
+        except FileStepFailed as refused:
+            # Never deleted: refused by the Recycle Bin (a network drive, too large), it stays where it is.
+            self._finish_split(step, move, kept=str(refused))
+            return
+        except Exception as error:  # The parts play already; recovery takes the original out again.
+            _logger.warning("The original of a split file stayed in its folder: %s.", type(error).__name__)
+            return
+        self._finish_split(step, move)
+
+    def _finish_split(self, step: int, move: Mapping[str, object], *, kept: str | None = None) -> None:
+        """The original out: the app's sheet for it goes too, the original's paths are read again, the step done.
+        ``kept``: why the original stayed on disk; the split is complete, and its path stays handed off, so no scan
+        brings it back as an album of its own while it is there."""
+        library_id, album_key = int(move["library_id"]), str(move["album_key"])
+        cue = move.get("cue")
+        if cue:
+            with contextlib.suppress(CueExternalWriteConflict, OSError):
+                sheet = Path(str(cue["path"]))
+                if digest(sheet.read_bytes()) == cue["sha256"]:
+                    remove_external_cue(sheet, expected_source=sheet.read_bytes())
+        with self._connect(self._database_url) as connection:
+            if cue:
+                connection.execute(_FORGET_CUE_SQL, {"library_id": library_id, "album_key": album_key,
+                                                     "cue_path": str(cue["path"])})
+            if kept is None:
+                self._file_changes.release_originals(connection, library_id, step)
+            else:
+                append_many(connection, library_id, [{
+                    "action": "Original kept", "event_type": "file_change", "source": "library", "level": "warning",
+                    "message": f"{kept} It stays in its folder, out of the library."}])
+            finish_step(connection, step, "done")
+        if cue:
+            self._queue(str(cue["path"]))
+
+    def _library_entry(self, path: Path, root: tuple[str, str]) -> Mapping[str, object]:
+        """A written part's scan entry, read as the keyed reconcile reads a changed file (its tags, then its root,
+        exception and cover enrichment)."""
+        from music_app.services.exception_overrides import load_exception_overrides
+        from music_app.services.library_indexing import enrich_library_file_entry
+        from music_app.services.library_roots import get_library_roots
+        from music_app.services.metadata import read_metadata_for_file
+
+        if self._exception_overrides is None:
+            self._exception_overrides = dict(load_exception_overrides(dict(self._config)) or {})
+        definition = next((item for item in get_library_roots(dict(self._config))
+                           if str(item.get("id") or "") == str(root[0])), {"id": root[0]})
+        return enrich_library_file_entry(read_metadata_for_file(path), path=path, root_definition=definition,
+                                         image_extensions=set(self._config.get("IMAGE_EXTENSIONS") or set()),
+                                         exception_overrides=self._exception_overrides)
 
     def _write_parts(self, how: str, made: str, ffmpeg: str, parts: list[dict[str, object]],
                      tracks: list[Mapping[str, object]], plan: Mapping[str, object], conversion: str) -> None:
@@ -721,6 +843,8 @@ class OneFileSteps:
         for cover in move.get("covers") or ():
             with contextlib.suppress(OSError):
                 os.remove(str(cover))
+        if move.get("handed_off"):
+            return self._recover_handed_off(step, move)
         if os.path.lexists(str(move["source"])):
             # A part already named is removed only when it is evidently this split's: as long as its slot.
             for part in move["parts"]:
@@ -742,6 +866,66 @@ class OneFileSteps:
         for path in (str(move["source"]), *(str(part["target"]) for part in move["parts"])):
             self._queue(path)
         return None
+
+    def _recover_handed_off(self, step: Mapping[str, object], move: Mapping[str, object]) -> None:
+        """A split recorded with its parts handed off: put back while a part is missing (its paths released), else
+        proven and published as the step would have, its original then taken out (or already out: done)."""
+        library_id, step_id = int(step["library_id"]), int(step["id"])
+        move = {**move, "library_id": library_id, "album_key": str(step["album_key"])}
+        if os.path.lexists(str(move["source"])) and not all(
+                os.path.lexists(str(part["target"])) for part in move["parts"]):
+            for part in move["parts"]:
+                with contextlib.suppress(Exception):
+                    part["named"] = abs(self._length(str(part["target"])) - float(part["length"])) \
+                        <= _LENGTH_TOLERANCE_SECONDS
+            _remove_parts(move["parts"])
+            with self._connect(self._database_url) as connection:
+                self._file_changes.release_step(connection, library_id, step_id)
+                finish_step(connection, step_id, "cancelled")
+            return None
+        if os.path.lexists(str(move["source"])):
+            # Every part named: each was written and checked before its name, so it is proven now if it was not.
+            with self._connect(self._database_url) as connection:
+                self._file_changes.prove_handoff(connection, library_id, step_id)
+            self._apply_split(step_id, move)
+            return None
+        with self._connect(self._database_url) as connection:
+            waiting = bool(_mapping(connection.execute(
+                _PARTS_WAITING_SQL, {"library_id": library_id, "step_id": step_id}).fetchone())["waiting"])
+        if not waiting:
+            self._finish_split(step_id, move)  # Applied, then its original taken out: only finished.
+            return None
+        # The original went (moved or deleted) while its parts waited for their apply.
+        missing = next((str(part["target"]) for part in move["parts"] if not os.path.lexists(str(part["target"]))),
+                       None)
+        if missing is None:
+            with self._connect(self._database_url) as connection:
+                self._file_changes.prove_handoff(connection, library_id, step_id)
+            entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), tuple(move["root"]))
+                       for part in move["parts"]}
+            with self._connect(self._database_url) as connection:
+                self._file_changes.apply_handed_off(connection, library_id, step_id, entries, action="Split",
+                                                    config=self._config)
+            self._finish_split(step_id, move)
+            return None
+        reason = (f"{file_name(str(move['source']))} was gone before its split was published, and "
+                  f"{file_name(missing)} is missing, so the split was not finished.")
+        with self._connect(self._database_url) as connection:
+            self._file_changes.release_step(connection, library_id, step_id)
+            append_many(connection, library_id, [{"action": "Split not finished", "event_type": "file_change",
+                                                  "source": "library", "level": "warning", "message": reason}])
+            finish_step(connection, step_id, "failed", reason)
+        return reason
+
+    def release_gone_originals(self) -> None:
+        """An original a done split kept handed off (the Recycle Bin refused it) is read by scans again once it is no
+        longer on disk (the user removed it), so such rows go with their files."""
+        with self._connect(self._database_url) as connection:
+            kept = [_mapping(row) for row in connection.execute(_KEPT_ORIGINALS_SQL).fetchall()]
+        gone = {(int(row["library_id"]), int(row["step_id"])) for row in kept if not os.path.lexists(str(row["path"]))}
+        for library_id, step_id in sorted(gone):
+            with self._connect(self._database_url) as connection:
+                self._file_changes.release_originals(connection, library_id, step_id)
 
     # -- Shared -------------------------------------------------------------------------------------------------
 
@@ -815,6 +999,12 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config, begun=True)
+
+
+def _one_track_per_song(segments: list[Mapping[str, object]], tracks: list[Mapping[str, object]]) -> bool:
+    """The published sheet has a track for each song and no two at one start."""
+    frames = [int(segment["start_frame"]) for segment in segments]
+    return bool(tracks) and len(segments) == len(tracks) and len(set(frames)) == len(frames)
 
 
 def _resolve_ffmpeg() -> str | None:

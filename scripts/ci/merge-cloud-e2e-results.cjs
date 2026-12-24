@@ -6,7 +6,6 @@ const { sanitizePublicFailureScreenshot } = require('./sanitize-public-failure-s
 const { validateCloudTestReport } = require('./validate-cloud-test-report.cjs');
 const performanceReporter = require('../playwright-performance-reporter.cjs');
 
-const DEFAULT_FUNCTIONAL_CONTRACT = path.resolve(__dirname, '..', '..', 'tests', 'ci', 'functional-shards.json');
 const DEFAULT_PERFORMANCE_CONTRACT = path.resolve(__dirname, '..', '..', 'tests', 'ci', 'performance-targets.json');
 const FINGERPRINT_FIELDS = [
   'runnerImage', 'chromeVersion', 'fixtureRelease', 'fixtureSchemaVersion', 'postgresMajor', 'measurementContract',
@@ -16,14 +15,21 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+// The run's functional lanes: those of its plan (the ci-plan artifact, scripts/ci/plan-ci.cjs), never a fixed list.
+function planLanes(functionalPlan) {
+  const lanes = (functionalPlan?.jobs || []).filter((job) => job.suite === 'functional').flatMap((job) => job.lanes || []);
+  if (!lanes.length) throw new Error("cloud E2E inventory needs the run's plan (ci-plan.json) for its functional lanes");
+  return lanes;
+}
+
 function buildExpectedCloudE2EInventory({
-  functionalContract = readJson(DEFAULT_FUNCTIONAL_CONTRACT),
+  functionalPlan,
   performanceContract = readJson(DEFAULT_PERFORMANCE_CONTRACT),
   runAttempt,
 } = {}) {
   const attempt = String(runAttempt || '');
   if (!/^\d+$/.test(attempt)) throw new Error('runAttempt must be numeric');
-  const functional = (functionalContract.shards || []).map((shard) => ({
+  const functional = planLanes(functionalPlan).map((shard) => ({
     childId: `functional:${shard.name}`,
     artifactName: `functional-blob-${shard.name}-${attempt}`,
     shard: shard.name,
@@ -41,8 +47,8 @@ function buildExpectedCloudE2EInventory({
   if (coverageOnlyTargets.length !== 3 || coverageOnlyTargets[0] !== 'scan-page' || coverageOnlyTargets[1] !== 'scan-health' || coverageOnlyTargets[2] !== 'scan-error') {
     throw new Error('cloud E2E inventory must declare only scan-page, scan-health, and scan-error as coverage-only');
   }
-  if (functional.length !== 56 || performance.length !== 35) {
-    throw new Error(`cloud E2E inventory mismatch: expected 56 functional and 35 performance, got ${functional.length} and ${performance.length}`);
+  if (new Set(functional.map((row) => row.shard)).size !== functional.length || performance.length !== 35) {
+    throw new Error(`cloud E2E inventory mismatch: expected distinct functional lanes and 35 performance, got ${functional.length} and ${performance.length}`);
   }
   const ids = [...functional, ...performance].map((entry) => entry.childId);
   const names = [...functional, ...performance].map((entry) => entry.artifactName);
@@ -478,7 +484,7 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
 function mergeCloudE2EResults(input) {
   if (!input || !input.run || !input.fixture) throw new Error('malformed cloud E2E merge input');
   const inventory = buildExpectedCloudE2EInventory({
-    functionalContract: input.functionalContract || readJson(DEFAULT_FUNCTIONAL_CONTRACT),
+    functionalPlan: input.functionalPlan,
     performanceContract: input.performanceContract || readJson(DEFAULT_PERFORMANCE_CONTRACT),
     runAttempt: input.run.runAttempt,
   });
@@ -533,7 +539,7 @@ function mergeCloudE2EResults(input) {
     name: artifact.name, category: artifact.category, retentionDays: artifact.retentionDays,
   }));
   const fixtureProfiles = [...new Set([
-    ...(input.functionalContract || readJson(DEFAULT_FUNCTIONAL_CONTRACT)).shards.map((entry) => entry.fixtureProfile),
+    ...planLanes(input.functionalPlan).map((entry) => entry.fixtureProfile),
     ...(input.performanceContract || readJson(DEFAULT_PERFORMANCE_CONTRACT)).targets.map((entry) => entry.fixtureProfile),
   ])];
   const report = buildCloudTestReport({

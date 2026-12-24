@@ -87,3 +87,11 @@ def test_the_dry_run_reads_in_keyed_batches_writes_nothing_and_reads_the_release
     assert sum("integration.musicbrainz_releases" in s for s in connection.statements) == 1
     assert sum("integration.discogs_releases" in s for s in connection.statements) == 1
     assert connection.rolled_back
+
+
+def test_two_songs_of_one_title_against_a_release_track_without_a_length_agree_by_title():
+    songs = [{"title": "Lantern Tide", "seconds": 201.0}, {"title": "Lantern Tide", "seconds": None}]
+    tracks = [{"title": "Lantern Tide", "length": None}, {"title": "Lantern Tide", "length": 201000}]
+    assert dry._same_songs(songs, tracks) == "titles"
+    assert dry._same_songs([{"title": "Lantern Tide", "seconds": 201.0}] * 2,
+                           [{"title": "Lantern Tide", "length": 201000}] * 2) == "exact"

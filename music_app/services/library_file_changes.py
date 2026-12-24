@@ -382,9 +382,30 @@ def handed_off(connection: Any, entries: Mapping[str, Mapping[str, object]], *, 
     none of whose originals is playing (originals_playing) is ready, and its originals are skipped; every other
     handed-off path, written or replaced, is skipped, and the originals of a step not ready stay in: no new
     track, nothing marked missing."""
-    handed = [dict(row) if isinstance(row, Mapping) else dict(zip(
+    return _sorted_handoffs(connection, [dict(row) if isinstance(row, Mapping) else dict(zip(
         ("library_id", "path_key", "path", "kind", "step_id", "proven", "original_key", "original_path"), row))
-        for row in connection.execute(_HANDED_OFF_SQL).fetchall()]
+        for row in connection.execute(_HANDED_OFF_SQL).fetchall()], entries, config=config)
+
+
+def handed_off_with_gallery_context(connection: Any, entries: Mapping[str, Mapping[str, object]], *,
+                                    config=None) -> tuple[HandedOff, Mapping[str, object] | None]:
+    """``handed_off`` and the gallery projection context (``gallery_projection_context``) from one statement. The
+    caller holds the publication locks before it starts, so it sees every handoff committed before them."""
+    from music_app.services.gallery_projection_postgres import GALLERY_PROJECTION_CONTEXT_SQL
+
+    row = connection.execute(f"""
+        with context as materialized ({GALLERY_PROJECTION_CONTEXT_SQL}),
+             handoffs as materialized ({_HANDED_OFF_SQL})
+        select (select to_jsonb(context) from context limit 1) as context,
+               coalesce((select jsonb_agg(to_jsonb(handoffs)) from handoffs), '[]'::jsonb) as handoffs
+    """).fetchone()
+    context, handed = ((row["context"], row["handoffs"]) if isinstance(row, Mapping)
+                       else tuple(row) if row is not None else (None, ()))
+    return _sorted_handoffs(connection, [dict(item) for item in handed], entries, config=config), context
+
+
+def _sorted_handoffs(connection: Any, handed: list[dict], entries: Mapping[str, Mapping[str, object]], *,
+                     config=None) -> HandedOff:
     if not handed:
         return HandedOff()
     from music_app.services.file_lock_keys import local_path_key

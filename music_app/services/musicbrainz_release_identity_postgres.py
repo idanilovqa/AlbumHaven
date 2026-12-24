@@ -27,6 +27,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.album_local_extras import write_album_leftovers
+from music_app.services.album_local_membership import album_tracks_sql
 from music_app.services.enrichment_job_leases import job_claimed, jobs_in_work
 from music_app.services.filename_evidence import overlay_filename_evidence
 from music_app.services.filename_evidence_postgres import refresh_artist_filename_evidence, refresh_filename_evidence
@@ -75,8 +76,8 @@ def _job_albums_sql(job: str) -> str:
 
 
 # An album with no local artist is compared only with two songs or more.
-_TWO_SONGS_SQL = """(select count(*) from library.local_tracks tracks
-                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id) >= 2"""
+_TWO_SONGS_SQL = """(select count(*) from """ + album_tracks_sql("albums") + """
+                    where tracks.library_id = albums.library_id) >= 2"""
 # An artist whose albums are compared: an accepted match, per-album identities or credits.
 # A track the matcher compares (``tracks``). Not one whose files are all gone (rows kept, marked stale): an
 # album with no such track is left out, and its stored decision stays for when the files return. Not a
@@ -111,8 +112,8 @@ _ARTIST_WITH_IDENTITY_SQL = """
         on identities.library_id = albums.library_id and identities.album_key = albums.album_key
       where albums.library_id = artists.library_id and albums.artist_id = artists.id
         and """ + _COMPARED_ALBUM_SQL + """
-        and exists (select 1 from library.local_tracks tracks
-                    where tracks.library_id = albums.library_id and tracks.album_id = albums.id)
+        and exists (select 1 from """ + album_tracks_sql("albums") + """
+                    where tracks.library_id = albums.library_id)
     )
 """
 
@@ -199,6 +200,19 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
         params = _enqueue_params(reason=reason, observed_at=observed_at, force=force,
                                  local_artist_ids=None if local_artist_id is None else [local_artist_id])
         return int(self._one(_ENQUEUE_ALBUMS, params).get("enqueued") or 0)
+
+    def enqueue_bonus_join_candidates(self, *, observed_at: datetime) -> int:
+        """Re-decide only the artists with a bonus-only join candidate (album_bonus_joins): an album of the artist
+        with a smaller album of theirs in the same release group that has no decision yet. One read and one
+        enqueue of those artists; never the whole library's matching again."""
+        with self._connect(self._database_url) as connection:
+            artists = [int(_row_mapping(row)["local_artist_id"])
+                       for row in connection.execute(_BONUS_JOIN_CANDIDATE_ARTISTS).fetchall()]
+            if not artists:
+                return 0
+            return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+                reason="bonus_join_candidates", observed_at=observed_at, force=True,
+                local_artist_ids=artists)).fetchone()).get("enqueued") or 0)
 
     def artistless_progress(self) -> tuple[int, int]:
         """How many albums with no local artist are compared and how many still wait."""
@@ -397,6 +411,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
 
                     queue_one_file_levels(connection, album_ids=album_ids, now=observed)
                 _store_leftovers(connection, albums, observed)
+                _store_bonus_joins(connection, outcomes, album_ids, observed)
                 _store_manual_years(connection, album_ids)
                 if album_ids:
                     connection.execute(_REPLACE_YEAR_PROPOSALS, {"album_ids": album_ids, "observed_at": observed})
@@ -1355,6 +1370,78 @@ def _decided_differently_now(row: Mapping[str, object]) -> bool:
     remote = [row.get("release_title"), *(track.get("title") for medium in row.get("release_media") or []
                                           for track in medium.get("tracks") or [])]
     return row.get("release_status") == "Pseudo-Release" or not has_non_latin_letters(*remote)
+
+
+# Artists with a bonus-only join candidate and no decision for it yet: two albums of the artist decided into one
+# release group, one with more songs. Album rows by their group's decisions, songs counted per album by key.
+_BONUS_JOIN_CANDIDATE_ARTISTS = _active_library_cte() + """
+    , grouped as (
+      select albums.id, albums.artist_id, albums.album_key, decisions.release_group_mbid,
+             (select count(*) from library.local_tracks tracks where tracks.album_id = albums.id) as songs
+      from active_library
+      join library.local_album_musicbrainz_releases decisions on decisions.library_id = active_library.library_id
+      join library.local_albums albums
+        on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+      where decisions.release_group_mbid is not null and albums.artist_id is not null
+    )
+    select distinct small.artist_id as local_artist_id
+    from grouped small
+    join grouped large
+      on large.artist_id = small.artist_id and large.release_group_mbid = small.release_group_mbid
+     and large.id <> small.id and large.songs > small.songs
+    where small.songs > 0
+      and not exists (select 1 from library.album_bonus_joins joins cross join active_library
+                      where joins.library_id = active_library.library_id and joins.bonus_album_key = small.album_key)
+    order by 1
+"""
+
+# Bonus-only join decisions (0476) for the job's own albums: one upsert of the job's rows, and a decision of an
+# album that now has none (no larger album in its group) goes. A joined bonus album retired since is not in the
+# job, so its decision stays.
+_STORE_BONUS_JOINS = """
+    with incoming as (
+      select bonus.library_id, bonus.album_key as bonus_album_key, main.album_key as main_album_key, rows.*
+      from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+        bonus_album_id bigint, main_album_id bigint, state text, reason text, release_mbid uuid,
+        bonus_track_ids bigint[], bonus_signature text, main_signature text)
+      join library.local_albums bonus on bonus.id = rows.bonus_album_id
+      left join library.local_albums main on main.id = rows.main_album_id and main.library_id = bonus.library_id
+    ), stored as (
+      insert into library.album_bonus_joins (library_id, bonus_album_key, state, reason, source, main_album_key,
+                                             release_mbid, bonus_track_ids, bonus_signature, main_signature, decided_at)
+      select library_id, bonus_album_key, state, reason, 'musicbrainz', main_album_key, release_mbid,
+             bonus_track_ids, bonus_signature, main_signature, %(observed_at)s
+      from incoming
+      on conflict (library_id, bonus_album_key) do update
+      set state = excluded.state, reason = excluded.reason, source = excluded.source,
+          main_album_key = excluded.main_album_key, release_mbid = excluded.release_mbid,
+          bonus_track_ids = excluded.bonus_track_ids, bonus_signature = excluded.bonus_signature,
+          main_signature = excluded.main_signature, decided_at = excluded.decided_at
+      returning bonus_album_key
+    )
+    delete from library.album_bonus_joins joins
+    using library.local_albums albums
+    where albums.id = any(%(album_ids)s::bigint[]) and joins.library_id = albums.library_id
+      and joins.bonus_album_key = albums.album_key and joins.source = 'musicbrainz'
+      and not exists (select 1 from incoming where incoming.bonus_album_key = albums.album_key)
+"""
+
+
+def _store_bonus_joins(connection, outcomes, album_ids: list[int], observed: datetime) -> None:
+    """The job's bonus-only join decisions (album_bonus_joins). An album stored without its decision (an album the
+    user unlinked) joins nothing: its decision, or one naming it as the main album, is stored apart."""
+    stored = set(album_ids)
+    rows = []
+    for outcome in outcomes:
+        for row in outcome.get("bonus_joins") or []:
+            if row["state"] == "joined" and not {row["bonus_album_id"], row["main_album_id"]} <= stored:
+                row = {**row, "state": "apart", "reason": "uncertain_match", "main_album_id": None,
+                       "release_mbid": None, "main_signature": None}
+            if row["bonus_album_id"] in stored:
+                rows.append(row)
+    if album_ids:
+        connection.execute(_STORE_BONUS_JOINS, {"rows": json.dumps(rows), "album_ids": album_ids,
+                                                "observed_at": observed})
 
 
 def _store_suggestions(connection, albums: list[dict[str, object]], observed: datetime) -> list[dict[str, object]]:

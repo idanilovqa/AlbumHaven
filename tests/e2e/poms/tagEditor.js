@@ -193,6 +193,7 @@ export class TagEditor extends BasePage {
       name: 'This edit no longer matches MusicBrainz', exact: true,
     });
     this.musicbrainzConfirmDiffers = this.confirmOverlay.locator('#tag-edit-musicbrainz-differs');
+    this.musicbrainzConfirmDiffersLines = this.musicbrainzConfirmDiffers.locator('li');
     this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'No', exact: true });
     this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Continue', exact: true });
     this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Continue & Unlink', exact: true });
@@ -207,6 +208,10 @@ export class TagEditor extends BasePage {
   // The hint line under one field (``album``, ``album_artist`` or ``title``).
   musicbrainzHintFor(field) {
     return this.form.locator(`input[data-tag-field="${field}"] + .tag-editor-musicbrainz-hint`);
+  }
+
+  musicbrainzHintIconFor(field) {
+    return this.musicbrainzHintFor(field).locator('.ui-external-link--musicbrainz');
   }
 
   // "Use this" for one field, in its hint line or its panel line.

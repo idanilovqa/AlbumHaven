@@ -250,6 +250,18 @@
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"
     },
+    "library.album_bonus_joins": {
+      "owner": [
+        [
+          "bonus_album_key",
+          "album_key"
+        ],
+        [
+          "main_album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.album_cover_save_orders": {
       "owner": [
         [
@@ -293,6 +305,22 @@
     "library.album_regroup_backfill_state": {
       "kind": "aggregate"
     },
+    "library.album_separation_due": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.album_separation_joins": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.album_separation_parts": {
       "owner": [
         [
@@ -300,6 +328,9 @@
           "album_key"
         ]
       ]
+    },
+    "library.album_separation_sources": {
+      "kind": "global"
     },
     "library.change_event_pending": {
       "kind": "ephemeral"
@@ -1125,6 +1156,9 @@
     "library.non_album_track_tallies": {
       "kind": "aggregate"
     },
+    "library.one_time_grouping_passes": {
+      "kind": "aggregate"
+    },
     "library.ordered_cover_source_waits": {
       "owner": [
         [
@@ -1222,6 +1256,22 @@
     "library.tag_edit_intents": {
       "kind": "ephemeral"
     },
+    "library.track_file_handoffs": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "track_id",
+          "track"
+        ],
+        [
+          "path",
+          "path"
+        ]
+      ]
+    },
     "library.track_references": {
       "owner": [
         [
@@ -1290,6 +1340,9 @@
         ]
       ],
       "account": "requested_by_account_id"
+    },
+    "ops.musicbrainz_one_file_sheet_catch_up": {
+      "kind": "aggregate"
     },
     "ops.schema_migration_attestation_retirements": {
       "kind": "global"

@@ -1,6 +1,8 @@
 """The save task carries the checked rating choice into the structural save's transaction."""
 from __future__ import annotations
 
+import pytest
+
 
 def test_the_finalizer_writes_the_choice_after_the_inventory_lock_and_confirms_the_join_at_commit(monkeypatch):
     from music_app.routes import api_wave_a_asgi_routes as routes
@@ -40,3 +42,37 @@ def test_a_join_whose_ratings_changed_is_left_alone_at_commit_even_when_it_was_n
             raise AssertionError("a join with no choice written was read or put back")
 
     confirm_in_transaction(Untouched(), {"account_id": 3, "library_id": 1, "joins": [{"rating": 8}]}, [None])
+
+
+def _route_check(monkeypatch, read):
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    from music_app.services import stray_fold_decision
+
+    reads, warnings = [], []
+    monkeypatch.setattr(stray_fold_decision, "save_entries", lambda config, updates: reads.append(dict(updates)) or read())
+    logger = type("Logger", (), {"warning": lambda self, *args, **kwargs: warnings.append((args, kwargs))})()
+    return routes._edit_tags_rating_check({}, {}, 3, None, logger), reads, warnings
+
+
+@pytest.mark.parametrize("values", [
+    {"exception_type": "Custom Collection", "custom_collection_name": "Mix"},
+    {"title": "New Title", "genre": "Folk", "track_number": "2", "disc_number": "1"},
+    {},
+], ids=["exception", "in-album fields", "nothing"])
+def test_a_save_that_cannot_move_a_track_to_another_album_asks_the_database_nothing(monkeypatch, values):
+    check, reads, _warnings = _route_check(monkeypatch, lambda: pytest.fail("read"))
+
+    assert check({"/music/a.flac": values}) is None
+    assert reads == []
+
+
+def test_a_rating_question_that_cannot_be_read_never_fails_the_save(monkeypatch):
+    """As a failed fold read: the save goes on, and the join carries ratings as it always has."""
+    def unreachable():
+        raise OSError("database unreachable")
+
+    check, reads, warnings = _route_check(monkeypatch, unreachable)
+
+    assert check({"/music/a.flac": {"album": "Other Album"}}) is None
+    assert len(reads) == 1
+    assert len(warnings) == 1 and "OSError" in warnings[0][0] and "exc_info" not in warnings[0][1]

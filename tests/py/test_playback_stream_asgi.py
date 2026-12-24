@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
 import json
@@ -19,6 +20,7 @@ from tests.py.asgi_testing import create_test_asgi_app
 from tests.py.asgi_testing import decode_json
 from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_websocket_testing import websocket_session
+from tests.py.selector_loop_testing import child_threads_left
 
 
 class DecoderDouble(EncodedStream):
@@ -136,9 +138,15 @@ def playback_app(tmp_path, monkeypatch, request):
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
         "postgresql://album_haven_app@localhost/app"
     )
+    before = set(threading.enumerate())
     yield app
-    # As the app's shutdown does: a socket's open warms a real encoder, which would outlive this test.
+    # A player socket starts a warm encoder, a real ffmpeg waiting for input, which only the registry's
+    # shutdown stops; this app runs no lifespan, so without this each socket's encoder outlived its test.
+    # The shutdown kills an encoder started on the test's own, closed loop without waiting for it.
     asyncio.run(app.state.playback_pcm_registry.shutdown())
+    alive = child_threads_left(before, 10)
+    if alive:
+        pytest.fail(f"the playback test app's child process threads outlived its shutdown: {alive}")
 
 
 @pytest.fixture

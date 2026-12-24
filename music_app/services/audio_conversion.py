@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import os
 import re
 import shutil
@@ -56,6 +57,7 @@ _COMMAND_LIMIT = 30_000
 _FLAC_DSD_RATE_LIMIT = 352_800
 _CHUNK = 1 << 20
 _BLOCK_SAMPLES = 4096
+_LOG = logging.getLogger(__name__)
 # Lines FFmpeg reports when a source's audio itself is bad (its demuxer or decoder), whatever its exit code.
 _DECODE_ERROR = re.compile(rb"\[(?:dec|in#)|Error during demuxing|Invalid data found|Decoding error")
 # FFmpeg's DSD decoders give PCM at a DSD stream's bit rate / 8 (352.8 kHz for DSD64); its 24-bit PCM is at half that.
@@ -271,7 +273,8 @@ def _output(plan: ConversionPlan, audio: _Audio) -> tuple[int, int | None, list[
             rate, bits = audio.rate // 2, 24
             if rate > _FLAC_DSD_RATE_LIMIT:
                 raise ConversionRefused("dsd_too_fast", DSD_TOO_FAST)
-            return rate, bits, [f"aresample={rate}:resampler=soxr:precision=28:osf=s32"], [
+            # FFmpeg's own resampler: the bundled FFmpeg (an "essentials" build) has no soxr.
+            return rate, bits, [f"aresample={rate}:filter_size=64:cutoff=0.97:osf=s32"], [
                 "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"]
         if audio.bits == 16 and audio.sample_format.startswith("s16"):
             return audio.rate, 16, [], ["-c:a", "flac", "-sample_fmt", "s16"]
@@ -586,9 +589,26 @@ def _run(command: list[str]) -> None:
     except OSError:
         raise ConversionRefused("not_read", NOT_READ) from None
     if not expired and errors and (code == 0 or any(_DECODE_ERROR.search(line) for line in errors)):
+        _log_refusal("damaged_audio", command, code, errors)
         raise ConversionRefused("damaged_audio", DAMAGED_AUDIO)
     if expired or code != 0:
+        _log_refusal("not_read", command, "time limit" if expired else code, errors)
         raise ConversionRefused("not_read", NOT_READ)
+
+
+_ANY_PATH = re.compile(r"(?:[A-Za-z]:|\\\\|/)[\\/]?[^\s'\"]*[\\/][^\s'\"]*")
+
+
+def _log_refusal(kind: str, command: list[str], code: object, errors: list[bytes]) -> None:
+    """FFmpeg's own first lines for a refused run, every file path in them replaced."""
+    lines = []
+    for line in errors:
+        text = line.decode(errors="replace")
+        for argument in command:
+            if os.sep in argument or "/" in argument:
+                text = text.replace(argument, "<file>")
+        lines.append(_ANY_PATH.sub("<file>", text))
+    _LOG.warning("Conversion refused (%s, FFmpeg exit %s): %s", kind, code, " | ".join(lines) or "no message")
 
 
 def _execute(command: list[str], feed: Callable[[bytes], None] | None) -> tuple[int, list[bytes], bool]:

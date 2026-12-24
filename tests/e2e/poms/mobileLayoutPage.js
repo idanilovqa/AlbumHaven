@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
+import { readThemeColorChannels } from './settingsModalAppBar.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
 // The owner-approved indicator dot (2026-12-01): one solid 8 px fill, no ring.
@@ -17,6 +18,7 @@ export class MobileLayoutPage {
     this.password = page.getByLabel('Password', { exact: true });
     this.signInButton = page.getByRole('button', { name: 'Sign in', exact: true });
     this.appShell = page.locator('#app-shell');
+    this.documentRoot = page.locator('html');
     this.home = page.locator('#mobile-home');
     this.homeLink = page.locator('[data-library-home="1"]');
     this.artistTreeEntries = page.locator('#sidebar-list [data-sidebar-artist]');
@@ -380,6 +382,31 @@ export class MobileLayoutPage {
   }
 
   // Settings > Album page > Transliteration (D2 row 21).
+  get albumPageSettings() {
+    return this.page.locator('.appearance-album-page');
+  }
+
+  get latinLanguagesSection() {
+    return this.albumPageSettings.locator('.appearance-transliteration-picker');
+  }
+
+  get latinLanguagesLabel() {
+    return this.latinLanguagesSection.locator('strong').first();
+  }
+
+  get latinLanguagePillArea() {
+    return this.albumPageSettings.locator('[data-latin-language-pills]');
+  }
+
+  get latinLanguagesSectionPills() {
+    return this.latinLanguagesSection.locator('[data-latin-language-pills] .ui-metadata-pill--removable');
+  }
+
+  // The preview's Latin form of one language's title.
+  latinPreview(language) {
+    return this.page.locator(`[data-latin-preview="${language}"]`);
+  }
+
   get latinLanguagesButton() {
     return this.page.locator('.appearance-album-page [data-account-menu-trigger]', { hasText: 'Choose languages' });
   }
@@ -390,6 +417,75 @@ export class MobileLayoutPage {
 
   get latinLanguagePills() {
     return this.page.locator('.appearance-album-page [data-latin-language-pills] .ui-metadata-pill--removable');
+  }
+
+  // A pill's painted fill, border and ink, beside the neutral control tokens an untoned pill takes them from.
+  async readPillColors(pill) {
+    // parity-check: allow-read-only-measurement-evaluate -- read one pill's computed colours and the page's tokens.
+    const { painted, tokens } = await pill.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return {
+        painted: [style.backgroundColor, style.borderTopColor, style.color],
+        tokens: ['control', 'line', 'ink'].map((token) => style.getPropertyValue(`--appearance-${token}`).trim()),
+      };
+    });
+    return { painted, neutral: tokens.map((token) => `rgb(${readThemeColorChannels(token).map(Math.round).join(', ')})`) };
+  }
+
+  // A phone tracklist's row by a text it shows, and the parts of its second line (D2 row 20).
+  trackRow(text) {
+    return this.trackTable.locator('[data-track-row-path]').filter({ hasText: text });
+  }
+
+  trackLatinForm(row) {
+    return row.locator('.album-track-table__transliteration');
+  }
+
+  trackLatinDot(row) {
+    return this.trackLatinForm(row).locator('[aria-hidden="true"]');
+  }
+
+  trackCredit(row) {
+    return row.locator('.album-track-table__secondary');
+  }
+
+  trackCreditGuest(row) {
+    return this.trackCredit(row).locator('.album-track-table__credit-guest');
+  }
+
+  trackCreditOutsideLibrary(row) {
+    return this.trackCredit(row).locator('[title="Not in your library"]');
+  }
+
+  // The boxes of a title's own text and of the first line its Latin form paints.
+  async readTitleAndLatinLines(row) {
+    const [title, latin] = await Promise.all([
+      // parity-check: allow-read-only-measurement-evaluate -- measure the title's rendered text.
+      row.locator('.album-track-table__title').evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node.firstChild);
+        return range.getBoundingClientRect().toJSON();
+      }),
+      // parity-check: allow-read-only-measurement-evaluate -- measure the Latin form's first rendered line.
+      this.trackLatinForm(row).evaluate((node) => node.getClientRects()[0].toJSON()),
+    ]);
+    return { title, latin };
+  }
+
+  cardArtwork(card) {
+    return card.locator('.album-card__artbox-trigger');
+  }
+
+  cardTextSourceMarks(card) {
+    return card.locator('.gallery-card-info .gallery-source-action');
+  }
+
+  async readSourceGlyphFrame(glyph) {
+    // parity-check: allow-read-only-measurement-evaluate -- read the glyph's computed border, fill and shadow.
+    return glyph.evaluate((node) => {
+      const style = getComputedStyle(node);
+      return [style.borderTopWidth, style.backgroundColor, style.boxShadow];
+    });
   }
 
   albumLayout(value) {
@@ -797,17 +893,22 @@ export class MobileLayoutPage {
   async cardTitleLines(title) {
     const button = this.galleryCards.getByRole('button', { name: title, exact: true });
     // parity-check: allow-read-only-measurement-evaluate -- reads the rendered line boxes of a real card title.
-    return button.evaluate((node) => {
+    const { rects, bottom, width, clamped } = await button.evaluate((node) => {
       const range = document.createRange();
       range.selectNodeContents(node.querySelector('[data-gallery-metadata-text]'));
-      const rows = [];
-      for (const rect of range.getClientRects()) {
-        const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
-        if (row) row.right = Math.max(row.right, rect.right); else rows.push({ top: rect.top, left: rect.left, right: rect.right });
-      }
-      return { width: node.clientWidth, visible: rows.filter((row) => row.top < node.getBoundingClientRect().bottom - 2).map((row) => row.right - row.left),
-        clamped: node.classList.contains('gallery-card__title--clamped') };
+      return {
+        rects: Array.from(range.getClientRects(), ({ top, left, right }) => ({ top, left, right })),
+        bottom: node.getBoundingClientRect().bottom,
+        width: node.clientWidth,
+        clamped: node.classList.contains('gallery-card__title--clamped'),
+      };
     });
+    const rows = [];
+    for (const rect of rects) {
+      const row = rows.find((item) => Math.abs(item.top - rect.top) < 2);
+      if (row) row.right = Math.max(row.right, rect.right); else rows.push(rect);
+    }
+    return { width, visible: rows.filter((row) => row.top < bottom - 2).map((row) => row.right - row.left), clamped };
   }
 
   async nativePinch(scale) {

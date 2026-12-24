@@ -389,3 +389,68 @@ def test_a_list_of_files_moved_writes_the_folders_counts_once_whatever_its_lengt
     store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
 
     assert writes == [{**{move["source"]: -1 for move in moves}, **{move["target"]: 1 for move in moves}}]
+
+
+def test_a_list_of_files_moved_takes_the_sheet_they_play_along_in_the_same_step(many, monkeypatch):
+    from music_app.services import moved_cue_sheets
+
+    store, moves = many
+    other = Path(moves[0]["source"]).parent
+    sheet = other / "11 - Song 11.cue"
+    sheet.write_bytes(b'FILE "11 - Song 11.flac" WAVE\r\n  TRACK 01 AUDIO\r\n    INDEX 01 00:00:00\r\n')
+    root = store._roots[0]["path"]
+
+    class _Index:
+        def execute(self, _sql, params):
+            assert params["paths"] == [move["source"] for move in moves]
+            return type("R", (), {"fetchall": lambda _self: [
+                {"root_path": root, "source_identity": "Ember Season (bonus tracks)/11 - Song 11.cue",
+                 "album_key": None, "own_sha256": None, "own_inactive": None}]})()
+
+    def record(*, library_id, album_key, kind, moves, request_id):
+        moved_cue_sheets.plan_moved_sheets(_Index(), library_id, moves)
+        store.recorded.append((kind, [dict(move) for move in moves]))
+        return 9
+
+    store.record = record
+    read, indexed = [], []
+    monkeypatch.setattr("music_app.services.cue_external_writer.discover_external_cue",
+                        lambda _config, *, source_path, **_k: read.append(str(source_path)) or str(source_path))
+    monkeypatch.setattr(moved_cue_sheets, "record_moved_sheets",
+                        lambda _config, _connection, library_id, carried: indexed.append(
+                            (library_id, [(entry["sheet"], entry["target"]) for entry in carried[0]], carried[1])))
+    monkeypatch.setattr(steps, "record_moved_sheets", moved_cue_sheets.record_moved_sheets)
+
+    store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
+
+    kept = Path(moves[0]["target"]).parent
+    assert not sheet.exists() and (kept / "11 - Song 11.cue").read_bytes().startswith(b'FILE "11 - Song 11.flac"')
+    # Planned with the step's moves (recovery carries it again), read at both places, then indexed and recorded in
+    # the step's transaction, before its files are published.
+    [(_kind, recorded)] = store.recorded
+    assert [plan["target"] for plan in recorded[0]["sheets"]] == [str(kept / "11 - Song 11.cue")]
+    assert read == [str(sheet), str(kept / "11 - Song 11.cue")]
+    assert indexed == [(1, [(str(sheet), str(kept / "11 - Song 11.cue"))], read)]
+    assert store.published == [(9, [(move["source"], move["target"]) for move in moves])]
+
+
+def test_a_list_whose_sheet_would_replace_another_is_refused_before_any_file_moves(many):
+    from music_app.services import moved_cue_sheets
+
+    store, moves = many
+    other, kept = Path(moves[0]["source"]).parent, Path(moves[0]["target"]).parent
+    (other / "11 - Song 11.cue").write_bytes(b'FILE "11 - Song 11.flac" WAVE\r\n')
+    (kept / "11 - Song 11.cue").write_bytes(b"another sheet")
+
+    def record(*, library_id, album_key, kind, moves, request_id):
+        index = type("I", (), {"execute": lambda _self, _sql, _params: type("R", (), {"fetchall": lambda _r: [
+            {"root_path": None, "source_identity": str(other / "11 - Song 11.cue"), "album_key": None,
+             "own_sha256": None, "own_inactive": None}]})()})()
+        moved_cue_sheets.plan_moved_sheets(index, library_id, moves)
+        return 9
+
+    store.record = record
+    with pytest.raises(FileStepFailed, match="^Moving 11 - Song 11.flac would replace another CUE sheet.$"):
+        store.relocate_many(library_id=1, album_key="ember", moves=moves, reserved=True)
+    assert all(Path(move["source"]).exists() for move in moves) and store.published == []
+    assert store.finished == [(9, "failed", "Moving 11 - Song 11.flac would replace another CUE sheet.")]

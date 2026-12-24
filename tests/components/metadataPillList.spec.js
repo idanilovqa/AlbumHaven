@@ -1,7 +1,7 @@
 // Genre pill lists (cards, Album Details): compact whole pills on one line, at most four, then a "…" pill that
 // opens the rest over the surface without moving or growing anything; phone cards line their genres up.
 const path = require('node:path');
-const { test, expect } = require('@playwright/test');
+const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const staticRoot = path.join(path.resolve(__dirname, '../..'), 'music_app/static');
 const GENRES = ['electronic', 'art pop', 'house', 'dance-pop', 'experimental', 'pop', 'alternative dance', 'diva house',

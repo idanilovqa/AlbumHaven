@@ -37,7 +37,11 @@ param(
     [string]$RawLibraryImage = '',
     [string]$RawLibraryImageExport = '',
     # gallery-artwork-diversity's derivative cache (P9-CI-056), handed to prepare-artwork-diversity-fixture.ps1.
-    [string]$ArtworkDiversityCache = ''
+    [string]$ArtworkDiversityCache = '',
+    # The CI planner's time report (scripts/ci/ci-times.cjs mergeReports): the units this job ran, each with its
+    # seconds and result, and its preparation and restores under the plan's profile name.
+    [string]$TimesReport = '',
+    [string]$TimesProfile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,6 +115,10 @@ $foundationWriter = Join-Path $RepositoryRoot 'scripts\ci\write-foundation-versi
 $sharedAppBatchPlanner = Join-Path $RepositoryRoot 'scripts\performance-shared-app-batch.cjs'
 $prepareArtworkDiversityFixture = Join-Path $RepositoryRoot 'scripts\ci\prepare-artwork-diversity-fixture.ps1'
 $nodePath = (Get-Command node -ErrorAction Stop).Source
+# The library variants this shard's targets start from besides 'ready': each target's declared fixtureState
+# (run-performance-playwright.cjs), once each, in target order. The image build and restore take them from here.
+$fixtureStates = @(& $nodePath -e "const t = require(process.argv[1]).PERFORMANCE_TARGETS; process.stdout.write([...new Set(process.argv.slice(2).map((name) => t[name.split('#')[0]]?.fixtureState).filter(Boolean))].join('\n'))" $performanceRunner @targetNames)
+if ($LASTEXITCODE -ne 0) { throw 'Could not read the targets'' fixture states.' }
 $stateRoot = Join-Path $RunnerTemp "album-haven-performance-shard-$ShardName"
 $profileSessionRoot = Join-Path $stateRoot 'prepared-profile'
 $foundationRoot = Join-Path $RunnerTemp 'album-haven-performance-foundations'
@@ -138,6 +146,21 @@ $databaseMutatingTargets = @(
 $selfRestoringTargets = @('cold-start')
 $restorePreparedDatabaseBeforeNextTarget = $false
 $targetIndex = 0
+$shardClock = [Diagnostics.Stopwatch]::StartNew()
+# The workflow's steps before this runner (checkout, tools, caches): a hosted job's Runner.Worker process starts
+# with the job.
+$jobSetupSeconds = $null
+if ($env:GITHUB_ACTIONS -ceq 'true') {
+    $worker = @(Get-Process -Name 'Runner.Worker' -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending)
+    if ($worker.Count -gt 0) { $jobSetupSeconds = [Math]::Round(((Get-Date) - $worker[0].StartTime).TotalSeconds, 1) }
+}
+$prepareSeconds = $null
+# How this job prepared its library, set where it happens: a restore that fails throws, never falls back to a build.
+$script:imageCase = 'built'
+$restoreSeconds = [System.Collections.Generic.List[double]]::new()
+# Each declared fixture state's own restore (Restore-PerformanceLibraryImage), reported apart from the prepare time.
+$stateSeconds = [ordered]@{}
+$unitTimes = [System.Collections.Generic.List[object]]::new()
 $postgresServiceName = "postgresql-x64-$ExpectedPostgresMajor"
 $verifiedBaseFixtureRoot = $env:ALBUM_HAVEN_FIXTURE_ROOT
 $goldenImageTool = Join-Path $RepositoryRoot 'scripts\ci\functional-golden-image.py'
@@ -382,12 +405,13 @@ function Build-PerformanceImage {
             "--library-image=$RawLibraryImage", "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
             "--profile=$FixtureProfile"
         ))
+        $script:imageCase = 'raw'
         $arguments += '--from-library-image'
     } else {
         Import-FixtureIntoDatabase 'missing'
     }
-    # The cold-start target starts from the deploy step's state; the library image carries it for every shard.
-    if ($targetNames -contains 'cold-start' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
+    # A target that declares the deploy state starts from it; the library image carries it for every shard.
+    if ($fixtureStates -contains 'deploy' -or $LibraryImageExport) { $arguments += '--with-deploy-variant' }
     $built = Invoke-PerformanceImage $arguments
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$built.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($built.key)"))
@@ -402,7 +426,8 @@ function Export-PerformanceLibraryImage {
         [void](Invoke-PerformanceImage @(
             '--mode=dump-library-image', "--kind=$kind", "--cloner-url=$imageClonerUrl",
             "--library-image=$($exports[$kind])", "--pgbin=$Pgbin",
-            "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY"
+            "--expected-key=$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT",
+            "--profile=$FixtureProfile"
         ))
     }
 }
@@ -410,14 +435,18 @@ function Export-PerformanceLibraryImage {
 # A shard given the run's library image restores it instead of loading and preparing the library, and freezes each
 # restored variant as its golden image, so the restores between targets are the same clones as after a build.
 function Restore-PerformanceLibraryImage {
-    $variants = if ($targetNames -contains 'cold-start') { 'deploy,ready' } else { 'ready' }
+    $variants = @($fixtureStates) + @('ready')
     $restored = Invoke-PerformanceImage @(
         '--mode=restore-library-image', "--cloner-url=$imageClonerUrl", "--library-image=$LibraryImage",
         "--pgbin=$Pgbin", "--fixture-root=$env:ALBUM_HAVEN_FIXTURE_ROOT", "--profile=$FixtureProfile",
-        "--variants=$variants"
+        "--variants=$($variants -join ',')"
     )
+    foreach ($state in $fixtureStates) {
+        $stateSeconds[$state] = [Math]::Round((@($restored.variants.$state.phase_ms.PSObject.Properties.Value) | Measure-Object -Sum).Sum / 1000, 1)
+    }
     $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = [string]$restored.key
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$($restored.key)"))
+    $script:imageCase = 'prepared'
 }
 
 function Restore-PerformanceDatabase {
@@ -428,6 +457,61 @@ function Restore-PerformanceDatabase {
     $key = $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY
     [void](Invoke-PerformanceImage @('--mode=restore', "--cloner-url=$imageClonerUrl", '--variant=ready', "--expected-key=$key"))
     [void](Invoke-PerformanceImage @('--mode=verify', "--expected-key=$key"))
+}
+
+# The worker account's preference rows (view, folds, sources, appearance) outlive the app: a target that
+# changes them leaves the next target in the same job a different starting view. Each target starts from
+# the rows the one before it found, and a target that left a change is named. The later cases of one
+# target still run in the state its earlier cases leave: only the target's end restores.
+$workerPreferenceTables = @('app.user_client_layout_preferences', 'app.user_appearance_preferences')
+$workerAccountReset = Join-Path $RepositoryRoot 'tests\e2e\support\worker_account_reset.py'
+function Invoke-WorkerAccountReset([string[]]$Arguments, [string]$InputText) {
+    $previous = $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL
+    $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $env:DATABASE_MIGRATOR_URL
+    try {
+        # A [string] parameter left out is '', not $null: only a given one is piped.
+        $output = if ($PSBoundParameters.ContainsKey('InputText')) { $InputText | & $PythonPath $workerAccountReset @Arguments } else { & $PythonPath $workerAccountReset @Arguments }
+        if ($LASTEXITCODE -ne 0) { throw "The worker account's preference $($Arguments[0]) failed; the message above says why." }
+        return [string]($output -join "`n")
+    } finally {
+        $env:ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL = $previous
+    }
+}
+# scan-library truncates the accounts with its whole database as each target starts (scanPerformanceApp.py
+# _reset_scan_performance_database_sql), so no row outlives its target there.
+$guardsWorkerPreferences = $FixtureProfile -ne 'scan-library'
+function Get-WorkerPreferences {
+    if (-not $guardsWorkerPreferences) { return '' }
+    Invoke-WorkerAccountReset (@('--mode=capture') + @($workerPreferenceTables | ForEach-Object { "--table=$_" }))
+}
+# A piece of a cut target starts from the layout rows its first group finds uncut (its group's startsFrom in
+# scripts/run-performance-playwright.cjs); a whole target or a first piece starts from what it finds.
+function Set-PieceStartingLayout([string]$Target) {
+    if (-not $Target.Contains('#')) { return }
+    $layout = & $nodePath -e "process.stdout.write(JSON.stringify(require(process.argv[1]).pieceStartingLayout(process.argv[2])))" $performanceRunner $Target
+    if ($LASTEXITCODE -ne 0) { throw "The starting layout of $Target could not be read." }
+    if ($layout -ceq 'null') { return }
+    [void](Invoke-WorkerAccountReset @('--mode=set-layout') $layout)
+    Write-ShardProgress "target $Target starts from its declared layout rows: $layout"
+}
+
+# Restores the captured rows after the target's app stopped; returns the tables the target changed.
+function Restore-WorkerPreferences([string]$Target, [string]$Before) {
+    $after = Get-WorkerPreferences
+    if ($after -ceq $Before) { return @() }
+    $counts = Invoke-WorkerAccountReset @('--mode=restore') $Before | ConvertFrom-Json
+    $changed = @($counts.PSObject.Properties | Where-Object {
+        $_.Value.deleted -or $_.Value.inserted -or $_.Value.updated } | ForEach-Object { $_.Name })
+    if ((Get-WorkerPreferences) -cne $Before) {
+        throw "target $Target left the worker account's preferences changed and the restore did not put them back"
+    }
+    # The app rewrites unchanged values on most loads, which moves only updated_at: put back, not named.
+    $stamp = '"updated_at": "[^"]*"'
+    if (($after -creplace $stamp, '') -ceq ($Before -creplace $stamp, '')) { return @() }
+    Write-ShardProgress "target $Target left the worker account's preferences changed ($($changed -join ', ')); restored them for the next target"
+    # The rows it left: the starting state a later piece of a cut target needs (layout and appearance only).
+    Write-ShardProgress "worker account preferences after ${Target}: $after"
+    return $changed
 }
 
 Set-Location $RepositoryRoot
@@ -498,10 +582,19 @@ try {
         $targetIndex += 1
         if ($sharedAppFollowers -contains $target) { continue }
         $unitTargets = @(if ($sharedAppUnits.ContainsKey($target)) { $sharedAppUnits[$target] } else { $target })
+        # A piece of a split target (<target>#<group>+<group>) shares its target's database rules.
+        $baseTarget = $target.Split('#')[0]
         if ($restorePreparedDatabaseBeforeNextTarget) {
-            if ($selfRestoringTargets -notcontains $target) { Restore-PerformanceDatabase }
+            if ($selfRestoringTargets -notcontains $baseTarget) {
+                $restoreClock = [Diagnostics.Stopwatch]::StartNew()
+                Restore-PerformanceDatabase
+                $restoreSeconds.Add([Math]::Round($restoreClock.Elapsed.TotalSeconds, 1))
+            }
             $restorePreparedDatabaseBeforeNextTarget = $false
         }
+        $preferencesBefore = Get-WorkerPreferences
+        if ($guardsWorkerPreferences) { Set-PieceStartingLayout $target }
+        if ($null -eq $prepareSeconds) { $prepareSeconds = [Math]::Round($shardClock.Elapsed.TotalSeconds, 1) }
         $targetPort = Get-SafeTargetPort -SequenceIndex ($targetIndex - 1)
         $targetClock = [Diagnostics.Stopwatch]::StartNew()
         Write-ShardProgress "target $targetIndex/$($targetNames.Count) $($unitTargets -join '+') started on port $targetPort"
@@ -510,10 +603,10 @@ try {
         $targetExitCode = 1
         try {
             $env:ALBUM_HAVEN_E2E_WRITABLE_MEDIA_ROOT = $null
-            if ($target -eq 'edit-tags-post-edit') {
+            if ($baseTarget -eq 'edit-tags-post-edit') {
                 Prepare-EditTagsWritableMedia
             }
-            if ($target -eq 'loose-tracks-open') {
+            if ($baseTarget -eq 'loose-tracks-open') {
                 Add-PerformanceFixtureScenario 'looseTracksLargeLibrary'
             }
             $env:PLAYWRIGHT_PORT = [string]$targetPort
@@ -548,16 +641,29 @@ try {
                     $targetPortCleanupFailed = $true
                 }
             }
+            if (-not $processCleanupFailed -and -not $targetPortFailure) {
+                try {
+                    [void](Restore-WorkerPreferences ($unitTargets -join '+') $preferencesBefore)
+                } catch {
+                    $targetPortFailure = "worker account preferences: $($_.Exception.Message)"
+                }
+            }
             foreach ($unitTarget in $unitTargets) {
                 $memberFailed = $targetFailure -or $targetPortFailure -or ($targetExitCode -ne 0 -and (
                     $unitTargets.Count -eq 1 -or -not (Test-TargetPolicyPassed $unitTarget)))
                 if ($memberFailed -and -not $failedTargets.Contains($unitTarget)) { [void]$failedTargets.Add($unitTarget) }
                 $conclusion = if ($memberFailed) { 'failure' } else { 'success' }
                 Write-CiJob $unitTarget $conclusion
+                # A shared-app batch shares its span equally among its members.
+                $unitTimes.Add([ordered]@{
+                    unit = "performance:$unitTarget"
+                    seconds = [Math]::Round($targetClock.Elapsed.TotalSeconds / $unitTargets.Count, 1)
+                    passed = -not $memberFailed
+                })
                 Write-ShardProgress "target $unitTarget finished: $conclusion in $([Math]::Round($targetClock.Elapsed.TotalSeconds, 1)) s"
             }
         }
-        $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $target
+        $restorePreparedDatabaseBeforeNextTarget = $databaseMutatingTargets -contains $baseTarget
         if ($processCleanupFailed) { throw "Performance target $target process cleanup is unproven; stopping remaining targets." }
         if ($targetPortFailure) { throw "Performance target $target cleanup failed; shard continuation is unsafe: $targetPortFailure" }
     }
@@ -639,6 +745,33 @@ try {
             $teardownFailure = "state root teardown: $($_.Exception.Message)"
         }
     }
+}
+
+# Only a job that reached its first target reports a preparation; a failed unit is reported and gives no sample.
+if ($TimesReport) {
+    $setups = [ordered]@{}
+    if ($null -ne $jobSetupSeconds -and $jobSetupSeconds -ge 0) { $setups['performance:job'] = $jobSetupSeconds }
+    if ($null -ne $prepareSeconds -and $TimesProfile) {
+        $stateTotal = 0
+        foreach ($state in $stateSeconds.Keys) {
+            $setups["performance:${TimesProfile}:state:${state}:$($script:imageCase)"] = $stateSeconds[$state]
+            $stateTotal += $stateSeconds[$state]
+        }
+        $setups["performance:${TimesProfile}:prepare:$($script:imageCase)"] = [Math]::Round($prepareSeconds - $stateTotal, 1)
+        if ($restoreSeconds.Count -gt 0) { $setups["performance:${TimesProfile}:restore"] = @($restoreSeconds) }
+    }
+    [ordered]@{
+        run = [string]$env:GITHUB_RUN_ID
+        attempt = [string]$RunAttempt
+        job = "performance:$ShardName"
+        # The plan's case for this job and what the job took up to here, for the summary's drift table.
+        imageCase = $script:imageCase
+        seconds = [Math]::Round($(if ($null -ne $jobSetupSeconds) { $jobSetupSeconds } else { 0 }) + $shardClock.Elapsed.TotalSeconds, 1)
+        units = @($unitTimes)
+        setups = $setups
+        # The machine's CPU model (scripts/ci/cpu-sample.cjs), as every time report records it.
+        cpu = [string](& $nodePath -e "process.stdout.write(require(process.argv[1]).cpuModel())" (Join-Path $RepositoryRoot 'scripts\ci\cpu-sample.cjs'))
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $TimesReport -Encoding utf8
 }
 
 if ($processCleanupFailed -or $targetPortCleanupFailed) {

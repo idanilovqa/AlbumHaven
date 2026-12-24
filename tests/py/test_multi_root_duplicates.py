@@ -1132,6 +1132,28 @@ def test_a_stray_copy_linked_to_its_album_is_its_duplicate_whatever_label_its_fi
          "stray_duplicate_of": {"album_id": 1, "album_key": "album"}},
     ]
 
-    projection = _duplicate_sources_from_rows(rows)["album"]
+    projections = _duplicate_sources_from_rows(rows)
 
-    assert projection["has_duplicate_files"] is True
+    assert projections["album"]["has_duplicate_files"] is True
+    # The copy is its album's duplicate too: its own result keeps the mark, as before it was linked.
+    assert projections["album::saltwind"]["has_duplicate_files"] is True
+
+
+def test_two_equal_albums_one_folded_into_the_other_both_keep_their_duplicate_mark():
+    """Two one-file copies of one album: the equal-copies rule folds one into the other, and each still reads as
+    the other's duplicate."""
+    from music_app.services.library_browse_postgres import _duplicate_sources_from_rows
+
+    first, second = _track("main/Pair/One", 1, title="01"), _track("main/Pair/Two", 1, title="01")
+    rows = [
+        {"album_id": 1, "album_key": "pair::same release", "file_private_path": str(first.path),
+         "file_entry": asdict(first), "duration_seconds": first.duration_seconds},
+        {"album_id": 2, "album_key": "pair::same release::2", "file_private_path": str(second.path),
+         "file_entry": asdict(second), "duration_seconds": second.duration_seconds,
+         "stray_duplicate_of": {"album_id": 1, "album_key": "pair::same release"}},
+    ]
+
+    projections = _duplicate_sources_from_rows(rows)
+
+    assert [projections[key]["has_duplicate_files"] for key in ("pair::same release", "pair::same release::2")] == [
+        True, True]

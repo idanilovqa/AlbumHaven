@@ -203,6 +203,8 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
           artist: `PF Missing Artist ${token}`, album: `PF Missing Album ${token} ${suffix}`, year: 2003,
         })).track_counts, { timeout: 90000, intervals: [500, 1000, 2000] }).toEqual([1]);
       }
+      // What the list asked for and was answered from here on, for a failure to explain itself.
+      const listing = utilityProblematicFilesActions.startListingObservation(`PF Missing Album ${token}`);
       // Main Library albums: only New Arrivals removes an untouched deleted album by itself
       // (owner rule 2026-11-08, corrected 2026-11-18), so these stay listed as "Album not found".
       missingAlbumFixture.deleteArtistFolder();
@@ -223,7 +225,14 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       }).toContain('Album not found');
       const startedAt = performance.now();
       await utilityProblematicFilesActions.applySingleProblemFilter('Album not found');
-      await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      try {
+        await expect(utilityProblematicFilesActions.utilityProblematicFilesTab.sidebarListItems.first()).toBeVisible();
+      } catch (error) {
+        error.message += `\nProblematic Files listing since the folder was removed: ${JSON.stringify(await listing.read(), null, 2)}`;
+        throw error;
+      } finally {
+        listing.stop();
+      }
       const missingSelection = await utilityProblematicFilesActions.selectListItemByIndex(0);
       const missingDetail = await utilityProblematicFilesActions.readSelectedDetailSummary();
       missingAlbumReadinessOutcome = evaluateTimingBudget(performance.now() - startedAt, READY_BUDGET);

@@ -1358,20 +1358,6 @@ _ALBUM_CREDIT_PENDING_SQL = """
 """
 
 
-def _album_credit_reviewed_sql() -> str:
-    """The library owner decided this artist's match: an unconfirmed or automatic album-credit match is
-    kept when the library owner chose the same MBID, else it is undone and never made again."""
-    return _authorized_artist_cte() + """
-        update library.local_artist_musicbrainz_album_credit_matches credit
-        set status = case when credit.artist_mbid = %(artist_mbid)s::uuid then 'kept' else 'undone' end,
-            reviewed_at = %(observed_at)s
-        from authorized_artist
-        where credit.library_id = authorized_artist.library_id
-          and credit.local_artist_id = authorized_artist.local_artist_id
-          and credit.status in ('unconfirmed', 'auto');
-    """
-
-
 _UNDO_ALBUM_CREDIT_MATCH_SQL = """
     update library.local_artist_musicbrainz_album_credit_matches credit
     set status = 'undone', reviewed_at = %(observed_at)s
@@ -2945,10 +2931,9 @@ def _manual_tags_sql() -> str:
 
 
 def _manual_decision_sql() -> tuple[str, ...]:
-    """The library owner's assignment of an artist already stored: the match, its job, assertion,
-    album-credit review and audit (last; it answers whether the assignment was made)."""
-    return (_manual_match_sql(), _manual_job_completion_sql(), _manual_assertion_sql(),
-            _album_credit_reviewed_sql(), _manual_audit_sql())
+    """The library owner's assignment of an artist already stored: the match, its job, then the assertion,
+    album-credit review and audit (it answers whether the assignment was made)."""
+    return _manual_match_sql(), _manual_job_completion_sql(), _manual_record_sql()
 
 
 def _manual_match_sql() -> str:
@@ -3000,22 +2985,29 @@ def _manual_job_completion_sql() -> str:
     """
 
 
-def _manual_assertion_sql() -> str:
+def _manual_record_sql() -> str:
+    """What a manual match leaves behind, in one statement so the artist is read once: its assertion, the review
+    of an unconfirmed or automatic album-credit match (kept when the library owner chose the same MBID, else
+    undone and never made again) and the audit event."""
     return _authorized_artist_cte() + """
-        insert into library.local_artist_mbid_assertions (
-          artist_id, evidence_source, mbid, mbid_assertion_state, confidence,
-          explanation, observed_at, source_payload
-        )
-        select local_artist_id, 'manual_musicbrainz_review', %(artist_mbid)s::uuid,
-               'confirmed', %(confidence)s, %(evidence_summary)s,
-               %(observed_at)s, '{}'::jsonb
-        from authorized_artist;
-    """
-
-
-def _manual_audit_sql() -> str:
-    return _authorized_artist_cte() + """
-        , audited as (
+        , asserted as (
+          insert into library.local_artist_mbid_assertions (
+            artist_id, evidence_source, mbid, mbid_assertion_state, confidence,
+            explanation, observed_at, source_payload
+          )
+          select local_artist_id, 'manual_musicbrainz_review', %(artist_mbid)s::uuid,
+                 'confirmed', %(confidence)s, %(evidence_summary)s,
+                 %(observed_at)s, '{}'::jsonb
+          from authorized_artist
+        ), reviewed as (
+          update library.local_artist_musicbrainz_album_credit_matches credit
+          set status = case when credit.artist_mbid = %(artist_mbid)s::uuid then 'kept' else 'undone' end,
+              reviewed_at = %(observed_at)s
+          from authorized_artist
+          where credit.library_id = authorized_artist.library_id
+            and credit.local_artist_id = authorized_artist.local_artist_id
+            and credit.status in ('unconfirmed', 'auto')
+        ), audited as (
           insert into app.security_audit_events (
             actor_account_id, target_account_id, event_category, outcome,
             reason_code, request_ref, occurred_at, metadata

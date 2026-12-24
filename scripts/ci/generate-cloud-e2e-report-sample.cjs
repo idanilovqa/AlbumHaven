@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { buildExpectedCloudE2EInventory, mergeCloudE2EResults } = require('./merge-cloud-e2e-results.cjs');
+const { fallbackPlan } = require(path.join(__dirname, 'plan-ci.cjs'));
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const outputRoot = path.join(repoRoot, 'test-results', 'cloud-test-report-sample', 'public-pages');
@@ -12,7 +13,9 @@ const screenshotBytes = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
 );
-const inventory = buildExpectedCloudE2EInventory({ runAttempt });
+// A sample run plans every case from the fallback times.
+const functionalPlan = fallbackPlan();
+const inventory = buildExpectedCloudE2EInventory({ functionalPlan, runAttempt });
 const fingerprint = {
   runnerImage: 'windows-2025', chromeVersion: '151.0.7922.138', fixtureRelease: 'fixtures-v1.0.22',
   fixtureSchemaVersion: 1, postgresMajor: 17, measurementContract: 'performance-v1',
@@ -65,6 +68,7 @@ const resultArtifacts = [
 ];
 
 const report = mergeCloudE2EResults({
+  functionalPlan,
   run: {
     repository: 'idanilovqa/AlbumHaven', commitSha: '0123456789abcdef0123456789abcdef01234567',
     pullRequest: 47, runId, runAttempt, event: 'pull_request', generatedAt,

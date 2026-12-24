@@ -181,6 +181,7 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     repository = Repository({"lumor": {**ALBUM, "rows": [row]}})
     writer = _writer(monkeypatch, repository)
     monkeypatch.setattr(writer, "_write_one_file", lambda album, album_key, rows, recorded: recorded.append(4))
+    monkeypatch.setattr(writer, "_sheet_before_split", lambda album, album_key, rows, recorded: (None, None))
     _run(writer, actor_account_id=7, total_rows=1)
     [(recorded, _album, entry)] = logged
     assert (recorded, entry["files"], entry["count"]) == (event, ["Harbor Lights.flac"], 3)
@@ -1071,3 +1072,81 @@ def test_a_split_that_fails_for_another_reason_keeps_its_approval(monkeypatch):
            "current_value": "Harbor Lights.iso.wv", "proposed_value": "3"}
     assert writer._write_one_file({"library_id": 7}, "harbor", [row]).startswith("There is not enough")
     assert repository.decided == [], "it stays approved and is tried again"
+
+
+class _SheetFirstSteps:
+    """OneFileSteps for an album in one file whose split needs its sheet's songs first: what each file lacks
+    (``needed``: None, "write" or "replace" by part) and the reasons its writes give, with every call in order."""
+
+    calls: list = []
+
+    def __init__(self, needed, write_reasons=None):
+        self.needed, self.write_reasons = needed, dict(write_reasons or {})
+
+    def __call__(self, _config):
+        return self
+
+    def outdated(self, plan, kind):
+        return None
+
+    def sheet_needed(self, plan):
+        return self.needed.get(int(plan["part"]))
+
+    def write_cue(self, plan, *, replace=False, recorded=None):
+        self.calls.append(("write_cue", int(plan["part"]), replace))
+        reason = self.write_reasons.get(int(plan["part"]))
+        if reason is None and recorded is not None:
+            recorded.append(40 + int(plan["part"]))
+        if reason is None:
+            self.needed[int(plan["part"])] = None  # Written, indexed and published.
+        return reason
+
+    def split(self, plan):
+        assert self.needed.get(int(plan["part"])) is None, "a file is cut only once its sheet's songs are published"
+        self.calls.append(("split", int(plan["part"])))
+        return None
+
+
+def _one_file_split(monkeypatch, steps, parts):
+    from music_app.services import musicbrainz_one_file_steps
+
+    rows = [{**_row("split", "3", track=part, current=f"Side {part}.mp3"), "kind": "one_file_split"} for part in parts]
+    repository = Repository({"lumor": {**ALBUM, "rows": rows}})
+    repository.one_file_plan = lambda *, library_id, album_key, part=0: {
+        "library_id": library_id, "album_key": album_key, "part": part, "path": f"X:/Album/Side {part}.mp3"}
+    steps.calls = []
+    monkeypatch.setattr(musicbrainz_one_file_steps, "OneFileSteps", steps)
+    return _writer(monkeypatch, repository)
+
+
+@pytest.mark.parametrize("needed", ["write", "replace"])
+def test_a_split_whose_file_lacks_its_sheets_songs_writes_the_sheet_as_its_own_step_first(monkeypatch, saves, logged,
+                                                                                          needed):
+    steps = _SheetFirstSteps({1: needed})
+    _run(_one_file_split(monkeypatch, steps, [1]), actor_account_id=7, total_rows=1)
+
+    # The sheet written (a broken sheet or another file's set aside as the replacement does), indexed and published,
+    # then the file split at its songs; both steps in Log History with their own texts, the sheet with its Undo.
+    assert steps.calls == [("write_cue", 1, needed == "replace"), ("split", 1)]
+    assert [(event, entry["undo_ref"], entry["message"]) for event, _album, entry in logged] == [
+        ("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", "cue_sheet:41", "Side 1.mp3 → 3 tracks"),
+        ("file_split", None, "Side 1.mp3 → 3 files")]
+
+
+def test_every_file_of_an_album_gets_its_sheets_songs_before_any_file_is_cut(monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write", 2: None, 3: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1, 2, 3]), actor_account_id=7, total_rows=3)
+
+    assert steps.calls == [("write_cue", 1, False), ("write_cue", 3, False), ("split", 1), ("split", 2), ("split", 3)]
+
+
+def test_a_file_whose_sheet_cannot_be_written_stops_every_cut_of_its_album_with_its_reason(monkeypatch, saves,
+                                                                                           logged):
+    reason = "Side 3.mp3 has not been measured yet, so its CUE sheet waits."
+    steps = _SheetFirstSteps({1: "write", 3: "write"}, write_reasons={3: reason})
+    _run(_one_file_split(monkeypatch, steps, [1, 2, 3]), actor_account_id=7, total_rows=3)
+
+    # The sheet written for file 1 stays, complete on its own; nothing is cut, and the album says why.
+    assert steps.calls == [("write_cue", 1, False), ("write_cue", 3, False)]
+    assert [event for event, _album, _entry in logged] == ["cue_sheet_write", "musicbrainz_write_failed"]
+    assert logged[-1][2]["reason"] == reason

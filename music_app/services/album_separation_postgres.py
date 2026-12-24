@@ -21,7 +21,7 @@ from collections.abc import Iterable, Mapping
 
 from psycopg.rows import dict_row
 
-from music_app.services.album_local_membership import physical_album_folder_sql
+from music_app.services.album_local_membership import album_tracks_sql, physical_album_folder_sql
 from music_app.services.album_separation import folder_separation_parts
 from music_app.services.album_part_carry_over import (
     CHOICES_DIFFER_SQL, MANUAL_DECISIONS_SQL, carry_on_join, carry_to_parts, choices_conflict)
@@ -36,9 +36,9 @@ _FOLDER = physical_album_folder_sql("files.private_path")
 # later than the scan that saw it, so a file dated in the future (a wrong clock, a copy) never keeps it waiting.
 _LAST_CHANGED_SQL = """greatest(family.first_seen_at, (
     select max(greatest(tracks.first_seen_at, files.first_seen_at, least(files.modified_at, files.last_seen_at)))
-    from library.local_tracks tracks
+    from """ + album_tracks_sql("family") + """
     left join library.local_track_files files on files.track_id = tracks.id
-    where tracks.library_id = family.library_id and tracks.album_id = family.id))"""
+    where tracks.library_id = family.library_id))"""
 
 
 def _waiting_sql() -> str:
@@ -63,8 +63,8 @@ def _waiting_sql() -> str:
         and not exists (select 1 from library.local_album_musicbrainz_releases decisions
                         where decisions.library_id = family.library_id and decisions.album_key = family.album_key)
         and (case when family.artist_id is null
-                  then (select count(*) from library.local_tracks tracks
-                        where tracks.library_id = family.library_id and tracks.album_id = family.id) >= 2
+                  then (select count(*) from {album_tracks_sql("family")}
+                        where tracks.library_id = family.library_id) >= 2
                   else {_ARTIST_WITH_IDENTITY_SQL} end)
         and not exists (select 1 from ops.metadata_enrichment_jobs jobs
                         where jobs.library_id = family.library_id and jobs.job_kind = '{JOB_KIND}' and {ended}
@@ -104,14 +104,24 @@ def separation_tracks_sql(album_ids: str) -> str:
     the sources that answer (matching_parameters)."""
     _WAITING_SQL = _waiting_sql()
     return f"""
-with families as (
-  select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
-  where library_id = %(library_id)s and id = any({album_ids})
+with families as materialized (
+  -- Each family with its albums, read here once. Of an album's metadata only its chosen cover is carried (what
+  -- CHOICES_DIFFER_SQL reads): whole, 250 families spilled to disk.
+  select given.base_key, members.albums
+  from (select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
+        where library_id = %(library_id)s and id = any({album_ids})) given
+  cross join lateral (
+    select array_agg(jsonb_populate_record(albums, jsonb_build_object('metadata', jsonb_build_object(
+      'cover_selection_origin', albums.metadata -> 'cover_selection_origin',
+      'remote_cover_url', albums.metadata -> 'remote_cover_url',
+      'selected_local_cover_source_path', albums.metadata -> 'selected_local_cover_source_path')))) as albums
+    from library.local_albums albums
+    where albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = given.base_key
+  ) members
 ), family_releases as (
   select families.base_key, jsonb_agg(decided.release) as releases
   from families
-  join library.local_albums family
-    on family.library_id = %(library_id)s and split_part(family.album_key, '::part::', 1) = families.base_key
+  cross join lateral unnest(families.albums) family
   cross join lateral (
     select jsonb_build_object('source', 'musicbrainz', 'album_key', family.album_key,
       'release', decisions.release_mbid::text, 'quality', decisions.match_quality, 'pairs', decisions.track_pairing,
@@ -137,13 +147,13 @@ with families as (
 ), family_waiting as (
   select families.base_key, bool_or({_WAITING_SQL}) as waiting
   from families
-  join library.local_albums family
-    on family.library_id = %(library_id)s and split_part(family.album_key, '::part::', 1) = families.base_key
-  left join library.local_artists artists on artists.id = family.artist_id
-  left join library.local_artist_musicbrainz_matches matches
-    on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
-  where exists (select 1 from library.local_tracks tracks
-                where tracks.album_id = family.id and tracks.library_id = family.library_id)
+  cross join lateral unnest(families.albums) family
+  left join lateral (select keyed.* from library.local_artists keyed where keyed.id = family.artist_id
+                     offset 0) artists on true
+  left join lateral (select keyed.* from library.local_artist_musicbrainz_matches keyed
+                     where keyed.library_id = artists.library_id and keyed.local_artist_id = artists.id
+                     offset 0) matches on true
+  where exists (select 1 from {album_tracks_sql("family")} where tracks.library_id = family.library_id)
   group by families.base_key
 ), family_state as (
   select families.base_key, {CHOICES_DIFFER_SQL} as choices_differ, {MANUAL_DECISIONS_SQL} as manual_decisions,
@@ -165,14 +175,8 @@ select families.base_key as album_key, albums.album_key as current_key, albums.i
 from families
 left join family_waiting on family_waiting.base_key = families.base_key
 join family_state on family_state.base_key = families.base_key
-join library.local_albums albums
-  on albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = families.base_key
--- Each album's own tracks by album_id: without statistics a join may read the library's tracks.
-left join lateral (
-  select tracks.id, tracks.title, tracks.disc_number, tracks.track_number, tracks.duration_seconds
-  from library.local_tracks tracks
-  where tracks.album_id = albums.id and tracks.library_id = albums.library_id offset 0
-) tracks on true
+cross join lateral unnest(families.albums) albums
+left join lateral {album_tracks_sql("albums")} on tracks.library_id = albums.library_id
 left join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 union all
 select base_key, null, null, null, null, null, null, null, releases, false, false, null, null, null, false, false
@@ -527,7 +531,7 @@ with destination as (
 ), folders as (
   select distinct files.library_root_id::text || '/' || {_FOLDER} as folder
   from destination
-  join library.local_tracks tracks on tracks.album_id = destination.id and tracks.library_id = destination.library_id
+  join lateral {album_tracks_sql("destination")} on tracks.library_id = destination.library_id
   join library.local_track_files files on files.track_id = tracks.id and files.scan_cache_stale is false
 )
 insert into library.album_keep_together (library_id, album_key, folder, account_id)

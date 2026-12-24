@@ -74,7 +74,7 @@ QUEUE_SQL = f"""
            %(now)s, %(now)s, %(now)s
     from library.local_albums albums
     join library.local_tracks tracks on tracks.album_id = albums.id
-    join library.local_track_files file on file.track_id = tracks.id
+    join library.local_track_files file on file.track_id = tracks.id and file.scan_cache_stale is false
     where albums.id = any(%(album_ids)s::bigint[]) and {LEVELS_FILE_SQL}
       and not exists ({_CURRENT_ROW_SQL})
     on conflict (library_id, local_track_file_id, job_kind)

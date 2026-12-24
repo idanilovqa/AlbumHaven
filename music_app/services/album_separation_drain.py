@@ -16,6 +16,7 @@ Between batches the pass steps aside for requests in flight, as the relation jou
 """
 from __future__ import annotations
 
+import functools
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -138,67 +139,116 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
 
 # The albums this transaction's own writes queued, of whichever library it wrote: the writer decides them before
 # it commits (album_separation_due_marked_xid_idx).
-_OWN_MARKS_SQL = """
-    select library_id, album_id from library.album_separation_due
-    where marked_xid = pg_current_xact_id() and not waiting
-    order by library_id, album_id
-    limit %(limit)s
-"""
 # More albums than this in one write (a first build, a whole-library change) are left to the background pass,
 # which decides them in batches with visible progress.
 OWN_MARKS_LIMIT = 1000
 _CLEAR_OWN_SQL = """
     delete from library.album_separation_due
     where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
-      and not (album_id = any(%(waiting_ids)s::bigint[]))
 """
+
+
+class _LeftForThePass(Exception):
+    """More marks than OWN_MARKS_LIMIT: the savepoint puts back the ones the read took."""
+
+
 _WAIT_OWN_SQL = """
-    update library.album_separation_due set waiting = true
-    where marked_xid = pg_current_xact_id() and library_id = %(library_id)s
-      and album_id = any(%(waiting_ids)s::bigint[])
+    insert into library.album_separation_due (library_id, album_id, waiting)
+    select %(library_id)s, waiting_id, true from unnest(%(waiting_ids)s::bigint[]) waiting_id
+    on conflict (library_id, album_id) do update set waiting = true
 """
+
+
+# The albums this transaction queued and then deleted (album_separation_due has no foreign key: a statement's
+# triggers queue an album that a later statement of the same write retires).
+_DROP_GONE_OWN_SQL = """
+    delete from library.album_separation_due due
+    where due.marked_xid = pg_current_xact_id()
+      and not exists (select 1 from library.local_albums albums where albums.id = due.album_id)
+"""
+
+
+def drop_own_marks_of_gone_albums(connection: Any) -> None:
+    """A write that removes albums leaves nothing of them in the separation queue: one statement, by the
+    queue's own-marks index."""
+    connection.execute(_DROP_GONE_OWN_SQL)
 
 
 def decide_own_marks(connection: Any, config: Mapping[str, object] | None) -> tuple[str, ...]:
     """Decide, inside the caller's transaction, the albums its own writes queued, so the first state anyone
     reads is the decided one; returns the album keys whose rows changed. Their rows are cleared; a family still
     being matched is set waiting and left to the background pass, and so is a write that queued more than
-    OWN_MARKS_LIMIT albums. One indexed read when nothing was queued."""
-    from music_app.services.album_separation_postgres import refresh_album_separation_parts
+    OWN_MARKS_LIMIT albums, and the albums of any library but the first. One indexed read, in a savepoint, finds
+    the marks and reads their families (_own_families_sql)."""
+    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
 
-    def rows(sql: str, parameters: Mapping[str, object]) -> list[tuple]:
-        # By position, whatever row factory the caller's connection uses.
-        return [tuple(row.values()) if isinstance(row, Mapping) else tuple(row)
-                for row in connection.execute(sql, parameters).fetchall()]
+    def rows(sql: str, parameters: Mapping[str, object]) -> list[dict]:
+        # By name, whatever row factory the caller's connection uses.
+        cursor = connection.execute(sql, parameters)
+        fetched = cursor.fetchall()
+        return [dict(row) if isinstance(row, Mapping) else dict(zip(
+            [column.name for column in cursor.description], row)) for row in fetched]
 
-    marked = rows(_OWN_MARKS_SQL, {"limit": OWN_MARKS_LIMIT + 1})
-    if len(marked) > OWN_MARKS_LIMIT:
-        return ()
-    by_library: dict[int, list[int]] = {}
-    for library_id, album_id in marked:
-        by_library.setdefault(int(library_id), []).append(int(album_id))
-    changed: list[str] = []
-    for library_id, album_ids in by_library.items():
-        outcome: dict[str, object] = {}
-        try:
-            # A savepoint: the write commits whatever happens here, and a failed decision leaves its albums
-            # queued for the background pass.
-            with connection.transaction():
-                keys = refresh_album_separation_parts(connection, library_id, album_ids, config, outcome)
-                waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items()
-                                      if reason == "waiting")
-                waiting_ids = [int(row[0]) for row in rows(
-                    _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys})] if waiting_keys else []
-                parameters = {"library_id": library_id, "waiting_ids": waiting_ids}
+    outcome: dict[str, object] = {}
+    try:
+        # A savepoint: separation is derived work, and a failed read or decision never fails the write; its
+        # albums stay queued for the background pass, as do more than OWN_MARKS_LIMIT.
+        with connection.transaction():
+            read = rows(_own_families_sql(), {"limit": OWN_MARKS_LIMIT + 1, **matching_parameters(config)})
+            marks = int(read[0]["own_marks"] or 0) if read else 0
+            if not marks:
+                return ()
+            if marks > OWN_MARKS_LIMIT:
+                raise _LeftForThePass
+            library_id = int(read[0]["own_library_id"])
+            keys = store_album_separation_parts(
+                connection, library_id, [row for row in read if row.get("album_key") is not None], outcome)
+            parameters = {"library_id": library_id, "waiting_ids": []}
+            if keys:
+                # The decision moved tracks, which queued their albums again: decided here, so cleared.
                 connection.execute(_CLEAR_OWN_SQL, parameters)
-                if waiting_ids:
-                    connection.execute(_WAIT_OWN_SQL, parameters)
-        except Exception:
-            _LOGGER.warning("Album separation is left to the background pass for %s albums.", len(album_ids),
-                            exc_info=True)
-            continue
-        changed.extend(keys)
-    return tuple(sorted(set(changed)))
+            waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items()
+                                  if reason == "waiting")
+            if waiting_keys:
+                marked = {int(album_id) for album_id in read[0]["own_ids"]}
+                parameters["waiting_ids"] = sorted(marked & {int(row["id"]) for row in rows(
+                    _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys})})
+                connection.execute(_WAIT_OWN_SQL, parameters)
+    except _LeftForThePass:
+        return ()
+    except Exception:
+        _LOGGER.warning("Album separation is left to the background pass for this write's albums.", exc_info=True)
+        return ()
+    return tuple(sorted(set(keys)))
+
+
+@functools.cache
+def _own_families_sql() -> str:
+    """separation_tracks_sql for the albums this transaction queued in its first library (at most
+    OWN_MARKS_LIMIT + 1 marks taken off the queue), every row carrying the library, the number of marks and
+    their albums. One row with no album when the marks name no album, and none of the families' rows past
+    OWN_MARKS_LIMIT marks."""
+    from music_app.services.album_separation_postgres import separation_tracks_sql
+
+    families = separation_tracks_sql("(select own.ids from own where own.marks < %(limit)s)::bigint[]").replace(
+        "%(library_id)s", "(select own.library_id from own)")
+    return f"""
+with taken as (
+  -- This transaction's marks, taken by the read: a decision that moves no track leaves nothing to clear.
+  delete from library.album_separation_due due
+  where (due.library_id, due.album_id) in (
+    select queued.library_id, queued.album_id from library.album_separation_due queued
+    where queued.marked_xid = pg_current_xact_id() and not queued.waiting
+      and queued.library_id = (select min(lowest.library_id) from library.album_separation_due lowest
+                              where lowest.marked_xid = pg_current_xact_id() and not lowest.waiting)
+    order by queued.album_id limit %(limit)s)
+  returning due.library_id, due.album_id
+), own as materialized (
+  select min(taken.library_id) as library_id, count(*) as marks, array_agg(taken.album_id) as ids from taken
+)
+select own.library_id as own_library_id, own.marks as own_marks, own.ids as own_ids, families.*
+from own left join ({families}) families on true
+"""
 
 
 def wake_for_switched_off_sources(connection: Any, config: Mapping[str, object]) -> None:

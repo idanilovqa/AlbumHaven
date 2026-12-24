@@ -27,6 +27,8 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from uuid import uuid4
 
+from music_app.services.moved_cue_sheets import (
+    carry_moved_sheets, plan_moved_sheets, record_moved_sheets, refused, sheet_paths)
 from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
 from music_app.services.storage_devices import file_identity
 
@@ -425,6 +427,8 @@ _SAVE_GONE = frozenset({None, "rolled_back", "reconciled_external"})
 _RENAMES = frozenset({"rename", "move"})
 # Undo from Log History putting renamed or moved files back: no tag save, so a crash always finishes it.
 UNDO_RENAME = "undo_rename"
+# The steps whose files carry their CUE sheets along (moved_cue_sheets).
+_CARRIES_SHEETS = frozenset({*_RENAMES, UNDO_RENAME, "relocate"})
 
 
 class FileStepsPostgres:
@@ -524,20 +528,25 @@ class FileStepsPostgres:
         step = self.record(library_id=library_id, album_key=album_key, kind="relocate", moves=[planned],
                            request_id=None)
         touched = {source, target, str(planned["temp"])}
+        if reason := refused([planned]):
+            self.finish(step, "failed", reason)
+            return reason
         reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, touched))
         if reservation is None:
             reason = f"{_name(source)} is being saved, so it was not moved."
             self.finish(step, "failed", reason)
             return reason
         try:
-            with suppress_library_watch_events(touched):
+            with suppress_library_watch_events(touched | sheet_paths([planned])):
                 try:
                     files(planned)
                 except FileStepFailed as error:
                     self.finish(step, "failed", str(error))
                     return str(error)
+                sheets = carry_moved_sheets(self._config, [planned], self._root_of)
                 with self._connect(self._database_url) as connection:
                     begin_file_change(connection, library_id)
+                    record_moved_sheets(self._config, connection, library_id, sheets)
                     finish_relocations(connection, step, [planned], library_id=library_id, config=self._config)
         finally:
             reservation.release()
@@ -578,6 +587,10 @@ class FileStepsPostgres:
         step = self.record(library_id=library_id, album_key=album_key, kind="relocate", moves=planned,
                            request_id=None)
         touched = {str(move[key]) for move in planned for key in ("source", "target", "temp")}
+        if reason := refused(planned):
+            self.finish(step, "failed", reason)
+            raise FileStepFailed(reason)
+        touched |= sheet_paths(planned)
         reservation = None
         if not reserved:
             reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(album_key, touched))
@@ -598,8 +611,10 @@ class FileStepsPostgres:
                         relocate_file(plan_relocation(str(move["target"]), str(move["source"])))
                     self.finish(step, "failed", str(error))
                     raise
+                sheets = carry_moved_sheets(self._config, planned, self._root_of)
                 with self._connect(self._database_url) as connection:
                     begin_file_change(connection, library_id)
+                    record_moved_sheets(self._config, connection, library_id, sheets)
                     finish_relocations(connection, step, planned, library_id=library_id, config=self._config,
                                        **({} if publish else {"publish": False}))
         finally:
@@ -627,8 +642,10 @@ class FileStepsPostgres:
         if not moved:
             self.finish(int(step["id"]), "cancelled")
             return None
+        sheets = carry_moved_sheets(self._config, moved, self._root_of)
         with self._connect(self._database_url) as connection:
             begin_file_change(connection, int(step["library_id"]))
+            record_moved_sheets(self._config, connection, int(step["library_id"]), sheets)
             finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]),
                                config=self._config)
         self._count_moved([(str(move["source"]), str(move["target"])) for move in moved])
@@ -654,7 +671,11 @@ class FileStepsPostgres:
         FolderFileCountStore(self._config).record_request(None, FolderReading(changes=changes))
 
     def record(self, *, library_id: int, album_key: str, kind: str, moves, request_id: str | None) -> int:
+        """The step recorded; a step that moves files records, with them, the CUE sheets that go along
+        (moved_cue_sheets), read in the same connection."""
         with self._connect(self._database_url) as connection:
+            if kind in _CARRIES_SHEETS:
+                plan_moved_sheets(connection, library_id, moves)
             return record_step(connection, library_id=library_id, album_key=album_key, kind=kind, moves=moves,
                                request_id=request_id)
 
@@ -672,19 +693,24 @@ class FileStepsPostgres:
             acquire_structural_tag_edit_reservation, structural_tag_edit_resource_keys)
 
         paths = {str(move[key]) for move in moves for key in ("source", "temp", "target")}
+        if reason := refused(moves):
+            self.finish(step_id, "failed", reason)
+            return reason
         reservation = acquire_structural_tag_edit_reservation(structural_tag_edit_resource_keys(None, paths))
         try:
-            with suppress_library_watch_events(paths):
+            with suppress_library_watch_events(paths | sheet_paths(moves)):
                 try:
                     files(moves)
                 except FileStepFailed as error:
                     self.finish(step_id, "failed", str(error))
                     return str(error)
+                sheets = carry_moved_sheets(self._config, moves, self._root_of)
                 with self._connect(self._database_url) as connection:
                     library_id = _mapping(connection.execute(
                         "select library_id from library.musicbrainz_file_steps where id = %(id)s",
                         {"id": int(step_id)}).fetchone())["library_id"]
                     begin_file_change(connection, int(library_id))
+                    record_moved_sheets(self._config, connection, int(library_id), sheets)
                     repoint_renamed(connection, moves, library_id=int(library_id), config=self._config, begun=True)
                     finish_step(connection, step_id, "done")
         finally:
@@ -696,8 +722,10 @@ class FileStepsPostgres:
     def recover(self) -> list[tuple[int, str | None]]:
         """Finish or cancel the planned steps a crash left, by their tag save's outcome; (step, reason) for each
         one resolved. Run only by the writer's own task, between albums."""
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
         from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
+        OneFileSteps(self._config, connect=self._connect).release_gone_originals()
         with self._connect(self._database_url) as connection:
             steps = planned_steps(connection)
         if not steps:
@@ -717,8 +745,6 @@ class FileStepsPostgres:
             elif step["kind"] == "relocate":
                 resolved.append((int(step["id"]), self._recover_relocation(step)))
             elif step["kind"] in (CUE_STEP, SPLIT_STEP):
-                from music_app.services.musicbrainz_one_file_steps import OneFileSteps
-
                 resolved.append((int(step["id"]), OneFileSteps(self._config, connect=self._connect).recover(step)))
             elif step["kind"] == "trash":
                 # Moved out but not yet retired: retired now. Still in place: never moved.

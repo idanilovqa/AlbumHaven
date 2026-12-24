@@ -252,13 +252,28 @@ class Device:
         self.run("reverse", f"tcp:{device_port}", f"tcp:{host_port}")
 
     def clean_up(self):
-        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own."""
+        """Best effort, never waiting for a lost device: the next case recovers it or fails on its own.
+        What adb answered is printed, so a cleanup that left the app shows (leave_without_the_app)."""
         self.reverse_ports = None
         for args in (["reverse", "--remove", f"tcp:{DEV_PORT}"], ["uninstall", PACKAGE]):
             try:
-                self.attempt(args, 60)
+                result = self.attempt(args, 60)
+                answer = f"exit {result.returncode}: {(result.stdout + result.stderr).strip()}"
             except subprocess.TimeoutExpired:
-                pass
+                answer = "no answer within 60 s"
+            print(f"  clean up: adb {' '.join(args)}: {answer}", flush=True)
+
+    def leave_without_the_app(self):
+        """When the leg ends the app is gone: the instrumentation step after it installs a lower version
+        code, which Android refuses over the offered one (run 51282626774: no stable test ran). Its only
+        install session is committed once install_confirmed sees the new version, and uninstalling an
+        installer abandons its sessions, so nothing lands after this check."""
+        self.recover()
+        if "package:" in self.shell(f"pm path {PACKAGE}", check=False):
+            self.run("uninstall", PACKAGE)
+        left = self.shell(f"pm path {PACKAGE}", check=False).strip()
+        if "package:" in left:
+            raise RuntimeError(f"{PACKAGE} is still installed after its uninstall: {left}")
 
     def shell(self, command: str, check: bool = True) -> str:
         return self.run("shell", command, check=check)
@@ -509,6 +524,17 @@ def process_events(device: Device) -> list[str]:
     return [line for line in events if PACKAGE in line and re.search(r"am_(proc_start|proc_died|crash|kill|proc_bound)", line)]
 
 
+def app_crashes(device: Device) -> list[str]:
+    """Every line Android's crash log holds for the app since the case began, with the whole stack: am_crash
+    names only its top frame (CI, run 51141532888: ConfigurationController.java:285, in Android's own code)."""
+    by_process: dict[str, list[str]] = {}
+    for line in device.run("logcat", "-d", "-b", "crash", "-v", "time", check=False).splitlines():
+        writer = re.search(r"\(\s*(\d+)\):", line)
+        if writer:
+            by_process.setdefault(writer.group(1), []).append(line)
+    return [line for lines in by_process.values() if any(PACKAGE in line for line in lines) for line in lines]
+
+
 def signing_certificate(apk: Path) -> str:
     sdk = Path(os.environ.get("ANDROID_HOME") or os.environ["ANDROID_SDK_ROOT"])
     apksigner = sorted((sdk / "build-tools").glob("*/apksigner*"))[-1]
@@ -584,10 +610,18 @@ def main():
         finally:
             try:
                 print("  processes:\n    " + "\n    ".join(process_events(device)), flush=True)
+                # Reported only: what a crash means for the case is the case's own to decide.
+                if crashes := app_crashes(device):
+                    print("  the app crashed:\n    " + "\n    ".join(crashes), flush=True)
             except Exception as unavailable:
-                print(f"  processes unavailable: {unavailable}", flush=True)
+                print(f"  process details unavailable: {unavailable}", flush=True)
             origin.shutdown()
             device.clean_up()
+    try:
+        device.leave_without_the_app()
+    except Exception as failure:
+        failures += 1
+        print(f"FAIL the update leg leaves the device without the app: {failure}", flush=True)
     sys.exit(1 if failures else 0)
 
 

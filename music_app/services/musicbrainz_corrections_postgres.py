@@ -219,12 +219,19 @@ _BONUS_DISCS_SQL = f"""(select json_agg(json_build_object(
 _BONUS_DISC_WAITING_SQL = (f"({_bonus_decision_sql('decision')} and {_main_album_key_sql('decision', 'albums')}"
                            f" is not null and not {_kept_apart_sql('albums')})")
 
+# A track row of the album that is not left behind: no file at all (as a CUE sheet's song), or a live one. A row
+# whose only files are stale (moved away long ago) is none of the album's files, as the matcher counts them.
+_NOT_LEFT_BEHIND_SQL = """(not exists (select 1 from library.local_track_files left_file
+                                where left_file.track_id = every_track.id)
+         or exists (select 1 from library.local_track_files live_file
+                    where live_file.track_id = every_track.id and live_file.scan_cache_stale is false))"""
 # Each compared track's file's folder and that folder's stored audio count (0362), read by key.
 _TRACK_FOLDER_JOINS = """
     left join lateral (
       select library.local_file_folder_key(file.private_path) as folder_key,
              regexp_replace(file.private_path, '[\\\\/][^\\\\/]*$', '') as folder, file.library_root_id
-      from library.local_track_files file where file.track_id = tracks.id order by file.id limit 1
+      from library.local_track_files file where file.track_id = tracks.id and file.scan_cache_stale is false
+      order by file.id limit 1
     ) track_file on true
     left join library.local_folder_file_counts folder_counts
       on folder_counts.library_id = albums.library_id and folder_counts.folder_key = track_file.folder_key"""
@@ -293,10 +300,11 @@ _ONE_FILE_INPUT_SQL = f"""(
                               with ordinality track(value, n)) lengths),
              'cue_present', {_cue_present_sql("file", part=None)})
     from library.local_tracks tracks
-    join library.local_track_files file on file.track_id = tracks.id
+    join library.local_track_files file on file.track_id = tracks.id and file.scan_cache_stale is false
     where tracks.album_id = albums.id and decision.state = 'release'
       and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
-      and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id) = 1
+      and (select count(*) from library.local_tracks every_track where every_track.album_id = albums.id
+             and {_NOT_LEFT_BEHIND_SQL}) = 1
     order by file.id limit 1)"""
 # An album held as several files, each a run of its decided release's tracks (musicbrainz_one_file.file_parts): the
 # decision's runs in file order (its MusicBrainz release's, else the Discogs release's it is compared against), each
@@ -327,11 +335,13 @@ _WRITTEN_CUE_INPUT_SQL = f"""(
                                 join library.local_tracks run_track
                                   on run_track.id = (run.value ->> 'local_track_id')::bigint
                                  and run_track.album_id = albums.id
-                                join library.local_track_files run_file on run_file.track_id = run_track.id
+                                join library.local_track_files run_file
+                                  on run_file.track_id = run_track.id and run_file.scan_cache_stale is false
                                 where run_file.private_path = written.audio_path
                                 order by run.n limit 1),
                                (select 0 from library.local_tracks one_track
-                                join library.local_track_files one_file on one_file.track_id = one_track.id
+                                join library.local_track_files one_file
+                                  on one_file.track_id = one_track.id and one_file.scan_cache_stale is false
                                 where one_track.album_id = albums.id and written.part = 0
                                   and one_file.private_path = written.audio_path
                                   and decision.state = 'release' and '{WHOLE_RELEASE_SIGNAL}' = any(decision.signals)
@@ -358,9 +368,13 @@ _SEVERAL_FILES_INPUT_SQL = f"""(
       on tracks.id = (run.value ->> 'local_track_id')::bigint and tracks.album_id = albums.id
     left join lateral (
       select private_path, library_root_id from library.local_track_files
-      where track_id = tracks.id order by id limit 1
+      where track_id = tracks.id and scan_cache_stale is false order by id limit 1
     ) file on true)"""
 
+# The release group's title, by the release's group (its key), for a release title that only puts a series heading
+# before it (musicbrainz_correction_kinds.album_title_target).
+_RELEASE_GROUP_TITLE_SQL = """(select release_groups.title from integration.musicbrainz_release_groups release_groups
+     where release_groups.mbid = releases.release_group_mbid)"""
 # Three comparison inputs, read by key in both the comparison and the signature (0436, 0437 and 0455 mark them).
 # The album artist's own MusicBrainz artist: its per-album identity, else the artist's accepted match.
 _ARTIST_MBID_SQL = """coalesce((select identity.artist_mbid from library.local_album_artist_identities identity
@@ -434,7 +448,12 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Both null unless the album is in one file or has a CUE sheet the app wrote, so other signatures hold.
              {_ONE_FILE_INPUT_SQL}::text, {_WRITTEN_CUE_INPUT_SQL}::text,
              -- Null unless the album is several files of its release, so other signatures hold.
-             {_SEVERAL_FILES_INPUT_SQL}::text)) as signature,
+             {_SEVERAL_FILES_INPUT_SQL}::text,
+             -- Null unless the release's title ends with its group's (a heading before it), so other signatures hold.
+             case when length(releases.title) > length({_RELEASE_GROUP_TITLE_SQL})
+                   and right(lower(releases.title), length({_RELEASE_GROUP_TITLE_SQL}))
+                       = lower({_RELEASE_GROUP_TITLE_SQL})
+                  then 'group-title:' || {_RELEASE_GROUP_TITLE_SQL} end)) as signature,
            stored.signature as stored_signature
     from library.local_albums albums
     join active_library on active_library.library_id = albums.library_id
@@ -460,7 +479,8 @@ _APPROVED_SQL = """
 _COMPARE_SQL = f"""
     select decision.state, albums.id as album_id, albums.library_id, albums.album_key, albums.title, artists.name as artist_name,
            {_ARTIST_MBID_SQL} as artist_mbid,
-           releases.title as release_title, releases.artist_credit, releases.media, decision.disc_position,
+           releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
+           releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
@@ -767,7 +787,8 @@ _LISTED_SQL = _active_library_cte() + f"""
     )
 """
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
-# written, so only a change adds to the totals.
+# written, so only a change adds to the totals; the groups a change touched are returned, for
+# _COMPACT_COUNTS_SQL.
 _STORE_GROUPS_SQL = _LISTED_SQL + f"""
     , desired as (
       -- A cleared row leaves the queue's sections; Write to files (below) still writes it while it is applied.
@@ -812,18 +833,32 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
         where not exists (select 1 from desired
                           where desired.album_key = held.album_key and desired.section = held.section
                             and desired.grouping = held.grouping)))
+      returning groups.library_id, groups.section, groups.grouping
+    ), stored as (
+      insert into library.local_album_musicbrainz_correction_groups as groups
+        (library_id, album_key, section, grouping, sort_title, row_count)
+      select library_id, album_key, section, grouping, sort_title, row_count from desired
+      on conflict (library_id, album_key, section, grouping) do update
+      set sort_title = excluded.sort_title, row_count = excluded.row_count
+      where (groups.sort_title, groups.row_count) is distinct from (excluded.sort_title, excluded.row_count)
+      returning groups.library_id, groups.section, groups.grouping
     )
-    insert into library.local_album_musicbrainz_correction_groups as groups
-      (library_id, album_key, section, grouping, sort_title, row_count)
-    select library_id, album_key, section, grouping, sort_title, row_count from desired
-    on conflict (library_id, album_key, section, grouping) do update
-    set sort_title = excluded.sort_title, row_count = excluded.row_count
-    where (groups.sort_title, groups.row_count) is distinct from (excluded.sort_title, excluded.row_count);
+    select library_id, section, grouping from stored
+    union
+    select library_id, section, grouping from removed;
 """
-# The totals' deltas fold into one row per section and group.
+# The totals' deltas of the groups a change touched fold into one row per section and group, read by
+# their key (0260's index): other groups' rows are left as they are.
 _COMPACT_COUNTS_SQL = """
-    with removed as (
-      delete from library.musicbrainz_correction_group_counts returning *
+    with touched as (
+      select * from unnest(%(libraries)s::bigint[], %(sections)s::text[], %(groupings)s::text[])
+        as touched(library_id, section, grouping)
+    ), removed as (
+      delete from library.musicbrainz_correction_group_counts counts
+      using touched
+      where counts.library_id = touched.library_id and counts.section = touched.section
+        and counts.grouping = touched.grouping
+      returning counts.*
     )
     insert into library.musicbrainz_correction_group_counts (library_id, section, grouping, album_count, row_count)
     select library_id, section, grouping, sum(album_count), sum(row_count)
@@ -1099,7 +1134,8 @@ _ONE_FILE_PLAN_SQL = _active_library_cte() + f"""
     left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
     left join lateral (
       select file.private_path, file.library_root_id, tracks.duration_seconds
-      from library.local_tracks tracks join library.local_track_files file on file.track_id = tracks.id
+      from library.local_tracks tracks
+      join library.local_track_files file on file.track_id = tracks.id and file.scan_cache_stale is false
       where tracks.album_id = albums.id
         and (%(part)s = 0 or tracks.id = (({_FILE_RUNS_SQL}) -> (%(part)s - 1) ->> 'local_track_id')::bigint)
       order by file.id limit 1
@@ -1458,7 +1494,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                                if proposal.get("field") == "year"]}
     else:
         remote = {"release_title": row.get("release_title"), "release_credit_parts": _json(row.get("artist_credit")),
-                  "media": _json(row.get("media"))}
+                  "release_group_title": row.get("release_group_title"), "media": _json(row.get("media"))}
         local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
@@ -1545,8 +1581,12 @@ class MusicBrainzCorrectionsPostgresRepository:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
         corrected values changed."""
         params = {"album_keys": album_keys}
-        connection.execute(_STORE_GROUPS_SQL, params)
-        connection.execute(_COMPACT_COUNTS_SQL)
+        touched = [_row_mapping(row) for row in connection.execute(_STORE_GROUPS_SQL, params).fetchall()]
+        if touched:
+            connection.execute(_COMPACT_COUNTS_SQL, {
+                "libraries": [int(row["library_id"]) for row in touched],
+                "sections": [str(row["section"]) for row in touched],
+                "groupings": [str(row["grouping"]) for row in touched]})
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
             _SYNC_SQL, params).fetchall()))
 

@@ -76,6 +76,33 @@ def test_live_restore_puts_the_worker_rows_back_exactly_and_the_app_reads_them_a
     assert _reads(fixture, fixture.owner_id) == reads
 
 
+def test_live_set_layout_makes_the_worker_layout_rows_exactly_the_given_profiles(auth_lock_inventory):  # noqa: F811
+    """A cut performance piece's start (scripts/ci/run-performance-shard.ps1): the rows the app then reads are
+    exactly the given ones, a profile not given is deleted, another account is untouched, and a second call
+    writes nothing."""
+    fixture = auth_lock_inventory
+    layout = PostgresClientLayoutPreferences(fixture.config)
+    cards = {"galleryDisplayPreferences": {"defaultGalleryDisplayMode": "cards", "defaultGalleryScalePercent": 100}}
+    layout.save_changes(account_id=fixture.owner_id, profile="web_desktop", changes=cards)
+    layout.save_changes(account_id=fixture.owner_id, profile="tv", changes=cards)
+    layout.save_changes(account_id=fixture.target_id, profile="web_desktop", changes=cards)
+    profiles = {
+        "web_desktop": {"galleryDisplayPreferences": {"defaultGalleryDisplayMode": "covers", "defaultGalleryScalePercent": 100}},
+        "mobile": {"galleryDisplayPreferences": {"defaultGalleryDisplayMode": "list", "defaultGalleryScalePercent": 100}},
+    }
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        other = _rows(connection, fixture.target_id)
+        assert worker_account_reset.set_layout(connection, profiles) == {
+            "app.user_client_layout_preferences": {"deleted": 1, "inserted": 1, "updated": 1}}
+        saved = {row["client_profile"]: row["preferences"] for row in connection.execute(
+            "select client_profile, preferences from app.user_client_layout_preferences where account_id = %s",
+            (fixture.owner_id,)).fetchall()}
+        assert saved == profiles
+        assert _rows(connection, fixture.target_id) == other
+        assert worker_account_reset.set_layout(connection, profiles) == {
+            "app.user_client_layout_preferences": {"deleted": 0, "inserted": 0, "updated": 0}}
+
+
 def test_live_restore_refuses_a_capture_of_another_account_or_table(auth_lock_inventory):  # noqa: F811
     fixture = auth_lock_inventory
     with isolatedPostgres._connect(fixture.setup_url) as connection:

@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { joinSplitResults } = require('./ci-waves.cjs');
+
 const FOCUSED_JOB_FAMILIES = [
   'e2e_functional',
   'e2e_phase7_auth',
@@ -19,8 +21,14 @@ const FOCUSED_SKIPPED_JOBS = [
   'e2e_mobile',
 ];
 
-function validateFocusedE2eGate(input) {
+// The performance job runs its shards in two definitions (tests/ci/ci-waves.json): one result, joined by their lists.
+const SPLIT_FAMILIES = Object.freeze(['e2e_performance_ci']);
+
+function validateFocusedE2eGate(focusedInput) {
   const errors = [];
+  const input = focusedInput && {
+    ...focusedInput, jobResults: joinSplitResults(focusedInput.jobResults, focusedInput.waveLists, SPLIT_FAMILIES),
+  };
   const selectedFamilies = Array.isArray(input?.selectedFamilies)
     ? [...new Set(input.selectedFamilies.map(String))]
     : [];

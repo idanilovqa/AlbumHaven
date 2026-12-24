@@ -385,7 +385,7 @@ test('FTC-ALBUM-TRACK-CREDITS-004 opens a credited artist\'s gallery from its na
   await stepLogger.step('Show the artist in the library as a plain-text link and the guest as text with a tooltip', async () => {
     await expect(linked).toBeVisible();
     await expect(linked).toHaveClass(/ui-text-link/);
-    const guest = credit.locator('span[title="Not in your library"]', { hasText: 'Featured Voice' });
+    const guest = trackModalActions.trackModal.creditOutsideLibraryAt(0, 'Featured Voice');
     await expect(guest).toBeVisible();
     await expect(credit.getByRole('button', { name: 'Featured Voice' })).toHaveCount(0);
     // parity-check: allow-read-only-measurement-evaluate -- read the link's and the line's rendered colour and underline

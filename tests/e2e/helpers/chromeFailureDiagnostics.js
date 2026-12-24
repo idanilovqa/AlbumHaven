@@ -55,7 +55,7 @@ function runPowerShell(script) {
     });
     return output.trim() ? output : 'none found';
   } catch (error) {
-    return `unavailable: ${String(error?.message || error).slice(0, 300)}`;
+    return `unavailable: ${minidumpSummary.errorLabel(error)}`;
   }
 }
 
@@ -63,7 +63,7 @@ function chromeLogTail() {
   try {
     return fs.readFileSync(chromeLogFile, 'utf8').split(/\r?\n/).slice(-CHROME_LOG_TAIL_LINES).join('\n');
   } catch (error) {
-    return `unreadable: ${error.message}`;
+    return `unreadable: ${minidumpSummary.errorLabel(error)}`;
   }
 }
 
@@ -81,7 +81,13 @@ function windowsEvidence(since) {
 }
 
 function crashSummaryLines() {
-  const summaries = minidumpSummary.summarizeAndRemoveDumps(chromeDumpFolder);
+  let summaries;
+  try {
+    summaries = minidumpSummary.summarizeAndRemoveDumps(chromeDumpFolder);
+  } catch (error) {
+    // Thrown on, it would reach the test's own report with the dump's path in its message.
+    return `unavailable: ${minidumpSummary.errorLabel(error)}`;
+  }
   // One line per dump in the job log too, so the crash is findable without the report.
   for (const summary of summaries) process.stderr.write(`[chrome-crash-dump] ${JSON.stringify(summary)}\n`);
   return summaries.length ? summaries.map((summary) => JSON.stringify(summary)).join('\n') : 'none written';
@@ -107,7 +113,7 @@ function createChromeFailureDiagnostics() {
         '--- browser processes ---',
         await browserProcessLog({ browserGone: lifecycle.some(({ event }) => event === 'browser-disconnected') }),
         windowsEvidence(startedAt),
-        `--- chrome log tail (${chromeLogFile}) ---`,
+        `--- chrome log tail (${path.basename(chromeLogFile)}) ---`,
         chromeLogTail(),
         '--- crash dumps (summary only; each dump is deleted) ---',
         crashSummaryLines(),
@@ -162,7 +168,7 @@ export function removeCrashDumps() {
     crashSummaryLines();
     if (fs.existsSync(chromeDumpFolder)) fs.rmSync(chromeDumpFolder, { recursive: true, maxRetries: 10, retryDelay: 200 });
   } catch (error) {
-    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${error.code || error.message}\n`);
+    process.stderr.write(`[chrome-dump-cleanup] ${path.basename(chromeDumpFolder)} kept: ${minidumpSummary.errorLabel(error)}\n`);
   }
 }
 
@@ -180,7 +186,7 @@ export const chromeLoggingLaunchOptions = [async ({ launchOptions }, use) => {
     if (fs.existsSync(chromeLogFile)) fs.rmSync(chromeLogFile, { maxRetries: 10, retryDelay: 200 });
   } catch (error) {
     if (error.code !== 'ENOENT') {
-      process.stderr.write(`[chrome-log-cleanup] ${chromeLogFile} kept: ${error.code || error.message}\n`);
+      process.stderr.write(`[chrome-log-cleanup] ${path.basename(chromeLogFile)} kept: ${minidumpSummary.errorLabel(error)}\n`);
     }
   }
   removeCrashDumps();

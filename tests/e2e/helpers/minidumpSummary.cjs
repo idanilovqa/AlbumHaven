@@ -17,6 +17,11 @@ const THREAD_ENTRY_BYTES = 48;
 const CONTEXT_X64_RSP = 0x98;
 const STACK_FRAME_LIMIT = 64;
 
+// How an error is named in a public log: by its code, else its class. Its message can hold a full local path.
+function errorLabel(error) {
+  return String(error?.code || error?.name || 'Error');
+}
+
 function summarizeMinidump(bytes) {
   if (bytes.length < 32 || bytes.readUInt32LE(0) !== SIGNATURE) return { error: 'not a minidump' };
   const streamCount = bytes.readUInt32LE(8);
@@ -113,7 +118,7 @@ function summarizeAndRemoveDumps(directory) {
         try {
           summaries.push(summarizeMinidump(fs.readFileSync(file)));
         } catch (error) {
-          summaries.push({ error: `unreadable: ${error.code || error.message}` });
+          summaries.push({ error: `unreadable: ${errorLabel(error)}` });
         } finally {
           fs.rmSync(file);
         }
@@ -124,4 +129,4 @@ function summarizeAndRemoveDumps(directory) {
   return summaries;
 }
 
-module.exports = { summarizeAndRemoveDumps, summarizeMinidump };
+module.exports = { errorLabel, summarizeAndRemoveDumps, summarizeMinidump };

@@ -127,6 +127,36 @@ test('a crash dump names the crashing thread\'s frames by module and offset, and
   assert.equal(deep.stack[0], 'ntdll.dll+0x0');
 });
 
+test('an error is named by its code or class in the evidence, never by a message that can hold a path', async (t) => {
+  const { summarizeAndRemoveDumps } = require('../e2e/helpers/minidumpSummary.cjs');
+  const { chromeFailureDiagnosticsFixtures, crashDumpLaunchOptions, removeCrashDumps } = await import('../e2e/helpers/chromeFailureDiagnostics.js');
+  const folder = crashDumpLaunchOptions().env.BREAKPAD_DUMP_LOCATION;
+  t.after(removeCrashDumps);
+  const evidence = async () => {
+    const bodies = [];
+    await chromeFailureDiagnosticsFixtures.chromeFailureDiagnostics({}, async () => {}, {
+      status: 'failed', expectedStatus: 'passed', attach: async (name, { body }) => bodies.push(String(body)),
+    });
+    return bodies.join('\n');
+  };
+
+  // Codeless errors whose message names the file.
+  const read = t.mock.method(fs, 'readFileSync', (file) => { throw new RangeError(`cannot read ${file}`); });
+  fs.writeFileSync(path.join(folder, 'crash.dmp'), 'any');
+  assert.deepEqual(summarizeAndRemoveDumps(folder), [{ error: 'unreadable: RangeError' }]);
+  const unreadable = await evidence();
+  assert.match(unreadable, /\nunreadable: RangeError\n/u);
+  assert.equal(unreadable.includes(os.tmpdir()), false, unreadable);
+  read.mock.restore();
+
+  // A folder that cannot be listed fails neither the test's report nor names itself in it.
+  t.mock.method(fs, 'readdirSync', (directory) => { throw new Error(`cannot list ${directory}`); });
+  const unlisted = await evidence();
+  assert.match(unlisted, /\nunavailable: Error$/u);
+  assert.equal(unlisted.includes(os.tmpdir()), false, unlisted);
+  t.mock.restoreAll();
+});
+
 test('the component and phone suites launch Chrome with the crash dump options of the functional suite', async () => {
   const { chromeLoggingLaunchOptions, crashDumpLaunchOptions, removeCrashDumps } = await import('../e2e/helpers/chromeFailureDiagnostics.js');
   const own = crashDumpLaunchOptions({ args: ['--kept'], ignoreDefaultArgs: ['--mute-audio'] });

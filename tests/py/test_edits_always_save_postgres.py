@@ -638,8 +638,11 @@ def _counting_adapter(fixture):
                 """select (select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0)
                            from pg_stat_xact_user_tables
                            where schemaname = 'library' and relname = any(%(tables)s))
-                        + (select coalesce(sum(idx_tup_read), 0) from pg_stat_xact_user_indexes
-                           where schemaname = 'library' and relname = any(%(tables)s)) as n""",
+                        + (select coalesce(sum(pg_stat_get_xact_tuples_returned(indexes.indexrelid)), 0)
+                           from pg_index indexes
+                           join pg_class tables on tables.oid = indexes.indrelid
+                           join pg_namespace schemas on schemas.oid = tables.relnamespace
+                           where schemas.nspname = 'library' and tables.relname = any(%(tables)s)) as n""",
                 {"tables": ["local_albums", "local_tracks", "local_track_files", "local_artists",
                             "local_album_featured_artists"]},
             ).fetchone()["n"]

@@ -129,7 +129,7 @@ def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
     assert one_file_rows({}, source="musicbrainz", exceptions={}) == []
 
 
-def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_replacement():
+def test_a_cue_sheet_already_there_that_the_app_does_not_play_is_replaced_by_itself():
     rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10, "cue_present": True}},
                          source="musicbrainz", exceptions={})
     # Applied by itself as any sheet; its Undo puts the old sheet back.

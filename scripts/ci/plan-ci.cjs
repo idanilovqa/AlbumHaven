@@ -126,21 +126,32 @@ function planRun({ selection, store, storeSource, run = {} }) {
 }
 
 // The matrix list of each split definition and its copy, as review_scope outputs (<original>_wave<n>_json): the plan's
-// lists, a performance list kept to the shards this run still runs (main reuses the others), an instrumentation leg
-// as the matrix takes it. A plan without lists (one taken over from before the waves, or no plan) runs every unit in
-// the original's wave, and so does a run with the copies turned off (the repository variable CI_WAVE_COPIES=off), which
-// goes back to one definition a job without a release.
-function waveListOutputs(plan, { performanceRun, copies = '' }) {
+// lists, each unit as the matrix takes it, kept to the units this run still runs (main reuses the others). runUnits:
+// the run's own units of a definition whose units a run input holds (tests/ci/ci-waves.json unitsFrom). A plan without
+// lists (one taken over from before the waves, or no plan), or lists made before a definition was split (no list for
+// it or its copy), runs every unit in the original's wave, and so does a run with the copies turned off (the
+// repository variable CI_WAVE_COPIES=off), which goes back to one definition a job without a release. A unit the run
+// runs that the plan's lists put in no wave, or in both, is an error naming it.
+function waveListOutputs(plan, { runUnits = {}, copies = '' }) {
   if (!['', 'off'].includes(copies)) throw new Error(`CI_WAVE_COPIES must be empty or off, not ${copies}`);
-  const lists = copies === 'off' ? null : plan?.run?.lists;
+  const planLists = copies === 'off' ? null : plan?.run?.lists;
   const outputs = {};
   for (const [original, { copy, unitsFrom }] of Object.entries(ciWaves.WAVES.split)) {
-    const units = ciWaves.unitsOf(original);
-    const all = units ? units.map(ciWaves.unitName) : performanceRun;
+    const units = ciWaves.unitsOf(original) || runUnits[unitsFrom];
+    if (!Array.isArray(units)) throw new Error(`wave-lists needs the run's ${unitsFrom} for ${original}`);
+    const names = units.map(ciWaves.unitName);
+    const lists = planLists && [original, copy].some((definition) => Object.hasOwn(planLists, definition)) ? planLists : null;
+    const planned = Object.fromEntries([original, copy].map((definition) => [definition,
+      lists ? (lists[definition] || []).map(String) : (definition === original ? names : [])]));
+    if (lists) {
+      for (const name of names) {
+        const count = [original, copy].filter((definition) => planned[definition].includes(name)).length;
+        if (count !== 1) throw new Error(`${original}'s unit ${name} is in ${count === 0 ? 'no wave' : 'both waves'} of the plan`);
+      }
+    }
     for (const definition of [original, copy]) {
-      const planned = lists ? lists[definition] || [] : (definition === original ? all : []);
-      const kept = unitsFrom ? planned.filter((unit) => performanceRun.includes(unit)) : planned;
-      outputs[ciWaves.listOutput(definition)] = JSON.stringify(units ? kept.map((name) => units.find((unit) => unit.job === name)) : kept);
+      const kept = planned[definition].filter((name) => names.includes(name));
+      outputs[ciWaves.listOutput(definition)] = JSON.stringify(kept.map((name) => units[names.indexOf(name)]));
     }
   }
   return outputs;
@@ -438,11 +449,17 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     return 0;
   }
   if (command === 'wave-lists') {
-    // --plan may be missing (no plan this run); --performance-run is review_scope's performance_shards_run_json.
+    // --plan may be missing (no plan this run). The run's units of the definitions a run input holds: --performance-run
+    // (performance_shards_run_json), --functional-jobs-run (functional_jobs_run_json), --mobile-shards (mobile_shards_json).
     const planFile = argument(rest, '--plan');
     const plan = planFile && fs.existsSync(planFile) ? JSON.parse(fs.readFileSync(planFile, 'utf8')) : null;
     const copies = argument(rest, '--copies') || '';
-    const outputs = waveListOutputs(plan, { performanceRun: JSON.parse(argument(rest, '--performance-run') || '[]'), copies });
+    const runUnits = {
+      performanceRunShards: JSON.parse(argument(rest, '--performance-run') || '[]'),
+      functionalJobs: JSON.parse(argument(rest, '--functional-jobs-run') || '[]'),
+      mobileShards: JSON.parse(argument(rest, '--mobile-shards') || '[]'),
+    };
+    const outputs = waveListOutputs(plan, { runUnits, copies });
     if (copies === 'off') process.stdout.write('::notice::CI_WAVE_COPIES=off: every split job runs all its units in its original\'s wave\n');
     fs.appendFileSync(argument(rest, '--github-output'), Object.entries(outputs).map(([key, value]) => `${key}=${value}\n`).join(''), 'utf8');
     return 0;

@@ -1,3 +1,5 @@
+import { authenticatedPagePost } from './authenticatedPageRequest.js';
+
 export const LASTFM_PLAYBACK_TARGET = Object.freeze({
   artist: 'Album Haven Last.fm Fixture',
   album: 'Signed Scrobble Journey',
@@ -69,4 +71,17 @@ export async function readLastfmProviderRequests(testInfo) {
     throw new Error('Last.fm provider evidence did not contain a requests array.');
   }
   return payload.requests;
+}
+
+// Teardown for a case that connected the worker account to Last.fm: disconnects through the app's own
+// route, which clears its Last.fm caches, so the worker-account reset can put the Last.fm rows back
+// (tests/e2e/support/worker_account_reset.py). A page that never reached the app connected nothing.
+export async function disconnectLastfmAfterTest(page) {
+  if (page.isClosed() || !/^https?:/u.test(page.url())) return false;
+  const response = await authenticatedPagePost(page, '/utilities/integrations/lastfm', { data: { disconnect: true } });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok() || !payload.ok) {
+    throw new Error(`Last.fm teardown disconnect failed with HTTP ${response.status()}.`);
+  }
+  return true;
 }

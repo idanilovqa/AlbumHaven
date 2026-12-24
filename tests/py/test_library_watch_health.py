@@ -1469,3 +1469,88 @@ def test_a_forced_full_scan_clears_the_roots_it_observed():
     assert service.clear_after_scan(scan_mode="background", observed_root_ids=["main"]) == 0
     assert service.clear_after_scan(scan_mode=health.FORCED_FULL_SCAN_MODE, observed_root_ids=["main"]) == 1
     assert service.root_allows_destructive_reconciliation("main")
+
+
+def _held_recovery_publication(service, connection, root_id):
+    """Holds a recovery publication open in its own thread until `release` is set, as a whole-root catch-up does."""
+    from datetime import datetime, timedelta, timezone
+
+    entered, release = Event(), Event()
+
+    def publish():
+        guard = service.recovery_publication_guard(datetime.now(timezone.utc) + timedelta(seconds=1))
+        with guard(connection, [root_id]):
+            entered.set()
+            release.wait(10)
+
+    publisher = Thread(target=publish, daemon=True)
+    publisher.start()
+    assert entered.wait(5), "the recovery publication did not start"
+    return publisher, release
+
+
+def _health_service():
+    health = _health_module()
+    connection = _HealthConnection()
+    store = health.PostgresLibraryWatchHealthStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"}, connect=lambda _url: connection,
+    )
+    return health, connection, health.LibraryWatchHealthService(store)
+
+
+def test_status_reads_watcher_health_while_a_recovery_publication_runs():
+    # FTC-LIBROOTS-027 (run 51353201199): /status waited 5-16 s for a whole-root catch-up, since its health read took
+    # the lock the publication holds. Status only observes: it reads the health a publication has not changed.
+    health, connection, service = _health_service()
+    service.record_event(health.LibraryEvent(health.LibraryEventKind.OVERFLOW, "other-root", Path("C:/Other")))
+    publisher, release = _held_recovery_publication(service, connection, "main-root")
+    read = {}
+    reader = Thread(target=lambda: read.setdefault("problems", service.load_problems()), daemon=True)
+    reader.start()
+    reader.join(2)
+    release.set()
+    publisher.join(5)
+    assert not reader.is_alive(), "the health read waited for the publication"
+    assert [problem.root_id for problem in read["problems"]] == ["other-root"]
+
+
+def test_status_sees_a_warning_persisted_between_its_two_reads():
+    # The health read takes the pending warnings, then the stored ones: a warning a writer upserts and pops between
+    # the two reads is in one of them (read the other way round, it was in neither).
+    health = _health_module()
+    warning = health.LibraryWatchHealthProblem(
+        root_id="main-root", state="overflow", detected_at="2026-12-23T00:00:00+00:00", event_id="warning",
+        observed_at="2026-12-23T00:00:00+00:00",
+    )
+
+    class PersistingDuringTheRead:
+        rows: list = []
+
+        def load(self):
+            stored = list(self.rows)
+            self.rows.append(service._pending.pop("main-root"))  # the writer persists it while the store is read
+            return stored
+
+    service = health.LibraryWatchHealthService(PersistingDuringTheRead())
+    service._pending["main-root"] = warning
+    assert service.load_problems() == [warning]
+
+def test_a_warning_recorded_during_a_publication_still_lands_after_it():
+    # Unchanged by the status read: a warning arriving mid-publication waits for it to end, so the publication's
+    # decision and its commit see the same health (it is recorded, and refuses the next publication, after that).
+    health, connection, service = _health_service()
+    publisher, release = _held_recovery_publication(service, connection, "main-root")
+    recorder = Thread(
+        target=lambda: service.record_event(
+            health.LibraryEvent(health.LibraryEventKind.OVERFLOW, "main-root", Path("C:/Music"))),
+        daemon=True,
+    )
+    recorder.start()
+    recorder.join(0.3)
+    assert recorder.is_alive(), "the warning was recorded inside the publication"
+    assert service.load_problems() == []
+    release.set()
+    publisher.join(5)
+    recorder.join(5)
+    assert [problem.root_id for problem in service.load_problems()] == ["main-root"]
+    assert service.root_allows_destructive_reconciliation("main-root") is False

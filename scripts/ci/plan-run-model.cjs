@@ -53,6 +53,8 @@ function plannedDefinition(job) {
 }
 
 // Every job of a run: the plan's (predicted minutes on the reference machine) and the measured ones outside it.
+// A job outside the plan counts by its slowest sample: the waves place it by that, since a long job started late ends
+// the run late. A draw still takes one of its samples.
 function runJobs(plan, model = MODEL) {
   const level = plan.times?.source === 'fallback' ? model.fallbackLevel : 1;
   const planned = plan.jobs.map((job) => ({
@@ -60,7 +62,7 @@ function runJobs(plan, model = MODEL) {
     minutes: level * (job.predicted.usual ?? job.predicted.prepared) / 60,
   }));
   const unplanned = Object.entries(model.unplannedJobs).map(([id, { definition, unit = null, minutes }]) => ({
-    id, suite: 'unplanned', planned: false, definition, unit, samples: minutes, minutes: ciTimes.median(minutes),
+    id, suite: 'unplanned', planned: false, definition, unit, samples: minutes, minutes: Math.max(...minutes),
   }));
   return [...planned, ...unplanned];
 }

@@ -577,6 +577,34 @@ def test_asgi_status_projects_watcher_health_outside_lock_and_event_loop(
     }
 
 
+def test_asgi_status_answers_while_a_recovery_publication_is_held(asgi_app):
+    # FTC-LIBROOTS-027 (run 51353201199): five /status requests waited 5-16 s for a whole-root catch-up, whose
+    # publication holds the watcher-health lock that the status read took.
+    from music_app.services import library_watch_health as health
+    from tests.py.test_library_watch_health import _HealthConnection, _held_recovery_publication
+
+    connection = _HealthConnection()
+    service = health.LibraryWatchHealthService(health.PostgresLibraryWatchHealthStore(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://health-test"}, connect=lambda _url: connection,
+    ))
+    asgi_app.state.library_watch_health_service = service
+    publisher, release = _held_recovery_publication(service, connection, "main-root")
+
+    answered = {}
+    request = Thread(target=lambda: answered.setdefault("response", _run_asgi_request(asgi_app, "GET", "/status")),
+                     daemon=True)
+    request.start()
+    request.join(3)
+    answered_during_publication = "response" in answered
+    release.set()
+    publisher.join(5)
+    request.join(10)
+    assert answered_during_publication, "/status waited for the recovery publication"
+    status, _headers, body = answered["response"]
+    assert status == 200
+    assert _decode_json(body)["watcher_health"]["state"] == "healthy"
+
+
 @pytest.mark.parametrize(
     ("query", "builder"),
     [

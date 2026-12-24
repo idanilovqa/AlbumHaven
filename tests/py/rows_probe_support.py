@@ -50,18 +50,19 @@ KEYED = {
 # Cure candidates, on the throwaway database only: keyed body, function setting.
 CURES = {"base": (False, None), "setting": (False, "plan_cache_mode = force_custom_plan"), "keyed": (True, None),
          "keyed+setting": (True, "plan_cache_mode = force_custom_plan"), "keyed+noseq": (True, "enable_seqscan = off")}
+KEYED_FUNCTIONS = {"keyed-attention": (ATTENTION,)}  # a keyed body for these alone
 ORIGINALS = {}
 
 
 def install_cure(setup_url, name):
-    keyed, setting = CURES[name]
+    keyed, setting = CURES.get(name, (True, None))
     with isolatedPostgres._connect(setup_url) as connection:
         for function in (ATTENTION, MARK):
             if function not in ORIGINALS:
                 ORIGINALS[function] = connection.cursor(row_factory=tuple_row).execute(
                     "select pg_get_functiondef(%s::regprocedure)", (function,)).fetchone()[0]
             body = ORIGINALS[function]
-            for before, after, count in KEYED[function] if keyed else ():
+            for before, after, count in KEYED[function] if keyed and function in KEYED_FUNCTIONS.get(name, KEYED) else ():
                 assert body.count(before) == count, f"{function}: {before} found {body.count(before)} times"
                 body = body.replace(before, after)
             connection.cursor().execute(body)

@@ -237,6 +237,13 @@ def replay_case(library, monkeypatch, capfd, case, limit_minutes):
             out("      " + line)
 
 
+def body_of(option):
+    """The two trigger functions' bodies in this case."""
+    if option in CURES:
+        return option
+    return VARIANTS[option][1] if option in VARIANTS else "keyed" if option == "discard+keyed" else "base"
+
+
 def begin(library, out, title, option, limit_minutes):
     """The case's heading, its triggers and its cure; False when its time is up."""
     out(f"\n######## {title} after {spent_minutes():.1f} min")
@@ -246,7 +253,7 @@ def begin(library, out, title, option, limit_minutes):
     with isolatedPostgres._connect(library.setup_url) as connection:
         set_autovacuum(connection, False)
         switch_off_triggers(connection, option)
-    install_cure(library.setup_url, option if option in CURES else "keyed" if option == "discard+keyed" else "base")
+    install_cure(library.setup_url, body_of(option))
     return True
 
 
@@ -322,6 +329,21 @@ ANALYZES = {
 
 # The same points: through a function of the table owner, and without any right (only this connection's cached plans go).
 ANALYZES["analyze-function"] = ANALYZES["discard"] = ANALYZES["discard+keyed"] = ANALYZES["analyze-wide"]
+# The candidates of the second comparison. `late`: the two tables the album triggers fill, only after the album loop;
+# `steps`: every row-by-row table again after 1,000 rows. Each: its points, the trigger functions' bodies, how it analyzes.
+FILLED = ("local_relation_dirty_albums", "musicbrainz_artist_attention")
+WIDE = ANALYZES["analyze-wide"]
+LATE = {**WIDE, "local_albums": ((100, ("local_albums",)), (None, ("local_albums", *FILLED)))}
+STEPS = {**WIDE, "local_albums": tuple((rows, ("local_albums", *FILLED)) for rows in (100, 1000, None)),
+         "local_album_featured_artists": tuple((rows, ("local_album_featured_artists",)) for rows in (100, 1000, None))}
+VARIANTS = {
+    "late": (LATE, "base", "grant"), "steps": (STEPS, "base", "grant"), "wide+attention": (WIDE, "keyed-attention", "grant"),
+    "late+keyed": (LATE, "keyed", "grant"), "steps+keyed": (STEPS, "keyed", "grant"),
+    "steps+keyed+function": (STEPS, "keyed", "function"),
+    "steps+function-missing": (STEPS, "base", "missing"), "steps+function-denied": (STEPS, "base", "denied"),
+}
+ANALYZES.update({name: variant[0] for name, variant in VARIANTS.items()})
+BULK_ROWS, BULK_GROWTH = 500, 4  # a bulk load: more rows than this, and this many times what the planner assumes
 ANALYZED = ("local_artists", "local_albums", "local_album_featured_artists", "local_tracks", "local_track_files",
             "local_relation_dirty_albums", "musicbrainz_artist_attention")
 OWNER_FUNCTION = f"""create or replace function library.probe_analyze_bulk_loaded_tables() returns void language plpgsql
@@ -330,18 +352,22 @@ OWNER_FUNCTION = f"""create or replace function library.probe_analyze_bulk_loade
 KEYED_LOOKUP = re.compile(r"on bootstrap_context\.library_id = (library\.local_(?:artists|albums)\.library_id)\b")
 
 
-def save_with_analyze(library, monkeypatch, out, name, granted=True):
+def save_with_analyze(library, monkeypatch, out, name, granted=True, explains=None):
     """The candidate: save_snapshot's own batches, with ANALYZE between them. Returns the list its times go to."""
     from music_app.services import scan_cache_persistence as persistence
 
     points = ANALYZES[name]
     tables = sorted({table for steps in points.values() for _, names in steps for table in names})
     role = psycopg.conninfo.conninfo_to_dict(library.runtime_url)["user"]
-    by_grant = name in ("analyze", "analyze-wide")
+    way = VARIANTS[name][2] if name in VARIANTS else "function" if name == "analyze-function" else "grant"
+    by_grant = way == "grant" and not name.startswith("discard")
+    scoped = {"now": False, "function": None}
     with isolatedPostgres._connect(library.setup_url) as connection:
-        if name == "analyze-function":
+        connection.execute("drop function if exists library.probe_analyze_bulk_loaded_tables()")
+        if way in ("function", "denied"):
             EXECUTE(connection.cursor(), OWNER_FUNCTION)
             connection.execute("revoke all on function library.probe_analyze_bulk_loaded_tables() from public")
+        if way == "function":
             connection.execute(psycopg.sql.SQL("grant execute on function library.probe_analyze_bulk_loaded_tables() to {}")
                                .format(psycopg.sql.Identifier(role)))
         for table in tables:
@@ -351,12 +377,39 @@ def save_with_analyze(library, monkeypatch, out, name, granted=True):
                 psycopg.sql.SQL("to" if granted else "from"), psycopg.sql.Identifier(role)))
     times = []
 
+    def may_analyze(connection, table, rows):
+        """The comparison's new candidates only: a bulk load alone, never a save of named files, and only with the right."""
+        if name not in VARIANTS:
+            return True
+        if scoped["now"] or len(rows) <= BULK_ROWS:
+            return False
+        assumed = EXECUTE(connection.cursor(row_factory=tuple_row), "select reltuples from pg_class where oid = %s::regclass",
+                          (f"library.{table}",)).fetchone()[0]
+        if len(rows) <= BULK_GROWTH * assumed:
+            return False
+        if way != "grant" and scoped["function"] is None:
+            scoped["function"] = EXECUTE(connection.cursor(row_factory=tuple_row), """select coalesce(has_function_privilege(
+                to_regprocedure('library.probe_analyze_bulk_loaded_tables()'), 'execute'), false)""").fetchone()[0]
+            if not scoped["function"]:
+                out("  LOGGED: statistics are not refreshed during this bulk save: the function is missing or not granted")
+        return way == "grant" or scoped["function"]
+
+    save_snapshot = type(library.adapter).save_snapshot
+
+    def noted_save(self, *args, **options):
+        scoped.update(now=options.get("publish_paths") is not None, function=None)
+        return save_snapshot(self, *args, **options)
+
+    monkeypatch.setattr(type(library.adapter), "save_snapshot", noted_save)
+
     def in_steps(run):
         def batches(connection, sql, rows):
             target = re.search(r"insert into library\.(\w+)", sql)
             if name == "discard+keyed":  # the album and credit upserts look their album and artist up by key alone
                 sql = KEYED_LOOKUP.sub(r"on bootstrap_context.library_id = \1 + 0", sql)
             steps, start, results = points.get(target.group(1), ()) if target else (), 0, []
+            if steps and not may_analyze(connection, target.group(1), rows):
+                steps = ()
             for rows_done, names in steps:
                 end = len(rows) if rows_done is None else min(rows_done, len(rows))
                 if end > start:
@@ -364,9 +417,11 @@ def save_with_analyze(library, monkeypatch, out, name, granted=True):
                     start = end
                     began = time.perf_counter()
                     EXECUTE(connection.cursor(), "discard plans" if name.startswith("discard")
-                            else "select library.probe_analyze_bulk_loaded_tables()" if name == "analyze-function"
+                            else "select library.probe_analyze_bulk_loaded_tables()" if way == "function"
                             else "analyze " + ", ".join(f"library.{table}" for table in names))
                     times.append((target.group(1), end, time.perf_counter() - began))
+                    if explains is not None and target.group(1) == "local_albums":
+                        lookup_plans(connection, end)
                     if not checked:
                         checked.append(True)
                         locks(connection, names[0])
@@ -376,6 +431,20 @@ def save_with_analyze(library, monkeypatch, out, name, granted=True):
         return batches
 
     checked = []
+
+    def lookup_plans(connection, rows):
+        """Why the album loop reads these two tables whole: the planner's two prices for one lookup by key, right now."""
+        for table, key in (("local_relation_dirty_albums", "album_id"), ("musicbrainz_artist_attention", "local_artist_id")):
+            prices = []
+            for sequential in ("on", "off"):
+                EXECUTE(connection.cursor(), f"set local enable_seqscan = {sequential}")
+                prices.append(EXECUTE(connection.cursor(row_factory=tuple_row), f"""explain select 1 from library.{table}
+                    where library_id = (select min(id) from library.libraries) and {key} = 5""").fetchall()[0][0])
+            EXECUTE(connection.cursor(), "reset enable_seqscan")
+            size = EXECUTE(connection.cursor(row_factory=tuple_row), """select reltuples::bigint, relpages,
+                pg_relation_size(oid) / 8192 from pg_class where oid = %s::regclass""", (f"library.{table}",)).fetchone()
+            explains.append(f"  PLAN {table} after {rows} albums (planner: rows, pages; real pages {size}): chosen {prices[0]}; "
+                            f"without a sequential scan {prices[1]}")
 
     def locks(connection, table):
         modes = EXECUTE(connection.cursor(row_factory=tuple_row), """select mode from pg_locks where pid = pg_backend_pid()
@@ -404,12 +473,15 @@ def scan_case(library, monkeypatch, capfd, case, limit_minutes):
         if state == "small":
             isolatedPostgres.settle_maintenance(library.setup_url)
         entries = one_track_albums(library, albums)
-        analyzes = save_with_analyze(library, monkeypatch, out, option.removesuffix("-ungranted"),
-                                     not option.endswith("-ungranted")) if option.startswith(("analyze", "discard")) else []
+        explains = [] if option in ("analyze-wide", "steps", "late") and case[-1] != "timed" else None
+        plain = option.removesuffix("-ungranted")
+        analyzes = save_with_analyze(library, monkeypatch, out, plain, plain == option, explains) if plain in ANALYZES else []
         if case[-1] == "timed":
             out(f"  STEP save, nothing counted: {saved(library, entries):.2f} s")
         else:
             counted_save(library, monkeypatch, out, entries)
+        for line in explains or ():
+            out(line)
         if analyzes:
             out(f"  {option}: {len(analyzes)} times, {1000 * sum(spent for *_, spent in analyzes):.0f} ms in all: "
                 + ", ".join(f"after {rows} rows of {table} {1000 * spent:.0f} ms" for table, rows, spent in analyzes))
@@ -421,25 +493,82 @@ def rescan_case(library, monkeypatch, capfd, case, limit_minutes):
     """A second full scan save on a new connection: every title changed, then nothing changed. `settled` analyzes the
     library after its first scan, as autovacuum does; `unsettled` rescans before that."""
     out = Report("rows-rescan", capfd)
-    if not begin(library, out, f"rescan {':'.join(case)}", "base", limit_minutes):
+    option = case[2] if len(case) > 2 else "base"
+    first_body = body_of(option) if option in VARIANTS or case[-1] == "whole" else "base"
+    if not begin(library, out, f"rescan {':'.join(case)}", first_body, limit_minutes):
         return
     from music_app.services import postgres_connections
 
-    albums, option = int(case[1]), (case[2] if len(case) > 2 else "base")
+    albums, timed = int(case[1]), case[-1] == "timed"
     analyzes = save_with_analyze(library, monkeypatch, out, option) if option in ANALYZES else []
     out(f"  first scan, nothing counted: {saved(library, one_track_albums(library, albums)):.2f} s")
     began = time.perf_counter()
     reconciled(library)
     out(f"  its reconciliation: {time.perf_counter() - began:.2f} s; analyzes so far: {len(analyzes)}")
-    install_cure(library.setup_url, option if option in CURES else "base")
+    install_cure(library.setup_url, body_of(option))
     if case[0] == "settled":
         isolatedPostgres.settle_maintenance(library.setup_url)
     try:
-        for what, title in (("every title changed", "New Title"), ("nothing changed", "New Title")):
+        for title in ("New Title", "Newer Title") if timed else ("New Title",):
             postgres_connections.close_pools()
-            out(f"  = {what}")
-            counted_save(library, monkeypatch, out, one_track_albums(library, albums, title), shown=5)
+            entries = one_track_albums(library, albums, title)
+            if timed:
+                out(f"  STEP save, every title changed, nothing counted: {saved(library, entries):.2f} s")
+            else:
+                counted_save(library, monkeypatch, out, entries, shown=5)
             reconciled(library)
+        out(f"  analyzes in all: {len(analyzes)}")
+    finally:
+        install_cure(library.setup_url, "base")
+
+
+def small_change_case(library, monkeypatch, capfd, case, limit_minutes):
+    """A save of one changed file and a tag edit beside 1,000 other albums, with the candidate in place and without it:
+    the rows both read, and every ANALYZE anything sends."""
+    out = Report("rows-small-change", capfd)
+    state, option = case
+    if not begin(library, out, f"one album: {state}:{option}", option, limit_minutes):
+        return
+    from music_app.services import postgres_connections
+
+    try:
+        edits._seed_albums(library, 1_000, tag="beside", analyse=False)
+        if state == "settled":
+            isolatedPostgres.settle_maintenance(library.setup_url)
+        analyzes = save_with_analyze(library, monkeypatch, out, option) if option in ANALYZES else []
+        sent, executed = [], EXECUTE
+        edits._hold_background_owners(monkeypatch)
+
+        def noted(self, sql, params=None, **options):
+            if isinstance(sql, str) and re.search(r"^\s*analyze\b|probe_analyze", sql, re.IGNORECASE):
+                sent.append(sql)
+            return executed(self, sql, params, **options)
+
+        changed = {**library.tracks[0], "title": "One Changed Title"}
+        library.tracks = [changed, *library.tracks[1:]]
+        for what, act in (("save of one changed file", lambda: saved(library, library.tracks, publish_paths={changed["path"]})),
+                          ("tag edit", lambda: edits._rename(library, "Renamed Album"))):
+            postgres_connections.close_pools()
+            read = collections.Counter()
+
+            def counted(self, sql, params=None, **options):
+                if not isinstance(sql, str) or uncountable(sql):
+                    return noted(self, sql, params, **options)
+                before = reads(self.connection)
+                result = noted(self, sql, params, **options)
+                for name, (seq, idx) in reads(self.connection).items():
+                    read[name] += seq + idx - sum(before.get(name, (0, 0)))
+                return result
+
+            monkeypatch.setattr(psycopg.Cursor, "execute", counted)
+            try:
+                act()
+            finally:
+                monkeypatch.setattr(psycopg.Cursor, "execute", EXECUTE)
+            out(f"  {what}: {sum(read.values())} rows read; ANALYZE sent {len(sent)} times, by the candidate {len(analyzes)}; "
+                f"{dict(read.most_common(6))}")
+            reconciled(library)
+        assert not sent and not analyzes, "a small change analyzed"
     finally:
         install_cure(library.setup_url, "base")
 

@@ -157,6 +157,15 @@ export function formatTimingBudgetOutcome(givenLabel, outcome) {
   return `HARD FAIL: ${label} took ${actualText}, above the ${outcome.targetMaximum} ms target plus ${outcome.graceMs} ms grace (${outcome.hardCeiling} ms hard ceiling).`;
 }
 
+// The outcome a case reports for a measure it took several times: its slowest value, and a value that could not be
+// measured before any other. `timings` are [label, outcome] pairs.
+export function slowestTimingOutcome(timings, budget) {
+  const outcomes = timings.map(([, outcome]) => outcome).filter((outcome) => outcome.metricId === budget.metricId);
+  if (!outcomes.length) throw new Error(`no timing of ${budget.metricId} was measured`);
+  return outcomes.find((outcome) => !Number.isFinite(outcome.actualMs))
+    || outcomes.reduce((slowest, outcome) => (outcome.actualMs > slowest.actualMs ? outcome : slowest));
+}
+
 export function expectTimingBudget(expect, actualMs, contract, label) {
   const outcome = evaluateTimingBudget(actualMs, contract);
   return expectTimingBudgetOutcome(expect, outcome, label);

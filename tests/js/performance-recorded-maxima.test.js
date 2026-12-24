@@ -329,9 +329,78 @@ test('the specs that borrowed a budget have measures of their own, at the budget
   const times = require('../ci/performance-times.json');
   const triplet = (targetMs, graceMs) => ({ targetMs, graceMs, hardCeilingMs: targetMs + graceMs });
   for (const [metricId, targetMs, graceMs] of [
-    ['search-browse.searchAutoSelectionMs', 100, 200], ['search-browse.searchGalleryReadyMs', 800, 400],
+    // A first use and a repeated search are measures of their own: one record for both would be set by the first use.
+    ['search-browse.firstUseSearchAutoSelectionMs', 100, 200], ['search-browse.repeatedSearchAutoSelectionMs', 100, 200],
+    ['search-browse.firstUseSearchGalleryReadyMs', 800, 400], ['search-browse.repeatedSearchGalleryReadyMs', 800, 400],
     ['problematic-files-focused.searchReadyMs', 1000, 400], ['problematic-files-focused.cachedReenterMs', 1000, 200],
   ]) assert.deepEqual(times[metricId], { local: triplet(targetMs, graceMs), ci: triplet(targetMs, graceMs) }, metricId);
+  for (const replaced of ['search-browse.searchAutoSelectionMs', 'search-browse.searchGalleryReadyMs']) {
+    assert.equal(times[replaced], undefined, `${replaced} is replaced by its first-use and repeated measures`);
+  }
+});
+
+// A measure is recorded from a report row (benchmarkValidation.results with its metric id). A check that only asserts
+// leaves no row, so no run records it and the rule can never judge it.
+test('the measures those specs judge are written as report rows, each under its own id', () => {
+  const path = require('node:path');
+  const read = (...parts) => fs.readFileSync(path.resolve(__dirname, '..', ...parts), 'utf8').replace(/\r\n/g, '\n');
+  const fixtures = read('e2e', 'support', 'performanceFixtures.js');
+  const declared = (fixtureName) => {
+    const block = fixtures.slice(fixtures.indexOf(`  ${fixtureName}: async (`));
+    const ids = block.slice(0, block.indexOf('\n  },\n')).match(/expectedTimingMetricIds: \[([^\]]*)\]/)?.[1] || '';
+    return [...ids.matchAll(/'([^']+)'/g)].map(([, id]) => id);
+  };
+
+  const search = read('e2e', 'syntheticLargeLibrary', 'searchBrowse.spec.js');
+  const searchIds = ['search-browse.firstUseSearchAutoSelectionMs', 'search-browse.firstUseSearchGalleryReadyMs',
+    'search-browse.repeatedSearchAutoSelectionMs', 'search-browse.repeatedSearchGalleryReadyMs',
+    'search-browse.searchBrowseReadyMs', 'search-browse.searchPopulatedReadyMs'];
+  assert.deepEqual(declared('searchBrowseFocusedLocalReport').sort(), [...searchIds].sort());
+  for (const metricId of searchIds) assert.ok(search.includes(`performanceTimingBudget('${metricId}')`), metricId);
+  const rows = [...search.matchAll(/recordTerminalTimingOutcome\(\s*([A-Z_]+)\.metricId,\s*'([A-Za-z]+)',\s*expectTimingBudget\(\s*expect\.soft,\s*([A-Za-z]+),\s*([A-Z_]+),/g)];
+  assert.equal(rows.length, 6, 'every timing the case judges is a row');
+  for (const [, idBudget, , , judgedBudget] of rows) assert.equal(idBudget, judgedBudget, 'a row is judged by the budget it is recorded under');
+  assert.deepEqual(rows.map(([, , key, value]) => [key, value]).filter(([key]) => /^(firstUse|repeated)/.test(key)), [
+    ['firstUseSearchAutoSelectionMs', 'coldSearchAutoSelectionMs'], ['firstUseSearchGalleryReadyMs', 'coldSearchGalleryReadyMs'],
+    ['repeatedSearchAutoSelectionMs', 'warmSearchAutoSelectionMs'], ['repeatedSearchGalleryReadyMs', 'warmSearchGalleryReadyMs'],
+  ]);
+  assert.equal([...search.matchAll(/expectTimingBudget\(/g)].length, 6, 'no timing is judged without a row');
+
+  // The search and re-entry case of Problematic Files has a report of its own: one row a measure, its slowest value.
+  const problems = read('e2e', 'utilityProblematicFiles', 'utilityProblematicFiles.spec.js');
+  assert.deepEqual(declared('problematicFilesSearchLocalReport'),
+    ['problematic-files-focused.searchReadyMs', 'problematic-files-focused.cachedReenterMs']);
+  const body = problems.slice(problems.indexOf("test('FTC-UTIL-PROBLEMS-016 "));
+  assert.match(body.slice(0, body.indexOf('}, testInfo) => {')), /\n    problematicFilesSearchLocalReport,\n/);
+  assert.ok(body.includes('const slowestSearch = slowestTimingOutcome(timings, SEARCH_BUDGET);'));
+  assert.ok(body.includes('const slowestReenter = slowestTimingOutcome(timings, REENTER_BUDGET);'));
+  const searchRow = body.indexOf("problematicFilesSearchLocalReport.recordTerminalTimingOutcome(SEARCH_BUDGET.metricId, 'searchReadyMs', slowestSearch);");
+  const reenterRow = body.indexOf("problematicFilesSearchLocalReport.recordTerminalTimingOutcome(REENTER_BUDGET.metricId, 'cachedReenterMs', slowestReenter);");
+  const complete = body.indexOf('problematicFilesSearchLocalReport.recordContractCompletion();');
+  const verdicts = body.indexOf('for (const [label, outcome] of timings) expectTimingBudgetOutcome(');
+  assert.ok(searchRow > 0 && reenterRow > searchRow && complete > reenterRow && verdicts > complete,
+    'the rows are retained before the verdicts, so a hard failure keeps its evidence');
+  assert.equal([...body.matchAll(/evaluateTimingBudget\([^;]+, SEARCH_BUDGET\)/g)].length, 4, 'four searches');
+  assert.equal([...body.matchAll(/evaluateTimingBudget\([^;]+, REENTER_BUDGET\)/g)].length, 1, 'the re-entry rounds');
+
+  const rules = require('../ci/performance-limit-rules.json');
+  assert.doesNotMatch(rules.workList.join('\n'), /not written as report rows/);
+  assert.match(rules.workList.join('\n'), /search-browse\.firstUseSearchAutoSelectionMs[^\n]*record five runs/i);
+});
+
+test('the slowest value of a measure is the row a case with several values of it reports', async () => {
+  const { evaluateTimingBudget, slowestTimingOutcome } = await import('../e2e/helpers/timingBudget.js');
+  const search = { metricId: 'x.searchReadyMs', targetMaximum: 100, graceMs: 200 };
+  const reenter = { metricId: 'x.reenterMs', targetMaximum: 100, graceMs: 200 };
+  const timings = [['a', evaluateTimingBudget(40, search)], ['b', evaluateTimingBudget(90, reenter)],
+    ['c', evaluateTimingBudget(250, search)], ['d', evaluateTimingBudget(120, search)]];
+  assert.equal(slowestTimingOutcome(timings, search).actualMs, 250);
+  assert.equal(slowestTimingOutcome(timings, reenter).actualMs, 90);
+  // A value that could not be measured is the worst one: it is never hidden behind a valid one.
+  const invalid = slowestTimingOutcome([...timings, ['e', evaluateTimingBudget(undefined, search)]], search);
+  assert.equal(invalid.status, 'hard-fail');
+  assert.ok(Number.isNaN(invalid.actualMs));
+  assert.throws(() => slowestTimingOutcome(timings, { metricId: 'x.neverMeasuredMs' }), /no timing of x\.neverMeasuredMs was measured/);
 });
 
 // The whole paged list is judged by the approved fixture budget, not by the hosted ceiling of the first page.

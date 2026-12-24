@@ -28,6 +28,6 @@
   }
  },
  "workList": [
-  "search-browse.searchAutoSelectionMs, search-browse.searchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are judged in their specs but not written as report rows, so no run records them and they keep the budgets of the local contract. Write them as rows, record five runs, then judge them by this rule."
+  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule."
  ]
 }

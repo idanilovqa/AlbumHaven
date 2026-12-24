@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_album_bonus_join_apply_live import _logged, _on, _songs, _stored
-from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_isolated_postgres_live import _finish_live_startup, watcher_repair_inventory  # noqa: F401 (live fixture)
 from music_app.services.album_bonus_joins import songs_signature
 from music_app.services.album_separation_drain import drain
 
@@ -119,8 +119,10 @@ def test_live_a_main_album_retagged_to_another_title_ends_the_join_with_a_log_li
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"]) == ("apart", "album_changed")
         (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
-        assert ended["album"] == "Solenium Extras" and "Solenium was renamed or removed" in ended["message"]
+        assert ended["album"] == "Solenium Extras" and "its main album was renamed or removed" in ended["message"]
         assert _albums(connection, "Solenium") == {}, "the album its songs left is no empty row"
+    _finish_live_startup(fixture.config)  # the scan's own publication of its changed inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
 
 
@@ -177,9 +179,11 @@ def test_live_a_main_album_whose_own_files_are_gone_gives_the_bonus_songs_their_
         assert _albums(connection, "Solenium Extras")["Solenium Extras"]["id"] == bonus["id"], "the same album"
         stored = _stored(connection, library_id, bonus)
         assert (stored["state"], stored["reason"], stored["applied_at"]) == ("apart", "album_changed", None)
-        assert bonus["album_key"] in _gallery(connection, library_id, main["album_key"], bonus["album_key"])
         (ended,) = _logged(connection, library_id, "album_bonus_join_ended")
         assert ended["album"] == "Solenium Extras" and "on their own album again" in ended["message"]
+    _finish_live_startup(fixture.config)  # the scan's own publication of its changed inventory
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert _gallery(connection, library_id, main["album_key"], bonus["album_key"]) == {bonus["album_key"]}
 
 
 def test_live_undo_from_log_history_puts_the_songs_back_at_once_and_they_stay_apart(watcher_repair_inventory):

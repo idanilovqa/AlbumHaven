@@ -113,3 +113,9 @@ create trigger album_bonus_joins_queue_rekeyed_main after update of album_key on
   execute function library.queue_album_bonus_joins_of_rekeyed_main();
 
 revoke all on function library.queue_album_bonus_joins_of_rekeyed_main() from public;
+
+-- Undo of a join from Log History is recorded as the other undone writes are, named "bonus_join:<record id>".
+alter table library.musicbrainz_undone_writes
+  drop constraint if exists musicbrainz_undone_writes_undo_ref_check;
+alter table library.musicbrainz_undone_writes add constraint musicbrainz_undone_writes_undo_ref_check check (
+  undo_ref ~ '^(tags|steps|cue_sheet|cue_tags):[0-9]{1,19}(,[0-9]{1,19}){0,99}$' or undo_ref ~ '^bonus_join:[0-9]{1,19}$');

@@ -49,7 +49,7 @@ def _decide(connection, library_id, album, count):
     connection.execute("""insert into library.local_album_musicbrainz_releases
         (library_id,album_key,state,release_group_mbid,release_mbid,matcher_version,observed_at,match_quality,
          track_pairing)
-        values(%s,%s,'release',%s,%s,1,%s,'exact',%s)""",
+        values(%s,%s,'release',%s,%s,1,%s,'order_exact',%s)""",
                        (library_id, album["album_key"], group, release, now, Jsonb(pairing)))
 
 
@@ -150,7 +150,7 @@ def test_live_the_row_of_a_main_album_deleted_while_joined_queues_its_bonus_albu
     test_album_bonus_join_scan_live.)"""
     fixture = watcher_repair_inventory
     _main_entries, _bonus_entries, library_id, main, bonus = _join(fixture)
-    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("delete from library.local_tracks where album_id = %s", (main["id"],))
         connection.execute("delete from library.local_albums where id = %s", (main["id"],))
         assert connection.execute(

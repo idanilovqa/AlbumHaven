@@ -227,3 +227,75 @@ def test_a_request_answered_within_the_limit_is_not_logged(caplog):
         _run_middleware_request(app)
     assert not [r for r in caplog.records if r.name == foreground_requests.__name__]
     foreground_requests.mark_request_step("authenticated")  # outside a request it notes nothing, and never fails
+
+
+def _burn_thread_cpu(seconds):
+    started = time.thread_time()
+    while time.thread_time() - started < seconds:
+        sum(range(2000))
+
+
+def _slow_request_cpu_ms(monkeypatch, caplog, app):
+    import ast
+    import logging
+
+    monkeypatch.setattr(foreground_requests, "SLOW_REQUEST_LOG_SECONDS", 0.05)
+    with caplog.at_level(logging.WARNING, logger=foreground_requests.__name__):
+        _run_middleware_request(app)
+    [record] = [r for r in caplog.records if r.name == foreground_requests.__name__]
+    message = record.getMessage()
+    assert " cpu_ms={" in message, message
+    return ast.literal_eval(message.split(" cpu_ms=")[1].split(" threadpool_at_arrival=")[0])
+
+
+async def _answer(send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b""})
+
+
+def test_a_slow_request_that_only_waited_says_the_server_used_no_processor_time(monkeypatch, caplog):
+    """FTC-PLAYBACK-TAKEOVER-006 (PR Gates run 51597427765): a Play here took 18.1 s on a loaded runner, /health took
+    5 s, and the line could not say whether the server was kept off the processor or was busy with its own work."""
+    import asyncio
+
+    async def app(scope, receive, send):
+        await asyncio.sleep(0.3)
+        await _answer(send)
+
+    cpu = _slow_request_cpu_ms(monkeypatch, caplog, app)
+    assert set(cpu) == {"process", "event_loop_thread"}
+    assert cpu["process"] < 150 and cpu["event_loop_thread"] < 150
+
+
+def test_a_slow_request_says_when_the_event_loop_itself_was_busy(monkeypatch, caplog):
+    async def app(scope, receive, send):
+        _burn_thread_cpu(0.3)
+        await _answer(send)
+
+    cpu = _slow_request_cpu_ms(monkeypatch, caplog, app)
+    assert cpu["event_loop_thread"] >= 250
+    assert cpu["process"] >= 250
+
+
+def test_a_slow_request_says_when_another_thread_of_the_server_was_busy(monkeypatch, caplog):
+    from starlette.concurrency import run_in_threadpool
+
+    async def app(scope, receive, send):
+        await run_in_threadpool(_burn_thread_cpu, 0.3)
+        await _answer(send)
+
+    cpu = _slow_request_cpu_ms(monkeypatch, caplog, app)
+    assert cpu["process"] >= 250, "the handler's thread counts in the process's time"
+    assert cpu["event_loop_thread"] < 150, "and not in the event loop's"
+
+
+def test_a_request_answered_within_the_limit_reads_each_processor_clock_once(monkeypatch):
+    reads = []
+    monkeypatch.setattr(foreground_requests, "process_time", lambda: reads.append("process") or 0.0)
+    monkeypatch.setattr(foreground_requests, "thread_time", lambda: reads.append("thread") or 0.0)
+
+    async def app(scope, receive, send):
+        await _answer(send)
+
+    _run_middleware_request(app)
+    assert sorted(reads) == ["process", "thread"]

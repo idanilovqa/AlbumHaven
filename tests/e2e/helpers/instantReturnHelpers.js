@@ -219,6 +219,38 @@ export async function albumNeverRequested(galleryActions, requested) {
 }
 
 // The library data kept on the device, by address, read from the browser's own storage.
+// What decided the view on screen, read once when an expected unreachable view is missing (FTC-IAR-W10): whether the
+// page came from the copy and carried its missing-view mark, whether the unreachable view is still applied, how many
+// views the app has applied since boot, and every view answer this document asked for. A failed read is the answer.
+export async function readAppliedViewEvidence(galleryPage) {
+  const readFailed = error => ({ readFailed: String(error?.message || error) });
+  // Neither read waits: evaluateAll answers with the tags there are, none included.
+  // parity-check: allow-read-only-measurement-evaluate: reads the copy marker's attributes.
+  const readMarker = galleryPage.appCopyMarker.evaluateAll(([marker]) => (marker ? {
+    content: marker.getAttribute('content'),
+    viewMissing: marker.getAttribute('data-view-missing'),
+    unanswered: marker.getAttribute('data-unanswered'),
+  } : null)).catch(readFailed);
+  // parity-check: allow-read-only-measurement-evaluate: reads the page's marks, a counter and its resource timings.
+  const readPage = galleryPage.page.evaluate(() => ({
+    address: window.location.href,
+    viewMissingAtBoot: window.AlbumHavenAppCopy?.viewMissing ?? null,
+    unreachableViewApplied: document.body.hasAttribute('data-gallery-view-unreachable'),
+    viewStateRevision: typeof state === 'object' ? Number(state.ui?.viewStateRevision || 0) : null,
+    viewAnswers: performance.getEntriesByType('resource')
+      .filter(entry => /\/(?:view|home)-data(?:\?|$)/.test(entry.name))
+      .map(entry => ({
+        url: entry.name,
+        startMs: Math.round(entry.startTime),
+        durationMs: Math.round(entry.duration),
+        status: entry.responseStatus ?? null,
+        transferSize: entry.transferSize,
+        throughWorker: entry.workerStart > 0,
+      })),
+  })).catch(readFailed);
+  return { appCopyMarker: await readMarker, ...await readPage };
+}
+
 export async function keptDataKeys(page) {
   // parity-check: allow-read-only-measurement-evaluate: lists the copy's data entries without changing the storage.
   return page.evaluate(async () => {

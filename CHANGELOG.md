@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.215 - 2026-12-24
+
+- Problematic Files: when a later page of the list fails to load, the list says "Unable to load problematic albums." under its last row instead of "Loading more results…", and shows the usual toast once. It asks again when you scroll at the end of the list or read the list again, never by itself.
+- Loose Tracks: a row the browser has not drawn yet takes the height it has once drawn, so the library-wide list no longer starts about a third too tall and shrinks as it is scrolled.
+- Library changes: publishing relations looks names and connection keys up without reading everything written since the last vacuum (migration 0491 turns the pending lists of eight relation indexes off), and replaced relation entries are deleted by key. A long catch-up's batches no longer slow down as it goes.
+- Edit Tags: a save that moves a track to another album finds the artist's album of that title by key (migration 0490 adds the index), a blank-Album save reads its album's tracks through the album index alone, and a keyed missing-albums read looks each named album up by its key.
+- Server log: the line for a request answered later than 1 s also says how much processor time the server and its event loop had in that time.
+- Tests: every application module is imported once before the first Python test; a crashed Chrome names its crashing thread's frames in the component and phone suites too, and its evidence names an error by its code or class, never by its message; attached logs keep query parameter names and drop their values; FTC-UTIL-PROBLEMS-001 watches the Rules row from before Yes; the whole-scope rewrite is measured with its own header as the only header row; the journal replay test records what each batch reads.
+
 ## 0.12.213 - 2026-12-24
 
 - Edit Tags: a save finds its tracks, folder files, artists and relation rows by key and updates them by id, so its work no longer depends on how recently the database refreshed its statistics. An edit that changes the artist stores the split artist and its credits as a complete build does, also when the Album tag is blank. An edit of a track that has no current file row is refused and names the track.

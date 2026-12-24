@@ -1261,6 +1261,12 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       for (const { case: caseName, reason } of noResult) process.stderr.write(`functional-shards: ${caseName}: ${reason}\n`);
       process.stdout.write(`[functional-shard-rerun] ${JSON.stringify({
         shard: shardName, invocation: invocationName, cases: failedCases.map((ownedCase) => ownedCase.case), noResult,
+        // The failed attempt is not traced: its log, stack and screenshots (baseFixtures.js testArtifacts) are
+        // attachments inside this invocation's blob report. Evidence written on a developer's machine can hold
+        // that machine's folder paths: never paste or upload it into a pull request or an issue.
+        ...(outcome.reportPresent ? {
+          evidence: `${invocationName}.zip (report.jsonl) in artifact functional-blob-${shardName}-<run attempt>`,
+        } : {}),
       })}\n`);
       if (!failedCases.length) continue;
       // The failed cases' retry, from the state their invocation started from: the media restore charges

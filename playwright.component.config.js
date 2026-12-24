@@ -11,16 +11,15 @@ const componentRunId = String(process.env.PLAYWRIGHT_COMPONENT_RUN_ID || `pid-${
   .replace(/[^a-zA-Z0-9_.-]+/g, '-');
 const componentArtifactsRoot = path.join(__dirname, 'test-results', 'playwright-artifacts', 'components');
 // The one shared Chrome has died mid-run (anchorJoinGeometry: "Target page, context or browser has been
-// closed") with nothing saying why: its profile, crash reports included, is deleted with it. Each worker's
-// Chrome writes its log and crash dumps beside the run's output, which the CI uploads when a run fails.
-// The run's output folder itself is emptied at the start of a run, so these sit next to it.
+// closed") with nothing saying why. Each worker's Chrome writes its log beside the run's output, which the CI
+// uploads when a run fails; the run's output folder itself is emptied at the start of a run, so the log sits next to
+// it. A crash dump is never written here: it holds process memory (ownedBrowserTest.cjs summarizes and deletes it).
 const chromeDiagnosticsDir = path.join(componentArtifactsRoot, `${componentRunId}-chrome`);
-fs.mkdirSync(path.join(chromeDiagnosticsDir, 'crash-dumps'), { recursive: true });
+fs.mkdirSync(chromeDiagnosticsDir, { recursive: true });
 const chromeDiagnosticArgs = [
   '--enable-logging',
   '--v=0',
   `--log-file=${path.join(chromeDiagnosticsDir, `chrome-${process.pid}.log`)}`,
-  `--crash-dumps-dir=${path.join(chromeDiagnosticsDir, 'crash-dumps')}`,
 ];
 
 // These assert a limit on real elapsed time (a ratio between cycles, or milliseconds), so nothing else may compete

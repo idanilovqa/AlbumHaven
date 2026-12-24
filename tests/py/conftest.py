@@ -594,6 +594,30 @@ def _assert_safe_runtime_config(config_carrier: object) -> None:
             raise AssertionError(f"Pytest runtime safety expected {key}={expected!r}, got {actual!r}.")
 
 
+# Application modules that cannot be imported in a test process, each with its reason. None today.
+_APP_MODULES_NOT_IMPORTED_FIRST: dict[str, str] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _import_every_app_module_first():
+    """Imports every music_app module before the first test.
+
+    A module that binds a function by name at import (``from x import name``) keeps what the name held then. If
+    its first import happens while a test has that function replaced, it keeps the replacement after monkeypatch
+    is undone, and later tests call it (run 51551783736). With every module imported here, no first import
+    happens under a patch. A module that fails to import fails the session: add it to the list above with its
+    reason, never catch the error here. tests/py/test_app_modules_preimported.py holds this.
+    """
+    import importlib
+    import pkgutil
+
+    import music_app
+
+    for module in pkgutil.walk_packages(music_app.__path__, "music_app."):
+        if module.name not in _APP_MODULES_NOT_IMPORTED_FIRST:
+            importlib.import_module(module.name)
+
+
 @pytest.fixture(autouse=True)
 def _restore_dropped_isolated_database_after_each_test():
     """A test that dropped the isolated database's schemas (a migration test) leaves its prepared baseline

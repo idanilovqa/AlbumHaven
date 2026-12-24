@@ -16,6 +16,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { errorLabel } = require('./errorLabel.cjs');
+
 const CLOSE_GRACE_MS = 5000;
 const CLOSE_LIMIT_MS = 60000;
 const PROCESS_QUERY_TIMEOUT_MS = 15000;
@@ -102,16 +104,6 @@ function listProfiles(tmpdir) {
   }
 }
 
-// execFile reports its timeout as a kill, and its message repeats the whole script: keep the first
-// line, shortened.
-function errorSummary(error) {
-  return {
-    name: error?.name || 'Error',
-    code: error?.code || (error?.killed ? 'ETIMEDOUT' : null),
-    message: String(error?.message || error).split(/\r?\n/)[0].slice(0, 160),
-  };
-}
-
 // Playwright creates the profile folder under os.tmpdir() during launch. A folder another worker
 // created at the same moment may be listed too: only handlers whose browser is already gone are ever
 // stopped, so that costs nothing. Should Playwright rename the folder, no profile is found and close
@@ -155,7 +147,7 @@ async function closeOwnedChrome(browser, handlers, options = {}) {
     survivors = found || [];
     let outcome;
     if (error) {
-      outcome = { found: null, released: [], error: errorSummary(error) };
+      outcome = { found: null, released: [], error: errorLabel(error) };
     } else if (!found.length) {
       outcome = { found: 0, released: [] };
     } else {
@@ -164,7 +156,7 @@ async function closeOwnedChrome(browser, handlers, options = {}) {
         const ended = [stopped ?? []].flat();
         outcome = { found: found.length, browserAlive, released: found.filter(({ pid }) => ended.includes(pid)).map(describe) };
       } catch (releaseError) {
-        outcome = { found: found.length, released: [], error: errorSummary(releaseError) };
+        outcome = { found: found.length, released: [], error: errorLabel(releaseError) };
       }
     }
     warnFn(`[owned-chrome-close] ${JSON.stringify({ graceMs, ...outcome })}`);

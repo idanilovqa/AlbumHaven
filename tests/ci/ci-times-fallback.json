@@ -2079,9 +2079,6 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js|FTC-MBTW-005 \"Save anyway & Unlink\" in the one dialog saves the new title and removes this album's match": [
       16.6
-    ],
-    "performance:series-tree-navigation": [
-      120.0
     ]
   },
   "setups": {

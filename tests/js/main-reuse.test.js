@@ -310,3 +310,42 @@ test('a split job is reused by its legs, and the skipped copy of an empty list d
   assert.deepEqual(provenSelection(run(), executions(), options).reuse.jobs, ['test_android_instrumentation']);
   assert.equal(provenSelection(run(), executions({ [legs[2]]: 'failure' }), options).reuse, null);
 });
+
+// The copies of 0.12.211: a Python shard, phone shard or Android unit leg moved to wave two keeps its name, so main
+// reuses the job by those names whichever definition ran it; the empty copy's skipped placeholder counts for nothing.
+test('the Python, phone and Android unit jobs are reused by their units\' names, not by an empty copy\'s placeholder', () => {
+  const { provenSelection } = require('../../scripts/ci/main-reuse.cjs');
+  const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
+  const cases = {
+    test_python: {
+      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/8`),
+      placeholders: ['Python Tests: none/8', 'Python Tests: ${{ matrix.shard }}/8'],
+    },
+    e2e_mobile: {
+      names: ['1', '2', '3'].map((shard) => `E2E: Phone Layout and Feedback: shard ${shard}`),
+      placeholders: ['E2E: Phone Layout and Feedback: shard none', 'E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}'],
+    },
+    test_android: {
+      names: unitsOf('test_android').map(({ title }) => `Android ${title}`),
+      placeholders: ['Android ', 'Android ${{ matrix.leg.title }}'],
+    },
+  };
+  for (const [job, { names, placeholders }] of Object.entries(cases)) {
+    const executions = (conclusions = {}) => [
+      ...names.map((name) => ({ name, status: 'completed', conclusion: conclusions[name] || 'success', run_attempt: 1 })),
+      ...placeholders.map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+    ];
+    const options = { selectedJobs: [job], functionalLegs: [], performanceShards: [] };
+    assert.deepEqual(provenSelection(run(), executions(), options).reuse?.jobs, [job], job);
+    assert.equal(provenSelection(run(), executions({ [names.at(-1)]: 'failure' }), options).reuse, null, job);
+  }
+  // A functional job moved to wave two keeps its leg; the copy's placeholder is no leg of the plan.
+  const legs = ['functional-job-1', 'functional-job-2'];
+  const executions = [
+    ...legs.map((leg) => ({ name: `E2E: ${leg}`, status: 'completed', conclusion: 'success', run_attempt: 1 })),
+    ...['E2E: ', 'E2E: ${{ matrix.job.name }}'].map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+  ];
+  const plan = { jobs: legs.map((name) => ({ id: `functional:${name}`, suite: 'functional', name, units: [`functional:${name}-case`] })) };
+  const functional = provenSelection(run(), executions, { selectedJobs: ['e2e_functional'], functionalLegs: legs, performanceShards: [], plan, reusedPlan: plan });
+  assert.deepEqual(functional.reuse?.functionalLegs, legs);
+});

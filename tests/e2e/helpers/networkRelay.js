@@ -304,11 +304,13 @@ export async function startNetworkRelay(targetPort, { playbackBytesPerSecond = 0
       for (const socket of paused) socket.resume?.();
     },
     /**
-     * The network is back but the server is not: every request, the playback socket's included, is
-     * answered with Cloudflare's 530 error page, as a tunnel does for about a minute after
-     * the laptop that serves it gets its Wi-Fi back. `restore()` ends it.
+     * The network is back but the server is not: every NEW connection, the playback socket's included,
+     * is answered with Cloudflare's 530 error page, as a tunnel does for about a minute after the
+     * laptop that serves it gets its Wi-Fi back. Connections already open are left as they are: after
+     * `stall()` they stay frozen, otherwise they still reach the server. For "the server is gone",
+     * which breaks open connections too, use `gateway(530)`. `restore()` ends it.
      */
-    serverUnreachable: async () => {
+    tunnelPageForNewConnections: async () => {
       tunnelStatus = 530;
       if (!server) await listen();
     },

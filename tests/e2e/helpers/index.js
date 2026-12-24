@@ -16,6 +16,7 @@ export {
 } from './timingBudget.js';
 export {
   controlLastfmProvider,
+  disconnectLastfmAfterTest,
   LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
   LASTFM_PLAYBACK_TARGET,
   LASTFM_SCROBBLE_TRACK,

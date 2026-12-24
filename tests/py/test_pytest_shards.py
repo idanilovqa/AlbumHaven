@@ -1,4 +1,4 @@
-import re
+import json
 from pathlib import Path
 
 import pytest
@@ -6,6 +6,7 @@ import pytest
 from tests.py import pytest_shards
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-gates.yml"
+WAVES = Path(__file__).resolve().parents[2] / "tests" / "ci" / "ci-waves.json"
 
 
 def _python_job() -> str:
@@ -15,8 +16,13 @@ def _python_job() -> str:
 
 
 def _ci_shard_count() -> int:
-    shards = [int(value) for value in re.search(r"\n\s+shard: \[([0-9, ]+)\]", _python_job()).group(1).split(",")]
+    """The shards the plan splits over the Python job and its wave-two copy, as the job runs them."""
+    shards = json.loads(WAVES.read_text(encoding="utf-8"))["split"]["test_python"]["units"]
     assert shards == list(range(1, len(shards) + 1))
+    job = _python_job()
+    # The job takes its shards from the plan's list of those units and tells each one their total.
+    assert "shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json" in job
+    assert f"ALBUM_HAVEN_PYTEST_SHARD: ${{{{ matrix.shard }}}}/{len(shards)}\n" in job.replace("\r\n", "\n")
     return len(shards)
 
 
@@ -24,7 +30,9 @@ def test_the_pr_pipeline_runs_eight_python_shards_of_three_workers_within_the_th
     assert _ci_shard_count() == 8
     assert "PYTEST_WORKERS: 3" in _python_job()
     assert "-n $env:PYTEST_WORKERS --dist worksteal" in _python_job()
-    assert "timeout-minutes: 30" in _python_job()
+    # The job sets the limit once; its wave-two copy takes the same value by alias.
+    assert "timeout-minutes: &python-timeout-minutes 30" in _python_job()
+    assert "timeout-minutes: *python-timeout-minutes" in _python_job()
 
 
 def test_every_file_lands_in_exactly_one_shard_and_heavy_files_spread_out():

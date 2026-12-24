@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.211 - 2026-12-24
+
+- Status: the status poll no longer waits while a library change catch-up publishes. Reading the watcher's health takes a lock of its own; in one test run, five polls had waited 5 to 16 s.
+- Account, admin and sign-in pages render off the request loop, so rendering one no longer pauses other requests.
+- Library changes: a catch-up that runs long logs its progress every minute.
+- Live updates: stopping the server wakes its change listener at once instead of waiting out its read.
+- Problematic Files: saving a cover task reads the album id from its key only after the key matched (migration 0482). A normal task's save could otherwise fail on the id cast; this was possible, never observed.
+- CI: Python, functional, phone and Android unit jobs get copies that start in the second wave, placed by measured time. On main, downloads from the reused pull-request run read its whole artifact list, and missing Python contract evidence fails by shard name. A heavy-gates run with a long case list starts its jobs. The Android heap step waits for a root shell; the update gate keeps a failed case's reports.
+- Tests: an isolated test app starts faster (both ports are checked at once, and unchanged cover files are not decoded again), each functional invocation marks where its time goes, and cases put back the account, Last.fm and playback handover state they change; the offline line is tested to never gain a button; a failed completion snapshot no longer ends a passed Playwright run.
+
 ## 0.12.210 - 2026-12-23
 
 - Offline line: when the device comes back online, the line keeps saying "You're offline" until the server answers, then goes. It no longer says "Can't reach the server" for a moment while the server answers. It says the server is unavailable only once a check made since the device came back fails: at once for a refused connection, and after two unanswered checks (up to about 20 s) when the server holds the connection silently. The Android app shows the same.

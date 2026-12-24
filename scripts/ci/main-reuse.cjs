@@ -30,6 +30,8 @@ const SELECTION_FIELDS = Object.freeze([
 // The instrumentation legs' names, from the one list of them (tests/ci/ci-waves.json unitsOf): the job and its copy
 // for wave two carry the same names, and the copy whose list is empty, skipped with a placeholder leg, carries none.
 const INSTRUMENTATION_NAMES = new Set(unitsOf('test_android_instrumentation').map(({ title }) => `Android Instrumentation (${title})`));
+// The Android unit legs' names the same way: a pattern would also take the empty copy's placeholder ("Android ").
+const ANDROID_UNIT_NAMES = new Set(unitsOf('test_android').map(({ title }) => `Android ${title}`));
 
 // Workflow jobs main may reuse, each with the names its jobs carry. Matrix jobs are reused whole, except the
 // functional and performance matrices, which scope can cut to the legs that still have to run. A split job
@@ -43,7 +45,7 @@ const REUSABLE_JOBS = Object.freeze({
   e2e_phase7: (name) => name === 'E2E: Phase 7 Auth and Admin',
   e2e_phase7_boundary: (name) => name === 'E2E: Phase 7 Admin Capability Boundary',
   e2e_mobile: (name) => /^E2E: Phone Layout and Feedback: shard \d+$/.test(name),
-  test_android: (name) => /^Android (?!Instrumentation )/.test(name),
+  test_android: (name) => ANDROID_UNIT_NAMES.has(name),
   test_android_instrumentation: (name) => INSTRUMENTATION_NAMES.has(name),
 });
 const LEG_JOBS = Object.freeze({

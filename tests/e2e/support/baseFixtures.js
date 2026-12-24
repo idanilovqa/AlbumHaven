@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
 import { expect, test as base } from '@playwright/test';
+import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
 import {
   readAuthenticatedStartupRelationProjectionReadiness,
   warmFunctionalBrowser,
@@ -366,6 +367,13 @@ const functionalBrowserWarmupFixtures = (
     : {}
 );
 
+// A functional invocation's diagnostic marks (scripts/ci/invocation-marks.cjs): the worker loads this module with
+// its first spec, and the worker's exit comes after its browser has closed.
+if (process.env.TEST_WORKER_INDEX !== undefined) {
+  invocationMarks.markInvocation('worker-spec-loaded');
+  process.once('exit', () => invocationMarks.markInvocation('worker-exit'));
+}
+
 export const test = base.extend({
   // First, and with no dependencies, so it captures before anything acts and restores after every
   // page and context of the test has closed (P9-CI-033 fix d; helpers/workerAccountReset.js).
@@ -377,6 +385,20 @@ export const test = base.extend({
       if (reset) process.stdout.write(`[worker-account-reset] ${JSON.stringify(reset.restore())}\n`);
     }
   }, { auto: true }],
+  // Diagnostics only: when the worker's fixtures start and end. A worker fixture is set up before any test
+  // fixture, wherever it is declared.
+  invocationWorkerMarks: [async ({}, use) => {
+    invocationMarks.markInvocation('worker-fixtures-begin');
+    await use();
+    invocationMarks.markInvocation('worker-fixtures-end');
+  }, { scope: 'worker', auto: true }],
+  // The built-in browser, marked when it is launched (at worker start: the auto readiness fixture below needs it)
+  // and when its last user releases it (Playwright closes it next). The override changes nothing about either.
+  browser: [async ({ browser }, use) => {
+    invocationMarks.markInvocation('browser-launched');
+    await use(browser);
+    invocationMarks.markInvocation('browser-released');
+  }, { scope: 'worker' }],
   layoutPreferenceIsolation: async ({ page }, use, testInfo) => {
     const isolation = createLayoutPreferenceIsolation(page);
     try { await use(isolation); } finally {

@@ -41,9 +41,36 @@ wait_for_boot() {
   done
 }
 
-# Reading system_server's mappings, like setting the property, needs a root shell.
-"$adb" root >/dev/null
-"$adb" wait-for-device
+# Reading system_server's mappings, like setting the property, needs a root shell. Just after boot the
+# connection can close under a root request (run 51432945934: "unable to connect for root: closed"), and
+# `adb root` restarts adbd, so wait-for-device can still be satisfied by the old, non-root connection.
+# So this waits for the state itself: a shell that answers with uid 0, asking for root whenever a shell
+# answers without it, until one overall deadline.
+wait_for_root_shell() {
+  local wait="${ANDROID_ROOT_WAIT_SECONDS:-120}" state uid answer="" asked=-10
+  local deadline=$((SECONDS + wait))
+  while :; do
+    state="$("$adb" get-state 2>&1 | tr -d '\r')" || true
+    uid=""
+    if [ "$state" = device ]; then
+      uid="$("$adb" shell id -u 2>&1 | tr -d '\r')" || true
+      [ "$uid" = 0 ] && return 0
+      # A shell that answers as another user is a live, non-root adbd: ask it to restart as root. The
+      # old connection may answer once more while adbd restarts, so a request waits 5 s for the next.
+      case "$uid" in
+        '' | *[!0-9]*) ;;
+        *) if [ $((SECONDS - asked)) -ge 5 ]; then answer="$("$adb" root 2>&1 | tr -d '\r')" || true; asked=$SECONDS; fi ;;
+      esac
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "::error::The emulator gave no root adb shell within $wait s. Last state: get-state ${state:-<no answer>}, shell uid ${uid:-<no answer>}, last root request answered ${answer:-<not asked>}."
+      exit 1
+    fi
+    sleep 1
+  done
+}
+
+wait_for_root_shell
 
 actual="$(heapsize)"
 limit="$(heap_limit_mb)"

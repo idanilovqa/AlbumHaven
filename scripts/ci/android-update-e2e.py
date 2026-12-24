@@ -46,6 +46,8 @@ DOWNLOAD_PATH = "/artifacts/android/download/album-haven-update." + "d" * 43
 INSTALLER_PACKAGES = ("com.google.android.packageinstaller", "com.android.packageinstaller")
 # The reopened page is held back this long, so what covers it before it draws can be seen.
 REOPEN_HOLD_SECONDS = 5
+# The APK is sent in pieces this size, so the bytes a closed connection got are counted.
+DOWNLOAD_CHUNK = 64 * 1024
 # The emulator's adb connection can drop around a reinstall. A command it cut off is repeated once the
 # device is back, at most this many times in all; every command here is safe to repeat.
 TRANSPORT_LOST = re.compile(r"device offline|error: closed|device '[^']*' not found|no devices/emulators found")
@@ -106,6 +108,30 @@ class Origin(ThreadingHTTPServer):
         self.pages: list[tuple[float, str]] = []
         self.hold_after = None  # Pages asked for after this time are held back.
         self.held = threading.Event()
+        # Every request for the APK: when, method, Range, status, bytes sent and whether the device closed
+        # the connection before the answer ended, so a failed download explains itself.
+        self.downloads: list[dict] = []
+
+    def download_record(self) -> list[str]:
+        with self.lock:
+            return [
+                f"{time.strftime('%H:%M:%S', time.gmtime(d['at']))}.{int(d['at'] % 1 * 1000):03d}Z {d['method']} "
+                f"range={d['range'] or '-'} status={d['status']} sent={d['sent']}/{d['length']}"
+                + (f" ended early ({d['error']})" if d["error"] else "")
+                for d in self.downloads
+            ]
+
+    def served_coverage(self) -> str:
+        """Which bytes of the APK the device was sent, across every request, against the manifest's size."""
+        with self.lock:
+            spans = sorted((d["offset"], d["offset"] + d["sent"]) for d in self.downloads if d["method"] == "GET" and d["sent"])
+        covered, end = 0, 0
+        for start, stop in spans:
+            if stop > end:
+                covered += stop - max(start, end)
+                end = stop
+        size = len(self.apk)
+        return f"bytes sent cover {covered} of the manifest's {size}" + ("" if covered == size else f" ({size - covered} never sent)")
 
     def reported(self, event: str, after: float = 0) -> list[str]:
         with self.lock:
@@ -162,7 +188,11 @@ class Handler(BaseHTTPRequestHandler):
         apk = self.server.apk
         start = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
         offset = int(start.group(1)) if start else 0
-        self.send_response(206 if start else 200)
+        record = {"at": time.time(), "method": "GET", "range": self.headers.get("Range"), "status": 206 if start else 200,
+                  "offset": offset, "length": len(apk) - offset, "sent": 0, "error": None}
+        with self.server.lock:
+            self.server.downloads.append(record)
+        self.send_response(record["status"])
         self.send_header("Content-Type", "application/vnd.android.package-archive")
         if start:
             self.send_header("Content-Range", f"bytes {offset}-{len(apk) - 1}/{len(apk)}")
@@ -170,11 +200,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("ETag", self.server.etag)
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(apk[offset:])
+        try:
+            for at in range(offset, len(apk), DOWNLOAD_CHUNK):
+                piece = apk[at:at + DOWNLOAD_CHUNK]
+                self.wfile.write(piece)
+                record["sent"] += len(piece)
+        except OSError as closed:  # The device closed the connection: DownloadManager pausing or giving up.
+            record["error"] = type(closed).__name__
 
     def do_HEAD(self):
         if urlsplit(self.path).path != DOWNLOAD_PATH:
             return self.respond(404, b"", "text/plain")
+        with self.server.lock:
+            self.server.downloads.append({"at": time.time(), "method": "HEAD", "range": self.headers.get("Range"), "status": 200,
+                                          "offset": 0, "length": 0, "sent": 0, "error": None})
         self.send_response(200)
         self.send_header("Content-Length", str(len(self.server.apk)))
         self.send_header("Accept-Ranges", "bytes")
@@ -487,7 +526,9 @@ def failure_details(device: Device) -> str:
     log = device.run("logcat", "-d", "-v", "time", check=False).splitlines()
     related = [
         line for line in log
-        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver", line, re.IGNORECASE) and "missing application info" not in line
+        # The app's lines, and DownloadManager's own: its pauses, retries, requests and the status it ended with.
+        if re.search(r"albumhaven|PACKAGE_REPLACED|UpdatedReceiver|DownloadManager|DownloadProvider|DownloadThread|DownloadJob",
+                     line, re.IGNORECASE) and "missing application info" not in line
     ]
     notifications = [
         line.strip() for line in device.shell("dumpsys notification --noredact", check=False).splitlines() if PACKAGE in line
@@ -498,7 +539,7 @@ def failure_details(device: Device) -> str:
     jobs = [line.strip() for line in device.shell(f"dumpsys jobscheduler {PACKAGE}", check=False).splitlines() if "UpdateFollowUpJob" in line or "earliest" in line.lower()]
     reverse = device.run("reverse", "--list", check=False).strip()
     return "\n  ".join(
-        ["logcat:", *related[-80:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
+        ["logcat:", *related[-200:], f"notifications: {notifications[-20:]}", f"appops: {appops}", f"jobs: {jobs[-20:]}", f"reverse: {reverse!r}"]
     )
 
 
@@ -607,6 +648,10 @@ def main():
                 f"FAIL {name}: {failure}\n  reports: {origin.reports}\n  pages: {origin.pages}\n  screen: {screen}\n  {details}",
                 flush=True,
             )
+            print("  downloads:\n    " + "\n    ".join(origin.download_record() or ["none"]), flush=True)
+            # The app deletes a file that failed its check, so the server's side says what the device was sent.
+            if any(value.startswith("failed:size_mismatch") for value in origin.reported("state")):
+                print(f"  size_mismatch: {origin.served_coverage()}", flush=True)
         finally:
             try:
                 print("  processes:\n    " + "\n    ".join(process_events(device)), flush=True)

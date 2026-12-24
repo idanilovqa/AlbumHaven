@@ -586,7 +586,7 @@ for (const { id, serverBackAfterMs, outcome } of [
     };
     const wifiOn = async () => {
       await page.context().setOffline(false);
-      if (serverBackAfterMs) await relay.serverUnreachable();
+      if (serverBackAfterMs) await relay.tunnelPageForNewConnections();
       else await relay.restore({ revive: false });
     };
     const serverBack = () => relay.restore({ revive: false });

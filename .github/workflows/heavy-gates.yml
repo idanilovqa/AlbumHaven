@@ -77,8 +77,10 @@ env:
   # The job's own Postgres service: the one port-5432 target pytest may reach (tests/py/postgres_target_guard.py).
   ALBUM_HAVEN_CI_POSTGRES_SERVICE: 127.0.0.1:5432
 
+# GitHub refuses a group of 400 characters or more before any job exists, and a cases list can be longer. A
+# focused run takes its own run id instead of its list; scripts/ci/dispatch-heavy-gates.cjs refuses a duplicate.
 concurrency:
-  group: heavy-gates-${{ inputs.ref }}-${{ inputs.gates }}-${{ inputs.cases }}-${{ inputs.targets }}-${{ inputs.repeat }}-${{ inputs.installed }}
+  group: heavy-gates-${{ inputs.ref }}-${{ inputs.gates }}-${{ inputs.repeat }}-${{ inputs.installed }}${{ (inputs.cases != '' || inputs.targets != '' || inputs.plan_job != '') && format('-run-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -457,6 +459,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           REPEAT: ${{ inputs.repeat }}
+          UPDATE_E2E_REPORTS: ${{ runner.temp }}/update-e2e/reports
         with:
           api-level: 36
           target: google_apis
@@ -486,3 +489,13 @@ jobs:
             if [ "$result" != passed ]; then failed=$((failed + 1)); echo "::error::android-update repetition $i of $REPEAT: $result"; fi
           done
           if [ "$failed" -gt 0 ]; then echo "$failed of $REPEAT repetitions failed"; exit 1; fi
+
+      # A failed case's evidence: the script's own logs for it, nothing else of update-e2e/ (the APKs sit there too).
+      - name: Upload the update E2E's reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-gate-android-update-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/update-e2e/reports
+          if-no-files-found: ignore
+          retention-days: 14

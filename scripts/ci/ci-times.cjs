@@ -6,7 +6,8 @@
 //
 // The ci_times job merges a run's job reports into the store it restored and saves the result:
 //   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
-//     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>] [--run-plan <file> --summary <file>]
+//     [--reused-reports <dir> --reused-run <id> --reused-jobs <json list of shards>] [--plan <file>]
+//     [--run-plan <file> --summary <file>]
 //     [--run-jobs <file>]
 // On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
 // it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
@@ -286,7 +287,7 @@ function argument(args, name) {
   return at >= 0 ? args[at + 1] : undefined;
 }
 
-function main(args = process.argv.slice(2)) {
+function main(args = process.argv.slice(2), { warn = (text) => process.stdout.write(text) } = {}) {
   const [command, ...rest] = args;
   if (command !== 'merge') throw new Error('Usage: ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir> ...');
   // --reused-jobs: the plan's job ids main reused (plan-ci.cjs reused); their reports come from the reused run.
@@ -307,6 +308,15 @@ function main(args = process.argv.slice(2)) {
   // --run-plan: this run's plan, set against this run's own reports in --summary.
   const runPlan = argument(rest, '--run-plan');
   const summary = argument(rest, '--summary');
+  // --reused-run: the run main reused. A reused job whose report did not arrive is named, never read as no time.
+  const unreported = reusedJobs.filter((job) => !reused.some((report) => report.job === job));
+  if (unreported.length) {
+    const names = unreported.length > 1 ? `${unreported.slice(0, -1).join(', ')} and ${unreported.at(-1)}` : unreported[0];
+    const why = `Reused jobs with no time report from run ${argument(rest, '--reused-run') || '(not named)'}: ${names}. `
+      + 'Their samples are missing from the store, not zero';
+    if (summary) fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
+    warn(`::warning::${why}\n`);
+  }
   if (summary && runPlan && fs.existsSync(runPlan)) {
     const reports = readReports(argument(rest, '--reports'));
     fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), reports), 'utf8');
@@ -314,9 +324,22 @@ function main(args = process.argv.slice(2)) {
     // --run-jobs: the run's jobs from the Actions API, one JSON object a line, for the run against the model.
     const runJobs = argument(rest, '--run-jobs');
     if (runJobs && fs.existsSync(runJobs)) {
-      const jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
-      const { formatRunAgainstModel } = require('./plan-run-model.cjs');
-      fs.appendFileSync(summary, `\n${formatRunAgainstModel(JSON.parse(fs.readFileSync(runPlan, 'utf8')), jobs, reports)}`, 'utf8');
+      let jobs;
+      try {
+        jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
+      } catch (error) {
+        // An unanswered API call (a 502 leaves part of a page) costs only this table, never the run or the store's save.
+        const run = argument(rest, '--run');
+        const why = `The run against the model is left out: the run's job list from the GitHub API could not be read (${error.name}: ${error.message}). `
+          + `Run ${run}'s call GET actions/runs/${run}/attempts/<attempt>/jobs (step "List the run's jobs") got no readable answer, `
+          + 'so the table is missing, not empty';
+        fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
+        warn(`::warning::${why}\n`);
+      }
+      if (jobs) {
+        const { formatRunAgainstModel } = require('./plan-run-model.cjs');
+        fs.appendFileSync(summary, `\n${formatRunAgainstModel(JSON.parse(fs.readFileSync(runPlan, 'utf8')), jobs, reports)}`, 'utf8');
+      }
     }
   }
   return 0;

@@ -661,8 +661,7 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
         and ({_STATE_SQL}) = 'undone'))"""
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
 # total: no comparison runs when it opens, and the library is never counted or sorted.
-_SUMMARIES_SQL = _active_library_cte() + f"""
-    , {_KEYS_CTE}
+_KEYED_SUMMARIES_SQL = f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
@@ -678,24 +677,38 @@ _SUMMARIES_SQL = _active_library_cte() + f"""
     left join lateral (
       select name from library.local_artists where id = albums.artist_id offset 0
     ) artists on true
-    where {_NEEDS_CORRECTION_SQL};
+    where {_NEEDS_CORRECTION_SQL}
 """
-# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
-# without that cursor names its place by the offset alone, which the index is walked to.
-_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
-    select groups.album_key, groups.sort_title
-    from library.local_album_musicbrainz_correction_groups groups
-    where groups.library_id = (select library_id from active_library)
-      and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
-      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
-    order by groups.sort_title, groups.album_key
-    offset %(offset)s limit %(limit)s;
+_SUMMARIES_SQL = _active_library_cte() + f"""
+    , {_KEYS_CTE} {_KEYED_SUMMARIES_SQL};
 """
-_SUMMARY_COUNT_SQL = _active_library_cte() + f"""
+_SUMMARY_TOTAL_SQL = f"""
     select coalesce(sum(counts.album_count), 0)::integer as total
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
-    where counts.section = '{NEEDED_SECTION}';
+    where counts.section = '{NEEDED_SECTION}'
+"""
+_SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
+# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
+# without that cursor names its place by the offset alone, which the index is walked to. The page's summaries
+# and the total come in the same statement; an empty page still brings the total, on one row without an album.
+_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
+    , keys as materialized (
+      select groups.library_id, groups.album_key, groups.sort_title
+      from library.local_album_musicbrainz_correction_groups groups
+      where groups.library_id = (select library_id from active_library)
+        and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
+        and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+      order by groups.sort_title, groups.album_key
+      offset %(offset)s limit %(limit)s
+    ), summaries as materialized ({_KEYED_SUMMARIES_SQL}
+    ), counted as ({_SUMMARY_TOTAL_SQL}
+    )
+    select counted.total, keys.album_key as page_key, keys.sort_title as page_title, summaries.*
+    from counted
+    left join keys on true
+    left join summaries on summaries.album_key = keys.album_key
+    order by keys.sort_title, keys.album_key;
 """
 
 # The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
@@ -1644,21 +1657,21 @@ class MusicBrainzCorrectionsPostgresRepository:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
         order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
         albums need one in all."""
-        last = {}
         with self._connect(self._database_url) as connection:
             if album_keys is None:
                 after_title, after_key = after or ("", "")
-                page = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                rows = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
                     "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
                     "limit": None if limit is None else max(1, int(limit))}).fetchall()]
-                keys = [str(row["album_key"]) for row in page]
-                last = {"last": (str(page[-1]["sort_title"]), keys[-1])} if page else {}
-            else:
-                keys = sorted({str(key) for key in album_keys})
+                places = [(row.pop("total"), row.pop("page_title"), row.pop("page_key")) for row in rows]
+                total, last_title, last_key = places[-1]
+                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total),
+                        **({"last": (str(last_title), str(last_key))} if last_key is not None else {})}
+            keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(
                 _SUMMARIES_SQL, {"album_keys": keys}).fetchall())} if keys else {}
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
-        return {"items": [found[key] for key in keys if key in found], "total": total, **last}
+        return {"items": [found[key] for key in keys if key in found], "total": total}
 
     def matcher_notice(self) -> dict[str, object] | None:
         """The notification for changes waiting for approval: when it was raised and how many albums need a

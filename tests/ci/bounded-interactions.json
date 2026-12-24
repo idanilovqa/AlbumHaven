@@ -17455,7 +17455,7 @@
     },
     {
       "id": "py:routes/musicbrainz_corrections_writer_asgi.py#MusicBrainzCorrectionsWriter._run_writer",
-      "action": "Write approved library data corrections to files, one album at a time; every file, tag and Log History write runs off the event loop",
+      "action": "Write approved library data corrections to files, one album at a time; every file, tag and Log History write runs off the event loop (first measured budget; the counts are repository calls through the contract's stand-ins, not SQL statements; every counter equal at 20 and 160000 tracks, and 7 + 16 per album written)",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_corrections_writer_asgi.py#MusicBrainzCorrectionsWriter._run_writer:background:task"
       ],
@@ -17467,7 +17467,29 @@
         "BI-08"
       ],
       "workClass": "background-batch",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 160000
+      },
+      "budgets": {
+        "sql_statements": 23,
+        "returned_rows": 55,
+        "affected_rows": 10,
+        "builder_calls": 1,
+        "candidate_rows": 0,
+        "membership_rows": 0,
+        "filesystem_enumerations": 0,
+        "stat_calls": 13,
+        "open_calls": 5
+      },
+      "growth": {
+        "metric": "membership_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_corrections_writer_bounded_contracts.py::test_musicbrainz_corrections_writer_contract_writes_one_album_alike_at_production_track_count",
+      "testIdentity": "test_musicbrainz_corrections_writer_contract_writes_one_album_alike_at_production_track_count",
+      "rollback": "Revert the MusicBrainz corrections writer contract; the entry returns to its static proof, which fails on the reachable Edit Tags hazards."
     },
     {
       "id": "py:routes/musicbrainz_enrichment_asgi.py#assign_artist_match",

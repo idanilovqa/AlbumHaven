@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES
@@ -701,6 +703,31 @@ def test_live_backfill_finally_deletes_cover_outcomes_of_albums_already_gone(wat
         marker = connection.execute("select * from library.empty_album_retirement_backfill").fetchone()
     assert _cover_notification_keys(fixture) == {"archived-live", f"lookup-{kept_id}"}
     assert (marker["checked_cover_tasks"], marker["retired_cover_outcomes"]) == (6, 3)
+
+
+def test_live_backfill_keeps_a_notification_whose_saved_tracks_are_still_in_the_library(watcher_repair_inventory):
+    """A renamed or split album leaves its drawer notification under the old album key; the drawer finds the
+    album again through the tracks the notification saved. Only one whose tracks are gone as well is a leftover."""
+    fixture = watcher_repair_inventory
+    fixture.seed(*_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        paths = [row["private_path"] for row in connection.execute(
+            "select private_path from library.local_track_files order by private_path")]
+        assert len(paths) == 2
+        gone = [path + ".gone" for path in paths]
+        connection.execute("""
+            insert into ops.cover_lookup_tasks (library_id, task_key, status, album_key, metadata)
+            select library.id, saved.task_key, 'completed', 'old-artist::' || saved.task_key, saved.metadata::jsonb
+            from (select id from library.libraries order by id limit 1) as library,
+                 (values ('lookup-renamed', %s), ('lookup-renamed-payload', %s), ('lookup-split', %s),
+                         ('lookup-deleted', %s), ('lookup-no-tracks', %s)) as saved(task_key, metadata)""", [
+            json.dumps({"source_family": "runtime_cover_lookup_notifications_adapter", **metadata})
+            for metadata in ({"track_paths": paths}, {"source_payload": {"track_paths": paths}},
+                             {"track_paths": [paths[0], gone[1]]}, {"track_paths": gone}, {})])
+
+    assert _backfill(fixture) is True
+
+    assert _cover_notification_keys(fixture) == {"lookup-renamed", "lookup-renamed-payload", "lookup-split"}
 
 
 def test_live_backfill_first_retires_cue_tracks_left_with_nothing_to_play(watcher_repair_inventory):

@@ -433,6 +433,11 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  // The list at rest: every page its end asked for has arrived, so nothing shows under its last row.
+  async waitForListAtRest(options = {}) {
+    await expect(this.utilityProblematicFilesTab.listFooter).toHaveCount(0, { timeout: options.timeout || 30000 });
+  }
+
   // Scrolls the paged list down with the wheel until its last page has loaded (no "Loading more results…"
   // under the last row) and its last row is in view; returns the count of rows the list holds.
   async scrollListToEnd(options = {}) {

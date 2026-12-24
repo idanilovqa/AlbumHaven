@@ -120478,6 +120478,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/looseTracksRowEstimate.spec.js",
+    "case": "a Loose Tracks row not drawn yet is as tall as it is once drawn, at desktop width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-not-drawn-yet-is-as-tall-as-it-is-once-drawn-at-desktop-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksRowEstimate.spec.js",
+    "case": "a Loose Tracks row not drawn yet is as tall as it is once drawn, at phone width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-not-drawn-yet-is-as-tall-as-it-is-once-drawn-at-phone-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/selectableText.spec.js",
     "case": "Album Details header and track cells highlight with the mouse and copy their text",
     "profile": null,

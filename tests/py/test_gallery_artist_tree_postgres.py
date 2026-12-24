@@ -304,9 +304,17 @@ def test_tree_reads_and_one_artist_patches_read_a_bounded_number_of_rows_at_any_
 TREE_REWRITE_ROWS_PER_ARTIST = 12
 
 
-def test_a_whole_scope_rewrite_numbers_the_tree_in_rows_linear_in_its_artists(database_url):
+def test_a_whole_scope_rewrite_numbers_the_tree_in_rows_linear_in_its_artists(database_url, record_property):
     """scanned_rows of republishing a whole scope of fresh artists, at 20 and 20,000 artists: every table row
-    Postgres read, inside the functions too, stays within a fixed number of rows per artist."""
+    Postgres read, inside the functions too, stays within a fixed number of rows per artist.
+
+    Each measurement runs with its own header as the only row of library.gallery_membership_headers. Every row
+    the patch inserts into the entries, artists and occurrences tables is checked against its header by
+    PostgreSQL's foreign-key check, three checks an artist, and on a table of a few rows that check reads every
+    header row of the database, not one: by PostgreSQL's design a sequential scan is the cheaper plan there.
+    So the count grows with the header rows present, a small constant per library scope. With the 20-artist
+    scope's header still in the table the 20,000-artist patch read 120,328 header rows instead of 60,163 and
+    260,498 rows in all instead of 200,330. The rows read by table are in the JUnit report of every run."""
     import psycopg
     from psycopg.rows import dict_row
 
@@ -315,6 +323,11 @@ def test_a_whole_scope_rewrite_numbers_the_tree_in_rows_linear_in_its_artists(da
     measured = {}
 
     def run(size):
+        # The other measurement's scope goes, header and rows, as the migrator that owns the table: a separate
+        # library cannot stand in for it, since the patch publishes only the bootstrap library and the check
+        # reads every library's headers.
+        with psycopg.connect(isolatedPostgres.resolve_isolated_database_urls()[0]) as owner:
+            owner.execute("delete from library.gallery_membership_headers")
         with psycopg.connect(database_url, row_factory=dict_row) as connection:
             scope = _Scope(connection, random.Random(size))
             rows = [scope.row(*scope.new_artist(scope.name())) for _ in range(size)]
@@ -329,6 +342,9 @@ def test_a_whole_scope_rewrite_numbers_the_tree_in_rows_linear_in_its_artists(da
                 where library_id = %s and scope_key = %s and tree_block is not null""",
                               (scope.library_id, scope.scope_key))[0][0] == size
         measured[size] = counts.scanned_rows
+        record_property(f"whole_scope_rewrite_scanned_rows_at_{size}", str(counts.scanned_rows))
+        record_property(f"whole_scope_rewrite_rows_by_table_at_{size}", str(
+            sorted(getattr(counts, "scanned_by_table", {}).items(), key=lambda read: (-read[1], read[0]))))
         return counts
 
     interaction_id = 'py:services/gallery_artist_tree.py#whole-scope-rewrite'

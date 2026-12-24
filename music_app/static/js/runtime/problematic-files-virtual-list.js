@@ -30,6 +30,8 @@
     renderRow,
     // Called with each row element the list mounts, whatever mounted it (a render, a scroll, a resize).
     onRowMounted,
+    // Called when a pass leaves the list within its read-ahead of the last row, with { scrolled }: whether the
+    // list was scrolled since the pass before, so the caller can tell a scroll to the end from a render there.
     onNearEnd,
     rowStride = DEFAULT_ROW_STRIDE,
     overscan = DEFAULT_OVERSCAN,
@@ -43,6 +45,7 @@
     let items = [];
     let selectedKey = '';
     let frame = 0;
+    let scrolledSincePass = false;
     let disposed = false;
     let spacerGeometry = '';
     let footerText = '';
@@ -172,10 +175,14 @@
         }
       }
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
-      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.();
+      const scrolled = scrolledSincePass;
+      scrolledSincePass = false;
+      if (items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
-    const schedule = () => {
+    // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
+    const schedule = (event) => {
+      if (event?.type === 'scroll') scrolledSincePass = true;
       if (disposed || frame) return;
       frame = global.requestAnimationFrame(renderNow);
     };

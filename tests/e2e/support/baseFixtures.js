@@ -261,11 +261,18 @@ function formatRuntimeLogEntry(entry) {
   return `[${entry.timestamp}] ${entry.kind}/${entry.type}: ${entry.text}${location}`;
 }
 
+// An attached log is read outside this machine (a CI artifact): every query keeps its parameters' names and loses
+// their values, so no session, download or stream token and no searched name is written. Only the text attached is
+// cut; the entries a spec reads keep their full addresses. A stack frame's line and column after an address stay.
+function withoutQueryValues(text) {
+  return text.replace(/([?&][^=&#\s"'<>]+)=[^&#\s"'<>)]*?(?=(?::\d+){1,2}(?:[\s)"']|$)|[&#\s"'<>)]|$)/gm, '$1');
+}
+
 function formatRuntimeLogs(entries) {
   if (!entries.length) {
     return 'No runtime logs captured.';
   }
-  return entries.map(formatRuntimeLogEntry).join('\n');
+  return withoutQueryValues(entries.map(formatRuntimeLogEntry).join('\n'));
 }
 
 function observePageRuntimeLogs(page, configuredOrigin = '') {
@@ -332,6 +339,43 @@ function observePageRuntimeLogs(page, configuredOrigin = '') {
       page.off('response', onResponse);
     },
   };
+}
+
+const OTHER_TAB_LIMIT = 4;
+
+// The other tabs a test opens in its context (a second tab, a popup), each with the page log above. Tabs past the
+// limit are counted, not recorded.
+function observeOtherTabs(context, ownPage, configuredOrigin) {
+  const observed = {
+    tabs: [],
+    notRecorded: 0,
+    stop() {
+      context.off('page', onPage);
+      for (const tab of observed.tabs) tab.observer.stop();
+    },
+  };
+  const onPage = (page) => {
+    if (page === ownPage) return;
+    if (observed.tabs.length >= OTHER_TAB_LIMIT) {
+      observed.notRecorded += 1;
+      return;
+    }
+    observed.tabs.push({ page, observer: observePageRuntimeLogs(page, configuredOrigin) });
+  };
+  context.on('page', onPage);
+  return observed;
+}
+
+async function queueFailureScreenshot(collector, page, prefix = '') {
+  try {
+    collector.queueAttachment({
+      name: `${prefix}failure-screenshot.png`,
+      body: await page.screenshot({ fullPage: true }),
+      contentType: 'image/png',
+    });
+  } catch (error) {
+    collector.queueTextAttachment(`${prefix}screenshot-error.txt`, `Failed to capture screenshot: ${error?.message || error}`);
+  }
 }
 
 function formatStacktrace(errors) {
@@ -857,74 +901,22 @@ export const test = base.extend({
     await use(new TrackModalActions(new TrackModal(page, testInfo)));
   },
 
-  testArtifacts: async ({ page }, use, testInfo) => {
+  // For every test, asked for or not: a failing first attempt is never traced, so this is what it keeps. The page's
+  // own log is the one specs read (getRuntimeLogs); another tab of the test's context keeps a log of its own.
+  // Evidence written on a developer's machine can hold that machine's folder paths: never paste or upload it into a
+  // pull request or an issue.
+  testArtifacts: [async ({ context, page }, use, testInfo) => {
     const collector = createAttachmentCollector(testInfo);
-    const runtimeLogs = [];
     const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
     const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
-
-    const pushRuntimeLog = (entry) => {
-      runtimeLogs.push({
-        ...entry,
-        timestamp: new Date().toISOString(),
-      });
-      if (runtimeLogs.length > 200) {
-        runtimeLogs.shift();
-      }
-    };
-
-    const onConsole = (message) => {
-      pushRuntimeLog({
-        kind: 'console',
-        type: message.type(),
-        text: message.text(),
-        location: message.location(),
-      });
-    };
-    const onPageError = (error) => {
-      pushRuntimeLog({
-        kind: 'pageerror',
-        type: 'error',
-        text: error?.stack || error?.message || String(error),
-      });
-    };
-    const onRequestFailed = (request) => {
-      const headers = request.headers();
-      pushRuntimeLog({
-        kind: 'requestfailed',
-        type: request.failure()?.errorText || 'requestfailed',
-        method: request.method(),
-        url: request.url(),
-        coverRequestId: String(headers['x-album-haven-cover-request-id'] || ''),
-        text: `${request.method()} ${request.url()}`,
-      });
-    };
-    const onResponse = (response) => {
-      if (response.status() < 400) return;
-      const responseUrl = new URL(response.url());
-      const pageUrl = page.url();
-      const currentOrigin = pageUrl.startsWith('http') ? new URL(pageUrl).origin : configuredOrigin;
-      if (!currentOrigin || responseUrl.origin !== currentOrigin) return;
-      pushRuntimeLog({
-        kind: 'httpresponse',
-        type: String(response.status()),
-        text: `${response.request().method()} ${response.status()} ${response.url()}`,
-      });
-    };
-
-    page.on('console', onConsole);
-    page.on('pageerror', onPageError);
-    page.on('requestfailed', onRequestFailed);
-    page.on('response', onResponse);
-
-    collector.getRuntimeLogs = () => [...runtimeLogs];
+    const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin);
+    const otherTabs = observeOtherTabs(context, page, configuredOrigin);
+    collector.getRuntimeLogs = () => runtimeLogObserver.snapshot();
 
     await use(collector);
 
-    page.off('console', onConsole);
-    page.off('pageerror', onPageError);
-    page.off('requestfailed', onRequestFailed);
-    page.off('response', onResponse);
+    runtimeLogObserver.stop();
+    otherTabs.stop();
 
     if (didTestFail(testInfo)) {
       const stepLoggerState = collector.getStepLoggerState();
@@ -935,22 +927,28 @@ export const test = base.extend({
         collector.queueJsonAttachment('step-events', stepLoggerState.events);
       }
       collector.queueTextAttachment('stacktrace.txt', formatStacktrace(testInfo.errors));
-      collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogs));
-
-      try {
-        const screenshot = await page.screenshot({ fullPage: true });
-        collector.queueAttachment({
-          name: 'failure-screenshot.png',
-          body: screenshot,
-          contentType: 'image/png',
-        });
-      } catch (error) {
-        collector.queueTextAttachment('screenshot-error.txt', `Failed to capture screenshot: ${error?.message || error}`);
+      collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogObserver.snapshot()));
+      await queueFailureScreenshot(collector, page);
+      for (const [index, tab] of otherTabs.tabs.entries()) {
+        const prefix = `tab-${index + 2}-`;
+        const closed = tab.page.isClosed();
+        collector.queueTextAttachment(
+          `${prefix}runtime-log.txt`,
+          `Tab${closed ? ' (closed)' : ''}: ${withoutQueryValues(tab.page.url())}\n`
+            + formatRuntimeLogs(tab.observer.snapshot()),
+        );
+        if (!closed) await queueFailureScreenshot(collector, tab.page, prefix);
+      }
+      if (otherTabs.notRecorded) {
+        collector.queueTextAttachment(
+          'tabs-not-recorded.txt',
+          `${otherTabs.notRecorded} more tabs were opened: only the first ${OTHER_TAB_LIMIT} keep a log.`,
+        );
       }
     }
 
     await collector.flush();
-  },
+  }, { auto: true }],
 
   stepLogger: async ({ testArtifacts }, use, testInfo) => {
     const logger = createStepLogger(testInfo);

@@ -23,6 +23,7 @@
     "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
     "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
     "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
+    "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
     "migrations/postgres/0374_page_gallery_artist_tree.sql",
     "music_app/services/gallery_artist_tree.py",
     "music_app/services/runtime_asset_versions.py",
@@ -214,6 +215,7 @@
         "migrations/postgres/0316_journal_library_root_activity_by_album.sql",
         "migrations/postgres/0349_analyze_gallery_membership_after_full_seed.sql",
         "migrations/postgres/0486_analyze_tables_during_bulk_scan_saves.sql",
+        "migrations/postgres/0491_keep_relation_indexes_without_pending_lists.sql",
         "migrations/postgres/0374_page_gallery_artist_tree.sql",
         "music_app/services/gallery_artist_tree.py",
         "music_app/services/gallery_projection_postgres.py"

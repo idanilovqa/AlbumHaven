@@ -39,8 +39,9 @@ COVER_STATE_FIELDS = (
 )
 # Monotonic clocks differ per process: each arrives as the seconds since it was set.
 _MONOTONIC_FIELDS = ("covers_started_monotonic", "covers_execution_started_monotonic", "covers_finished_monotonic")
-# Counters of this process: web advances its own when one moves.
+# A counter of this process: web advances its own when it moves.
 _COVER_CHANGE_FIELD = "covers_change_revision"
+# The library's stored revision, the same number in both processes: web takes the higher one.
 _INVENTORY_REVISION_FIELD = "inventory_mutation_revision"
 
 _LOGGER = logging.getLogger("music_app.worker_library")

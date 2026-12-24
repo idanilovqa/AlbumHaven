@@ -232,6 +232,56 @@ function Invoke-PsqlText([string]$Psql, [string]$Role, [string]$Database, [strin
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL command failed.' }
 }
 
+# Migrations that need nothing around them, applied in order in one psql session instead of two psql processes
+# each (the file, then its ledger row): a psql start costs about 75 ms on a runner, which made 209 migrations take
+# 32 s. Each file keeps its own transaction, with its ledger row inside it, and DISCARD ALL after its commit gives
+# the next file a clean session (a file's SET, temporary table or advisory lock does not reach it). An error stops
+# the session (ON_ERROR_STOP); its message names the file, and so does the exception. Each file's time is the
+# server clock between the end of the file before and its own. The session starts with client_min_messages=warning
+# (PGOPTIONS, for this one psql call): the files' thousands of NOTICE lines stay out of the log, while warnings and
+# errors still print. A start option is the session's default, so DISCARD ALL's RESET ALL keeps it for every file,
+# where a SET in the driver would hold for the first file only.
+function Invoke-MigrationSession([string]$Psql, $Names, [string]$Root, [object[]]$Migrations, $Seconds) {
+    if ($Migrations.Count -eq 0) { return }
+    $driver = [Text.StringBuilder]::new()
+    [void]$driver.AppendLine("select '[migration-start] ' || extract(epoch from clock_timestamp());")
+    foreach ($migration in $Migrations) {
+        if ($migration.name -notmatch '^[\w.-]+$') { throw "Invalid migration file name: $($migration.name)" }
+        $file = (Join-Path $Root $migration.name).Replace('\', '/')
+        [void]$driver.AppendLine('begin;').AppendLine("\i '$file'")
+        [void]$driver.AppendLine("insert into ops.schema_migrations (migration_name, checksum) values ('$($migration.name)', '$($migration.sha256)') on conflict (migration_name) do update set checksum=excluded.checksum, applied_at=now();")
+        [void]$driver.AppendLine('commit;').AppendLine('discard all;')
+        [void]$driver.AppendLine("select '[migration-done] $($migration.name) ' || extract(epoch from clock_timestamp());")
+    }
+    $driverPath = Join-Path $RunnerTemp "album-haven-migrations-$DatabaseSuffix.sql"
+    [IO.File]::WriteAllText($driverPath, $driver.ToString(), [Text.UTF8Encoding]::new($false))
+    $started = $null
+    $done = @{}
+    $previousErrorActionPreference = $ErrorActionPreference
+    $previousPgOptions = $env:PGOPTIONS
+    try {
+        $ErrorActionPreference = 'Continue'
+        $env:PGOPTIONS = "$previousPgOptions -c client_min_messages=warning".Trim()
+        & $Psql -X -w -q -At -v ON_ERROR_STOP=1 -h $HostName -p "$Port" -U $Names.Roles.migrator -d $Names.Database -f $driverPath 2>&1 | ForEach-Object {
+            if ("$_" -match '^\[migration-start\] ([\d.]+)$') { $started = [double]$Matches[1] }
+            elseif ("$_" -match '^\[migration-done\] (\S+) ([\d.]+)$') { $done[$Matches[1]] = [double]$Matches[2] }
+            else { Write-Output $_ }
+        }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+        $env:PGOPTIONS = $previousPgOptions
+        Remove-Item -LiteralPath $driverPath -Force -ErrorAction SilentlyContinue
+    }
+    $previous = $started
+    foreach ($migration in $Migrations) {
+        if (-not $done.Contains($migration.name)) { throw "Migration failed: $($migration.name)" }
+        $Seconds[$migration.name] = [math]::Round($done[$migration.name] - $previous, 2)
+        $previous = $done[$migration.name]
+    }
+    if ($exitCode -ne 0) { throw 'Command failed: psql.exe' }
+}
+
 function Get-MigrationIndexState(
     [string]$Psql,
     [string]$Role,
@@ -383,7 +433,19 @@ function Enable-LockWaitLog([string]$Psql) {
     Invoke-PsqlText $Psql $AdminRole 'postgres' 'select pg_reload_conf();'
 }
 
+# The provision's own steps, timed (P9-CI: the 55-60 s a functional lane spends here): one line a phase, and the
+# slowest migrations, for the job log. Printing changes nothing the provision does.
+$script:provisionPhaseStarted = $null
+function Write-ProvisionTiming([string]$Phase, [hashtable]$Extra = @{}) {
+    $now = [DateTime]::UtcNow
+    $line = [ordered]@{ phase = $Phase; ms = [int][math]::Round(($now - $script:provisionPhaseStarted).TotalMilliseconds) }
+    foreach ($key in $Extra.Keys) { $line[$key] = $Extra[$key] }
+    Write-Host "[postgres-provision-timing] $(ConvertTo-Json -InputObject $line -Compress -Depth 4)"
+    $script:provisionPhaseStarted = $now
+}
+
 function Invoke-Provision([object]$Contract) {
+    $script:provisionPhaseStarted = [DateTime]::UtcNow
     $previousAdminAuthentication = Set-AdminAuthentication
     try {
         $psql = Assert-ProvisionPreflight $Contract
@@ -391,6 +453,7 @@ function Invoke-Provision([object]$Contract) {
         Restore-AdminAuthentication $previousAdminAuthentication
         throw
     }
+    Write-ProvisionTiming 'preflight'
     [IO.Directory]::CreateDirectory($RunnerTemp) | Out-Null
     $secrets = [ordered]@{ migrator = New-Secret; app = New-Secret; readonly = New-Secret; cloner = New-Secret }
     foreach ($secret in $secrets.Values) { Write-SecretMask $secret }
@@ -498,6 +561,8 @@ end `$move_default_privileges`$;
     [IO.File]::WriteAllLines($Contract.pgpass.path, $pgpassLines, (New-Object Text.UTF8Encoding($false)))
     $env:PGPASSFILE = $Contract.pgpass.path
 
+    Write-ProvisionTiming $(if ($TemplateDatabaseSuffix) { 'roles-and-database-copy' } else { 'roles-and-database' })
+    $migrationSeconds = [ordered]@{}
     $migrationRoot = Join-Path $RepositoryRoot 'migrations\postgres'
     # A copy carries the template's ledger, which must be this checkout's migration set exactly.
     if ($TemplateDatabaseSuffix) {
@@ -508,8 +573,16 @@ end `$move_default_privileges`$;
         [Array]::Sort($copiedLedger, [StringComparer]::Ordinal)
         if (($expectedLedger -join "`n") -cne ($copiedLedger -join "`n")) { throw 'The template database does not carry this checkout''s migrations.' }
     }
+    $session = [Collections.Generic.List[object]]::new()
     foreach ($migration in $Contract.migrations) {
         if ($TemplateDatabaseSuffix) { break }
+        if ($migration.transactional -and -not $migration.prerequisite -and $migration.requiredValidIndexes.Count -eq 0) {
+            $session.Add($migration)
+            continue
+        }
+        Invoke-MigrationSession $psql $names $migrationRoot $session.ToArray() $migrationSeconds
+        $session.Clear()
+        $migrationStarted = [DateTime]::UtcNow
         $path = Join-Path $migrationRoot $migration.name
         if ($migration.prerequisite) {
             $prerequisitePath = Join-Path $RepositoryRoot $migration.prerequisite
@@ -550,7 +623,12 @@ end `$move_default_privileges`$;
         }
         $ledgerSql = "insert into ops.schema_migrations (migration_name, checksum) values ('$($migration.name)', '$($migration.sha256)') on conflict (migration_name) do update set checksum=excluded.checksum, applied_at=now();"
         Invoke-PsqlText $psql $names.Roles.migrator $names.Database $ledgerSql
+        $migrationSeconds[$migration.name] = [math]::Round(([DateTime]::UtcNow - $migrationStarted).TotalSeconds, 2)
     }
+    Invoke-MigrationSession $psql $names $migrationRoot $session.ToArray() $migrationSeconds
+    $slowest = [ordered]@{}
+    foreach ($entry in @($migrationSeconds.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 5)) { $slowest[$entry.Key] = $entry.Value }
+    Write-ProvisionTiming 'migrations' @{ count = $migrationSeconds.Count; slowestSeconds = $slowest }
 
     # Functional jobs use direct privileges because their mutation cases revoke
     # grants from only their own login. The Python migration suite explicitly
@@ -631,6 +709,7 @@ end
     if ($AppPrivilegeMode -ceq 'Direct') {
         Invoke-PsqlText $psql $names.Roles.migrator $names.Database $copyAppPrivilegesSql
     }
+    Write-ProvisionTiming 'app-privileges'
 
     $migratorProbeSql = @'
 begin;
@@ -763,6 +842,7 @@ begin
 end `$probe`$;
 "@
     Invoke-PsqlText $psql $names.Roles.cloner 'postgres' $clonerProbeSql
+    Write-ProvisionTiming 'privilege-probes'
 
     foreach ($entry in $Contract.githubEnvExports.GetEnumerator()) {
         [Environment]::SetEnvironmentVariable($entry.Key, [string]$entry.Value, 'Process')
@@ -770,6 +850,7 @@ end `$probe`$;
     if (-not $SkipFixtureLoad) {
         $loader = Join-Path $RepositoryRoot $Contract.fixtureLoad.script
         Invoke-Checked $PythonPath @($loader, '--fixture-root', $env:ALBUM_HAVEN_FIXTURE_ROOT, '--profile', $env:ALBUM_HAVEN_FIXTURE_PROFILE, '--database-url', $Contract.githubEnvExports.DATABASE_MIGRATOR_URL)
+        Write-ProvisionTiming 'fixture-load'
     }
 
     $lines = @($Contract.githubEnvExports.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })

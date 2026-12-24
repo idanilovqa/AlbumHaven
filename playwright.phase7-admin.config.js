@@ -3,6 +3,7 @@ const { defineConfig } = require('@playwright/test');
 const { resolvePlaywrightPython } = require('./scripts/playwright-python.cjs');
 const { resolveBrowserProjectUse } = require('./scripts/playwright-runtime-flags.cjs');
 const { FAILURE_ONLY_CAPTURE, FAILURE_ONLY_TRACE } = require('./scripts/playwright-trace-options.cjs');
+const { withTimesReporter } = require('./scripts/ci/playwright-times-reporter.cjs');
 
 const port = Number(process.env.PHASE7_ADMIN_PORT || 6190);
 const smtpPort = Number(process.env.PHASE7_ADMIN_SMTP_PORT || 6191);
@@ -31,7 +32,7 @@ module.exports = defineConfig({
   ...FAILURE_ONLY_CAPTURE,
   timeout: 120000,
   expect: { timeout: 10000 },
-  reporter: process.env.CI ? [['list'], ['github']] : [['list']],
+  reporter: withTimesReporter(process.env.CI ? [['list'], ['github']] : [['list']], 'phase7-admin'),
   use: {
     ...browserUse,
     baseURL: `http://127.0.0.1:${port}`,

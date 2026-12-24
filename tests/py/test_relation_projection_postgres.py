@@ -1589,7 +1589,7 @@ def test_relation_projection_source_query_does_not_multiply_memberships_by_track
     location_branch, separator, member_branch = sql.rpartition(" union all ")
 
     assert separator
-    assert "join library.local_album_featured_artists" in member_branch
+    assert "from library.local_album_featured_artists" in member_branch
     assert "join library.local_tracks" in location_branch
     assert "library.local_album_featured_artists" not in location_branch
 
@@ -1614,15 +1614,15 @@ def test_relation_projection_source_query_collapses_track_files_by_album_directo
 def test_relation_projection_source_query_uses_safe_generated_stale_normalization():
     sql = projection.load_relation_source_rows_sql()
 
-    assert "library.local_track_files.scan_cache_stale is false" in sql
+    assert "file.scan_cache_stale is false" in sql
     assert "metadata #>> '{scan_cache,stale}'" not in sql
-    assert "library.local_albums.metadata ->> 'is_compilation'" in sql
+    assert "local_albums.metadata ->> 'is_compilation'" in sql
     assert "lower(btrim(coalesce(" in sql
     assert "in ('true', 't', 'yes', 'y', 'on', '1')" in sql
     assert "'is_compilation')::boolean" not in sql
     assert "as album_is_compilation" in sql
-    assert "library.local_track_files.library_root_id" in sql
-    assert "library.local_track_files.relative_path" in sql
+    assert "live_file.library_root_id" in sql
+    assert "live_file.relative_path" in sql
     assert "library.library_roots.root_path" in sql
     assert "join library.library_roots" in sql
     assert "library.library_roots.library_id = bootstrap_context.library_id" in sql
@@ -1632,9 +1632,10 @@ def test_relation_projection_source_query_uses_safe_generated_stale_normalizatio
 def test_relation_projection_source_query_marks_only_single_track_artist_albums_as_album_wide():
     sql = " ".join(projection.load_relation_source_rows_sql().split()).lower()
 
-    assert "album_track_artist_summary" in sql
-    assert "count(*) = count(live_files.track_artist_id)" in sql
-    assert "count(distinct live_files.track_artist_id) = 1" in sql
+    assert "count(*) = count(live_files.track_artist_id) as every_track_has_an_artist" in sql
+    assert "bool_and(relation_locations.every_track_has_an_artist) over album" in sql
+    assert ("min(relation_locations.first_track_artist_id) over album"
+            " = max(relation_locations.last_track_artist_id) over album") in sql
     assert "album_facts.sole_track_artist_id = member_artist.id" in sql
     assert "as member_artist_is_album_wide_track_artist" in sql
 
@@ -1643,8 +1644,8 @@ def test_relation_projection_source_query_projects_structured_relation_evidence(
     sql = " ".join(projection.load_relation_source_rows_sql().split()).lower()
 
     assert "relation_evidence_kind" in sql
-    assert "library.local_albums.metadata" in sql
-    assert "library.local_album_featured_artists.metadata" in sql
+    assert "local_albums.metadata" in sql
+    assert "local_album_featured_artists.metadata" in sql
     assert "as relation_evidence_kind" in sql
 
 
@@ -1652,7 +1653,7 @@ def test_relation_projection_source_query_derives_soundtrack_root_evidence_from_
     sql = " ".join(projection.load_relation_source_rows_sql().split()).lower()
 
     assert "library.library_roots.root_path" in sql
-    assert "library.local_track_files.relative_path" in sql
+    assert "live_file.relative_path" in sql
     assert "soundtrack_root" in sql
     assert "soundtracks" in sql
     assert "(soundtracks?|ost)" in sql
@@ -1667,7 +1668,7 @@ def test_relation_projection_source_query_prefers_soundtrack_path_evidence_over_
 
     derived_path_evidence = sql.index("case when regexp_replace(")
     featured_metadata_evidence = sql.index(
-        "library.local_album_featured_artists.metadata ->> 'relation_evidence_kind'"
+        "local_album_featured_artists.metadata ->> 'relation_evidence_kind'"
     )
     album_metadata_evidence = sql.index(
         "album_facts.metadata ->> 'relation_evidence_kind'"
@@ -1683,8 +1684,8 @@ def test_relation_projection_source_query_derives_soundtrack_from_private_path_w
     evidence_case_end = sql.index("then 'soundtrack_root'", evidence_case_start)
     evidence_case = sql[evidence_case_start:evidence_case_end]
 
-    assert "relation_locations.root_path" in evidence_case
-    assert "relation_locations.private_path" in evidence_case
+    assert "album_facts.root_path" in evidence_case
+    assert "album_facts.private_path" in evidence_case
     assert "(soundtracks?|ost)(/|$)" in evidence_case
     assert all(
         collaboration_token not in evidence_case

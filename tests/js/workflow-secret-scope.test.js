@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { expandAliases } = require('../../scripts/ci/workflow-source.cjs');
 
 // Test reports can copy the environment of the server they start (Playwright's JSON and blob reports do), and this
 // public repository uploads them. So a repository secret may reach only the single step that needs it, never a
@@ -84,7 +85,8 @@ const USE = '${{ secrets.EXAMPLE }}';
 test('every workflow gives a secret only to a single step that runs no tests', () => {
   const files = fs.readdirSync(WORKFLOWS).filter(name => /\.ya?ml$/.test(name));
   assert.ok(files.length > 0);
-  const found = files.flatMap(name => violations(fs.readFileSync(path.join(WORKFLOWS, name), 'utf8'))
+  // Read as GitHub runs them: a copied job's aliases (`steps: *anchor`) expanded (scripts/ci/workflow-source.cjs).
+  const found = files.flatMap(name => violations(expandAliases(fs.readFileSync(path.join(WORKFLOWS, name), 'utf8')))
     .map(problem => `${name}: ${problem}`));
   assert.deepEqual(found, []);
 });

@@ -76,8 +76,17 @@ class RecoveryPanel(private val root: View) {
         showSwitch(loadingSwitch, onSwitchSandbox)
     }
 
-    fun showError(onRetry: () -> Unit, onSwitchSandbox: (() -> Unit)?) {
-        showAlert(AlertSeverity.ERROR, root.context.getString(R.string.recovery_error_title), root.context.getString(R.string.recovery_error_message))
+    /**
+     * The app itself cannot load (owner, 2026-12-22): calm, since it opens on its own as soon as it can
+     * ([Reconnect]); Retry tries at once. [Screen.INSECURE] names a certificate the shell refuses.
+     */
+    fun showCannotConnect(screen: Screen, onRetry: () -> Unit, onSwitchSandbox: (() -> Unit)?) {
+        val context = root.context
+        if (screen == Screen.INSECURE) {
+            showAlert(AlertSeverity.ERROR, context.getString(R.string.recovery_insecure_title), context.getString(R.string.recovery_insecure_message))
+        } else {
+            showAlert(AlertSeverity.INFO, context.getString(R.string.recovery_offline_title), context.getString(R.string.recovery_offline_message))
+        }
         showAction(R.string.recovery_retry, onRetry)
         showSwitch(alertSwitch, onSwitchSandbox)
         showProgress(null)

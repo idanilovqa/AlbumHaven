@@ -1,4 +1,3 @@
-const { PERFORMANCE_SHARDS } = require('./resolve-ci-shard.cjs');
 
 function normalizePath(value) {
   return String(value || '').replaceAll('\\', '/').replace(/^\.\//, '');
@@ -65,11 +64,7 @@ function applyPerformanceChangeImpact(pipeline, changedPaths, contract) {
   for (const target of resolveRequiredPerformanceTargets(contract, changedPaths)) {
     if (!focusedPerformanceTargets.includes(target)) focusedPerformanceTargets.push(target);
   }
-  const selected = new Set(focusedPerformanceTargets);
-  const focusedPerformanceShards = Object.entries(PERFORMANCE_SHARDS)
-    .filter(([, config]) => config.targets.some((target) => selected.has(target)))
-    .map(([shard]) => shard);
-  return { ...pipeline, focusedPerformanceTargets, focusedPerformanceShards };
+  return { ...pipeline, focusedPerformanceTargets };
 }
 
 module.exports = {

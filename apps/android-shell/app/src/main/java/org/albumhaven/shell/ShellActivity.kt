@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -53,6 +54,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.albumhaven.shell.playback.ConnectivityNetworkSource
 import org.albumhaven.shell.playback.NativePlaybackEvent
 import org.albumhaven.shell.playback.NativePlaybackState
 import org.albumhaven.shell.playback.PlaybackServiceBinder
@@ -173,6 +175,9 @@ class ShellActivity : ComponentActivity(), BridgeHost {
     private val foregrounds = ForegroundWatch()
     private var foregroundProbeStarted = 0L
     private var returnedFromBackground = false
+    private val reconnect = Reconnect()
+    private val reconnectWake = Runnable { applyReconnect(reconnect.wake(SystemClock.uptimeMillis())) }
+    private var networkRegistration: AutoCloseable? = null
 
     /** Which return's cover is up; a frame reported for an earlier one never takes a later one down. */
     private var returnCover = 0L
@@ -309,7 +314,60 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         super.onStart()
         if (!::siteOrigin.isInitialized) return
         val reopen = page.onStart(siteOrigin)
-        if (reopen != null) open(reopen, asLeft = true) else if (returnedFromBackground) coverUntilFirstFrame()
+        val front = reconnect.foreground(SystemClock.uptimeMillis())
+        // A page reopened here is this return's one attempt; it reports itself to [reconnect].
+        if (reopen != null) open(reopen, asLeft = true) else {
+            if (returnedFromBackground) coverUntilFirstFrame()
+            applyReconnect(front)
+        }
+        followNetwork()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        reconnect.background()
+        mainHandler.removeCallbacks(reconnectWake)
+        networkRegistration?.close()
+        networkRegistration = null
+    }
+
+    /**
+     * While in front, a newly validated default network tries a page that did not load again at once.
+     * Android reports the current network on registering; only a later, different one counts.
+     */
+    private fun followNetwork() {
+        if (networkRegistration != null) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        var reported = false
+        var usable: Any? = null
+        networkRegistration = ConnectivityNetworkSource(manager, mainHandler).register { network, validated ->
+            val now = network.takeIf { validated }
+            if (reported && now != null && now != usable) applyReconnect(reconnect.networkUsable(SystemClock.uptimeMillis()))
+            reported = true
+            usable = now
+        }
+    }
+
+    /** Carries out [step]: its one wake, a quiet load of the page, or the screen it names. */
+    private fun applyReconnect(step: Step) {
+        mainHandler.removeCallbacks(reconnectWake)
+        // The sandbox chooser owns the screen, and the page it picks loads on its own.
+        if (!::siteOrigin.isInitialized || recovery.choosingSandbox) return
+        step.wakeAt?.let { mainHandler.postAtTime(reconnectWake, it) }
+        if (step.load) {
+            mainFrameFailed = false
+            if (step.screen == Screen.CONNECTING) recovery.showLoading(originHost(), switchSandbox)
+            // The page stays hidden until it commits without a failure (onPageCommitVisible).
+            webView.loadUrl(page.retryUrl(siteOrigin))
+        } else {
+            step.screen?.let(::showReconnectScreen)
+        }
+    }
+
+    private fun showReconnectScreen(screen: Screen) {
+        if (screen == Screen.CONNECTING) return recovery.showLoading(originHost(), switchSandbox)
+        hideLastScreen()
+        recovery.showCannotConnect(screen, { applyReconnect(reconnect.retryTapped(SystemClock.uptimeMillis())) }, switchSandbox)
     }
 
     override fun onResume() {
@@ -729,6 +787,7 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         }
         webView.visibility = View.VISIBLE
         webView.loadUrl(url)
+        applyReconnect(reconnect.started(SystemClock.uptimeMillis(), connecting = !cached))
     }
 
     private fun pendingHere(): PendingBuild? = preferences.pendingBuild?.takeIf { it.sandbox == preferences.selectedSandboxSlot }
@@ -977,8 +1036,12 @@ class ShellActivity : ComponentActivity(), BridgeHost {
         page.failed(url, siteOrigin)
         webView.visibility = View.INVISIBLE
         hideLastScreen()
-        if (recovery.choosingSandbox) return
-        recovery.showError({ open(page.retryUrl(siteOrigin)) }, switchSandbox)
+        val failure = when {
+            cause.startsWith("tls=") -> Failure.INSECURE
+            cause.startsWith("http=") -> Failure.SERVER
+            else -> Failure.NETWORK
+        }
+        applyReconnect(reconnect.failed(failure, SystemClock.uptimeMillis()))
     }
 
     private inner class ShellWebViewClient : WebViewClient() {
@@ -1018,6 +1081,11 @@ class ShellActivity : ComponentActivity(), BridgeHost {
                 preferences.updatePageShown(System.currentTimeMillis())
             }
             if (!mainFrameFailed && !incompatibleWeb && !recovery.choosingSandbox) recovery.hide()
+            if (!mainFrameFailed) {
+                webView.visibility = View.VISIBLE
+                val signIn = url.toUri().path == SIGN_IN_PATH && originPolicy.isSameOrigin(url, siteOrigin)
+                applyReconnect(reconnect.answered(SystemClock.uptimeMillis(), signIn))
+            }
         }
 
         // Also follows the history the page pushes, which is where the web app keeps its view.

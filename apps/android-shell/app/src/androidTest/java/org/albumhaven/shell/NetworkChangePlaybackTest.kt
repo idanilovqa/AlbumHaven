@@ -159,7 +159,8 @@ class NetworkChangePlaybackTest {
         waitUntil("paused") { controller.snapshot.state == NativePlaybackState.PAUSED }
 
         // Heard: every frame from the first, once, in order; the output never ran dry, paused or flushed.
-        val failures = events.filterIsInstance<NativePlaybackEvent.Error>()
+        // The controller can still post events: the list is read under its lock.
+        val failures = synchronized(events) { events.filterIsInstance<NativePlaybackEvent.Error>() }
         assertTrue("output operations after the cut: $afterCut; errors $failures", afterCut.none { it == "pause" || it == "flush" })
         assertTrue(sinks.last() === sink)
         assertEquals(listOf(Run(track.tag, 0, sink.keptFrames.toLong())), sink.runs())

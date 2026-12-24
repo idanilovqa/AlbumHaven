@@ -1570,6 +1570,16 @@ def load_scoped_relation_source_rows(connection: Any, album_ids) -> list:
 
 
 def _relation_source_rows_sql(*, scoped: bool) -> str:
+    """One row for each folder an album's live files are in, then one for each of its credits in each folder.
+
+    A library's first full scan reads this in the transaction that wrote it, so the planner has no statistics and
+    takes every table for a few rows. Joining the albums' facts to their locations, two results no index covers,
+    then compared every album with every location (18 s at 4,000 albums, over 170 s at 15,000). So each location
+    carries its album's facts instead, looked up by key: `offset 0` keeps each lookup an index lookup, and the
+    read grows with the library whatever the planner believes.
+
+    The rows come in no promised order. The relation views and their fingerprint do not depend on it, and no caller
+    may start to."""
     sql = """
         with bootstrap_context as (
           select library.libraries.id as library_id
@@ -1586,20 +1596,23 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
             library.local_tracks.library_id,
             library.local_tracks.album_id,
             library.local_tracks.artist_id as track_artist_id,
-            library.local_track_files.id as track_file_id,
-            library.local_track_files.library_root_id,
+            live_file.id as track_file_id,
+            live_file.library_root_id,
             library.library_roots.root_kind,
             library.library_roots.root_path,
-            library.local_track_files.relative_path,
-            library.local_track_files.private_path
+            live_file.relative_path,
+            live_file.private_path
           from bootstrap_context
           join library.local_tracks
             on library.local_tracks.library_id = bootstrap_context.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
+          join lateral (
+            select file.id, file.library_root_id, file.relative_path, file.private_path
+            from library.local_track_files as file
+            where file.track_id = library.local_tracks.id and file.scan_cache_stale is false
+            offset 0
+          ) as live_file on true
           join library.library_roots
-            on library.library_roots.id = library.local_track_files.library_root_id
+            on library.library_roots.id = live_file.library_root_id
            and library.library_roots.library_id = bootstrap_context.library_id
            and library.library_roots.is_active is true
           where library.local_tracks.album_id is not null
@@ -1613,7 +1626,10 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
             live_files.root_kind,
             live_files.root_path,
             min(live_files.relative_path) as relative_path,
-            min(live_files.private_path) as private_path
+            min(live_files.private_path) as private_path,
+            count(*) = count(live_files.track_artist_id) as every_track_has_an_artist,
+            min(live_files.track_artist_id) as first_track_artist_id,
+            max(live_files.track_artist_id) as last_track_artist_id
           from live_files
           group by
             live_files.library_id,
@@ -1632,40 +1648,46 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
               ''
             )
         ),
-        album_track_artist_summary as (
-          select
-            live_files.library_id,
-            live_files.album_id,
-            case
-              when count(*) = count(live_files.track_artist_id)
-               and count(distinct live_files.track_artist_id) = 1
-              then min(live_files.track_artist_id)
-            end as sole_track_artist_id
-          from live_files
-          group by live_files.library_id, live_files.album_id
-        ),
         album_facts as materialized (
           select
-            library.local_albums.id as album_id,
-            library.local_albums.library_id,
+            relation_locations.album_id,
             owner_artist.id as owner_artist_id,
             owner_artist.name as owner_artist_name,
             coalesce(
-              nullif(library.local_albums.metadata ->> 'album_artist', ''),
+              nullif(local_albums.metadata ->> 'album_artist', ''),
               owner_artist.name
             ) as album_artist,
             lower(btrim(coalesce(
-              library.local_albums.metadata ->> 'is_compilation',
+              local_albums.metadata ->> 'is_compilation',
               'false'
             ))) in ('true', 't', 'yes', 'y', 'on', '1') as album_is_compilation,
-            library.local_albums.metadata,
-            album_track_artist_summary.sole_track_artist_id
-          from album_track_artist_summary
-          join library.local_albums
-            on library.local_albums.library_id = album_track_artist_summary.library_id
-           and library.local_albums.id = album_track_artist_summary.album_id
-          left join library.local_artists as owner_artist
-            on owner_artist.id = library.local_albums.artist_id
+            local_albums.library_id,
+            local_albums.metadata,
+            -- The one artist of every track of the album, over all its locations.
+            case
+              when bool_and(relation_locations.every_track_has_an_artist) over album
+               and min(relation_locations.first_track_artist_id) over album
+                 = max(relation_locations.last_track_artist_id) over album
+              then min(relation_locations.first_track_artist_id) over album
+            end as sole_track_artist_id,
+            relation_locations.track_file_id,
+            relation_locations.library_root_id,
+            relation_locations.root_kind,
+            relation_locations.root_path,
+            relation_locations.relative_path,
+            relation_locations.private_path
+          from relation_locations
+          join lateral (
+            select album.* from library.local_albums as album
+            where album.id = relation_locations.album_id and album.library_id = relation_locations.library_id
+            offset 0
+          ) as local_albums on true
+          left join lateral (
+            select artist.id, artist.name from library.local_artists as artist
+            where artist.id = local_albums.artist_id
+            offset 0
+          ) as owner_artist on true
+          window album as (partition by relation_locations.library_id, relation_locations.album_id)
         )
         select
           album_facts.album_id,
@@ -1680,49 +1702,49 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
           coalesce(
             case
               when regexp_replace(
-                replace(lower(btrim(coalesce(relation_locations.root_path, ''))), chr(92), '/'),
+                replace(lower(btrim(coalesce(album_facts.root_path, ''))), chr(92), '/'),
                      '/+$',
                      ''
                    ) ~ '(^|/)(soundtracks?|ost)$'
                 or regexp_replace(
-                replace(lower(btrim(coalesce(relation_locations.relative_path, ''))), chr(92), '/'),
+                replace(lower(btrim(coalesce(album_facts.relative_path, ''))), chr(92), '/'),
                      '^/+',
                      ''
                    ) ~ '^(soundtracks?|ost)(/|$)'
                 or (
-                nullif(btrim(coalesce(relation_locations.relative_path, '')), '') is null
+                nullif(btrim(coalesce(album_facts.relative_path, '')), '') is null
                  and regexp_replace(
-                    replace(lower(btrim(coalesce(relation_locations.root_path, ''))), chr(92), '/'),
+                    replace(lower(btrim(coalesce(album_facts.root_path, ''))), chr(92), '/'),
                        '/+$',
                        ''
                      ) <> ''
                  and left(
                        replace(
-                    lower(btrim(coalesce(relation_locations.private_path, ''))),
+                    lower(btrim(coalesce(album_facts.private_path, ''))),
                          chr(92),
                          '/'
                        ),
                        char_length(
                          regexp_replace(
-                    replace(lower(btrim(coalesce(relation_locations.root_path, ''))), chr(92), '/'),
+                    replace(lower(btrim(coalesce(album_facts.root_path, ''))), chr(92), '/'),
                            '/+$',
                            ''
                          )
                        ) + 1
                      ) = regexp_replace(
-                    replace(lower(btrim(coalesce(relation_locations.root_path, ''))), chr(92), '/'),
+                    replace(lower(btrim(coalesce(album_facts.root_path, ''))), chr(92), '/'),
                            '/+$',
                            ''
                          ) || '/'
                  and substring(
                        replace(
-                    lower(btrim(coalesce(relation_locations.private_path, ''))),
+                    lower(btrim(coalesce(album_facts.private_path, ''))),
                          chr(92),
                          '/'
                        )
                        from char_length(
                          regexp_replace(
-                    replace(lower(btrim(coalesce(relation_locations.root_path, ''))), chr(92), '/'),
+                    replace(lower(btrim(coalesce(album_facts.root_path, ''))), chr(92), '/'),
                            '/+$',
                            ''
                          )
@@ -1734,16 +1756,13 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
             nullif(album_facts.metadata ->> 'relation_evidence_kind', ''),
             ''
           ) as relation_evidence_kind,
-          relation_locations.track_file_id,
-          relation_locations.library_root_id,
-          relation_locations.root_kind,
-          relation_locations.root_path,
-          relation_locations.relative_path,
-          relation_locations.private_path
+          album_facts.track_file_id,
+          album_facts.library_root_id,
+          album_facts.root_kind,
+          album_facts.root_path,
+          album_facts.relative_path,
+          album_facts.private_path
         from album_facts
-        join relation_locations
-          on relation_locations.library_id = album_facts.library_id
-         and relation_locations.album_id = album_facts.album_id
         union all
         select
           album_facts.album_id,
@@ -1753,119 +1772,27 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
           album_facts.album_is_compilation,
           member_artist.id as member_artist_id,
           member_artist.name as member_artist_name,
-          library.local_album_featured_artists.featured_kind,
+          local_album_featured_artists.featured_kind,
           coalesce(
             album_facts.sole_track_artist_id = member_artist.id,
             false
           ) as member_artist_is_album_wide_track_artist,
           coalesce(
             nullif(
-              library.local_album_featured_artists.metadata ->> 'relation_evidence_kind',
+              local_album_featured_artists.metadata ->> 'relation_evidence_kind',
               ''
             ),
             nullif(album_facts.metadata ->> 'relation_evidence_kind', ''),
             ''
           ) as relation_evidence_kind,
-          relation_locations.track_file_id,
-          relation_locations.library_root_id,
-          relation_locations.root_kind,
-          relation_locations.root_path,
-          relation_locations.relative_path,
-          relation_locations.private_path
+          album_facts.track_file_id,
+          album_facts.library_root_id,
+          album_facts.root_kind,
+          album_facts.root_path,
+          album_facts.relative_path,
+          album_facts.private_path
         from album_facts
-        join library.local_album_featured_artists
-          on library.local_album_featured_artists.library_id = album_facts.library_id
-         and library.local_album_featured_artists.album_id = album_facts.album_id
-        left join library.local_artists as member_artist
-          on member_artist.id = library.local_album_featured_artists.artist_id
-        join relation_locations
-          on relation_locations.library_id = album_facts.library_id
-         and relation_locations.album_id = album_facts.album_id;
-    """
-
-
-    if scoped:
-        # Keyed by the affected albums, with no planner settings: the tracks by the album index in a
-        # materialized fence, then each file, album, owner, featured artist and member by its own key in a
-        # lateral lookup (offset 0 keeps each one a parameterized index lookup). Joins by key only, so the
-        # read never grows with the library, even on tables with no statistics yet (case 55's shape).
-        replacements = (
-            ('live_files as not materialized (', """scoped_tracks as materialized (
-          select library.local_tracks.id
-          from library.local_tracks
-          where library.local_tracks.album_id = any(%(album_ids)s::bigint[])
-        ),
-        live_files as not materialized ("""),
-            ("""            library.local_track_files.id as track_file_id,
-            library.local_track_files.library_root_id,
-            library.library_roots.root_kind,
-            library.library_roots.root_path,
-            library.local_track_files.relative_path,
-            library.local_track_files.private_path
-          from bootstrap_context
-          join library.local_tracks
-            on library.local_tracks.library_id = bootstrap_context.library_id
-          join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
-           and library.local_track_files.scan_cache_stale is false
-          join library.library_roots
-            on library.library_roots.id = library.local_track_files.library_root_id
-           and library.library_roots.library_id = bootstrap_context.library_id""",
-             """            scoped_file.id as track_file_id,
-            scoped_file.library_root_id,
-            library.library_roots.root_kind,
-            library.library_roots.root_path,
-            scoped_file.relative_path,
-            scoped_file.private_path
-          from bootstrap_context
-          join scoped_tracks on true
-          join lateral (
-            select library.local_tracks.* from library.local_tracks
-            where library.local_tracks.id = scoped_tracks.id
-              and library.local_tracks.library_id = bootstrap_context.library_id
-            offset 0
-          ) as local_tracks on true
-          join lateral (
-            select file.id, file.library_root_id, file.relative_path, file.private_path
-            from library.local_track_files as file
-            where file.track_id = local_tracks.id and file.scan_cache_stale is false
-            offset 0
-          ) as scoped_file on true
-          join library.library_roots
-            on library.library_roots.id = scoped_file.library_root_id
-           and library.library_roots.library_id = bootstrap_context.library_id"""),
-            ("""            library.local_tracks.library_id,
-            library.local_tracks.album_id,
-            library.local_tracks.artist_id as track_artist_id,""",
-             """            local_tracks.library_id,
-            local_tracks.album_id,
-            local_tracks.artist_id as track_artist_id,"""),
-            ('where library.local_tracks.album_id is not null',
-             'where local_tracks.album_id = any(%(album_ids)s::bigint[])'),
-            ("""          from album_track_artist_summary
-          join library.local_albums
-            on library.local_albums.library_id = album_track_artist_summary.library_id
-           and library.local_albums.id = album_track_artist_summary.album_id
-          left join library.local_artists as owner_artist
-            on owner_artist.id = library.local_albums.artist_id""",
-             """          from album_track_artist_summary
-          join lateral (
-            select album.* from library.local_albums as album
-            where album.id = album_track_artist_summary.album_id
-              and album.library_id = album_track_artist_summary.library_id
-            offset 0
-          ) as local_albums on true
-          left join lateral (
-            select artist.id, artist.name from library.local_artists as artist
-            where artist.id = local_albums.artist_id
-            offset 0
-          ) as owner_artist on true"""),
-            ("""        join library.local_album_featured_artists
-          on library.local_album_featured_artists.library_id = album_facts.library_id
-         and library.local_album_featured_artists.album_id = album_facts.album_id
-        left join library.local_artists as member_artist
-          on member_artist.id = library.local_album_featured_artists.artist_id""",
-             """        join lateral (
+        join lateral (
           select featured.* from library.local_album_featured_artists as featured
           where featured.library_id = album_facts.library_id and featured.album_id = album_facts.album_id
           offset 0
@@ -1874,20 +1801,41 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
           select artist.id, artist.name from library.local_artists as artist
           where artist.id = local_album_featured_artists.artist_id
           offset 0
-        ) as member_artist on true"""),
+        ) as member_artist on true;
+    """
+    if scoped:
+        # The same read, from the affected albums' tracks: by the album index in a materialized fence, then each
+        # by its own key. It never grows with the library, even on tables with no statistics yet (case 55's shape).
+        replacements = (
+            ("        live_files as not materialized (", """        scoped_tracks as materialized (
+          select library.local_tracks.id
+          from library.local_tracks
+          where library.local_tracks.album_id = any(%(album_ids)s::bigint[])
+        ),
+        live_files as not materialized ("""),
+            ("""          join library.local_tracks
+            on library.local_tracks.library_id = bootstrap_context.library_id
+""", """          join scoped_tracks on true
+          join lateral (
+            select track.* from library.local_tracks as track
+            where track.id = scoped_tracks.id and track.library_id = bootstrap_context.library_id
+            offset 0
+          ) as local_tracks on true
+"""),
+            ("""            library.local_tracks.library_id,
+            library.local_tracks.album_id,
+            library.local_tracks.artist_id as track_artist_id,""", """            local_tracks.library_id,
+            local_tracks.album_id,
+            local_tracks.artist_id as track_artist_id,"""),
+            ("where file.track_id = library.local_tracks.id", "where file.track_id = local_tracks.id"),
+            ("where library.local_tracks.album_id is not null",
+             "where local_tracks.album_id = any(%(album_ids)s::bigint[])"),
         )
         for old, replacement in replacements:
             # Not an assert: python -O strips those, and a missed replacement would read the whole library.
             if sql.count(old) != 1:
                 raise RuntimeError(f"The scoped relation SQL lost a replacement target: {old[:60]!r}")
             sql = sql.replace(old, replacement)
-        # The album and featured-artist columns now come from the keyed lookups' aliases.
-        head, found, select = sql.partition('        album_facts as materialized (')
-        if not found:
-            raise RuntimeError("The scoped relation SQL lost its album_facts section.")
-        select = select.replace('library.local_albums.', 'local_albums.').replace(
-            'library.local_album_featured_artists.', 'local_album_featured_artists.')
-        sql = head + '        album_facts as materialized (' + select
     return sql
 
 

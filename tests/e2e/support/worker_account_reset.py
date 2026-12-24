@@ -21,7 +21,8 @@ the test deleted, still shows as a write.
 
 CLI (the fixture's child process): ``--mode=capture --table=<name>...`` prints the capture as JSON;
 ``--mode=restore`` reads that capture, unchanged, on stdin and prints the rows it deleted, inserted
-and updated per table. The database URL comes from ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL and is
+and updated per table; ``--mode=set-layout`` reads {client profile: preferences} on stdin and makes the
+worker account's layout rows exactly those (a cut performance piece's starting rows). The database URL comes from ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL and is
 never printed.
 """
 
@@ -156,9 +157,29 @@ def restore(connection: Any, snapshot: str) -> dict[str, dict[str, int]]:
     return counts
 
 
+LAYOUT_TABLE = "app.user_client_layout_preferences"
+
+
+def set_layout(connection: Any, profiles: dict[str, dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Makes the worker account's layout rows exactly ``profiles`` (client profile -> preferences): a piece
+    of a cut performance target starts from the rows its first group finds when the target runs uncut. A
+    restore of the current capture with those rows in place of the layout rows, so it writes only what
+    differs; a row kept as it is keeps its updated_at."""
+    document = json.loads(capture(connection, [LAYOUT_TABLE]))
+    account_id = document["account_id"]
+    current = {row["client_profile"]: row for row in document["rows"][LAYOUT_TABLE]}
+    now = _cursor(connection).execute("select now()::text").fetchone()[0]
+    document["rows"][LAYOUT_TABLE] = [
+        current[profile] if profile in current and current[profile]["preferences"] == preferences else
+        {"account_id": account_id, "client_profile": profile, "preferences": preferences, "updated_at": now}
+        for profile, preferences in profiles.items()
+    ]
+    return restore(connection, json.dumps(document))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=("capture", "restore"), required=True)
+    parser.add_argument("--mode", choices=("capture", "restore", "set-layout"), required=True)
     parser.add_argument("--table", action="append", default=[])
     args = parser.parse_args(argv)
     url = os.environ.get("ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL", "").strip()
@@ -172,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode == "capture":
                 sys.stdout.write(capture(connection, args.table) + "\n")
                 return 0
-            result = restore(connection, sys.stdin.read())
+            stdin = sys.stdin.read()
+            result = set_layout(connection, json.loads(stdin)) if args.mode == "set-layout" else restore(connection, stdin)
     except (psycopg.Error, RuntimeError, ValueError) as error:
         # Never the URL: only the error class, and the message of the reset's own refusals.
         detail = "" if isinstance(error, psycopg.Error) else f": {error}"

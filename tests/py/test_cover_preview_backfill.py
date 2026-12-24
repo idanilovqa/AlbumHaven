@@ -439,6 +439,7 @@ def test_repeated_unrevisioned_backfill_records_only_policy_destination(tmp_path
     class Inventory:
         def record_inventory(self, **row):
             recorded.append(row)
+            return {"move_pending": False}
 
     inventory = Inventory()
     connection = _Connection([{"cover_path": str(source), "cover_revision": None}])

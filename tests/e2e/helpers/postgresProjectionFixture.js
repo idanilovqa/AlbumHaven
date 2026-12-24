@@ -71,7 +71,7 @@ select count(*) from removed;
 `;
 
 // One statement on the case's own isolated database (setup only); returns psql's single-value output.
-async function runIsolatedSetupStatement(statement, options = {}) {
+export async function runIsolatedSetupStatement(statement, options = {}) {
   const env = options.env || process.env;
   const connection = resolveIsolatedE2ESetupConnection(env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
   const childEnv = { ...env, PGCLIENTENCODING: 'UTF8' };

@@ -260,7 +260,7 @@ def test_preview_relocation_contract_moves_each_claimed_batch_with_fixed_work_at
         class Repository:
             state = {"operation_id": "move-1", "operation_state": "running"}
 
-            def load(self):
+            def load_state(self):
                 return dict(self.state)
 
             def operation_lock(self):
@@ -304,6 +304,70 @@ def test_preview_relocation_contract_moves_each_claimed_batch_with_fixed_work_at
         run=run,
         budgets={"filesystem_enumerations": 0, "stat_calls": 140, "open_calls": 40, "media_parses": 0},
         growth=("open_calls", 0),
+    )
+
+
+def test_preview_recorder_contract_writes_each_queued_preview_once_with_fixed_work_at_queue_capacity(tmp_path, monkeypatch):
+    from music_app.services.generated_preview_storage import record_generated_preview
+    from music_app.services.generated_preview_storage_postgres import PostgresGeneratedPreviewStorageRepository
+    from music_app.services.preview_inventory_recorder import QUEUE_CAPACITY, PreviewInventoryRecorder
+
+    def run(preview_count: int) -> OperationCounts:
+        source = tmp_path / "music" / "Album" / "cover.jpg"
+        previews = [
+            source.parent / ".album-haven" / f"{preview_count}" / "v1" / "cover_variants" / "ab" / f"{index:04d}.jpg"
+            for index in range(preview_count)
+        ]
+        previews[0].parent.mkdir(parents=True)
+        for preview in previews:
+            preview.write_bytes(b"preview")
+        counts = OperationCounts()
+        per_row: list[dict[str, float]] = []  # counts when each write starts
+
+        class Connection:
+            def __enter__(self):
+                counts.pool_leases += 1
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def execute(self, _sql, _params=None):
+                counts.sql_statements += 1
+                counts.affected_rows += 1
+                return _Rows([{"id": 1, "move_pending": False}])
+
+        repository = PostgresGeneratedPreviewStorageRepository(
+            {"ALBUM_HAVEN_APP_DATABASE_URL": _DATABASE_URL}, connect=lambda *_args, **_kwargs: Connection(),
+        )
+
+        def write(source_path, preview_path):
+            per_row.append(asdict(counts))
+            record_generated_preview(repository, source_path, preview_path)
+
+        recorder = PreviewInventoryRecorder(write)
+        recorder._thread = threading.current_thread()  # this test runs the loop itself, once everything is queued
+        for _request in range(3):  # every cover is asked for three times
+            for preview in previews:
+                recorder(source, preview)
+        recorder._stopping = True
+        with count_filesystem_and_media(monkeypatch, counts):
+            recorder._run()
+        per_row.append(asdict(counts))
+        assert len(per_row) - 1 == counts.affected_rows == preview_count
+        deltas = [
+            {metric: after[metric] - before[metric] for metric in before}
+            for before, after in zip(per_row, per_row[1:])
+        ]
+        return OperationCounts(**max(deltas, key=lambda delta: (delta["sql_statements"], delta["stat_calls"])))
+
+    measure_scale_pair(
+        interaction_id="py:services/preview_inventory_recorder.py#PreviewInventoryRecorder._run",
+        small=1,
+        large=QUEUE_CAPACITY,
+        run=run,
+        budgets={"sql_statements": 1, "pool_leases": 1, "filesystem_enumerations": 0, "stat_calls": 1, "open_calls": 1, "media_parses": 0},
+        growth=("sql_statements", 0),
     )
 
 

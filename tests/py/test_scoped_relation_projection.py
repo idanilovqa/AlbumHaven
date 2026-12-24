@@ -87,7 +87,7 @@ def test_scoped_publication_rejects_concurrent_legacy_generation_changes(
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: publications.append(kwargs))
     # No membership baseline: the generation and its owner come from the state row read below.
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: True)
 
     class Cursor:
@@ -629,7 +629,7 @@ def test_scoped_publication_patches_each_header_and_only_the_owner_catches_one_b
                         lambda _connection, library_id, generation, ids, keys: logged.append((generation, ids, keys)))
     monkeypatch.setattr(gallery, 'patch_gallery_membership_in_transaction',
                         lambda *args, **kwargs: exact.append(kwargs))
-    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection: None)
+    monkeypatch.setattr(gallery, 'gallery_membership_baseline', lambda _connection, **_kwargs: None)
     monkeypatch.setattr(gallery, 'gallery_membership_baseline_ready', lambda *args, **kwargs: False)
     monkeypatch.setattr(gallery, 'gallery_membership_headers_behind', lambda *args, **kwargs: True)
     monkeypatch.setattr(gallery, 'patch_membership_per_header_in_transaction',

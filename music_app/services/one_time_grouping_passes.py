@@ -149,10 +149,14 @@ class GroupingPasses:
         self._thread: threading.Thread | None = None
 
     def _connection(self):
-        from music_app.services.postgres_connections import leased_connection
+        from music_app.services.postgres_connections import MAINTENANCE_WORKLOAD, leased_connection
 
-        # One connection for the run: every batch commits on it, and takes only transaction locks.
-        return (self._connect or leased_connection)(str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or ""))
+        database_url = str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")
+        if self._connect is not None:
+            return self._connect(database_url)
+        # One connection for the run, from the maintenance pool: every batch commits on it, and takes only
+        # transaction locks.
+        return leased_connection(database_url, workload=MAINTENANCE_WORKLOAD)
 
     def start(self) -> None:
         if not _enabled(self._config) or not str(self._config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():

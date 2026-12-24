@@ -398,3 +398,18 @@ test('--plan <run> --job <name> also replays one planned functional job exactly:
   // Only a replay passes -Plan and -PlanJob, so a ref whose gate runner predates them still takes the others.
   assert.match(workflow, /if \(\$env:PLAN_JOB\) \{ \$selection\.Plan = \$env:REPLAYED_PLAN; \$selection\.PlanJob = \$env:PLAN_JOB \}/);
 });
+
+// A failed update case must leave its evidence: the script writes its logs to UPDATE_E2E_REPORTS, and only that folder
+// is uploaded (update-e2e/ also holds the two APKs).
+test('the android-update job keeps the update E2E\'s reports, and only them, also when a repetition fails', () => {
+  const job = workflow.replace(/\r\n/g, '\n').split('\n  android-update:\n')[1];
+  const steps = job.split(/\n(?= {6}- )/);
+  const repeat = steps.find((step) => step.includes('name: Repeat the in-app update E2E on an API 36 emulator'));
+  assert.match(repeat, /\n {10}UPDATE_E2E_REPORTS: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  const upload = steps.find((step) => step.includes("name: Upload the update E2E's reports"));
+  assert.ok(upload, 'the job uploads the reports');
+  assert.ok(steps.indexOf(upload) > steps.findIndex((step) => step.includes('name: Report each repetition')));
+  assert.match(upload, /\n {8}if: \$\{\{ always\(\) \}\}\n/);
+  assert.match(upload, /\n {10}path: \$\{\{ runner\.temp \}\}\/update-e2e\/reports\n/);
+  assert.equal(upload.match(/update-e2e/g).length, 1);
+});

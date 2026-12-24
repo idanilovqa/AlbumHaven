@@ -459,6 +459,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           REPEAT: ${{ inputs.repeat }}
+          UPDATE_E2E_REPORTS: ${{ runner.temp }}/update-e2e/reports
         with:
           api-level: 36
           target: google_apis
@@ -488,3 +489,13 @@ jobs:
             if [ "$result" != passed ]; then failed=$((failed + 1)); echo "::error::android-update repetition $i of $REPEAT: $result"; fi
           done
           if [ "$failed" -gt 0 ]; then echo "$failed of $REPEAT repetitions failed"; exit 1; fi
+
+      # A failed case's evidence: the script's own logs for it, nothing else of update-e2e/ (the APKs sit there too).
+      - name: Upload the update E2E's reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-gate-android-update-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/update-e2e/reports
+          if-no-files-found: ignore
+          retention-days: 14

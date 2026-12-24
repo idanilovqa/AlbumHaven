@@ -24,6 +24,37 @@ ALBUM = "Saved Album"
 
 @pytest.fixture
 def library(watcher_repair_inventory):
+    yield from _library(watcher_repair_inventory, numbered=False)
+
+
+@pytest.fixture
+def numbered_library(watcher_repair_inventory):
+    """``library`` with its tracks numbered 1, 2 and 3, so a blank-Album track has numbered neighbours and keeps
+    its album (infer_blank_album_membership); ``library``'s tracks all carry the entry default, 1."""
+    yield from _library(watcher_repair_inventory, numbered=True)
+
+
+def test_live_an_edited_track_loads_its_folder_and_disc_subfolders_only(watcher_repair_inventory):
+    """The sibling load of an edit: the edited file's own folder and that folder's disc subfolders, nothing
+    else. The folder name carries characters special to a pattern, a neighbour shares its name as a prefix,
+    and the other root holds the same relative folder."""
+    fixture = watcher_repair_inventory
+    folder = "Owner/Rain [Live] (a+b)"
+    inside = [f"{folder}/01.flac", f"{folder}/02.flac", f"{folder}/CD 2/01.flac", f"{folder}/disc-3/01.flac"]
+    outside = [f"{folder}/Scans/01.flac", f"{folder}/CD 2/Deep/01.flac", f"{folder} Extra/01.flac",
+               f"{folder}0/01.flac", "Owner/Rain L (aab)/01.flac", "Owner/Other/CD 2/01.flac"]
+    entries = {relative: fixture.entry(relative, album="Rain") for relative in inside + outside}
+    other_root = fixture.entry(f"{folder}/01.flac", root=1, album="Rain")
+    fixture.seed(*entries.values(), other_root)
+
+    loaded = fixture.adapter.load_file_entries({entries[inside[0]]["path"]}, include_siblings=True)
+
+    assert set(loaded) == {entries[relative]["path"] for relative in inside}
+    from_disc = fixture.adapter.load_file_entries({entries[inside[2]]["path"]}, include_siblings=True)
+    assert set(from_disc) == set(loaded)
+
+
+def _library(watcher_repair_inventory, *, numbered):
     """The save leases from the app's connection pool, as production's adapter does, so the drain it queues
     inherits pooled connections, not a fresh connection per call. R4 polls over one connection opened here,
     before any save, so neither a connection opened after the commit nor one per poll counts as gap
@@ -34,6 +65,9 @@ def library(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     fixture.adapter = PostgresScanCacheAdapter(fixture.config)
     fixture.tracks = [fixture.entry(f"Owner/{ALBUM}/{number:02}.flac", album=ALBUM) for number in (1, 2, 3)]
+    if numbered:
+        for number, track in enumerate(fixture.tracks, start=1):
+            track["track_number"] = number
     fixture.seed(*fixture.tracks)
     with isolatedPostgres._connect(fixture.setup_url) as poll_connection:
         poll_connection.autocommit = True
@@ -116,6 +150,20 @@ def _rename(fixture, title, *, adapter=None):
     adapter.validate_structural_tag_edit(**options)
     result = adapter.persist_structural_tag_edit(**options)
     fixture.tracks = list(updated.values())
+    return result
+
+
+def _joint_artist(fixture, guest, *, adapter=None):
+    """A structural artist edit of the album's first track to a joint credit led by its own artist."""
+    adapter = adapter or fixture.adapter
+    track = fixture.tracks[0]
+    previous = {track["path"]: dict(track)}
+    updated = {track["path"]: {**track, "artist": f"Owner feat. {guest}"}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"artist"})
+    adapter.validate_structural_tag_edit(**options)
+    result = adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = [updated[track["path"]], *fixture.tracks[1:]]
     return result
 
 
@@ -313,6 +361,210 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
+STATISTICS_STATES = {"never-analysed": False, "inventory-analysed": True, "all-analysed": "all"}
+STATISTICS_PARAMETERS = pytest.mark.parametrize(
+    "analysed", list(STATISTICS_STATES.values()), ids=list(STATISTICS_STATES))
+
+
+@STATISTICS_PARAMETERS
+def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(library, analysed, monkeypatch):
+    """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
+    the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
+    fixture = library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    if not analysed:
+        _set_statistics(fixture, analysed=False)
+
+    small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
+    _seed_albums(fixture, 2000, analyse=analysed)
+    large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
+    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
+    largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
+
+    print("joint artist save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 albums:",
+          small, large, largest)
+    assert small[0] == large[0] == largest[0], (
+        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
+    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
+    if not analysed:
+        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
+            f"The save's rows read grew with the library: {small} vs {large}.")
+
+
+def _component_sizes(monkeypatch):
+    """The album count of every relation component a save or its drain loads, in call order."""
+    from music_app.services import scoped_relation_projection as scoped
+
+    sizes = []
+    load = scoped._load_affected_component
+
+    def counted_load(*args, **kwargs):
+        result = load(*args, **kwargs)
+        sizes.append(len(result[0]))
+        return result
+
+    monkeypatch.setattr(scoped, "_load_affected_component", counted_load)
+    return sizes
+
+
+def _blank_album_joint_artist(fixture, guest, *, adapter=None):
+    """(d)'s edit: the album's second track gets a blank Album and a joint credit led by its own artist; its
+    siblings keep it in the album. The first track, which the seeder clones, stays as seeded."""
+    adapter = adapter or fixture.adapter
+    track = fixture.tracks[1]
+    previous = {track["path"]: dict(track)}
+    updated = {track["path"]: {**track, "album": "", "artist": f"Owner feat. {guest}"}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"artist"} | ({"album"} if track["album"] else set()))
+    adapter.validate_structural_tag_edit(**options)
+    result = adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = [fixture.tracks[0], updated[track["path"]], *fixture.tracks[2:]]
+    return result
+
+
+def _restore_blank_album_track(fixture):
+    """Unmeasured: the second track gets its Album and own artist back, so the next measured save is again the
+    same blank-Album edit, not an artist edit of a track already blank."""
+    track = fixture.tracks[1]
+    previous = {track["path"]: dict(track)}
+    updated = {track["path"]: {**track, "album": ALBUM, "artist": "Owner"}}
+    options = dict(changed_paths=set(previous), previous_file_entries=previous, updated_file_entries=updated,
+                   changed_field_names={"album", "artist"})
+    fixture.adapter.validate_structural_tag_edit(**options)
+    fixture.adapter.persist_structural_tag_edit(**options)
+    fixture.tracks = [fixture.tracks[0], updated[track["path"]], *fixture.tracks[2:]]
+
+
+def _assert_blank_album_track_saved(fixture, guest):
+    """The edited track stores the blank Album and its new artist, and stays in the saved album."""
+    track = fixture.tracks[1]
+    row = _rows(fixture, """
+        select albums.title, files.metadata #>> '{scan_cache,file_entry,album}' as album,
+               files.metadata #>> '{scan_cache,file_entry,artist}' as artist
+        from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+        join library.local_albums albums on albums.id = tracks.album_id where files.private_path = %s""",
+        (track["path"],))[0]
+    assert dict(row) == {"title": ALBUM, "album": "", "artist": f"Owner feat. {guest}"}, row
+
+
+def test_live_a_blank_album_save_leaves_a_stale_file_row_alone(numbered_library, monkeypatch):
+    """A path's one file row (paths are unique) that is stale is not an edit's file: the save is refused, the
+    refusal names that path for the readable message, and neither the row nor its track changes."""
+    from music_app.services.scan_cache_persistence import StructuralTagEditTracksNotCurrent
+
+    fixture = numbered_library
+    _hold_background_owners(monkeypatch)
+    path = fixture.tracks[1]["path"]
+    stored = """select files.metadata as file, tracks.metadata as track, tracks.album_id, tracks.artist_id
+                from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+                where files.private_path = %s"""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        # The flag is generated from the stored scan-cache state.
+        connection.execute("""update library.local_track_files
+            set metadata = jsonb_set(metadata, '{scan_cache,stale}', 'true') where private_path = %s""", (path,))
+        assert connection.execute("select scan_cache_stale from library.local_track_files where private_path = %s",
+                                  (path,)).fetchone()["scan_cache_stale"] is True
+    before = _rows(fixture, stored, (path,))
+
+    with pytest.raises(StructuralTagEditTracksNotCurrent) as refused:
+        _blank_album_joint_artist(fixture, "Wick Guest")
+
+    assert refused.value.paths == [path]
+    assert _rows(fixture, stored, (path,)) == before
+
+
+def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_track(library, monkeypatch):
+    """A blank Album on a track whose siblings all carry the same number gives no sibling evidence (the owner's
+    rule, infer_blank_album_membership): the save leaves it loose, as a complete build would. Its entry keeps the
+    edit, and the album keeps its other tracks."""
+    fixture = library
+    _hold_background_owners(monkeypatch)
+    edited = fixture.tracks[1]["path"]
+    _blank_album_joint_artist(fixture, "Wick Guest")
+    rows = {row["private_path"]: dict(row) for row in _rows(fixture, """
+        select files.private_path, tracks.album_id, albums.title,
+               files.metadata #>> '{scan_cache,file_entry,album}' as album,
+               files.metadata #>> '{scan_cache,file_entry,artist}' as artist
+        from library.local_track_files files join library.local_tracks tracks on tracks.id = files.track_id
+        left join library.local_albums albums on albums.id = tracks.album_id""")}
+    loose = rows.pop(edited)
+    assert (loose["album_id"], loose["album"], loose["artist"]) == (None, "", "Owner feat. Wick Guest"), loose
+    assert {(row["title"], row["album"], row["artist"]) for row in rows.values()} == {(ALBUM, ALBUM, "Owner")}, rows
+    assert len(rows) == 2, rows
+
+
+@STATISTICS_PARAMETERS
+def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
+        numbered_library, analysed, monkeypatch):
+    """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
+    same and the rows read stay flat from 1 to 6,001 albums."""
+    fixture = numbered_library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    if not analysed:
+        _set_statistics(fixture, analysed=False)
+
+    small = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(fixture, "Wick Guest")
+    _restore_blank_album_track(fixture)
+    _seed_albums(fixture, 2000, analyse=analysed)
+    large = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(fixture, "Ember Guest")
+    _restore_blank_album_track(fixture)
+    _seed_albums(fixture, 4000, tag="more", analyse=analysed)
+    largest = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_blank_album_joint_artist)
+    _assert_blank_album_track_saved(fixture, "Lamp Guest")
+
+    print("blank album joint artist save, (statements, rows read, seconds, per table) at 1, 2,001 and 6,001 "
+          "albums:", small, large, largest)
+    assert small[0] == large[0] == largest[0], (
+        f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
+    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 2,001 to 6,001 albums: {large} vs {largest}.")
+    if not analysed:
+        assert large[1] - small[1] <= SIZE_GROWTH_ROWS, (
+            f"The save's rows read grew with the library: {small} vs {large}.")
+
+
+@STATISTICS_PARAMETERS
+def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
+    """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those 200 albums, at
+    a small constant per album, and the same whether the library around them holds 1,000 or 6,001 albums."""
+    fixture = library
+    _hold_background_owners(monkeypatch)
+    adapter, counted = _counting_adapter(fixture)
+    components = _component_sizes(monkeypatch)
+    if not analysed:
+        _set_statistics(fixture, analysed=False)
+    _seed_albums(fixture, 800, tag="unrelated", analyse=analysed)
+    _seed_albums(fixture, 19, tag="family", own_artist=False, analyse=analysed)
+    components.clear()
+    twenty = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
+    read = {"twenty": max(components, default=0)}
+    _seed_albums(fixture, 180, tag="relatives", own_artist=False, analyse=analysed)
+    components.clear()
+    two_hundred = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
+    read["two_hundred"] = max(components, default=0)
+    _seed_albums(fixture, 5001, tag="more", analyse=analysed)
+    components.clear()
+    in_6001 = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
+    read["in_6001"] = max(components, default=0)
+    # The artist's albums are what the save read: the bound below measures them, not an empty component.
+    assert read == {"twenty": 20, "two_hundred": 200, "in_6001": 200}, f"The save's relation component: {read}."
+
+    per_album = (two_hundred[1] - twenty[1]) / 180
+    print("joint artist save, (statements, rows read, seconds, per table) at 20 of 820, 200 of 1,000 and 200 of "
+          "6,001 albums:", twenty, two_hundred, in_6001, f"rows per added album of the artist={per_album:.1f}")
+    assert twenty[0] == two_hundred[0] == in_6001[0], (
+        f"The save's statements grew: {twenty[0]}, {two_hundred[0]}, {in_6001[0]}.")
+    assert per_album <= COMPONENT_ROWS_PER_ALBUM, (
+        f"The artist's albums cost {per_album:.1f} rows each: {twenty} vs {two_hundred}.")
+    assert in_6001[1] - two_hundred[1] <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew with the library around the artist: {two_hundred} vs {in_6001}.")
+
+
 # (e) 6.5: a save reads its album's relation component (every album of the same artist). That is affected-set
 # work: it grows with that artist's albums at a small constant per album, never with the library. The
 # unrelated library is the same 500 one-artist albums in both measurements.
@@ -405,13 +657,13 @@ def _counting_adapter(fixture):
     return adapter, counted
 
 
-def _measure_save(fixture, title, adapter, counted):
-    """(statements, rows read, seconds, rows read per table) for one album rename and the journal owner's
-    drain it queues (the gallery shows a non-artist edit when that drain runs), both on counted connections."""
+def _measure_save(fixture, title, adapter, counted, *, edit=None):
+    """(statements, rows read, seconds, rows read per table) for one save (an album rename unless ``edit``
+    says otherwise) and the journal owner's drain it queues, both on counted connections."""
     counted.clear()
     before = _rows_read(fixture)
     began = time.perf_counter()
-    _rename(fixture, title, adapter=adapter)
+    (edit or _rename)(fixture, title, adapter=adapter)
     from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
     ensure_pending_relation_projection_ready(fixture.config, connect=adapter._connect)
     seconds = round(time.perf_counter() - began, 3)
@@ -455,7 +707,14 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
     rows, every column but the identity and generated ones read from the catalog. Each clone has its own
     key, title and folder that share no prefix with the saved album's, so (d) measures the save and not a
     lookup that matches clones by prefix. ``tag`` keeps each batch apart; ``own_artist=False`` keeps the
-    saved album's artist (its relation component, which (e) measures) but still its own folder."""
+    saved album's artist (its relation component, which (e) measures) but still its own folder.
+
+    Every artist a clone names is its own (or, with ``own_artist=False``, the saved album's owner): its file
+    entry's artist fields and its album's artist lists; its file entry's album and path are its own too. A
+    clone never copies the tags an earlier save left on the source track, so a guest edited in before the seed
+    is not on every clone, and a read by the edited names meets the saved album's component, not the library.
+    _assert_clones_name_only_themselves checks that after every seed. ``analyse`` True analyses the inventory
+    tables, leaving the relation tables as a rebuild does; "all" analyses those too (production's daily state)."""
     artist_name = f"'{tag} artist ' || n"
     album_title = f"'{tag} album ' || n"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -463,6 +722,10 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
             """select files.id as file_id, tracks.id as track_id, tracks.album_id from library.local_track_files files
                join library.local_tracks tracks on tracks.id = files.track_id where files.private_path = %s""",
             (fixture.tracks[0]["path"],)).fetchone()
+        owner_name = """(select owner.name from library.local_artists owner
+            where owner.id = (select artist_id from library.local_albums where id = %(album)s))"""
+        clone_artist = artist_name if own_artist else owner_name
+        forbidden = _saved_album_names(connection, source["album_id"], keep_owner=not own_artist)
         if own_artist:
             clone = {"artist_key": artist_name, "name": artist_name}
             artists = _catalog_columns(connection, "local_artists")
@@ -479,9 +742,8 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
         if own_artist:
             clone["artist_id"] = f"""(select bulk.id from library.local_artists bulk
                 where bulk.library_id = source.library_id and bulk.artist_key = {artist_name})"""
-            clone["metadata"] = f"""case when source.metadata ? 'album_artist'
-                then jsonb_set(source.metadata, '{{album_artist}}', to_jsonb({artist_name}))
-                else source.metadata end"""
+        clone["metadata"] = _with_own_artist("source.metadata", clone_artist,
+                                             replaced=("album_artist",), listed=("artists",), emptied=("featured_artists",))
         albums = _catalog_columns(connection, "local_albums")
         connection.execute(
             f"""insert into library.local_albums ({", ".join(albums)})
@@ -505,8 +767,13 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
             moved = f"replace(replace({{path}}, {folder}), 'Owner', '{tag} artist ' || n)"
         else:
             moved = f"replace({{path}}, {folder})"
+        entry = (_with_own_artist("source.metadata #> '{scan_cache,file_entry}'", clone_artist,
+                                  replaced=("artist", "album_artist"), listed=("artists", "album_artists"))
+                 + f" || jsonb_build_object('album', {album_title}, 'path', {moved.format(path='source.private_path')})")
         clone = {"track_id": "tracks.id", "private_path": moved.format(path="source.private_path"),
-                 "relative_path": moved.format(path="source.relative_path")}
+                 "relative_path": moved.format(path="source.relative_path"),
+                 "metadata": f"""case when source.metadata #> '{{scan_cache,file_entry}}' is null then source.metadata
+                     else jsonb_set(source.metadata, '{{scan_cache,file_entry}}', {entry}) end"""}
         files = _catalog_columns(connection, "local_track_files")
         connection.execute(
             f"""insert into library.local_track_files ({", ".join(files)})
@@ -515,10 +782,93 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
                 join library.local_tracks tracks on tracks.library_id = (
                   select library_id from library.local_tracks where id = source.track_id)
                  and tracks.track_key = {track_key}
-                where source.id = %(file)s""", {"count": count, "file": source["file_id"]})
+                where source.id = %(file)s""", {"count": count, "file": source["file_id"], "album": source["album_id"]})
     if analyse:
         _vacuum_and_analyse(fixture)
     _finish_live_reconciliation(fixture.config)
+    if analyse == "all":
+        _analyse_relation_tables(fixture)
+    _assert_clones_name_only_themselves(fixture, tag, count, forbidden)
+
+
+RELATION_TABLES = ("library.local_relation_album_facts", "library.local_relation_projection_entries",
+                   "library.local_relation_compatibility_entries")
+
+
+def _analyse_relation_tables(fixture):
+    """Production's daily state: autovacuum has analysed the relation tables too, not only the inventory. Without
+    it the reconciliation has just filled them, as after a rebuild."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze " + ", ".join(RELATION_TABLES))
+
+
+def _saved_album_names(connection, album_id, *, keep_owner):
+    """Every artist name the saved album carries now (its owner, its tracks' artists, its credited artists) and
+    each part of a joint one: what no clone may name. ``keep_owner`` leaves out the owner itself, whom the
+    clones of its own component name."""
+    rows = connection.execute("""
+        select owner.name as name, true as is_owner from library.local_albums albums
+        join library.local_artists owner on owner.id = albums.artist_id where albums.id = %(album)s
+        union select artist.name, false from library.local_tracks tracks
+        join library.local_artists artist on artist.id = tracks.artist_id where tracks.album_id = %(album)s
+        union select files.metadata #>> '{scan_cache,file_entry,artist}', false from library.local_track_files files
+        join library.local_tracks tracks on tracks.id = files.track_id where tracks.album_id = %(album)s
+        union select artist.name, false from library.local_album_featured_artists credit
+        join library.local_artists artist on artist.id = credit.artist_id where credit.album_id = %(album)s""",
+        {"album": album_id}).fetchall()
+    owner = {row["name"] for row in rows if row["is_owner"]}
+    names = {part.strip() for row in rows if row["name"] for part in row["name"].split(" feat. ")}
+    return sorted(name for name in names if name and not (keep_owner and name in owner))
+
+
+def _assert_clones_name_only_themselves(fixture, tag, count, forbidden):
+    """The seed's clones exist, and none names a ``forbidden`` artist (the saved album's) in its file entry, its
+    album row, its credits or its relation facts and entries, nor carries the saved album's title or a path but
+    its own in its file entry: a field copied from the source is caught here, not by a void measurement."""
+    patterns = [f"%{name}%" for name in forbidden]
+    keys = [f"%{name.casefold()}%" for name in forbidden]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        found = connection.execute("""
+            with clones as (select albums.id, albums.title, albums.metadata from library.local_albums albums
+                            where albums.title like %(titles)s),
+            files as (select clones.id as album_id, clones.title, files.private_path,
+                             files.metadata #> '{scan_cache,file_entry}' as entry
+                      from clones join library.local_tracks tracks on tracks.album_id = clones.id
+                      join library.local_track_files files on files.track_id = tracks.id)
+            select (select count(*) from clones) as clones,
+              (select count(*) from files where concat_ws(' ', entry ->> 'artist', entry ->> 'album_artist',
+                   entry -> 'artists', entry -> 'album_artists') ilike any(%(patterns)s::text[])) as file_artists,
+              (select count(*) from files where entry ->> 'album' is distinct from title
+                   or entry ->> 'path' is distinct from private_path) as file_album_or_path,
+              (select count(*) from clones where concat_ws(' ', metadata ->> 'album_artist', metadata -> 'artists',
+                   metadata -> 'featured_artists') ilike any(%(patterns)s::text[])) as album_artists,
+              (select count(*) from library.local_album_featured_artists credit
+                   join library.local_artists artist on artist.id = credit.artist_id
+                   where credit.album_id in (select id from clones) and artist.name ilike any(%(patterns)s::text[])) as credits,
+              (select count(*) from library.local_relation_album_facts facts
+                   where facts.album_id in (select id from clones)
+                     and exists (select from unnest(facts.connection_keys) key
+                                 where key like 'artist:%%' and key ilike any(%(keys)s::text[]))) as relation_facts""",
+            {"titles": f"{tag} album %", "patterns": patterns, "keys": keys}).fetchone()
+        clone_names = [f"{tag} artist {n}" for n in range(1, count + 1)]
+        entries = {table: connection.execute(f"""
+            select count(*) as n from library.{table} entry, unnest(entry.artist_names) clone_name
+            where clone_name = any(%(clones)s::text[]) and array_to_string(entry.artist_names, ' ') ilike any(%(patterns)s::text[])""",
+            {"clones": clone_names, "patterns": patterns}).fetchone()["n"]
+            for table in ("local_relation_projection_entries", "local_relation_compatibility_entries")}
+    found = {**dict(found), **entries}
+    assert found.pop("clones") == count, f"The seed {tag!r} made no {count} albums: {found}."
+    assert not any(found.values()), f"The seed {tag!r} copied the saved album's names or fields: {found}."
+
+
+def _with_own_artist(document, name, *, replaced=(), listed=(), emptied=()):
+    """SQL for ``document`` (a jsonb expression) with each key it has among ``replaced`` set to ``name``, among
+    ``listed`` to [name] and among ``emptied`` to []: keys it lacks stay absent, so the shape is the source's."""
+    parts = [f"case when {document} ? '{key}' then jsonb_build_object('{key}', {value}) else '{{}}'::jsonb end"
+             for keys, value in ((replaced, f"to_jsonb({name})"), (listed, f"jsonb_build_array({name})"),
+                                 (emptied, "'[]'::jsonb"))
+             for key in keys]
+    return " || ".join([f"coalesce({document}, '{{}}'::jsonb)", *parts])
 
 
 def _vacuum_and_analyse(fixture):

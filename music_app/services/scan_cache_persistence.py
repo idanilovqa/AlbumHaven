@@ -317,6 +317,26 @@ class ScanCacheInventorySuperseded(ScanCachePublicationSuperseded):
     """A watcher or tag edit published files while the full scan was prepared."""
 
 
+class StructuralTagEditTracksNotCurrent(RuntimeError):
+    """Changed paths the library holds no current file row for: the edit is refused before anything is written."""
+
+    def __init__(self, paths: Iterable[str]):
+        super().__init__("Structural tag persistence must resolve every changed path.")
+        self.paths = sorted(paths)
+
+
+def _raise_unresolved_changed_paths(connection: Any, changed_paths: list[str]) -> None:
+    """Refuse a validated edit whose paths did not all resolve, naming the paths without a current file row
+    (one keyed read, on the refusal only)."""
+    current = {str(_row_mapping(row).get("private_path") or "") for row in connection.execute(
+        """select private_path from library.local_track_files
+           where private_path = any(%s::text[]) and scan_cache_stale is false""", (changed_paths,)).fetchall()}
+    not_current = set(changed_paths) - current
+    if not_current:
+        raise StructuralTagEditTracksNotCurrent(not_current)
+    raise RuntimeError("Structural tag persistence must resolve every changed path.")
+
+
 class StructuralTagEditDestinationConflict(RuntimeError):
     """Raised when a structural tag edit would collide with another album."""
 
@@ -2905,8 +2925,10 @@ class PostgresScanCacheAdapter:
                         "Targeted inventory tag persistence did not update every selected file."
                     )
                 with persistence_stage("album_metadata_refresh"):
+                    # A blank-Album track its siblings keep gets its artist split like any album track.
                     _refresh_edited_album_metadata(connection, self._build_albums,
-                        [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
+                        [str(entry.get("path") or path) for path, entry in updated_entries.items()],
+                        normalized_changed_fields, credit_tracks=detached_media_edit)
                 committed_relation_state = _patch_structural_relation_projection(
                     connection, config=self._config, previous_entries=previous_entries,
                     updated_entries=updated_entries, source_album_vacated=False,
@@ -3215,7 +3237,8 @@ class PostgresScanCacheAdapter:
                 )
             with persistence_stage("album_metadata_refresh"):
                 _refresh_edited_album_metadata(connection, self._build_albums,
-                    [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields)
+                    [str(entry.get("path") or path) for path, entry in updated_entries.items()], normalized_changed_fields,
+                    credit_tracks=True)
             # Staying in the same album must preserve distinct disc/track covers.
             if destination_album_id and destination_album_id != source_album_id:
                 with persistence_stage("cover_entry_sync"):
@@ -3447,7 +3470,7 @@ class PostgresScanCacheAdapter:
             source_album_count = int(result.get("source_album_count") or 0)
             source_album_track_file_count = int(result.get("source_album_track_file_count") or 0)
             if input_path_count != len(normalized_paths) or resolved_path_count != input_path_count:
-                raise RuntimeError("Structural tag persistence must resolve every changed path.")
+                _raise_unresolved_changed_paths(connection, normalized_paths)
             if not restores_blank_album and (
                 source_album_count > 1
                 or (
@@ -3509,9 +3532,7 @@ class PostgresScanCacheAdapter:
             result.get("destination_conflict_count") or 0
         )
         if input_path_count != len(normalized_paths) or resolved_path_count != input_path_count:
-            raise RuntimeError(
-                "Structural tag persistence must resolve every changed path."
-            )
+            _raise_unresolved_changed_paths(connection, normalized_paths)
         restores_detached_album = (
             (
                 "album" in normalized_changed_fields
@@ -5656,23 +5677,32 @@ def _load_selected_file_entries(connection, paths, *, include_siblings=False):
     parent_sql = """regexp_replace(case when library.local_path_style(files.private_path) = 'windows'
       then replace(library.local_path_key(files.private_path), chr(92), '/')
       else library.local_path_key(files.private_path) end, '/[^/]*$', '')"""
+    # Each edited folder reads its own files and its disc subfolders' as two ranges of that index. As one
+    # condition joined by "or" the planner read every file of the root instead.
     rows = connection.execute(f"""
         with selected_files as (
           select files.* from library.local_track_files files where files.private_path=any(%(paths)s::text[])
           union
-          select files.* from (
+          select siblings.* from (
             select distinct seed.library_root_id,
               rtrim(case when library.local_path_style(request.container)='windows'
                 then replace(library.local_path_key(request.container),chr(92),'/')
                 else library.local_path_key(request.container) end, '/') as parent
             from jsonb_to_recordset(%(containers)s::jsonb) as request(path text,container text)
-            join library.local_track_files seed on seed.private_path=request.path
-          ) bounds join library.local_track_files files on files.library_root_id=bounds.library_root_id
-            and files.scan_cache_stale is false
-            and ({parent_sql}=bounds.parent or (
-              {parent_sql}>=bounds.parent || '/' and {parent_sql}<bounds.parent || '0'
+            cross join lateral (
+              select files.library_root_id from library.local_track_files files
+              where files.private_path=request.path limit 1) seed
+          ) bounds cross join lateral (
+            select files.* from library.local_track_files files
+            where files.library_root_id=bounds.library_root_id and files.scan_cache_stale is false
+              and {parent_sql}=bounds.parent
+            union all
+            select files.* from library.local_track_files files
+            where files.library_root_id=bounds.library_root_id and files.scan_cache_stale is false
+              and {parent_sql}>=bounds.parent || '/' and {parent_sql}<bounds.parent || '0'
               and substring({parent_sql} from length(bounds.parent)+2) !~ '/'
-              and substring({parent_sql} from length(bounds.parent)+2) ~* %(disc_pattern)s))
+              and substring({parent_sql} from length(bounds.parent)+2) ~* %(disc_pattern)s
+          ) siblings
         )
         select files.private_path, files.metadata #> '{{scan_cache,file_entry}}' as file_entry
         from selected_files files
@@ -5931,17 +5961,24 @@ def _persist_additional_track_tags(connection, build_albums, paths, previous, up
         "resolved_path_count", "track_file_rows_updated",
     )) or int(result.get("track_rows_updated") or 0) != int(result.get("resolved_track_count") or len(paths))):
         raise RuntimeError("Combined tag persistence did not update every selected track.")
-    _refresh_edited_album_metadata(connection, build_albums, paths, changed)
+    # The track keeps or regains an album here (a blank-Album edit its siblings keep, a restore): its artist
+    # and the album's credits are split as the complete build splits them, not stored as the raw tag.
+    _refresh_edited_album_metadata(connection, build_albums, paths, changed, credit_tracks=True)
     return int(result.get("inventory_mutation_revision") or 0)
 
 
-def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fields):
+def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fields, *, credit_tracks=False):
+    """Rewrite what the edited tracks' albums derive from them, from the complete build's own rows
+    (``_inventory_rows_from_albums``) over each album's retained tracks: the changed metadata fields and, with
+    ``credit_tracks`` when the artist changed, the edited tracks' artist and the album's track credits (one
+    splitting rule for every writer)."""
     fields = set()
     if "album_type" in changed_fields:
         fields.add("release_type")
     if "album_rating" in changed_fields:
         fields.update(("tag_album_rating", "tag_album_rating_source"))
-    if not fields:
+    credits = credit_tracks and bool(changed_fields & {"artist", "album_artist"})
+    if not fields and not credits:
         return
     keys = [row["album_key"] for row in connection.execute("""
         select distinct albums.album_key
@@ -5958,23 +5995,77 @@ def _refresh_edited_album_metadata(connection, build_albums, paths, changed_fiel
         entry = _targeted_surviving_file_entry(row)
         if entry is not None:
             grouped.setdefault(row["album_key"], {})[row["private_path"]] = entry
-    if set(keys) != set(grouped):
+    # Only the metadata fields need every album: a credit refresh skips an album it cannot build, as
+    # _publish_album_credits skips one without files, so an artist edit never fails here.
+    if fields and set(keys) != set(grouped):
         raise RuntimeError("Edited album metadata requires active retained tracks.")
     for key, entries in grouped.items():
-        albums = build_albums(entries, set())
-        if not albums:
+        # Credits follow the complete build, which keeps a blank-Album track in its siblings' album.
+        albums = build_albums(_file_cache_with_inferred_blank_album_memberships(entries) if credits else entries,
+                              set())
+        if not albums and fields:
             raise RuntimeError("Edited album metadata could not be projected from its retained tracks.")
-        _, rows, _, _, _ = _inventory_rows_from_albums(entries, albums, include_track_inventory=False)
-        metadata = _jsonb_compatible(rows[0]["metadata"])
+        if not albums:
+            continue
+        artists, rows, featured, tracks, _ = _inventory_rows_from_albums(
+            entries, albums, include_track_inventory=credits)
+        if fields:
+            metadata = _jsonb_compatible(rows[0]["metadata"])
+            connection.execute("""
+                update library.local_albums set metadata = coalesce(metadata, '{}'::jsonb) || %s::jsonb
+                where album_key = %s and library_id = (
+                    select libraries.id from library.libraries libraries
+                    join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
+                    where owners.owner_key = 'local-bootstrap-owner'
+                      and libraries.name = 'Local Library' and libraries.library_kind = 'local'
+                )
+            """, (_jsonb({field: metadata.get(field) for field in fields}), key))
+        if credits:
+            _store_edited_track_credits(connection, key, paths, albums, artists, featured, tracks)
+
+
+def _store_edited_track_credits(connection, album_key, paths, albums, artists, featured, tracks):
+    """The edited tracks' artists and their album's credits as the complete build derived them, written as a
+    targeted publication writes them: upserted, then the album's scan credits the build no longer names removed
+    (other sources stay). The stored album keeps its key. When the build splits its tracks into several albums (a
+    kept blank-Album track given another album artist), the stored album holds all of them: their track credits
+    are added and none is removed, since no one built album's credits are the stored album's."""
+    edited = {value for path in paths for value in (path, str(Path(path)))}
+    track_artists = {row["track_key"]: row["artist_key"] for row in tracks if row["track_key"] in edited}
+    current = [{**row, "album_key": album_key} for row in featured
+               if len(albums) == 1 or row["featured_kind"] == "featured_track_artist"]
+    for row in artists:
+        connection.execute(_upsert_local_artist_sql(preserve_existing_identity=True), row)
+    for row in current:
+        connection.execute(_upsert_local_album_featured_artist_sql(), row)
+    if len(albums) == 1:
+        connection.execute(_synchronize_targeted_local_album_featured_artists_sql(), {
+            "current_featured_rows": _jsonb([
+                {field: row[field] for field in ("album_key", "artist_key", "featured_kind")} for row in current]),
+            "synchronized_sources": _SYNCHRONIZED_FEATURED_ARTIST_SOURCES,
+            "affected_album_keys": [album_key],
+        })
+    # Ids first, then rows by primary key: each edited path finds its file and its artist through their own
+    # unique indexes (a lateral read with a limit stays one lookup per path, whatever the statistics), and the
+    # update names its tracks by id, so neither statement reads the library's artists or tracks.
+    pairs = [_row_mapping(row) for row in connection.execute("""
+        select file.track_id, artist.id as artist_id
+        from jsonb_each_text(%s::jsonb) as edited(private_path, artist_key)
+        cross join lateral (
+          select files.track_id, tracks.library_id from library.local_track_files files
+          join library.local_tracks tracks on tracks.id = files.track_id
+          where files.private_path = edited.private_path limit 1) file
+        cross join lateral (
+          select artists.id from library.local_artists artists
+          where artists.library_id = file.library_id and artists.artist_key = edited.artist_key limit 1) artist
+    """, (_jsonb(track_artists),)).fetchall()]
+    if pairs:
+        track_ids = [int(row["track_id"]) for row in pairs]
         connection.execute("""
-            update library.local_albums set metadata = coalesce(metadata, '{}'::jsonb) || %s::jsonb
-            where album_key = %s and library_id = (
-                select libraries.id from library.libraries libraries
-                join app.bootstrap_owners owners on owners.account_id = libraries.owner_account_id
-                where owners.owner_key = 'local-bootstrap-owner'
-                  and libraries.name = 'Local Library' and libraries.library_kind = 'local'
-            )
-        """, (_jsonb({field: metadata.get(field) for field in fields}), key))
+            update library.local_tracks tracks set artist_id = edited.artist_id
+            from unnest(%s::bigint[], %s::bigint[]) as edited(track_id, artist_id)
+            where tracks.id = any(%s::bigint[]) and tracks.id = edited.track_id
+        """, (track_ids, [int(row["artist_id"]) for row in pairs], track_ids))
 
 
 def _structural_destination_album_projection(
@@ -8484,18 +8575,21 @@ def _persist_blank_album_tag_edit_sql() -> str:
         ),
         selected_track_files as materialized (
           select
-            library.local_tracks.id as track_id,
-            library.local_tracks.album_id as source_album_id,
-            library.local_track_files.id as track_file_id,
+            local_tracks.id as track_id,
+            local_tracks.album_id as source_album_id,
+            local_track_files.id as track_file_id,
             input_rows.file_entry
           from bootstrap_context
           join input_rows on true
-          join library.local_track_files
-            on library.local_track_files.private_path = input_rows.private_path
-           and library.local_track_files.scan_cache_stale is false
-          join library.local_tracks
-            on library.local_tracks.id = library.local_track_files.track_id
-           and library.local_tracks.library_id = bootstrap_context.library_id
+          -- One indexed lookup per edited path: as plain joins the planner read every track of the library.
+          cross join lateral (
+            select files.id, files.track_id from library.local_track_files files
+            where files.private_path = input_rows.private_path and files.scan_cache_stale is false
+            limit 1) local_track_files
+          cross join lateral (
+            select tracks.id, tracks.album_id from library.local_tracks tracks
+            where tracks.id = local_track_files.track_id and tracks.library_id = bootstrap_context.library_id
+            limit 1) local_tracks
         ),
         selection_scope as materialized (
           select
@@ -8506,14 +8600,20 @@ def _persist_blank_album_tag_edit_sql() -> str:
             min(selected_track_files.source_album_id) as source_album_id
           from selected_track_files
         ),
+        -- The album's tracks come by album id alone: materialized, so the library check below is applied to
+        -- these rows and never chooses the index that reads every track of the library.
+        source_album_tracks as materialized (
+          select library.local_tracks.id, library.local_tracks.library_id
+          from library.local_tracks
+          where library.local_tracks.album_id = (select source_album_id from selection_scope)
+        ),
         source_album_track_files as materialized (
           select library.local_track_files.id
           from bootstrap_context
-          join library.local_tracks
-            on library.local_tracks.library_id = bootstrap_context.library_id
-           and library.local_tracks.album_id = (select source_album_id from selection_scope)
+          join source_album_tracks
+            on source_album_tracks.library_id = bootstrap_context.library_id
           join library.local_track_files
-            on library.local_track_files.track_id = library.local_tracks.id
+            on library.local_track_files.track_id = source_album_tracks.id
            and library.local_track_files.scan_cache_stale is false
         ),
         updated_tracks as (
@@ -8530,7 +8630,9 @@ def _persist_blank_album_tag_edit_sql() -> str:
                     where key = any(array['artist', 'artists', 'album_artist'])),
               last_seen_at = now()
           from selected_track_files
-          where library.local_tracks.id = selected_track_files.track_id
+          -- Its rows are named by id first: joined to the selection alone, the planner read every track.
+          where library.local_tracks.id = any((select array_agg(track_id) from selected_track_files)::bigint[])
+            and library.local_tracks.id = selected_track_files.track_id
             and (select source_album_count from selection_scope) <= 1
             and (select resolved_path_count from selection_scope) =
                 (select input_path_count from selection_scope)
@@ -8555,7 +8657,9 @@ def _persist_blank_album_tag_edit_sql() -> str:
               ),
               last_seen_at = now()
           from selected_track_files
-          where library.local_track_files.id = selected_track_files.track_file_id
+          where library.local_track_files.id = any(
+              (select array_agg(track_file_id) from selected_track_files)::bigint[])
+            and library.local_track_files.id = selected_track_files.track_file_id
             and (select count(*) from updated_tracks) =
                 (select resolved_track_count from selection_scope)
           returning library.local_track_files.id

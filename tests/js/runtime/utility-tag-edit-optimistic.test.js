@@ -948,6 +948,52 @@ test('single-artist split from Various Artists matches the authoritative album h
   );
 });
 
+// The table draws a row's credit from its parts when it has them, so they must follow its text.
+const creditRow = (path, title, parts) => ({
+  path, title, secondary_credit: parts,
+  secondary_artist: parts.map(({ lead = '', name, join }) => `${lead}${name}${join}`).join('') || null,
+});
+
+test('a single-artist split takes the new album artist out of the credit parts too', () => {
+  const context = loadHelpers();
+  const paths = [1, 2, 3].map((number) => `C:/Music/Various Artists/Signals/0${number}.flac`);
+  const [guestPath, sharedPath, otherPath] = paths;
+  const artists = ['Solo Voice', 'Solo Voice', 'Ensemble One'];
+  const guest = { lead: 'feat. ', name: 'Featured Voice', join: '', artist: 'Featured Voice' };
+  const album = {
+    key: 'various artists::signals', name: 'Signals', album_artist: 'Various Artists',
+    tracks: paths.map((path, index) => ({ path, album: 'Signals', artist: artists[index],
+      album_artist: 'Various Artists', title: `Signal ${index + 1}`, track_number: index + 1 })),
+    track_rows: [
+      creditRow(guestPath, 'Signal 1', [{ name: 'Solo Voice', join: ' / ' }, guest]),
+      creditRow(sharedPath, 'Signal 2', [{ name: 'Second Voice', join: ' / ' }, { name: 'Solo Voice', join: '' }]),
+      creditRow(otherPath, 'Signal 3', [{ name: 'Ensemble One', join: '' }]),
+    ],
+  };
+  const candidates = context.buildOptimisticUpdatedAlbumsFromEdits(album, {
+    [guestPath]: { album: 'Signals Solo' }, [sharedPath]: { album: 'Signals Solo' },
+  });
+  const destination = candidates.find((candidate) => candidate.name === 'Signals Solo');
+  assert.equal(destination.album_artist, 'Solo Voice');
+  assert.deepEqual(JSON.parse(JSON.stringify(destination.track_rows)), [
+    creditRow(guestPath, 'Signal 1', [guest]),
+    creditRow(sharedPath, 'Signal 2', [{ name: 'Second Voice', join: '' }]),
+  ]);
+});
+
+test("an edited track artist's row drops the server's credit parts", () => {
+  const context = loadHelpers();
+  const path = 'C:/Music/Artist/Album/01 Signal.flac';
+  const [edited] = context.buildOptimisticUpdatedAlbumsFromEdits({
+    key: 'artist::album', name: 'Album', album_artist: 'Artist',
+    tracks: [{ path, album: 'Album', artist: 'Old Guest', album_artist: 'Artist', title: 'Signal' }],
+    track_rows: [creditRow(path, 'Signal', [{ name: 'Old Guest', join: '' }])],
+  }, { [path]: { artist: 'New Guest' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(edited.track_rows)), [
+    { path, title: 'Signal', secondary_artist: 'New Guest' },
+  ]);
+});
+
 test('compilation split preserves an explicitly edited destination album artist', () => {
   const context = loadHelpers();
   const trackPath = 'C:/Music/Compilation/01 Signal.flac';

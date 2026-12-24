@@ -683,6 +683,9 @@ export class UtilityLoopsActions {
     return this.readLoopPlaybackSnapshot(loopId);
   }
 
+  // For a loop that must cycle, press repeat before Play, as a user can: the button works on a paused loop.
+  // Pressed after Play it races the loop's own end, and a loop that ended first stays paused at its end with repeat
+  // on (FTC-PLAYER-017, PR Gates run 51674354272: a 0.6 s loop left the click 0.4 s).
   async enableRepeatByName(name) {
     const { entry, loopId } = await this.resolveLoopEntryByName(name);
     const repeatButton = this.utilityLoopsTab.loopEntryCard.repeatButtonForEntry(entry);
@@ -691,14 +694,6 @@ export class UtilityLoopsActions {
     }
     await this.utilityLoopsTab.loopEntryCard.expectRepeatPressedForEntry(entry);
     return loopId;
-  }
-
-  // Repeat first, then Play, as a user can: the repeat button works on a paused loop. Pressing repeat after Play
-  // races the loop's own end, and a loop that ended before the click stays paused at its end with repeat on
-  // (FTC-PLAYER-017, PR Gates run 51674354272: a 0.6 s loop left the click 0.4 s).
-  async playLoopOnRepeatByName(name, options = {}) {
-    await this.enableRepeatByName(name);
-    return this.playLoopByName(name, options);
   }
 
   async readRepeatPressedByName(name) {

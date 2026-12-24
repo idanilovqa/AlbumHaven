@@ -56,7 +56,9 @@ test(`${CASE_ID} loop creation expires through the shared production session con
     await utilityTabBarActions.openTab('loops');
     await utilityLoopsActions.waitForReady();
     await utilityLoopsActions.selectGroupByTitle(selectedTrack.title);
-    await utilityLoopsActions.playLoopOnRepeatByName(SAVED_LOOP_NAME);
+    // Repeat before Play: the 0.6 s loop cannot end under the repeat click.
+    await utilityLoopsActions.enableRepeatByName(SAVED_LOOP_NAME);
+    await utilityLoopsActions.playLoopByName(SAVED_LOOP_NAME);
     await globalPlayerActions.installLoopEditExpiryClock();
   });
 

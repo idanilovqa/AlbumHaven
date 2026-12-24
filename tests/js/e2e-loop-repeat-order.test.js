@@ -74,10 +74,11 @@ test('starting a short loop and then pressing repeat loses the loop when the cli
   await assert.rejects(actions.waitForRepeatCycle(loopId), /Timeout 60000ms exceeded/);
 });
 
-test('a loop started with repeat already on cycles however late the repeat click lands', async () => {
+test('a loop whose repeat is pressed before Play cycles however late the repeat click lands', async () => {
   for (const repeatClickSeconds of [0, 0.7, 5]) {
     const { actions, audio, waitedSeconds } = await loopActions({ repeatClickSeconds });
-    const loopId = await actions.playLoopOnRepeatByName('Expiry Lease Loop');
+    await actions.enableRepeatByName('Expiry Lease Loop');
+    const loopId = await actions.playLoopByName('Expiry Lease Loop');
     assert.equal(loopId, 'loop-1');
     const cycled = await actions.waitForRepeatCycle(loopId);
     assert.equal(cycled.paused, false);
@@ -86,10 +87,10 @@ test('a loop started with repeat already on cycles however late the repeat click
   }
 });
 
-test('the loop specs that wait for a repeat cycle start their loop with repeat already on', () => {
+test('the loop specs that wait for a repeat cycle press repeat before Play', () => {
   for (const spec of ['loop-edit-expiry.functional.spec.js', 'loops.functional.spec.js']) {
     const source = fs.readFileSync(path.join(__dirname, '..', 'e2e', 'specs', spec), 'utf8');
-    assert.match(source, /utilityLoopsActions\.playLoopOnRepeatByName\(/, spec);
+    assert.match(source, /await utilityLoopsActions\.enableRepeatByName\(([^)]+)\);\s*\n[^\n]*utilityLoopsActions\.playLoopByName\(\1\)/, spec);
     assert.doesNotMatch(source, /playLoopByName\([^\n]*\);\s*\n\s*await utilityLoopsActions\.enableRepeatByName\(/, spec);
   }
 });

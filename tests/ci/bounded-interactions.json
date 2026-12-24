@@ -4950,7 +4950,7 @@
     },
     {
       "id": "js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow",
-      "action": "Read one window of the root artist tree by rank (or around an artist) that the scrolled sidebar shows but does not hold; a scope not yet published waits for its publication",
+      "action": "Read one window of the root artist tree by rank (or around an artist: a selection to reveal, or the name an exact search typed) that the sidebar shows or needs but does not hold; a scope not yet published waits for its publication",
       "entrypoints": [
         "js:music_app/static/js/runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow:request:fetchArtistTree"
       ],

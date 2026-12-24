@@ -30465,8 +30465,11 @@ function buildSidebarArtistWindowUrl(view, params) {
 
 // Ranks [from, to), or with ``artist`` the window around that artist (a selection to reveal). The latest
 // request wins: a window that arrives after a newer one was asked for is dropped. A scope not yet published
-// waits for its publication (fetchArtistTree) and then asks for the same window again.
-async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
+// waits for its publication (fetchArtistTree) and then asks for the same window again. A caller that wants
+// the window only while something still holds (``wanted``: the exact search's field) gets no request and no
+// window once it does not; ``shown`` runs after the window is in the sidebar.
+async function loadSidebarArtistWindow(from, to, { artist = '', wanted = null, shown = null } = {}) {
+  if (wanted && !wanted()) return;
   const view = state.view;
   const count = Number(view?.artist_count);
   if (!view || String(view.query || '').trim() || !Number.isSafeInteger(view.artists_sidebar_start)
@@ -30491,7 +30494,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   try {
     const response = await fetchArtistTree('window', url, {
       headers: { Accept: 'application/json', 'X-Album-Haven-View-Purpose': 'artist-tree' },
-    }, () => { loadSidebarArtistWindow(from, to, { artist }).catch(() => {}); });
+    }, () => { loadSidebarArtistWindow(from, to, { artist, wanted, shown }).catch(() => {}); });
     if (!response) return;
     data = await response.json();
     if (!response.ok || !Array.isArray(data?.artists)) {
@@ -30506,7 +30509,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   // render the sidebar again to ask for it (FTC-GALLERY-NAV-032).
   const current = state.view;
   if (!data || !current || String(current.query || '').trim() || sidebarArtistWindowScope(current) !== scope
-    || !Number.isSafeInteger(current.artists_sidebar_start)) return;
+    || !Number.isSafeInteger(current.artists_sidebar_start) || (wanted && !wanted())) return;
   if (artist && data.artist_found === false) {
     // The tree keeps the rows it holds and the selection shows without a row: the first window is not this
     // artist's, and replacing the held rows with it would move the tree away from where it is.
@@ -30520,6 +30523,7 @@ async function loadSidebarArtistWindow(from, to, { artist = '' } = {}) {
   }));
   state.ui.sidebarArtistWindowAnswered = { url, count: current.artist_count, rows: current.artists_sidebar };
   renderSidebar();
+  shown?.();
 }
 
 // The OfflineNotice line at the end of the gallery: [message] shows it, '' hides it.
@@ -72571,7 +72575,24 @@ function applyImmediateSidebarArtistSelection(sidebarArtistLink, artist) {
   return true;
 }
 
-function applyImmediateExactSearchArtistSelection(query) {
+// The root tree is held a window at a time, so the typed artist may be outside the rows the page holds. The
+// window around that exact name is then read once (loadSidebarArtistWindow, which never repeats a read on its
+// way) and the same check runs again over every row it returned. The route matches the name as typed: another
+// letter case finds nothing there and is selected when the search answer arrives. A window that arrives after
+// the search field changed, or after the search answer, is dropped.
+function loadExactSearchArtistWindow(query, sidebarList) {
+  const artist = String(query || '').trim();
+  if (typeof loadSidebarArtistWindow !== 'function' || !Array.isArray(state.view?.artists_sidebar)
+    || sidebarList?.albumHavenSidebarArtistsSource !== state.view.artists_sidebar) return;
+  const input = document.getElementById('search-input');
+  loadSidebarArtistWindow(0, 0, {
+    artist,
+    wanted: () => String(input?.value || '').trim() === artist,
+    shown: () => { applyImmediateExactSearchArtistSelection(artist, { loadWindow: false }); },
+  }).catch(() => {});
+}
+
+function applyImmediateExactSearchArtistSelection(query, { loadWindow = true } = {}) {
   const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
   if (!normalizedQuery) return false;
   const mountedMatches = Array.from(
@@ -72589,6 +72610,7 @@ function applyImmediateExactSearchArtistSelection(query) {
   const sourceMatches = sidebarArtists.filter((entry) => (
     String(entry?.artist || '').trim().toLocaleLowerCase() === normalizedQuery
   ));
+  if (!sourceMatches.length && loadWindow) loadExactSearchArtistWindow(query, sidebarList);
   if (sourceMatches.length !== 1) return false;
   const artist = String(sourceMatches[0]?.artist || '').trim();
   if (!artist) return false;

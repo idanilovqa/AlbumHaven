@@ -9768,3 +9768,130 @@ test('pollStatus reads the artist tree once when the published headers catch up,
   assert.deepEqual(calls.fetchRequests.map((request) => request.url).filter((url) => url !== '/status'),
     ['/view-data?artist=&payload_tier=sidebar'], 'the caught-up tree reads once');
 });
+
+// An exact search for an artist outside the held window reads the window around that name once and selects
+// from its rows (bootstrap-gallery-event-handlers.js, loadExactSearchArtistWindow; FTC-SEARCH-NAV-003A).
+function exactSearchWindowContext() {
+  const created = createContext();
+  vm.runInContext(navigationTreeSource, created.context);
+  created.context.applyPendingArtistTreeEditsToView = view => view;
+  Object.assign(created.context.state.view, {
+    query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 6344,
+    gallery_scope: 'all', visible_library_categories: ['main_library'],
+  });
+  const search = { field: 'Artist 5000', shown: 0 };
+  const ask = () => created.context.loadSidebarArtistWindow(0, 0, {
+    artist: 'Artist 5000', wanted: () => search.field === 'Artist 5000', shown: () => { search.shown += 1; },
+  });
+  return { ...created, search, ask };
+}
+
+const EXACT_SEARCH_WINDOW_URL =
+  '/library/artist-tree?artist=Artist+5000&before=100&size=200&gallery_scope=all&category=main_library';
+
+test('an exact search reads the window around its artist once, also while it is on its way, then shows it', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+
+  const first = ask();
+  await ask();
+  assert.deepEqual(pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL],
+    'one request; a second submit while it is on its way asks nothing');
+  assert.equal(search.shown, 0);
+
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await first;
+  assert.equal(context.state.view.artists_sidebar_start, 4900);
+  assert.equal(calls.renderSidebar, 1);
+  assert.equal(search.shown, 1, 'the caller checks the returned rows once they are the sidebar\'s');
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'the window now held is not asked for again');
+});
+
+test('an exact search window that arrives after the search field changed is dropped', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  search.field = 'Artist 50';
+  pendingRequests[0].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344, artist_rank: 5000,
+    artist_found: true });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows, 'the tree stays where it was');
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0);
+  await ask();
+  assert.equal(pendingRequests.length, 1, 'a search field that no longer names the artist asks nothing');
+});
+
+test('an exact search whose name the tree does not list in that letter case shows nothing', async () => {
+  const { context, calls, pendingRequests, search, ask } = exactSearchWindowContext();
+  const heldRows = context.state.view.artists_sidebar;
+
+  const asked = ask();
+  pendingRequests[0].resolveWith({ artists: [], start: null, artist_count: 6344, artist_rank: null,
+    artist_found: false, tree_behind: false, artist_tree_revision: '41' });
+  await asked;
+  assert.equal(context.state.view.artists_sidebar, heldRows);
+  assert.equal(calls.renderSidebar || 0, 0);
+  assert.equal(search.shown, 0, 'nothing is selected early: the search answer selects');
+});
+
+test('an exact search window that waited for a publication is asked again only while the field still names it', async () => {
+  const pending = { status: 503, ok: false, code: 'gallery_projection_pending', publication_revision: '4' };
+  const changed = exactSearchWindowContext();
+  let asked = changed.ask();
+  changed.pendingRequests[0].resolveWith(pending);
+  await asked;
+  changed.search.field = '';
+  changed.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.equal(changed.pendingRequests.length, 1, 'the changed field asks nothing at the publication');
+
+  const kept = exactSearchWindowContext();
+  asked = kept.ask();
+  kept.pendingRequests[0].resolveWith(pending);
+  await asked;
+  kept.context.resumeArtistTreeReadsAfterPublication({ gallery_publication_revision: '5' });
+  await flushMicrotasks();
+  assert.deepEqual(kept.pendingRequests.map(request => request.url), [EXACT_SEARCH_WINDOW_URL, EXACT_SEARCH_WINDOW_URL]);
+  kept.pendingRequests[1].resolveWith({ artists: treeRows(4900, 200), start: 4900, artist_count: 6344,
+    artist_rank: 5000, artist_found: true });
+  for (let attempt = 0; attempt < 5 && !kept.search.shown; attempt += 1) await flushMicrotasks();
+  assert.equal(kept.context.state.view.artists_sidebar_start, 4900);
+  assert.equal(kept.search.shown, 1);
+});
+
+test('request capture: an exact search outside the held window reads the window around its artist once, however often it is submitted', async () => {
+  const { createRequestCapture, jsonResponse, measureInteractionContract } = require('../helpers/request-capture');
+  await measureInteractionContract('js:runtime/gallery-refresh-and-status.js#loadSidebarArtistWindow', {
+    setup(submits) {
+      const { context } = createContext();
+      vm.runInContext(navigationTreeSource, context);
+      const capture = createRequestCapture(() => jsonResponse({
+        artists: treeRows(4900, 200), start: 4900, artist_count: 20000, artist_rank: 5000, artist_found: true,
+      }));
+      context.fetch = capture.fetch;
+      Object.assign(context.state.view, {
+        query: '', artists_sidebar: treeRows(0, 200), artists_sidebar_start: 0, artist_count: 20000,
+      });
+      return { capture, context, submits, shown: 0 };
+    },
+    async act(run, pass) {
+      const { capture, context, submits } = run;
+      const before = capture.requests.length;
+      // Each submit asks, as the search form does, only when the rows held do not list the typed name.
+      const reads = Array.from({ length: submits }, () => (
+        context.state.view.artists_sidebar.some(item => item.artist === 'Artist 5000')
+          ? null
+          : context.loadSidebarArtistWindow(0, 0, {
+            artist: 'Artist 5000', wanted: () => true, shown: () => { run.shown += 1; },
+          })));
+      await Promise.all(reads);
+      const requests = capture.urls().slice(before);
+      assert.deepEqual(requests, pass === 1 ? ['/library/artist-tree?artist=Artist+5000&before=100&size=200'] : []);
+      assert.equal(run.shown, 1);
+      return { requests };
+    },
+  });
+});

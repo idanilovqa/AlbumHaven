@@ -5,8 +5,10 @@
 // per commit carrying every gate, case and target it needs. Before dispatching it reads the
 // workflow's most recent runs in one API call and refuses when
 //   - a queued or in-progress run already has the same run-name (same commit and selection), or
-//   - MAX_ACTIVE_HEAVY_RUNS heavy runs are already queued or running (every heavy run lives in
-//     this repository, so this is the account-wide count).
+//   - the run's jobs would take the heavy runs past MAX_ACTIVE_HEAVY_JOBS runner slots (every heavy
+//     run lives in this repository, so this is the account-wide count). A gate with a functional
+//     stage runs as several jobs side by side (scripts/ci/heavy-gate-parts.cjs), so jobs are counted,
+//     not runs; each dispatch prints how many it asks for.
 // A dispatch therefore costs two requests of the shared 5,000/hour API budget: that read and the
 // dispatch itself. A refusal costs one.
 //
@@ -37,8 +39,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// K: the most heavy runs queued or running at once, account-wide (owner-approved 4, 2026-12-05).
-const MAX_ACTIVE_HEAVY_RUNS = 4;
+const { MAX_PARALLEL, gateJobs: plannedGateJobs } = require('./heavy-gate-parts.cjs');
+
+// The most runner slots the queued and running heavy runs may hold together, account-wide, of the 40 the account
+// has for every workflow.
+const MAX_ACTIVE_HEAVY_JOBS = 30;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.
 const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update'];
@@ -136,19 +141,34 @@ function shownRunName(name) {
   return name.length > 512 ? `${name.slice(0, 509)}...` : name;
 }
 
-function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
+// The gates of a run, from the name the workflow gave it. A name that does not hold them counts as one full gate.
+function runJobs(title, gateJobs) {
+  const listed = /^Heavy gates (\[[^\]]*\]) on /.exec(title || '');
+  try {
+    return gateJobs(JSON.parse(listed[1]).filter((gate) => GATES.includes(gate)));
+  } catch {
+    return MAX_PARALLEL;
+  }
+}
+
+// The slots are counted for a run's whole life, from its dispatch: its lane jobs exist only once its plan job ends.
+function decide(selection, runs, { limit = MAX_ACTIVE_HEAVY_JOBS, gateJobs = plannedGateJobs } = {}) {
   const name = shownRunName(runName(selection));
   const active = runs.filter((run) => ACTIVE_STATUSES.has(run.status));
   const duplicate = active.find((run) => run.display_title === name);
   if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };
-  if (active.length >= limit) {
+  const asked = gateJobs(selection.gates);
+  const held = active.map((run) => ({ ...run, jobs: runJobs(run.display_title, gateJobs) }));
+  const inUse = held.reduce((sum, run) => sum + run.jobs, 0);
+  if (inUse + asked > limit) {
     return {
       dispatch: false,
-      reason: `${active.length} heavy runs are queued or running (limit ${limit}); wait for one to finish:\n`
-        + active.map((run) => `  ${run.status} ${run.display_title} ${run.html_url}`).join('\n'),
+      reason: `This run asks for ${asked} jobs and the queued and running heavy runs hold ${inUse} (limit ${limit}); `
+        + 'wait for one to finish:\n'
+        + held.map((run) => `  ${run.status} ${run.jobs} jobs ${run.display_title} ${run.html_url}`).join('\n'),
     };
   }
-  return { dispatch: true, reason: `Starting: ${name}` };
+  return { dispatch: true, reason: `Starting: ${name}\nIt asks for ${asked} jobs; the heavy runs then hold ${inUse + asked} of ${limit}.` };
 }
 
 // One planned performance job's units, as the focused gate's targets.
@@ -205,7 +225,7 @@ function defaultResolveCommit(ref) {
 
 function main(argv, {
   gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log, approvedTitles = approvedFunctionalTitles,
-  readPlan = defaultReadPlan,
+  readPlan = defaultReadPlan, gateJobs = plannedGateJobs,
 } = {}) {
   const options = parseArgs(argv);
   if (options.plan) {
@@ -225,7 +245,7 @@ function main(argv, {
   });
   checkFocusedCases(selection.cases, approvedTitles(selection.ref));
   const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
-  const decision = decide(selection, runs);
+  const decision = decide(selection, runs, { gateJobs });
   log(decision.reason);
   if (!decision.dispatch) return 1;
   if (options.dryRun) {
@@ -240,7 +260,7 @@ function main(argv, {
 }
 
 module.exports = {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
+  MAX_ACTIVE_HEAVY_JOBS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
 };
 
 if (require.main === module) {

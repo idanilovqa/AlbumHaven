@@ -29,7 +29,7 @@ from music_app.routes.api_rules_helpers import (
     year_problem_reason,
 )
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
-from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService, valid_tag_rating_sql
+from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
@@ -7504,8 +7504,6 @@ def _problematic_album_projection_payloads(
                 "_incomplete_copy": _is_incomplete_copy(row_payload),
                 "cover_path": row_payload.get("album_cover_path"),
                 "spotify_cover_quota_exceeded": bool(row_payload.get("spotify_cover_quota_exceeded")),
-                "file_rating_mismatch": bool(row_payload.get("file_rating_mismatch")),
-                "_app_album_rating": row_payload.get("file_rating_mismatch_app_rating"),
                 "cover_revision": metadata.get("cover_revision"),
                 "cover_selection_origin": (
                     str(metadata.get("cover_selection_origin") or "").strip().casefold()
@@ -8063,7 +8061,6 @@ _PROBLEM_REASON_IDENTITY_CODES = {
     "Album artist mismatch": "album-artist-mismatch",
     ALBUM_ARTIST_TRACK_ARTIST_REASON: "album-artist-track-artist-mismatch",
     "Year mismatch": "year-mismatch",
-    "File rating mismatch": "file-rating-mismatch",
     "Different ratings": "different-ratings",
     "Album in multiple folders": "album-in-multiple-folders",
     "Inconsistent year": "inconsistent-year",
@@ -8282,8 +8279,6 @@ def _problematic_album_reasons(album: Mapping[str, object]) -> list[str]:
 
     if album.get("spotify_cover_quota_exceeded"):
         add("Spotify cover search quota exceeded")
-    if album.get("file_rating_mismatch"):
-        add("File rating mismatch")
 
     if not album.get("cover_path"):
         add("Missing cover art")
@@ -8394,8 +8389,6 @@ def _problematic_album_scope_reasons(album: Mapping[str, object]) -> list[str]:
 
     if album.get("spotify_cover_quota_exceeded"):
         add("Spotify cover search quota exceeded")
-    if album.get("file_rating_mismatch"):
-        add("File rating mismatch")
 
     if not album.get("cover_path"):
         add("Missing cover art")
@@ -8766,11 +8759,6 @@ def _album_problem_tracks(
         mark(differing_from_album("album_artist", album.get("album_artist")), "Album artist mismatch", "album_artist")
     if _album_artist_differs_from_track_artist(album):
         mark((str(entry.get("path") or "") for entry in entries), ALBUM_ARTIST_TRACK_ARTIST_REASON, "album_artist")
-    app_rating = album.get("_app_album_rating")
-    if album.get("file_rating_mismatch") and type(app_rating) is int:
-        mark((str(entry.get("path") or "") for entry in entries
-              if type(entry.get("album_rating")) is int and 1 <= entry["album_rating"] <= 10
-              and entry["album_rating"] != app_rating), "File rating mismatch", "album_rating")
     if album.get("has_duplicate_files"):
         counts = album.get("_duplicate_file_counts") or {}
         key_counts = Counter(str(track.get("key") or "") for track in album.get("tracks") or []
@@ -8912,7 +8900,7 @@ def _iter_problematic_track_reasons(
 # The tag fields a row's problems concern, shown as its current values (owner, 2026-11-25).
 _CURRENT_VALUE_LABELS = {
     "album_artist": "Album artist", "album": "Album", "year": "Year", "artist": "Artist", "title": "Title",
-    "track_number": "Track number", "album_rating": "Rating",
+    "track_number": "Track number",
 }
 # What the mixed-folder rule compares (multi_album_folders._album_identity), and the release year.
 _MIXED_FOLDER_FIELDS = ("album_artist", "album", "year")
@@ -9117,15 +9105,23 @@ def _problematic_track_problem_rows(
     return sorted(rows, key=lambda row: str(row.get("filename") or "").casefold())
 
 
+# The app rating wins over a file's rating tag, so a differing tag is no problem (the tag stays readable as
+# tag_album_rating).
+RETIRED_FILE_RATING_REASON = "File rating mismatch"
+
+
 def _problematic_filter_reason(value: object) -> str:
     """A problem reason as the filter names it (0368's library.problematic_filter_reason; the client's
     normalizeProblemFilterReason). Only here and in the client, a filter saved under the retired edition label
-    asks for the one that replaced it; the stored items name the new one once the index is filled again (16)."""
+    asks for the one that replaced it, and one saved for the retired file rating reason is dropped; the stored
+    items name neither once the index is filled again (16, 17)."""
     reason = str(value or "").strip()
     if reason == "Inconsistent year" or reason.startswith("Year mismatch"):
         return "Year mismatch"
     if reason == musicbrainz_problem_labels.RETIRED_EDITION_LABEL:
         return musicbrainz_problem_labels.EDITION_MISSING_LABEL
+    if reason == RETIRED_FILE_RATING_REASON:
+        return ""
     return "Incomplete track order" if reason.startswith("Incomplete track order:") else reason
 
 
@@ -15914,7 +15910,7 @@ def _problematic_files_sql(
     path_columns: bool = False,
     musicbrainz_artist: bool = False,
 ) -> str:
-    album_flag_ctes = "" if duplicate_sources_only else f"""
+    album_flag_ctes = "" if duplicate_sources_only else """
         spotify_quota_albums as materialized (
           select tasks.task_key
           from ops.cover_lookup_tasks tasks
@@ -15923,21 +15919,6 @@ def _problematic_files_sql(
             and tasks.metadata ->> 'provider' = 'search_spotify'
             and tasks.metadata ->> 'category' = 'rate_limit_quota'
             and tasks.status = 'failed'
-        ),
-        file_rating_mismatch_albums as materialized (
-          -- The library owner's app rating is authoritative; a differing file
-          -- tag is reported for the user to resolve, never applied.
-          select library.local_albums.id as album_id, app.album_ratings.rating as app_rating
-          from app.album_ratings
-          join bootstrap_context on bootstrap_context.library_id = app.album_ratings.library_id
-          join library.libraries
-            on library.libraries.id = app.album_ratings.library_id
-           and library.libraries.owner_account_id = app.album_ratings.account_id
-          join library.local_albums
-            on library.local_albums.library_id = app.album_ratings.library_id
-           and library.local_albums.album_key = app.album_ratings.album_key
-          where {valid_tag_rating_sql("library.local_albums.metadata -> 'tag_album_rating'")}
-            <> app.album_ratings.rating
         ),
     """
 
@@ -16245,7 +16226,6 @@ def _problematic_files_sql(
             """select results.album_id from library.album_duplicate_results results
                join bootstrap_context on bootstrap_context.library_id = results.library_id
                where (results.result ->> 'has_duplicate_files')::boolean""",
-            "select album_id from file_rating_mismatch_albums",
             """select album_id from active_track_order_rollup
                where incomplete_track_order is true""",
             # A superset of "Album in multiple folders" (_album_in_multiple_folders decides): files in two or
@@ -16934,9 +16914,6 @@ def _problematic_files_sql(
     )
     diagnostic_result_projection = "" if duplicate_sources_only else f"""
           , (selected_albums.id::text || ':search_spotify') in (select task_key from spotify_quota_albums) as spotify_cover_quota_exceeded
-          , selected_albums.id in (select album_id from file_rating_mismatch_albums) as file_rating_mismatch
-          , (select app_rating from file_rating_mismatch_albums
-             where file_rating_mismatch_albums.album_id = selected_albums.id) as file_rating_mismatch_app_rating
           , coalesce(ignored_repair_rollup.ignored_repair_keys, array[]::text[]) as ignored_repair_keys,
           coalesce(separate_release_rollup.separate_release_keys, array[]::text[]) as separate_release_keys,
           {duplicate_candidate_projection} as duplicate_candidate,

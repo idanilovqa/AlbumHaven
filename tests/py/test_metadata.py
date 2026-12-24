@@ -622,7 +622,6 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
         "track_number": "7",
         "disc_number": "2",
         "edition": "Anniversary Edition",
-        "album_rating": "8",
     }
 
     changed, changed_fields = metadata.apply_text_repairs_to_file(track_path, repairs)
@@ -649,14 +648,13 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
         "track_number": str(parsed["track_number"]),
         "disc_number": str(parsed["disc_number"]),
         "edition": parsed["edition"],
-        "album_rating": str(parsed["album_rating"]),
     } == repairs
+    assert parsed["album_rating"] == 4, "a tag write changed the file's rating"
 
     blank_repairs = {
         "album": "",
         "genre": "",
         "edition": "",
-        "album_rating": "",
     }
     changed, changed_fields = metadata.apply_text_repairs_to_file(
         track_path,
@@ -669,7 +667,7 @@ def test_apply_text_repairs_round_trips_every_exposed_physical_field(tmp_path: P
     assert parsed["album"] == ""
     assert parsed["genre"] is None
     assert parsed["edition"] is None
-    assert parsed["album_rating"] is None
+    assert parsed["album_rating"] == 4
 
 
 def test_apply_text_repairs_raises_when_reopened_value_does_not_match(monkeypatch):
@@ -1146,3 +1144,18 @@ def test_file_free_repair_returns_only_entries_whose_tags_the_upgrade_changes():
     # An entry that needs a read, or is current, is never repaired without one.
     assert repair_stored_entry_without_read({**lost, "metadata_schema_version": 5}) is None
     assert repair_stored_entry_without_read({**repaired}) is None
+
+
+def test_no_media_write_ever_writes_a_rating_tag(tmp_path: Path):
+    """Ratings live only in the app: a write naming album_rating is refused before the file is opened."""
+    from music_app.services import metadata
+
+    path = tmp_path / "song.mp3"
+    path.write_bytes(b"not audio")
+    before = path.read_bytes()
+
+    with pytest.raises(ValueError, match="rating"):
+        metadata.apply_text_repairs_to_file(path, {"album_rating": "8"})
+    with pytest.raises(ValueError, match="rating"):
+        metadata.apply_text_repairs_to_file(path, {"title": "New Song", "album_rating": ""})
+    assert path.read_bytes() == before

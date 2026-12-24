@@ -3566,18 +3566,6 @@
       ]
     },
     {
-      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
-      "fix": "f",
-      "violations": [
-        "library.gallery_membership_artists:unresolved",
-        "library.gallery_membership_change_log:unresolved",
-        "library.gallery_membership_entries:unresolved",
-        "library.local_artists:unresolved",
-        "library.local_relation_dirty_albums:unresolved",
-        "ops.cover_lookup_tasks:unresolved"
-      ]
-    },
-    {
       "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
       "fix": "f",
       "violations": [

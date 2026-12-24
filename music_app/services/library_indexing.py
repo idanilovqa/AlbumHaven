@@ -26,6 +26,7 @@ from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
     entry_awaits_cue_album_tags,
     external_sheet_playing,
+    folder_image,
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
@@ -79,6 +80,7 @@ def _cue_media_paths(
     source_directory: Path,
     root: Path,
     supported_extensions: set[str],
+    embedded: bool,
 ) -> tuple[tuple[Path, ...], CueProgram]:
     media_paths: list[Path] = []
     problems = list(program.problems)
@@ -101,7 +103,10 @@ def _cue_media_paths(
             continue
         if resolved not in media_paths:
             media_paths.append(resolved)
-    if not media_paths and (image := sheet_image(source_directory, program.files, supported_extensions)):
+    if not media_paths and (image := (
+            # The sheet in a file's own tags is that file's; one beside it may be another album's (``sheet_image``).
+            folder_image(source_directory, program.files, supported_extensions) if embedded
+            else sheet_image(source_directory, program, supported_extensions))):
         # A CUE sheet always wins: the folder's one image plays it, whatever its FILE line names.
         return (image.resolve(strict=False),), bind_cue_program(program, image.name)
     return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
@@ -178,6 +183,7 @@ def discover_cue_sources(
                     source_directory=resolved_path.parent,
                     root=resolved_root,
                     supported_extensions=supported,
+                    embedded=source_kind == "embedded",
                 )
                 media_frames: dict[str, int] = {}
                 for source_ref in program.files:

@@ -38,6 +38,7 @@ from music_app.services.cue_program import CueProgram
 from music_app.services.artist_family_postgres import (
     replace_artist_family_projection_in_transaction,
 )
+from music_app.services.bulk_save_statistics import FIRST_REFRESH_ROWS, BulkSaveStatistics
 from music_app.services.cache import (
     _AUTHORITATIVE_COVER_FIELDS,
     deserialize_file_entry,
@@ -3721,11 +3722,14 @@ class PostgresScanCacheAdapter:
                 "relations_last_built": _float_or_zero(resolved_relations_last_built),
                 "written_at": datetime.now(timezone.utc).isoformat(),
             }
-            _execute_pipeline_batches(
-                connection,
-                _upsert_local_artist_sql(),
-                artist_rows,
-            )
+            # A bulk save alone (a first scan, a rescan of a library the planner does not know) analyzes its tables
+            # here and at the steps below, at most seven times: after the artists, after 300 and after all albums and
+            # credits, and after the first batch (_PIPELINE_BATCH_SIZE, 1,000 rows) of tracks and of files. ANALYZE
+            # holds SHARE UPDATE EXCLUSIVE on them until this save commits: reads and row writes pass; see
+            # BulkSaveStatistics for what would wait.
+            statistics = BulkSaveStatistics(connection, len(track_rows), whole_snapshot=publish_paths is None)
+            for part in statistics.parts(artist_rows):
+                _execute_pipeline_batches(connection, _upsert_local_artist_sql(), part)
             _execute_semantic_local_album_key_adoptions(
                 connection,
                 album_rows,
@@ -3747,21 +3751,15 @@ class PostgresScanCacheAdapter:
                 track_file_rows=track_file_rows,
             )
             _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
-            _execute_pipeline_batches(
-                connection,
-                _upsert_local_album_sql(),
-                album_rows,
-            )
+            for part in statistics.parts(album_rows, first=FIRST_REFRESH_ROWS):
+                _execute_pipeline_batches(connection, _upsert_local_album_sql(), part)
             track_paths_by_album: dict[str, list[str]] = {}
             for track_row in track_rows:
                 if track_row.get("album_key"):
                     track_paths_by_album.setdefault(str(track_row["album_key"]), []).append(str(track_row["track_key"]))
             _withhold_absent_user_covers(connection, track_paths_by_album)
-            _execute_pipeline_batches(
-                connection,
-                _upsert_local_album_featured_artist_sql(),
-                featured_artist_rows,
-            )
+            for part in statistics.parts(featured_artist_rows, first=FIRST_REFRESH_ROWS):
+                _execute_pipeline_batches(connection, _upsert_local_album_featured_artist_sql(), part)
             featured_sync_params = {
                 "current_featured_rows": _jsonb(
                     [
@@ -3783,11 +3781,12 @@ class PostgresScanCacheAdapter:
                     _synchronize_targeted_local_album_featured_artists_sql(),
                     {**featured_sync_params, "affected_album_keys": sorted({row["album_key"] for row in album_rows})},
                 )
-            _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows)
+            _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows, statistics.refresh)
             _execute_set_based_batches(
                 connection,
                 _upsert_local_track_file_sql(),
                 [row for row in track_file_rows if _row_fingerprint(row) not in unchanged_track_file_rows],
+                statistics.refresh,
             )
             # A full publication found every alias again (a withheld path has no row, so it is read each time).
             _record_prevented_file_aliases(connection, prevented_aliases, clear_all=publish_paths is None)
@@ -4251,6 +4250,7 @@ def _execute_set_based_batches(
     connection: Any,
     sql: str,
     rows: list[dict[str, object]],
+    after_first_batch: Callable[[], None] | None = None,
 ) -> list[Any]:
     """Run `sql` once per batch; return each batch's cursor."""
     cursors = []
@@ -4261,18 +4261,21 @@ def _execute_set_based_batches(
             for row in rows[batch_start:batch_end]
         ]
         cursors.append(connection.execute(sql, _input_rows_params("rows", batch)))
+        if batch_start == 0 and after_first_batch is not None:
+            after_first_batch()
     return cursors
 
 
 def _upsert_local_tracks_and_retire_vacated_albums(
     connection: Any,
     track_rows: list[dict[str, object]],
+    after_first_batch: Callable[[], None] | None = None,
 ) -> None:
     """Upsert scanned tracks, then retire album rows the moves emptied."""
     retire_vacated_local_albums(connection, [
         (move["vacated_album_id"], move["successor_album_id"])
         for cursor in _execute_set_based_batches(
-            connection, _upsert_local_track_sql(), track_rows
+            connection, _upsert_local_track_sql(), track_rows, after_first_batch
         )
         for move in map(_row_mapping, cursor.fetchall())
     ])

@@ -93,7 +93,7 @@ def detail(monkeypatch):
     for name in ("_load_duplicate_candidate_album_ids", "_artist_family_for_rows", "_duplicate_sources_from_rows"):
         monkeypatch.setattr(library_browse_postgres, name, forbid(name))
     monkeypatch.setattr(problematic_index, "duplicate_results_readable", lambda _repository, **_options: True)
-    monkeypatch.setattr(problematic_index, "listed_as_missing", lambda _repository, _key, _connection: False)
+    monkeypatch.setattr(problematic_index, "listed_as_missing", lambda _repository, _key, _connection, _answer: False)
     monkeypatch.setattr(problematic_albums, "load_ignored_repair_keys", lambda _config: set())
     # The relation aliases' keyed read is not under test here.
     monkeypatch.setattr(repository_type, "_suggestion_aliases", lambda _self, _albums, **_options: {})

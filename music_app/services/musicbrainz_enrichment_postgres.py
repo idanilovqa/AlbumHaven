@@ -907,16 +907,20 @@ class MusicBrainzEnrichmentPostgresRepository:
             ).fetchall()
         return [_attention_row(row) for row in rows]
 
-    def list_album_attention(self, *, album_key: str | None = None) -> list[dict[str, object]]:
+    def list_album_attention(
+        self, *, album_key: str | None = None, library_id: int | None = None,
+    ) -> list[dict[str, object]]:
         """Present albums MusicBrainz has no info on (an automatic contribution flag, S5), with
         a song set it has on no release (0288), or a split name's album left undecided with some
         evidence ("MusicBrainz: artist undecided", 0259), all or one, each with its labels: the
-        owner's Problematic Files album rows."""
+        owner's Problematic Files album rows. A caller that knows the library names it (``library_id``) and the
+        reads do not look the local library up."""
+        library = _active_library_cte() if library_id is None else _SYNC_LIBRARY_CTE
+        scope = {"album_key": album_key, "library_id": library_id}
         with self._connect(self._database_url) as connection:
-            flagged = connection.execute(_ALBUM_ATTENTION_SQL, {
-                "album_key": album_key, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL,
-                "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
-            undecided = connection.execute(_ARTIST_UNDECIDED_SQL, {"album_key": album_key}).fetchall()
+            flagged = connection.execute(library + _ALBUM_ATTENTION_SQL, {
+                **scope, "no_info": MUSICBRAINZ_HAS_NO_INFO_LABEL, "extra": EXTRA_LOCAL_TRACKS_LABEL}).fetchall()
+            undecided = connection.execute(library + _ARTIST_UNDECIDED_SQL, scope).fetchall()
         albums = {row["album_key"]: row for row in map(_row_mapping, flagged)}
         for row in map(_row_mapping, undecided):
             evidence = {field: row.pop(field, None) for field in ("track_count", "candidates")}
@@ -1754,7 +1758,8 @@ _ATTENTION_FIELDS = (
 )
 
 
-_ALBUM_ATTENTION_SQL = _active_library_cte() + """
+# After a statement head defining ``active_library``.
+_ALBUM_ATTENTION_SQL = """
     , flagged as (
       -- "MusicBrainz has no info": no release of the artist has the album's title (S5).
       select flags.library_id, flags.album_key, %(no_info)s::text as label
@@ -1800,7 +1805,7 @@ ARTIST_UNDECIDED_CANDIDATES_SQL = """
 
 # Starts from the stored suggestions (a handful of albums), never from the library. An album
 # decided since, the library owner's choice included, or whose name is no longer split, is not listed.
-_ARTIST_UNDECIDED_SQL = _active_library_cte() + """
+_ARTIST_UNDECIDED_SQL = """
     select albums.album_key, albums.title as album_title, albums.release_year as year, albums.cover_path,
            albums.artist_id as local_artist_id, artists.name as artist_name,
            album_tracks.track_count, proposed.candidates

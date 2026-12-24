@@ -1669,8 +1669,9 @@ async function loadLastfmHistoryImport({ start = false } = {}) {
   }
   owner.starting = false;
   show();
-  if (section()?.offsetParent && !owner.status.error && ['reading', 'matching'].includes(owner.status.phase)) {
-    owner.timer = setTimeout(loadLastfmHistoryImport, 3000);
+  // A failed run is tried again by the server some minutes later, so its section is asked less often.
+  if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
+    owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
   }
 }
 

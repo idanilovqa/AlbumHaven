@@ -299,23 +299,23 @@ function handleRatingSheetPopState() {
   return true;
 }
 
-function handleRatingSheetClose() {
-  if (ratingSheetHistoryOpen) window.history.back();
+// The browser reports a closing late: by then the sheet may be open again, and that entry is not this one's.
+function handleRatingSheetClose(event) {
+  if (ratingSheetHistoryOpen && !event.target.open) window.history.back();
 }
 
 // Phones have no room for stars a finger can hit, so a rating opens large ones at the bottom of the screen.
 // The same sheet offers the narrow track table's one extra field.
-function showRatingSheet(title, bodyHtml, kind) {
+function showRatingSheet(title, bodyHtml, actions) {
   let sheet = document.getElementById('rating-sheet');
   if (!sheet) {
     document.body.insertAdjacentHTML('beforeend', '<dialog class="rating-sheet" id="rating-sheet" tabindex="-1" aria-labelledby="rating-sheet-title"><h2 class="rating-sheet__title" id="rating-sheet-title"></h2><div class="rating-sheet__stars"></div><div class="rating-sheet__actions"></div></dialog>');
     sheet = document.getElementById('rating-sheet');
     sheet.addEventListener('close', handleRatingSheetClose);
-    sheet.querySelector('.rating-sheet__actions').innerHTML = ButtonComponent.renderButton({
-      label: 'Clear rating', attributes: { 'data-clear-rating': '1' },
-    }) + ButtonComponent.renderButton({ label: 'Close', attributes: { 'data-close-rating-sheet': '1' } });
   }
-  sheet.dataset.sheet = kind;
+  sheet.querySelector('.rating-sheet__actions').innerHTML = [
+    ...actions, { label: 'Close', attributes: { 'data-close-rating-sheet': '1' } },
+  ].map((action) => ButtonComponent.renderButton(action)).join('');
   sheet.querySelector('.rating-sheet__title').textContent = title;
   sheet.querySelector('.rating-sheet__stars').innerHTML = bodyHtml;
   sheet.showModal();
@@ -332,7 +332,7 @@ function openRatingSheet(row) {
     label: ratingAlbum ? 'Album rating' : 'Song rating',
     interactive: true,
     dataAttributes: ratingAlbum ? { 'rating-album': ratingAlbum } : { 'rating-track': ratingTrack },
-  }), 'rating');
+  }), [{ label: 'Clear rating', attributes: { 'data-clear-rating': '1' } }]);
 }
 
 // A narrow track table has room for one field between the title and Love; each person picks which.
@@ -358,9 +358,11 @@ function buildTrackFieldButtonHtml() {
 
 function openTrackFieldSheet() {
   const chosen = trackTableField();
-  showRatingSheet('Show in the track list', TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
-    label, attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
-  })).join(''), 'fields');
+  showRatingSheet('Show in the track list', `<div class="rating-sheet__choices">${
+    TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+      label: field === chosen ? `\u2713 ${label}` : label,
+      attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
+    })).join('')}</div>`, []);
 }
 
 function chooseTrackTableField(field) {

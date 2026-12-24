@@ -48,16 +48,6 @@ def test_undecided_plays_follow_how_often_each_albums_other_songs_are_played():
     assert sum(song.total for song in counts.values()) == 60
 
 
-def test_albums_never_played_otherwise_share_by_their_popularity():
-    matcher = PlayMatcher(FIRST + OTHER)
-    undecided = [Match("ambiguous", None, None, (1, 11))] * 8
-    popular = {10: 3000.0, 20: 1000.0}
-    counts = matcher.count_plays(undecided, popular)
-    assert (counts[1].estimated, counts[11].estimated) == (6, 2)
-    own = matcher.count_plays(undecided + _placed(12, 4), popular)
-    assert (own[11].estimated, 1 in own and own[1].estimated or 0) == (8, 0), "the listener's own plays come first"
-
-
 def test_an_estimate_is_added_to_the_plays_the_history_places():
     counts = PlayMatcher(FIRST + OTHER).count_plays(
         _placed(1, 3) + _placed(2, 4) + [Match("ambiguous", None, None, (1, 11))] * 2)
@@ -323,7 +313,7 @@ def _in_a_row(artist, album, titles, lengths):
 
 
 LENGTHS = {1: 190.0, 2: 128.0, 3: 134.0, 4: 184.0, 5: 81.0, 6: 240.0}
-JAPANESE = _album(41, 50, "千と千尋", ["あの夏へ", "とおり道", "誰もいない", "夜来る", "竜の少年", "帰る日"], durations=LENGTHS)
+JAPANESE = _album(41, 50, "青と白", ["あおい朝", "みち", "しずかな部屋", "よる", "かぜの子", "かえり道"], durations=LENGTHS)
 TRANSLATED = ["One Day", "Road", "Empty Hall", "Night", "Dragon Boy", "Homeward"]
 
 
@@ -398,8 +388,8 @@ def test_a_title_cut_off_by_an_old_tag_is_its_only_continuation():
 
 
 def test_garbled_names_match_the_song_they_were_written_for():
-    songs = _album(1, 10, "秒速", ["桜花抄", "夢"], artist="Bjørn")
-    damaged = [name.encode("cp932").decode("cp1251") for name in ("夢", "秒速")]
+    songs = _album(1, 10, "時速", ["青葉抄", "夢"], artist="Bjørn")
+    damaged = [name.encode("cp932").decode("cp1251") for name in ("夢", "時速")]
     [match] = _match(songs, (T, "Bjшrn", *damaged))
     assert (match.song_id, match.evidence) == (2, "album")
 
@@ -475,5 +465,5 @@ def test_editions_of_one_album_share_a_key(left, right, same):
 
 
 def test_a_leading_article_does_not_make_another_artist():
-    assert artist_key("The Band") == artist_key("band")
+    assert artist_key("The Lanterns") == artist_key("lanterns")
     assert artist_key("The The") == "the"

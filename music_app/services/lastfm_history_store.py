@@ -33,15 +33,18 @@ def load_state(connection: Any, account_id: int) -> dict[str, Any] | None:
 
 
 def start_import(connection: Any, account_id: int, library_id: int, username: str) -> None:
-    """Begins an account's import. Another Last.fm user's history replaces the stored one."""
+    """Begins an account's import. Another Last.fm user's history, or another library's matches, replace the
+    stored ones."""
     connection.execute(
-        "delete from integration.lastfm_import_state where account_id = %s and provider_username <> %s",
-        (account_id, username))
+        """delete from integration.lastfm_import_state
+           where account_id = %s and (provider_username <> %s or library_id <> %s)""",
+        (account_id, username, library_id))
     if connection.execute(
             """insert into integration.lastfm_import_state (account_id, library_id, provider_username)
                values (%s, %s, %s) on conflict (account_id) do nothing returning account_id""",
             (account_id, library_id, username)).fetchone():
-        for table in ("lastfm_play_names", "lastfm_track_plays", "lastfm_artist_links", "lastfm_loves"):
+        for table in ("lastfm_play_names", "lastfm_track_plays", "lastfm_artist_links", "lastfm_loves",
+                      "lastfm_love_changes"):
             connection.execute(f"delete from integration.{table} where account_id = %s", (account_id,))
 
 
@@ -82,8 +85,8 @@ def add_plays(connection: Any, account_id: int, scrobbles: Sequence[LastfmScrobb
 
 
 def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | None = None,
-               ) -> tuple[list[LocalSong], dict[int, tuple[int, ...]]]:
-    """The library's songs, or those of some artists, and each song's artist ids."""
+               ) -> tuple[list[LocalSong], dict[int, int | None]]:
+    """The library's songs, or those of some artists, and each song's artist id."""
     if artist_ids is None:
         rows = connection.execute(_SONGS_SQL, (library_id,)).fetchall()
     else:
@@ -95,8 +98,9 @@ def read_songs(connection: Any, library_id: int, artist_ids: Sequence[int] | Non
         artists=tuple(dict.fromkeys(name for name in (row["artist"], row["album_artist"]) if name)),
         title=row["title"], album=row["album"], disc=row["disc_number"], number=row["track_number"],
         duration=row["duration"], mbid=row["mbid"]) for row in rows]
-    artists = {row["id"]: tuple(dict.fromkeys(
-        artist for artist in (row["artist_id"], row["album_artist_id"]) if artist)) for row in rows}
+    # The song's own artist; its album's only when it has none. Names are tied to this one artist, so a
+    # compilation never ties its artists to each other.
+    artists = {row["id"]: row["artist_id"] or row["album_artist_id"] for row in rows}
     return songs, artists
 
 
@@ -204,7 +208,7 @@ def artists_added_since(connection: Any, library_id: int, since: object) -> list
         """select distinct artists.id, artists.name
            from library.local_tracks tracks
            left join library.local_albums albums on albums.id = tracks.album_id
-           join library.local_artists artists on artists.id in (tracks.artist_id, albums.artist_id)
+           join library.local_artists artists on artists.id = coalesce(tracks.artist_id, albums.artist_id)
            where tracks.first_seen_at > %s and tracks.library_id = %s""", (since, library_id)).fetchall()
     return [(row["id"], row["name"]) for row in rows]
 
@@ -229,14 +233,15 @@ def mark_loves_removed(connection: Any, account_id: int, read_started: object) -
 
 
 def read_loves(connection: Any, account_id: int, artist_keys: Sequence[str] | None = None) -> list[dict[str, Any]]:
-    """The account's loves on Last.fm, or some artists'. One set in Album Haven comes with the songs it marks."""
+    """The account's loves on Last.fm, or some artists'. One set in Album Haven comes with the songs it marks,
+    also after Last.fm stops listing it under that spelling: those songs stay the only ones it marks."""
     only = "" if artist_keys is None else "and artist_key = any(%s)"
     return connection.execute(
         f"""select loves.id, loves.artist, loves.title, loves.loved_here,
                    case when loves.loved_here then array(
                      select track_id from integration.lastfm_love_tracks where love_id = loves.id) end as track_ids
             from integration.lastfm_loves loves
-            where loves.account_id = %s and loves.removed_at is null {only}""",
+            where loves.account_id = %s and (loves.removed_at is null or loves.loved_here) {only}""",
         (account_id,) if artist_keys is None else (account_id, list(artist_keys))).fetchall()
 
 

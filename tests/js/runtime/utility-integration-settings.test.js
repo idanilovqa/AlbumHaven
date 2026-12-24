@@ -91,13 +91,16 @@ test('the Last.fm history section follows the import from start to ready and off
 });
 
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
+ const delays=[];
  const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,phase:'reading',plays_stored:400,plays_expected:900,
   error:'Album Haven could not finish reading your Last.fm history. It will try again.',can_import:true})}),
-  setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
+  document:{querySelector:()=>({offsetParent:{},outerHTML:''})},setTimeout:(_run,delay)=>{delays.push(delay);return 1;},clearTimeout(){}});
  await c.loadLastfmHistoryImport();
  const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true});
  assert.match(html,/data-lastfm-history-status[^>]*>Album Haven could not finish reading your Last\.fm history\. It will try again\.</);
  assert.match(html,/>Import from Last\.fm</);
+ // The server tries again some minutes later, so the section asks less often meanwhile.
+ assert.deepEqual(delays,[30000]);
  assert.doesNotMatch(c.buildUtilityIntegrationDetail({key:'lastfm',connected:false,api_configured:true}),/data-lastfm-history/);
 });
 

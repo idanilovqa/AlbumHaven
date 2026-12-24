@@ -791,6 +791,8 @@ def queued_scrobble_route(app, monkeypatch):
     monkeypatch.setattr(lastfm_postgres, "Jsonb", None)
     monkeypatch.setattr(routes, "lastfm_api_enabled", lambda _config: True)
     monkeypatch.setitem(app.config, "ALBUM_HAVEN_APP_DATABASE_URL", "postgresql://isolated.invalid/lastfm-routes")
+    # The history import's resume is one read by key outside this ledger; its Postgres test covers it.
+    monkeypatch.setattr(routes, "resume_history_import", lambda _config, _account_id: None)
     monkeypatch.setattr(lastfm_retry, "_REQUESTS", {})
     monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", {})
     provider_methods = []
@@ -1164,7 +1166,9 @@ def test_asgi_lastfm_settings_disconnects_saved_session(app, monkeypatch, empty_
         assert account_id == 1
         return {"key": "lastfm", "connected": False, "user_timezone": "America/Denver"}
 
+    forgotten: list[object] = []
     monkeypatch.setattr(asgi_routes, "clear_lastfm_settings", clear)
+    monkeypatch.setattr(asgi_routes, "forget_love_changes", lambda config, account_id: forgotten.append(account_id))
     monkeypatch.setattr(asgi_routes, "build_lastfm_status", status)
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
@@ -1185,6 +1189,8 @@ def test_asgi_lastfm_settings_disconnects_saved_session(app, monkeypatch, empty_
         },
     }
     assert clear_calls == [(app.config, 1)]
+    # Love changes still waiting are not sent to whichever account is connected next.
+    assert forgotten == [1]
 
 
 def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, empty_scoped_lastfm_history):
@@ -1193,6 +1199,8 @@ def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, 
     auth_calls: list[dict[str, object]] = []
     retry_calls: list[object] = []
     monkeypatch.setattr(asgi_routes, "lastfm_api_enabled", lambda config: True)
+    resumed: list[object] = []
+    monkeypatch.setattr(asgi_routes, "resume_history_import", lambda config, account_id: resumed.append(account_id))
     monkeypatch.setattr(
         asgi_routes,
         "request_lastfm_reconnect_retry",
@@ -1247,6 +1255,8 @@ def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, 
     assert auth_calls[0]["account_id"] == 1
     assert auth_calls[0]["config"] is app.config
     assert retry_calls == [1], "connecting queues one background retry for the account"
+    # An account that imported its history before is refreshed again.
+    assert resumed == [1]
 
 
 def test_asgi_lastfm_settings_records_safe_history_when_provider_rejects_connection(

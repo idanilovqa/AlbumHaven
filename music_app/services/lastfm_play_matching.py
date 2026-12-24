@@ -574,11 +574,9 @@ class PlayMatcher:
                 matches[index] = self._unplaced("ambiguous", in_full)
         return matches
 
-    def count_plays(self, matches: Iterable[Match],
-                    album_listens: Mapping[int, float] | None = None) -> dict[int, SongPlays]:
+    def count_plays(self, matches: Iterable[Match]) -> dict[int, SongPlays]:
         """Every song's plays, with undecided plays divided between the songs they could be. Copies of one
-        recording carry the same plays, so totals must count each `recording` once. `album_listens` is each
-        album's popularity on Last.fm, for albums whose other songs the listener never played."""
+        recording carry the same plays, so totals must count each `recording` once."""
         placed: Counter[int] = Counter()
         undecided: Counter[tuple[int, ...]] = Counter()
         for match in matches:
@@ -593,15 +591,15 @@ class PlayMatcher:
                          if recording in placed})
         estimated: Counter[int] = Counter()
         for song_ids, plays in undecided.items():
-            for song_id, share in self._divide(plays, song_ids, exact, album_songs, album_listens or {}).items():
+            for song_id, share in self._divide(plays, song_ids, exact, album_songs).items():
                 estimated[self._recordings[song_id]] += share
         return {song_id: SongPlays(placed[recording], estimated[recording])
                 for song_id, recording in self._recordings.items() if placed[recording] or estimated[recording]}
 
     def _divide(self, plays: int, song_ids: Sequence[int], exact: Counter[int],
-                album_songs: dict[int | None, list[int]], album_listens: Mapping[int, float]) -> dict[int, int]:
-        """An album's part follows how often the listener plays its other songs, else how popular each album is.
-        Within one album, the title's own placed plays decide. Only without any of these are the parts equal."""
+                album_songs: dict[int | None, list[int]]) -> dict[int, int]:
+        """An album's part follows how often the listener plays its other songs. Within one album, the title's
+        own placed plays decide. Only without any of these are the parts equal."""
         by_album: dict[int | None, list[int]] = defaultdict(list)
         for song_id in song_ids:
             by_album[self._songs[song_id].album_id].append(song_id)
@@ -609,8 +607,6 @@ class PlayMatcher:
         for album_id, own in by_album.items():
             others = [song_id for song_id in album_songs[album_id] if song_id not in own]
             weights[album_id] = sum(exact[song_id] for song_id in others) / len(others) if others else 0.0
-        if not any(weights.values()):
-            weights = {album_id: album_listens.get(album_id, 0.0) for album_id in weights}
         shares: dict[int, int] = {}
         for album_id, part in _whole_shares(plays, weights).items():
             shares.update(_whole_shares(part, {song_id: exact[song_id] for song_id in by_album[album_id]}))

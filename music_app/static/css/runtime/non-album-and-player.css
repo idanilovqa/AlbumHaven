@@ -414,9 +414,7 @@ background: var(--appearance-card, var(--panel));
 color: var(--appearance-ink, var(--text));
 }
 .rating-sheet::backdrop { background: rgb(0 0 0 / 56%); }
-.rating-sheet[data-sheet="fields"] .rating-sheet__stars { display: grid; gap: 8px; }
-.rating-sheet[data-sheet="fields"] [data-clear-rating] { display: none; }
-.rating-sheet [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.rating-sheet__choices { display: grid; gap: 8px; }
 .rating-sheet__title { margin: 0 0 8px; font-size: 1rem; overflow-wrap: anywhere; }
 .rating-sheet .rating-row { display: block; }
 .rating-sheet .rating-row::after, .rating-sheet .rating-text { display: none; }

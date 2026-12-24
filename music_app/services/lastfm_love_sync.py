@@ -11,6 +11,7 @@ from music_app.services.lastfm import LastfmError, load_saved_lastfm_sessions, s
 from music_app.services.lastfm_history_store import sent_artist_key
 
 LOVE_SEND_JOB_KIND = "lastfm.love_send"
+RETRY_SECONDS = 600
 _LOVE_IDENTITY = "md5({0}artist || chr(31) || {0}title)"
 
 
@@ -103,19 +104,31 @@ def note_love_change(connection: Any, account_id: int, track_ref: str, *, loved:
     return bool(to_send)
 
 
-def request_love_send(config: Any, account_id: int) -> None:
+def request_love_send(config: Any, account_id: int, *, delay_seconds: float = 0.0) -> None:
     from music_app.worker import enqueue
 
-    enqueue(config, LOVE_SEND_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
+    enqueue(config, LOVE_SEND_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id},
+            delay_seconds=delay_seconds)
+
+
+def forget_love_changes(config: Any, account_id: int) -> None:
+    """Last.fm was disconnected: changes still waiting are not sent to whichever account is connected next."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import database_url
+
+    with leased_connection(database_url(config)) as connection:
+        connection.execute("delete from integration.lastfm_love_changes where account_id = %s", (account_id,))
+        connection.commit()
 
 
 def run_love_send_job(context) -> None:
-    """Sends the account's waiting love changes. One that fails stays and fails the job, which is tried again."""
+    """Sends the account's waiting love changes. One Last.fm could not take right now stays and is sent again
+    later; one it refuses is dropped."""
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url
 
     account_id = int(context.payload["account_id"])
-    failed: LastfmError | None = None
+    waiting = False
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
         session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
         changes = connection.execute(
@@ -130,9 +143,13 @@ def run_love_send_job(context) -> None:
                 set_lastfm_love(context.config, session=session, artist=change["artist"], title=change["title"],
                                 loved=change["loved"])
             except LastfmError as error:
-                failed = error
-                connection.execute("update integration.lastfm_love_changes set last_error = %s where id = %s",
-                                   (str(error)[:500], change["id"]))
+                context.logger.warning("Last.fm did not take a love change of account %s: %s", account_id, error)
+                if error.retryable:
+                    waiting = True
+                    connection.execute("update integration.lastfm_love_changes set last_error = %s where id = %s",
+                                       (str(error)[:500], change["id"]))
+                else:
+                    connection.execute("delete from integration.lastfm_love_changes where id = %s", (change["id"],))
                 connection.commit()
                 continue
             # What was sent is what Last.fm now has, so the next read of its loves reports no change.
@@ -150,5 +167,5 @@ def run_love_send_job(context) -> None:
             connection.execute("delete from integration.lastfm_love_changes where id = %s and requested_at = %s",
                                (change["id"], change["requested_at"]))
             connection.commit()
-    if failed is not None:
-        raise failed
+    if waiting:
+        request_love_send(context.config, account_id, delay_seconds=RETRY_SECONDS)

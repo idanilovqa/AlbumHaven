@@ -26,9 +26,12 @@ class _Lastfm:
         self.plays: list[LastfmScrobble] = []
         self.loves: list[LastfmScrobble] = []
         self.fail_after_pages: int | None = None
+        self.refused = False
         self.requests: list[tuple[int, int]] = []
 
     def scrobbles_between(self, _config, *, session, after, before, page=1):
+        if self.refused:
+            raise LastfmError("Invalid session key.", reauthentication_required=True)
         if self.fail_after_pages is not None:
             if self.fail_after_pages == 0:
                 raise LastfmError("Last.fm is unavailable.", retryable=True)
@@ -77,21 +80,26 @@ def library(connect, runtime_url, monkeypatch):
         connection.commit()
 
 
-def _add_album(library, artist: str, album: str, titles: list[str]) -> list[int]:
+def _add_album(library, artist: str, album: str, titles: list[str], song_artists: list[str] | None = None) -> list[int]:
     with library.owner_connect() as connection:
         key = uuid.uuid4().hex
-        artist_id = (connection.execute(
-            "select id from library.local_artists where library_id = %s and name = %s", (library.library_id, artist)
-        ).fetchone() or connection.execute(
-            "insert into library.local_artists (library_id, artist_key, name) values (%s, %s, %s) returning id",
-            (library.library_id, key, artist)).fetchone())["id"]
+
+        def artist_id_of(name: str) -> int:
+            return (connection.execute(
+                "select id from library.local_artists where library_id = %s and name = %s", (library.library_id, name)
+            ).fetchone() or connection.execute(
+                "insert into library.local_artists (library_id, artist_key, name) values (%s, %s, %s) returning id",
+                (library.library_id, uuid.uuid4().hex, name)).fetchone())["id"]
+
+        artist_id = artist_id_of(artist)
         album_id = connection.execute(
             "insert into library.local_albums (library_id, artist_id, album_key, title) values (%s, %s, %s, %s) "
             "returning id", (library.library_id, artist_id, key, album)).fetchone()["id"]
         track_ids = [connection.execute(
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number, "
             "duration_seconds) values (%s, %s, %s, %s, %s, %s, %s) returning id",
-            (library.library_id, album_id, artist_id, f"{key}-{number}", title, number, 200 + number)
+            (library.library_id, album_id, artist_id_of((song_artists or [artist] * number)[number - 1]),
+             f"{key}-{number}", title, number, 200 + number)
         ).fetchone()["id"] for number, title in enumerate(titles, 1)]
         connection.commit()
     return track_ids
@@ -183,6 +191,76 @@ def test_a_later_run_reads_only_new_plays_and_matches_only_their_artist(library,
     assert after == START + 1 * DAY - history.OVERLAP_SECONDS
     assert [[song.id for song in songs] for songs, _artists in matched] == [[tide]]
     assert _track_plays(library) == {arrival: (1, 0), tide: (2, 0)}
+
+
+def test_a_compilation_does_not_tie_its_artists_to_each_other(library, monkeypatch):
+    [arrival] = _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    [tide] = _add_album(library, "Southern Cross", "Dusk", ["Tide"])
+    north, south = _add_album(library, "Various Artists", "Harbour Nights", ["Lantern", "Quay"],
+                              ["Northern Lights", "Southern Cross"])
+    library.lastfm.plays = [
+        _play(0, "Northern Lights", "Arrival", "Dawn"), _play(1, "Southern Cross", "Tide", "Dusk"),
+        _play(2, "Northern Lights", "Lantern", "Harbour Nights"), _play(3, "Southern Cross", "Quay", "Harbour Nights")]
+    _start(library)
+    _run(library)
+    assert _track_plays(library) == {arrival: (1, 0), tide: (1, 0), north: (1, 0), south: (1, 0)}
+    library.lastfm.plays.append(_play(4, "Southern Cross", "Quay", "Harbour Nights"))
+    matched = []
+    read_songs = history.store.read_songs
+    monkeypatch.setattr(history.store, "read_songs", lambda *args: matched.append(read_songs(*args)) or matched[-1])
+
+    _run(library)
+
+    # The new play has its own artist's songs matched again, on the compilation too, and nobody else's.
+    assert [sorted(song.id for song in songs) for songs, _artists in matched] == [sorted([tide, south])]
+    assert _track_plays(library)[south] == (2, 0)
+
+
+def test_a_long_first_import_is_read_in_parts_that_give_the_lane_back(library, monkeypatch):
+    [song] = _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
+    library.lastfm.plays = [_play(day, "Northern Lights", "Arrival", "Dawn") for day in range(6)]
+    monkeypatch.setattr(history, "PAGES_PER_RUN", 2)
+    _start(library)
+
+    _run(library)
+
+    # Two pages of two, then the rest is asked for at once; nothing is matched from a part of the history.
+    assert library.queued[-1][1]["delay_seconds"] == 0
+    assert history.history_import_status(library.config, library.account_id)["phase"] == "reading"
+    assert _track_plays(library) == {}
+
+    runs = 1
+    while library.queued[-1][1]["delay_seconds"] == 0:
+        _run(library)
+        runs += 1
+
+    assert 2 < runs < 8
+    assert history.history_import_status(library.config, library.account_id) == {
+        "phase": "ready", "plays_stored": 6, "plays_expected": 6, "error": ""}
+    assert _track_plays(library) == {song: (6, 0)}
+
+
+def test_connecting_again_refreshes_only_an_account_that_imported_before(library):
+    history.resume_history_import(library.config, library.account_id)
+    assert library.queued == []
+
+    _start(library)
+    library.queued.clear()
+    history.resume_history_import(library.config, library.account_id)
+
+    assert [(kind, options["dedupe_key"]) for kind, options in library.queued] == [
+        ("lastfm.history_import", str(library.account_id))]
+
+
+def test_an_account_last_fm_refuses_stops_until_it_connects_again(library):
+    library.lastfm.refused = True
+    _start(library)
+    library.queued.clear()
+
+    _run(library)
+
+    assert library.queued == []
+    assert history.history_import_status(library.config, library.account_id)["error"] == history.IMPORT_FAILED
 
 
 def test_plays_of_songs_the_library_gains_later_are_matched_then(library):
@@ -372,6 +450,19 @@ def test_a_love_set_here_is_sent_once_and_marks_only_its_own_song(library, monke
     assert _preferences(library) == {first_path: ("loved", None)}
     assert _waiting(library) == []
 
+    # Nor when Last.fm spells it its own way and a complete read no longer lists the spelling used here.
+    library.lastfm.loves = [LastfmScrobble(START, "NORTHERN LIGHTS", "Overture")]
+    library.lastfm.plays = [_play(0, "Northern Lights", "A Song The Library Lacks")]
+    with library.owner_connect() as connection:
+        connection.execute("update integration.lastfm_import_state set loves_read_at = now() - interval '2 days' "
+                           "where account_id = %s", (library.account_id,))
+        connection.commit()
+    _run(library)
+    library.lastfm.plays.append(_play(1, "Northern Lights", "Another It Lacks"))
+    _run(library)
+
+    assert _preferences(library) == {first_path: ("loved", None)}
+
 
 def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothing(library, monkeypatch):
     from music_app.services import lastfm_love_sync
@@ -391,10 +482,23 @@ def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothi
     def refuse(_config, **_love):
         raise LastfmError("Last.fm is unavailable.", retryable=True)
 
-    monkeypatch.setattr(lastfm_love_sync, "set_lastfm_love", refuse)
-    with pytest.raises(LastfmError):
+    def send() -> None:
         lastfm_love_sync.run_love_send_job(SimpleNamespace(
-            payload={"account_id": library.account_id}, config=library.config, checkpoint=lambda: None))
+            payload={"account_id": library.account_id}, config=library.config, checkpoint=lambda: None,
+            logger=logging.getLogger(__name__)))
 
+    monkeypatch.setattr(lastfm_love_sync, "set_lastfm_love", refuse)
+    send()
+
+    # It waits and is sent again later on its own.
     assert _waiting(library) == [("Northern Lights", "Overture", True)]
-    assert _send(library, monkeypatch) == [("Northern Lights", "Overture", True)]
+    assert library.queued[-1] == ("lastfm.love_send", {
+        "dedupe_key": str(library.account_id), "payload": {"account_id": library.account_id},
+        "delay_seconds": lastfm_love_sync.RETRY_SECONDS})
+
+    # One Last.fm refuses outright is dropped, not sent for ever.
+    monkeypatch.setattr(lastfm_love_sync, "set_lastfm_love",
+                        lambda _config, **_love: (_ for _ in ()).throw(LastfmError("Track not found.")))
+    library.queued.clear()
+    send()
+    assert _waiting(library) == [] and library.queued == []

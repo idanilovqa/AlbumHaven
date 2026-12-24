@@ -85,8 +85,8 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
 
     for (const [field, stored] of [['My plays', 'plays'], ['Rating', 'rating'], ['Nothing extra', 'none'], ['My plays', 'plays']]) {
       await show.click();
-      await expect(sheet.getByRole('button', { name: 'Clear rating' })).toBeHidden();
-      await sheet.getByRole('button', { name: field, exact: true }).click();
+      await expect(sheet.getByRole('button', { name: 'Clear rating' })).toHaveCount(0);
+      await sheet.locator(`[data-track-field-choice="${stored}"]`).click();
       await expect(sheet).toBeHidden();
       await expect(show).toHaveText(`Show: ${field}`);
       await expect(plays(0)).toBeVisible({ visible: stored === 'plays' });
@@ -102,7 +102,8 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
     await expect(plays(1)).not.toHaveAttribute('title');
     await expect(plays(2)).toHaveCount(0);
     await show.click();
-    await expect(sheet.getByRole('button', { name: 'My plays', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(sheet.locator('[aria-pressed="true"]')).toHaveText('\u2713 My plays');
+    await expect(sheet.locator('[aria-pressed="false"]')).toHaveText(['Rating', 'Nothing extra']);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     expect(errors).toEqual([]);
   });

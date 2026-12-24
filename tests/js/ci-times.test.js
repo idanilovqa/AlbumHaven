@@ -132,6 +132,33 @@ test('the list of merged reports stays bounded', () => {
   assert.equal(store.merged.at(-1), `${times.MERGED_KEPT + 19}:performance:p:1`);
 });
 
+// Run 51474791425's download from the reused run saw 100 of 182 artifacts: a reused job whose report did not arrive is
+// named, so its missing sample is not read as a job that took no time.
+test('a reused job whose time report did not arrive is named in the summary and as a warning', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-times-missing-'));
+  try {
+    const folder = path.join(directory, 'theirs', 'ci-times-performance-playback-media-1');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'ci-times-report.json'),
+      JSON.stringify({ run: '1', attempt: '1', job: 'performance:playback-media', units: [{ unit: 'performance:playback-start', seconds: 120, passed: true }] }));
+    fs.writeFileSync(path.join(directory, 'plan.json'), JSON.stringify({ schemaVersion: 1, jobs: [] }));
+    const summary = path.join(directory, 'summary.md');
+    const warnings = [];
+    times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', path.join(directory, 'store.json'), '--run', '2',
+      '--reports', path.join(directory, 'ours'), '--reused-reports', path.join(directory, 'theirs'), '--reused-run', '1',
+      '--reused-jobs', JSON.stringify(['performance:playback-media', 'functional:job-7', 'python:3']),
+      '--run-plan', path.join(directory, 'plan.json'), '--summary', summary], { warn: (text) => warnings.push(text) });
+    const why = "Reused jobs with no time report from run 1: functional:job-7 and python:3. Their samples are missing from the store, not zero";
+    assert.match(fs.readFileSync(summary, 'utf8'), new RegExp(`^${why.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+    assert.deepEqual(warnings, [`::warning::${why}\n`]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('the merge command takes this run\'s reports and, on main, the reused jobs\' reports from the pull request run', () => {
   const fs = require('node:fs');
   const os = require('node:os');

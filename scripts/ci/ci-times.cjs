@@ -6,7 +6,8 @@
 //
 // The ci_times job merges a run's job reports into the store it restored and saves the result:
 //   node scripts/ci/ci-times.cjs merge --store <file> --out <file> --run <id> --reports <dir>
-//     [--reused-reports <dir> --reused-jobs <json list of shards>] [--plan <file>] [--run-plan <file> --summary <file>]
+//     [--reused-reports <dir> --reused-run <id> --reused-jobs <json list of shards>] [--plan <file>]
+//     [--run-plan <file> --summary <file>]
 //     [--run-jobs <file>]
 // On main, --reused-reports holds the pull request run's reports and --reused-jobs the jobs main reused from
 // it; --plan stores main's plan, which the next plans keep to unless a move is worth it.
@@ -307,6 +308,15 @@ function main(args = process.argv.slice(2), { warn = (text) => process.stdout.wr
   // --run-plan: this run's plan, set against this run's own reports in --summary.
   const runPlan = argument(rest, '--run-plan');
   const summary = argument(rest, '--summary');
+  // --reused-run: the run main reused. A reused job whose report did not arrive is named, never read as no time.
+  const unreported = reusedJobs.filter((job) => !reused.some((report) => report.job === job));
+  if (unreported.length) {
+    const names = unreported.length > 1 ? `${unreported.slice(0, -1).join(', ')} and ${unreported.at(-1)}` : unreported[0];
+    const why = `Reused jobs with no time report from run ${argument(rest, '--reused-run') || '(not named)'}: ${names}. `
+      + 'Their samples are missing from the store, not zero';
+    if (summary) fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
+    warn(`::warning::${why}\n`);
+  }
   if (summary && runPlan && fs.existsSync(runPlan)) {
     const reports = readReports(argument(rest, '--reports'));
     fs.appendFileSync(summary, formatDrift(JSON.parse(fs.readFileSync(runPlan, 'utf8')), reports), 'utf8');

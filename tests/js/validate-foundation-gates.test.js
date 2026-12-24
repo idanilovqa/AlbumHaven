@@ -39,6 +39,19 @@ test('no job time report upload continues on error: the gate reads each one as i
   }
 });
 
+// download-artifact with a run-id lists only the run's first 100 artifacts (run 51474791425: 100 of 182, half the
+// Python shards). A download by name asks for that name and is complete.
+test('no download from another run selects artifacts by pattern with download-artifact', () => {
+  const validator = require(validatorPath);
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const byName = /(\n +)name: ci-plan(\r?\n +run-id: \$\{\{ steps\.candidate\.outputs\.run_id \}\})/;
+  assert.match(workflow, byName);
+  assert.deepEqual(validator.validateWorkflowContract(workflow).filter((error) => /first 100/.test(error)), []);
+  const changed = workflow.replace(byName, '$1pattern: ci-plan*$2');
+  assert.match(validator.validateWorkflowContract(changed).join('\n'),
+    /^the download of ci-plan\* from another run must use gh run download: download-artifact with a run-id and a pattern lists only the run's first 100 artifacts$/m);
+});
+
 test('foundation workflow uses a published Chrome pin and matches component snapshots to Windows', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   for (const jobName of ['test_js', 'test_components']) {

@@ -4058,15 +4058,16 @@ jobs:
           --reuse "$REUSE_JSON"
           --github-output "$GITHUB_OUTPUT"
 
+      # gh run download reads the run's whole artifact list (download-artifact with a run-id reads only its first 100);
+      # ci-times.cjs names each reused job whose report is still missing.
       - name: Download the reused jobs' time reports
         if: ${{ steps.reused.outputs.run_id != '' }}
         continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ci-times-*
-          run-id: ${{ steps.reused.outputs.run_id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/ci-times-reused-reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'ci-times-*' --dir "$RUNNER_TEMP/ci-times-reused-reports"
 
       # The run's jobs (names and times only), for the run against the model.
       - name: List the run's jobs
@@ -4080,6 +4081,7 @@ jobs:
       - name: Merge the measured times
         env:
           REUSED_JOBS: ${{ steps.reused.outputs.jobs }}
+          REUSED_RUN: ${{ steps.reused.outputs.run_id }}
         run: >-
           node scripts/ci/ci-times.cjs merge
           --store "$RUNNER_TEMP/ci-times/ci-times.json"
@@ -4087,6 +4089,7 @@ jobs:
           --run "$GITHUB_RUN_ID"
           --reports "$RUNNER_TEMP/ci-times-reports"
           --reused-reports "$RUNNER_TEMP/ci-times-reused-reports"
+          --reused-run "$REUSED_RUN"
           --reused-jobs "$REUSED_JOBS"
           --run-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
           --summary "$GITHUB_STEP_SUMMARY"
@@ -4253,25 +4256,25 @@ jobs:
           pattern: foundation-versions-python-windows-*
           path: ${{ runner.temp }}/python-shards
 
+      # gh run download reads the run's whole artifact list; download-artifact with a run-id reads only its first
+      # 100 (run 51474791425: 100 of 182, so 4 of the 8 shards). The token reads Actions only (the job's actions: read).
       - name: Download Python contract evidence from the reused run
         if: ${{ github.event_name == 'push' && contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python') }}
-        uses: actions/download-artifact@v4
-        with:
-          pattern: foundation-versions-python-windows-*
-          path: ${{ runner.temp }}/python-shards
-          run-id: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
-          github-token: ${{ github.token }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSED_RUN: ${{ fromJSON(needs.review_scope.outputs.reuse_json).runId }}
+        run: gh run download "$REUSED_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'foundation-versions-python-windows-*' --dir "$RUNNER_TEMP/python-shards"
 
       # Every Python bounded-interaction contract must have measured its own
-      # registered entry in one of the Python shards.
+      # registered entry in one of the Python shards. python-evidence.cjs first fails by name on a shard that
+      # brought no evidence, then combines the shards' files.
       - name: Verify bounded interaction Python contract evidence
         if: ${{ (github.event_name == 'push' || github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.test_python.result == 'success' || needs.test_python_wave2.result == 'success') || contains(fromJSON(needs.review_scope.outputs.reused_jobs_json || '[]'), 'test_python')) }}
         shell: bash
         run: |
           evidence="$RUNNER_TEMP/bounded-interactions-evidence.jsonl"
-          for file in "$RUNNER_TEMP"/python-shards/*/bounded-interactions-evidence.jsonl; do
-            if [ -f "$file" ]; then cat "$file"; echo; fi
-          done > "$evidence"
+          node scripts/ci/python-evidence.cjs --dir "$RUNNER_TEMP/python-shards" --out "$evidence"
           npm ci
           node scripts/run-bounded-interactions.cjs --python-evidence "$evidence"
 

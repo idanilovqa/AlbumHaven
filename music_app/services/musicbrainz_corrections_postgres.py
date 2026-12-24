@@ -796,7 +796,8 @@ _LISTED_SQL = _active_library_cte() + f"""
 """
 # The given albums' stored groups follow their rows and decisions. Only a changed group is
 # written, so only a change adds to the totals; the groups a change touched are returned, for
-# _COMPACT_COUNTS_SQL.
+# _COMPACT_COUNTS_SQL. They are named from the albums' stored groups, read once by their key (held), so no
+# write hands its rows back.
 _STORE_GROUPS_SQL = _LISTED_SQL + f"""
     , desired as (
       -- A cleared row leaves the queue's sections; Write to files (below) still writes it while it is applied.
@@ -827,33 +828,43 @@ _STORE_GROUPS_SQL = _LISTED_SQL + f"""
       join active_library on active_library.library_id = stored.library_id
       join library.local_albums local on local.library_id = stored.library_id and local.album_key = stored.album_key
       where stored.album_key = any(%(album_keys)s::text[]) and {_NEEDS_CORRECTION_SQL}
+    ), held as materialized (
+      -- Only this statement's writer, holding _LOCK_SQL's lock, changes this table: the rows read here are the
+      -- rows the writes below meet, so a group leaves by its row address.
+      select own.*
+      from keys
+      cross join lateral (
+        select ctid as row_address, library_id, album_key, section, grouping, sort_title, row_count
+        from library.local_album_musicbrainz_correction_groups
+        where library_id = keys.library_id and album_key = keys.album_key offset 0
+      ) own
+    ), leaving as materialized (
+      select held.row_address, held.library_id, held.section, held.grouping
+      from held
+      where not exists (select 1 from desired
+                        where desired.album_key = held.album_key and desired.section = held.section
+                          and desired.grouping = held.grouping)
+    ), changing as materialized (
+      select desired.*
+      from desired
+      where not exists (select 1 from held
+                        where held.album_key = desired.album_key and held.section = desired.section
+                          and held.grouping = desired.grouping
+                          and (held.sort_title, held.row_count) is not distinct from
+                              (desired.sort_title, desired.row_count))
     ), removed as (
-      -- By row address: only this statement's writer, holding _LOCK_SQL's lock, changes this table.
       delete from library.local_album_musicbrainz_correction_groups groups
-      where groups.ctid = any(array(
-        select held.row_address
-        from keys
-        cross join lateral (
-          select ctid as row_address, album_key, section, grouping
-          from library.local_album_musicbrainz_correction_groups
-          where library_id = keys.library_id and album_key = keys.album_key offset 0
-        ) held
-        where not exists (select 1 from desired
-                          where desired.album_key = held.album_key and desired.section = held.section
-                            and desired.grouping = held.grouping)))
-      returning groups.library_id, groups.section, groups.grouping
+      where groups.ctid = any(array(select row_address from leaving))
     ), stored as (
       insert into library.local_album_musicbrainz_correction_groups as groups
         (library_id, album_key, section, grouping, sort_title, row_count)
-      select library_id, album_key, section, grouping, sort_title, row_count from desired
+      select library_id, album_key, section, grouping, sort_title, row_count from changing
       on conflict (library_id, album_key, section, grouping) do update
       set sort_title = excluded.sort_title, row_count = excluded.row_count
-      where (groups.sort_title, groups.row_count) is distinct from (excluded.sort_title, excluded.row_count)
-      returning groups.library_id, groups.section, groups.grouping
     )
-    select library_id, section, grouping from stored
+    select library_id, section, grouping from changing
     union
-    select library_id, section, grouping from removed;
+    select library_id, section, grouping from leaving;
 """
 # The totals' deltas of the groups a change touched fold into one row per section and group, read by
 # their key (0260's index): other groups' rows are left as they are.

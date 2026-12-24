@@ -252,3 +252,16 @@ test('complete sidebar count checks preserve nonvirtual behavior', async () => {
     global.HTMLElement = previous.HTMLElement;
   }
 });
+
+test('the fold button is found under every name the app gives it (FTC-SERIES-NAV-004)', () => {
+  const drawer = fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/shell-navigation-drawer.js'), 'utf8');
+  const labelSource = drawer.slice(drawer.indexOf('function libraryNavigationFoldLabel('));
+  const labels = [...labelSource.slice(0, labelSource.indexOf('\n}')).matchAll(/'(Collapse [^']+)'/g)].map((match) => match[1]);
+  assert.deepEqual(labels, ['Collapse Series Tree', 'Collapse Artist Tree']);
+  const pom = fs.readFileSync(path.join(repoRoot, 'tests/e2e/poms/navigationPanel.js'), 'utf8');
+  const name = pom.match(/this\.artistTreeFoldButton = page\.getByRole\('button', \{ name: \/(.+?)\/u \}\);/);
+  assert.ok(name, 'the fold button is located by a name pattern');
+  const pattern = new RegExp(name[1], 'u');
+  for (const label of labels) assert.match(label, pattern);
+  for (const other of ['Artist Tree', 'Collapse Artist Tree now', 'Expand Artist Tree']) assert.doesNotMatch(other, pattern);
+});

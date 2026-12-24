@@ -513,7 +513,8 @@ class MusicBrainzCorrectionsWriter:
                 refused.append(reason)
             else:
                 removed += len(file_rows)
-                row = file_rows[0]
+                # A file's approved split stands for its sheet row too: one entry, the split's.
+                row = next((row for row in file_rows if row["kind"] == SPLIT_KIND), file_rows[0])
                 event = ("file_split" if row["kind"] == SPLIT_KIND
                          else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
                 # A split's original is gone: it has no Undo.

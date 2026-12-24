@@ -60,30 +60,52 @@ def test_the_exact_title_decides_the_whole_release_in_one_file():
 
 # -- Rows ------------------------------------------------------------------------------------------------------------
 
-def test_an_mp3_album_in_one_file_gets_one_split_row_waiting():
+def test_an_mp3_album_in_one_file_gets_its_cue_sheet_applied_and_a_split_row_waiting():
     rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
                          exceptions={})
-    # One row, waiting for approval: the file the app can cut is split, nothing written until approved.
+    # The sheet applies by itself, so the album shows as its songs at once; the split waits for approval.
     assert [(row["kind"], row["field"], row["mode"], row["current_value"], row["proposed_value"]) for row in rows] == [
+        (CUE_KIND, "cue", "auto", "Tidewater Hours.mp3", "11"),
         (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
 
 
 @pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.wv", "Album.tta", "Album.ape"])
-def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_waiting_for_approval(name):
+def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_applied(name):
     rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "review")]
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "auto")]
 
 
 def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_converted():
     assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "convert"}
     assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
-                                                 source="musicbrainz", exceptions={})] == [SPLIT_KIND]
+                                                 source="musicbrainz", exceptions={})] == [CUE_KIND, SPLIT_KIND]
 
 
 def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks():
     rows = one_file_rows({"written_cues": [{"file_name": "Northbound Static.flac", "track_count": 12}]},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "review")]
+    assert [(row["kind"], row["proposed_value"], row["mode"]) for row in rows] == [(CUE_KIND, "12", "auto")]
+
+
+def test_a_written_sheet_of_a_file_the_app_cuts_keeps_its_split_row_under_the_same_key():
+    before = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}},
+                           source="musicbrainz", exceptions={})
+    # Once the sheet is written the album has several songs: its written sheet still ties the file to its rows, so
+    # the split row stays, with the key it was approved under.
+    after = one_file_rows({"written_cues": [{"part": 0, "file_part": 0, "file_name": "Tidewater Hours.mp3",
+                                             "shown_name": "Tidewater Hours.mp3", "track_count": 11}]},
+                          source="musicbrainz", exceptions={})
+    assert after == before
+    # A sheet whose file is no longer the album's file keeps only its own row, with its Undo.
+    apart = one_file_rows({"written_cues": [{"part": 0, "file_part": None, "file_name": "Tidewater Hours.mp3",
+                                             "track_count": 11}]}, source="musicbrainz", exceptions={})
+    assert [row["kind"] for row in apart] == [CUE_KIND]
+
+
+def test_an_undone_sheet_hides_only_its_own_row_and_the_split_row_waits_on():
+    rows = one_file_rows({"one_file": {"file_name": "Tidewater Hours.mp3", "track_count": 11}}, source="musicbrainz",
+                         exceptions={("cue", 0, 0, "Tidewater Hours.mp3", "11"): "removed_correction"})
+    assert [(row["kind"], row["mode"]) for row in rows] == [(SPLIT_KIND, "review")]
 
 
 def test_a_written_cue_sheet_is_listed_with_its_undo_whatever_its_recorded_track_count():
@@ -105,11 +127,12 @@ def test_a_removed_row_stays_removed_and_a_one_track_release_gets_nothing():
 def test_a_cue_sheet_already_there_that_the_app_does_not_play_waits_as_its_replacement():
     rows = one_file_rows({"one_file": {"file_name": "Salt and Cedar.flac", "track_count": 10, "cue_present": True}},
                          source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "review")]
+    # Applied by itself as any sheet; its Undo puts the old sheet back.
+    assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, CUE_REPLACE_FIELD, "auto")]
     # Written over the old sheet, it keeps its field: its Undo puts the old sheet back.
     written = one_file_rows({"written_cues": [{"file_name": "Salt and Cedar.flac", "track_count": 10, "replaced": True}]},
                             source="musicbrainz", exceptions={})
-    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "review")]
+    assert [(row["field"], row["mode"]) for row in written] == [(CUE_REPLACE_FIELD, "auto")]
 
 
 def test_no_cue_sheet_row_when_the_release_lengths_do_not_fit_the_file():
@@ -139,7 +162,8 @@ def test_several_files_each_get_their_own_row_numbered_by_their_part():
         (1, "Side A.mp3", 5, True), (2, "Side B.mp3", 2, True)]
     rows = one_file_rows({"several_files": parts}, source="discogs", exceptions={})
     assert [(row["kind"], row["track_number"], row["current_value"], row["proposed_value"], row["mode"])
-            for row in rows] == [(SPLIT_KIND, 1, "Side A.mp3", "5", "review"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
+            for row in rows] == [(CUE_KIND, 1, "Side A.mp3", "5", "auto"), (SPLIT_KIND, 1, "Side A.mp3", "5", "review"),
+                                 (CUE_KIND, 2, "Side B.mp3", "2", "auto"), (SPLIT_KIND, 2, "Side B.mp3", "2", "review")]
     # The same name in two folders is two rows: each file is its part.
     flacs = [{**part, "file_name": "image.flac", "shown_name": f"CD{part['part']}/image.flac"} for part in parts]
     assert [(row["kind"], row["track_number"]) for row in one_file_rows(
@@ -161,12 +185,14 @@ def test_a_written_sheet_stays_with_its_own_file_when_the_runs_change_order():
     sheet = {"part": 2, "file_part": 1, "file_name": "Side B.mp3", "track_count": 2}
     rows = one_file_rows({"several_files": swapped, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
     assert [(row["kind"], row["track_number"], row["current_value"]) for row in rows] == [
-        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 2, "Side A.mp3")]
+        (CUE_KIND, 1, "Side B.mp3"), (SPLIT_KIND, 1, "Side B.mp3"), (CUE_KIND, 2, "Side A.mp3"),
+        (SPLIT_KIND, 2, "Side A.mp3")]
     # Removed from the queue at its old place, the row of that file stays removed at its new one; the other file's
-    # row stays.
+    # rows stay.
     removed = {("split", 0, 2, "Side B.mp3", "2"): "removed"}
-    assert [row["current_value"] for row in one_file_rows({"several_files": swapped}, source="musicbrainz",
-                                                          exceptions=removed)] == ["Side A.mp3"]
+    assert [(row["kind"], row["current_value"]) for row in one_file_rows(
+        {"several_files": swapped}, source="musicbrainz", exceptions=removed)] == [
+        (CUE_KIND, "Side B.mp3"), (CUE_KIND, "Side A.mp3"), (SPLIT_KIND, "Side A.mp3")]
 
 
 def test_two_files_of_one_album_with_the_same_name_are_removed_one_at_a_time_by_their_folder():
@@ -175,18 +201,21 @@ def test_two_files_of_one_album_with_the_same_name_are_removed_one_at_a_time_by_
     runs = [{**_RUNS[0], "count": 2, "file_name": "Image.mp3", "shown_name": f"{disc}/Image.mp3",
              "release_position": position} for disc, position in (("CD1", 1), ("CD2", 3))]
     parts = file_parts(runs, _HEADINGS)
-    assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
-                                                          exceptions={})] == ["CD1/Image.mp3", "CD2/Image.mp3"]
+
+    def splits(exceptions):
+        return [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
+                                                              exceptions=exceptions) if row["kind"] == SPLIT_KIND]
+
+    assert splits({}) == ["CD1/Image.mp3", "CD2/Image.mp3"]
     # Removing one, at either place, leaves the other.
     for part in (1, 2):
-        removed = {("split", 0, part, "CD1/Image.mp3", "2"): "removed"}
-        assert [row["current_value"] for row in one_file_rows({"several_files": parts}, source="musicbrainz",
-                                                              exceptions=removed)] == ["CD2/Image.mp3"]
-    # A written sheet of one keeps its own row, written, beside the other's split.
+        assert splits({("split", 0, part, "CD1/Image.mp3", "2"): "removed"}) == ["CD2/Image.mp3"]
+    # A written sheet of one keeps its own row, written, and both files keep their split.
     sheet = {"part": 2, "file_part": 2, "file_name": "Image.mp3", "shown_name": "CD2/Image.mp3", "track_count": 2}
     rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})
-    assert [(row["kind"], row["current_value"]) for row in rows] == [(SPLIT_KIND, "CD1/Image.mp3"),
-                                                                    (CUE_KIND, "CD2/Image.mp3")]
+    assert [(row["kind"], row["current_value"]) for row in rows] == [
+        (CUE_KIND, "CD1/Image.mp3"), (SPLIT_KIND, "CD1/Image.mp3"), (CUE_KIND, "CD2/Image.mp3"),
+        (SPLIT_KIND, "CD2/Image.mp3")]
 
 
 def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_several_files():
@@ -194,9 +223,9 @@ def test_a_sheet_of_the_album_s_one_file_keeps_its_undo_once_the_album_is_severa
 
     parts = file_parts(_RUNS, _HEADINGS)
     # The sheet of a file now among the runs is that file's row; one whose file is not, a row of its own (part 0).
-    for file_part, expected in ((1, [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3")]),
-                                (None, [(SPLIT_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 2, "Side B.mp3"),
-                                        (CUE_KIND, 0, "Whole Album.mp3")])):
+    each = [(CUE_KIND, 1, "Side A.mp3"), (SPLIT_KIND, 1, "Side A.mp3"), (CUE_KIND, 2, "Side B.mp3"),
+            (SPLIT_KIND, 2, "Side B.mp3")]
+    for file_part, expected in ((1, each), (None, [*each, (CUE_KIND, 0, "Whole Album.mp3")])):
         name = "Side A.mp3" if file_part else "Whole Album.mp3"
         sheet = {"part": 0, "file_part": file_part, "file_name": name, "track_count": 7}
         rows = one_file_rows({"several_files": parts, "written_cues": [sheet]}, source="musicbrainz", exceptions={})

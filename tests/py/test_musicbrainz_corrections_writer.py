@@ -1107,10 +1107,12 @@ class _SheetFirstSteps:
         return None
 
 
-def _one_file_split(monkeypatch, steps, parts):
+def _one_file_split(monkeypatch, steps, parts, *, kinds=("one_file_split",)):
     from music_app.services import musicbrainz_one_file_steps
 
-    rows = [{**_row("split", "3", track=part, current=f"Side {part}.mp3"), "kind": "one_file_split"} for part in parts]
+    fields = {"one_file_cue": "cue", "one_file_split": "split"}
+    rows = [{**_row(fields[kind], "3", track=part, current=f"Side {part}.mp3"), "kind": kind}
+            for part in parts for kind in kinds]
     repository = Repository({"lumor": {**ALBUM, "rows": rows}})
     repository.one_file_plan = lambda *, library_id, album_key, part=0: {
         "library_id": library_id, "album_key": album_key, "part": part, "path": f"X:/Album/Side {part}.mp3"}
@@ -1131,6 +1133,26 @@ def test_a_split_whose_file_lacks_its_sheets_songs_writes_the_sheet_as_its_own_s
     assert [(event, entry["undo_ref"], entry["message"]) for event, _album, entry in logged] == [
         ("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", "cue_sheet:41", "Side 1.mp3 → 3 tracks"),
         ("file_split", None, "Side 1.mp3 → 3 files")]
+
+
+def test_a_file_with_its_sheet_row_and_its_approved_split_gets_one_sheet_step_and_one_entry_each(
+        monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1], kinds=("one_file_cue", "one_file_split")), actor_account_id=7,
+         total_rows=2)
+
+    # The split's own sheet step stands for the sheet row: one sheet, then the cut, each logged once.
+    assert steps.calls == [("write_cue", 1, False), ("split", 1)]
+    assert [(event, entry["message"]) for event, _album, entry in logged] == [
+        ("cue_sheet_write", "Side 1.mp3 → 3 tracks"), ("file_split", "Side 1.mp3 → 3 files")]
+
+
+def test_a_sheet_row_is_written_on_its_own_while_its_files_split_waits(monkeypatch, saves, logged):
+    steps = _SheetFirstSteps({1: "write"})
+    _run(_one_file_split(monkeypatch, steps, [1], kinds=("one_file_cue",)), actor_account_id=7, total_rows=1)
+
+    assert steps.calls == [("write_cue", 1, False)]
+    assert [(event, entry["undo_ref"]) for event, _album, entry in logged] == [("cue_sheet_write", "cue_sheet:41")]
 
 
 def test_every_file_of_an_album_gets_its_sheets_songs_before_any_file_is_cut(monkeypatch, saves, logged):

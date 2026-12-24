@@ -1,11 +1,12 @@
 """An album held as one file that is its whole decided release (the matcher's 'whole_release_in_one_file'), or as
 several long files each holding a run of its tracks ('release_in_several_files', the decision's ``file_runs``).
 
-Two Edits Queue rows follow from it. The CUE sheet row (kind 'one_file_cue') applies on its own: Write to files writes
-a new external CUE sheet beside the file from the release's titles and lengths, never touching the audio, so the album
-shows as its tracks. The app records what it wrote (0459), so Undo removes exactly that sheet while it is unchanged,
-and the album is one file again. The split row (kind 'one_file_split') waits for approval, only for the formats in
-SPLIT_FORMATS: Write to files cuts the file into the release's tracks.
+Two Edits Queue rows follow from it. The CUE sheet row (kind 'one_file_cue') applies by itself, for every format: the
+writer writes a new external CUE sheet beside the file from the release's titles and lengths, never touching the
+audio, so the album shows as its tracks at once. The app records what it wrote (0459), so Undo removes exactly that
+sheet while it is unchanged, and the album is one file again. For the formats in SPLIT_FORMATS the split row (kind
+'one_file_split') waits beside it for approval, before and after its sheet: Write to files cuts the file into the
+release's tracks, writing its sheet first when there is none. Undoing the sheet leaves the split row as it is.
 
 Several files are each handled as one file of their own run of the release's tracks: each gets its own rows, its
 part number (1, 2, ... in file order; 0 is the album's only file) as the rows' track number, and its own sheet.
@@ -98,10 +99,10 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
     ``written_cues`` ({part, file_part, file_name, track_count, replaced}) for each CUE sheet the app wrote for it
     that is recorded, so its row stays (written) with its Undo, and the file can still be split: the row of the file
     it plays (``file_part``, its place now), or, when that file is no longer one to write, a row of its own under the
-    part it was written as. Each is one row waiting for
-    approval (its Split): a file the app can cut is split, any other gets a CUE sheet, written over a sheet the app
-    does not play already there (``cue_present``; written: ``replaced``). There is no CUE sheet row when the
-    release's lengths do not fit the file (``fits`` false). A row the user removed from the queue (or undid) stays so, by the
+    part it was written as. Each file gets its CUE sheet row, applied by itself, written over a sheet the app does
+    not play already there (``cue_present``; written: ``replaced``), and a file the app can cut also its split row,
+    waiting for approval (its Split). There is no CUE sheet row when the release's lengths do not fit the file
+    (``fits`` false). A row the user removed from the queue (or undid) stays so, by the
     name it shows (``shown_name``: with its folder when another file of the album has its name), whatever its file's
     place in the runs. A written sheet is always listed, so its Undo stays
     reachable."""
@@ -121,30 +122,33 @@ def one_file_rows(album: Mapping[str, object], *, source: str,
         else:
             apart.append(entry)
     decided = {(key[0], key[3], key[4]) for key in exceptions if len(key) == 5 and key[1] == 0}
-    rows = [_file_row(written.get(part) or found[part], written=part in written, part=part, source=source,
-                      decided=decided) for part in sorted(found)]
-    rows += [_file_row(entry, written=True, part=int(entry.get("part") or 0), source=source, decided=decided)
-             for entry in apart]
-    return [row for row in rows if row is not None]
+    rows = [row for part in sorted(found)
+            for row in _file_rows(written.get(part) or found[part], written=part in written, part=part,
+                                  source=source, decided=decided)]
+    # A sheet whose file is no longer one of the album's files keeps only its own row, with its Undo.
+    rows += [row for entry in apart
+             for row in _file_rows(entry, written=True, part=int(entry.get("part") or 0), source=source,
+                                   decided=decided, split=False)]
+    return rows
 
 
-def _file_row(found: Mapping[str, object], *, written: bool, part: int, source: str,
-              decided: set[tuple[str, str, str]]) -> dict[str, object] | None:
+def _file_rows(found: Mapping[str, object], *, written: bool, part: int, source: str,
+               decided: set[tuple[str, str, str]], split: bool = True) -> list[dict[str, object]]:
+    """One file's rows: its CUE sheet (applied by itself; none when the release's lengths do not fit the file), and
+    for a file the app cuts its split, waiting, under the same key whether or not the sheet is written."""
     if not written and int(found.get("track_count") or 0) < 2:
-        return None
+        return []
     # Shown by its folder and name when another file of the album has its name (shown_file_name_sql).
     name, count = str(found.get("shown_name") or found["file_name"]), str(int(found["track_count"]))
-    if written or not splits(name):
-        if found.get("fits") is False:
-            return None
-        field = CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD
-        kind = CUE_KIND
-    else:
-        field, kind = SPLIT_FIELD, SPLIT_KIND
-    if (field, name, count) in decided:
-        return None
-    return {"field": field, "disc_number": 0, "track_number": part, "current_value": name, "proposed_value": count,
-            "kind": kind, "source": source, "extra": False, "mode": "review"}
+    kinds = []
+    if written or found.get("fits") is not False:
+        kinds.append((CUE_REPLACE_FIELD if found.get("cue_present") or found.get("replaced") else CUE_FIELD,
+                      CUE_KIND, "auto"))
+    if split and splits(name):
+        kinds.append((SPLIT_FIELD, SPLIT_KIND, "review"))
+    return [{"field": field, "disc_number": 0, "track_number": part, "current_value": name, "proposed_value": count,
+             "kind": kind, "source": source, "extra": False, "mode": mode}
+            for field, kind, mode in kinds if (field, name, count) not in decided]
 
 
 def run_tracks(tracks: list[Mapping[str, object]], run: Mapping[str, object]) -> list[dict[str, object]]:

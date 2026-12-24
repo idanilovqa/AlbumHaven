@@ -129,7 +129,7 @@ def _rate_love_and_play(fixture, account_id: int, library_id: int, tracks: list[
                                      (track["id"],)).fetchone()["track_key"]
             connection.execute(
                 "insert into app.track_preferences (account_id, library_id, track_id, track_key, rating, love_tier)"
-                " values (%s, %s, %s, %s, %s, 'favorite')", (account_id, library_id, track["id"], key, rating))
+                " values (%s, %s, %s, %s, %s, 'loved')", (account_id, library_id, track["id"], key, rating))
             connection.execute(
                 "insert into integration.listen_history (library_id, account_id, track_id, track_key, played_at)"
                 " values (%s, %s, %s, %s, %s)", (library_id, account_id, track["id"], key, NOW))
@@ -259,7 +259,7 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
     parts = [fixture.folder / f"{number:02} - {song}{made}" for number, song in enumerate(SONGS, start=1)]
     assert [(track["id"], track["title"], track["file"], track["start_frame"]) for track in tracks] == [
         (song["id"], song["title"], str(part), None) for song, part in zip(sheet_songs, parts)]
-    assert _kept(fixture, account_id) == [(song["id"], rating, "favorite", 1)
+    assert _kept(fixture, account_id) == [(song["id"], rating, "loved", 1)
                                           for rating, song in enumerate(sheet_songs, start=3)]
 
     # The parts play the original's sound: sample for sample when lossless, its length otherwise.
@@ -289,3 +289,82 @@ def test_live_an_album_in_one_file_is_split_at_its_sheets_songs_and_keeps_its_tr
     # A second Write to files finds nothing left to do.
     assert _write_to_files(fixture, split_album["album_key"], account_id, monkeypatch) == 0
     assert _tracks(fixture, int(split_album["id"])) == tracks
+
+
+def test_live_an_albums_sheet_applies_by_itself_its_split_waits_and_survives_the_sheet_and_its_undo(
+        split_inventory, monkeypatch):
+    from music_app.routes.musicbrainz_corrections_writer_asgi import MusicBrainzCorrectionsWriter
+    from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+    fixture = split_inventory
+    source, _pcm_bytes = _write_album_file(fixture.folder, ".mp3", "libmp3lame")
+    _scan_and_publish(fixture, monkeypatch)
+    album = _album(fixture)
+    key, library_id = album["album_key"], int(album["library_id"])
+    repository = MusicBrainzCorrectionsPostgresRepository(fixture.config)
+    writer = MusicBrainzCorrectionsWriter(SimpleNamespace(state=SimpleNamespace(
+        config=fixture.config, library_state={"scan_in_progress": False})))
+    with _connect(fixture) as connection:
+        media = [_medium(1, *[(song, ARTIST) for song in SONGS])]
+        for track in media[0]["tracks"]:
+            track["length"] = int(SONG_SECONDS * 1000)
+        _store_release(connection, RELEASE, ALBUM, _credit(ARTIST), media)
+        _decide(connection, key, release=RELEASE, signals=("durations", "whole_release_in_one_file"))
+    _measure(fixture, int(album["id"]))
+
+    def one_file_rows():
+        repository.refresh(album_ids=[int(_album(fixture)["id"])], observed_at=NOW)
+        return {row["kind"]: row for row in repository.album_rows(album_key=key)
+                if row["kind"] in ("one_file_cue", "one_file_split")}
+
+    def identity(row):
+        return tuple(row[name] for name in ("field", "disc_number", "track_number", "current_value", "proposed_value"))
+
+    def sheet_songs():
+        return [track["title"] for track in _tracks(fixture, int(_album(fixture)["id"]))
+                if track["start_frame"] is not None]
+
+    # Matched: the sheet applies by itself (it never waits for approval); the split waits.
+    rows = one_file_rows()
+    assert {kind: row["state"] for kind, row in rows.items()} == {"one_file_cue": "applied", "one_file_split": "pending"}
+    split_key = identity(rows["one_file_split"])
+
+    # The writer's sheet pass writes it on its own: the album shows its songs while the split still waits.
+    asyncio.run(writer._write_sheet(key))
+    assert sheet_songs() == SONGS and source.exists()
+    rows = one_file_rows()
+    assert {kind: row["state"] for kind, row in rows.items()} == {"one_file_cue": "written", "one_file_split": "pending"}
+    assert identity(rows["one_file_split"]) == split_key, "the album of several songs keeps its split row"
+
+    # Approved now, it stays approved through the next refresh.
+    _match_and_approve_split(fixture, repository, key, rows["one_file_split"])
+    assert one_file_rows()["one_file_split"]["state"] == "approved"
+
+    # The sheet undone: one song again, the split row still approved with its own key, and no sheet written again
+    # by itself.
+    assert OneFileSteps(fixture.config).undo_cue(album_key=key, actor_account_id=None, part=0, file=None) is None
+    assert sheet_songs() == []
+    rows = one_file_rows()
+    assert "one_file_cue" not in rows or rows["one_file_cue"]["state"] == "undone"
+    assert (identity(rows["one_file_split"]), rows["one_file_split"]["state"]) == (split_key, "approved")
+    assert writer._sheet_rows(key) == []
+
+    # Its Write to files still writes a sheet first, then cuts at its songs: one sheet entry, one split entry.
+    before = len(_history(fixture, library_id))
+    assert _write_to_files(fixture, _album(fixture)["album_key"], _listener(fixture, library_id), monkeypatch) == 1
+    assert not source.exists()
+    assert [entry[0] for entry in _history(fixture, library_id)[before:]
+            if entry[0] in ("cue_sheet_write", "file_split")] == ["cue_sheet_write", "file_split"]
+
+
+def _match_and_approve_split(fixture, repository, album_key: str, row) -> None:
+    from music_app.services.one_file_levels_postgres import file_identity
+
+    identity = file_identity(fixture.folder / row["current_value"])
+    assert repository.decide(
+        decision="approved", from_states=("pending",), actor_account_id=None, observed_at=NOW,
+        rows=[{name: row[name] for name in ("field", "disc_number", "track_number", "current_value",
+                                            "proposed_value")} | {"album_key": album_key}],
+        plan={"split_format": None, "approved_starts": None, "file_size_bytes": identity["file_size_bytes"],
+              "file_mtime_ns": identity["modified_at_ns"]}) == 1

@@ -2867,11 +2867,11 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
         load_relation_source_rows_sql,
     )
 
-    albums = 15_000
+    albums, artists = 15_000, 1_500
     fixture = watcher_repair_inventory
 
     def album_entry(index):
-        artist = f"Artist {index % 1500:04d}"
+        artist = f"Artist {index % artists:04d}"
         return {**fixture.entry(f"{artist}/Album {index:05d}/01.flac", artist=artist, album=f"Album {index:05d}"),
                 "album_artist": artist}
 
@@ -3017,6 +3017,20 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     # With pending lists a batch read up to 9.1 times the first batch's blocks of these indexes before a vacuum
     # emptied them (3,000 albums, twelve batches); without, 1.9 times, as the indexes fill from empty.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
+    # A batch is 250 albums of 250 artists, by key: it may read those artists' rows, never the rows of the
+    # albums replayed before it. The albums go round the artists, so by batch n each artist has
+    # ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
+    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples
+    # of the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    table_rows = {table: [rows.get(table, 0) for rows, _ in batch_reads] for table in (
+        "gallery_membership_entries", "local_relation_projection_entries", "local_relation_compatibility_entries")}
+    for table, read in table_rows.items():
+        record_property(f"replay_batch_rows_read_{table}", str(read))
+    albums_an_artist = [-(-number * scoped.REPLAY_BATCH_ALBUMS // artists) for number in range(1, len(batch_reads) + 1)]
+    gallery, *relation_entries = table_rows.values()
+    assert all(rows <= 3 * gallery[0] * most for rows, most in zip(gallery, albums_an_artist)), gallery
+    for read in relation_entries:
+        assert max(read) <= 6 * read[0], read
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {

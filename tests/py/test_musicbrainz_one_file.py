@@ -69,16 +69,21 @@ def test_an_mp3_album_in_one_file_gets_its_cue_sheet_applied_and_a_split_row_wai
         (SPLIT_KIND, "split", "review", "Tidewater Hours.mp3", "11")]
 
 
-@pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.wv", "Album.tta", "Album.ape"])
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wav", "Album.m4a", "Album.ogg"])
 def test_formats_the_app_does_not_cut_get_the_cue_sheet_alone_applied(name):
     rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
     assert [(row["kind"], row["field"], row["mode"]) for row in rows] == [(CUE_KIND, "cue", "auto")]
 
 
-def test_the_split_formats_are_one_table_mp3_copied_and_a_wavpack_disc_image_converted():
-    assert SPLIT_FORMATS == {".mp3": "copy", ".iso.wv": "convert"}
-    assert [row["kind"] for row in one_file_rows({"one_file": {"file_name": "Album.ISO.wv", "track_count": 9}},
-                                                 source="musicbrainz", exceptions={})] == [CUE_KIND, SPLIT_KIND]
+def test_the_split_formats_are_one_table_mp3_copied_and_every_rare_lossless_format_converted():
+    assert SPLIT_FORMATS == {".mp3": "copy", **{ending: "convert" for ending in (
+        ".iso.wv", ".wv", ".ape", ".tta", ".dsf", ".mdf")}}
+
+
+@pytest.mark.parametrize("name", ["Album.ISO.wv", "Album.wv", "Album.APE", "Album.tta", "Album.dsf", "Album.mdf"])
+def test_a_rare_lossless_file_gets_its_sheet_applied_and_its_split_waiting(name):
+    rows = one_file_rows({"one_file": {"file_name": name, "track_count": 9}}, source="musicbrainz", exceptions={})
+    assert [(row["kind"], row["mode"]) for row in rows] == [(CUE_KIND, "auto"), (SPLIT_KIND, "review")]
 
 
 def test_a_written_cue_sheet_keeps_its_row_while_the_album_shows_as_its_tracks():
@@ -1322,7 +1327,7 @@ def test_a_part_name_already_taken_stops_the_split_before_any_file_is_touched(on
     assert removed == []
 
 
-@pytest.mark.parametrize("name", ["Album.flac", "Album.wv"])
+@pytest.mark.parametrize("name", ["Album.flac", "Album.wav"])
 def test_other_formats_are_never_split(tmp_path, name):
     database = _Database()
     steps, _reconciled = _steps(database)
@@ -1462,11 +1467,11 @@ def disc_image_album(tmp_path):
     return _image_album(tmp_path, write_tagged_track(tmp_path / "stream.wv", seconds=6, tags={}))
 
 
-def _split_image(folder: Path, made: str) -> list[Path]:
+def _split_image(folder: Path, made: str, name: str = "Tidewater Hours.iso.wv") -> list[Path]:
     database, removed = _Database(), []
     steps = _split_steps(database, removed)
     steps._root_of = lambda _path: ("root-1", str(folder))
-    assert steps.split(_plan(folder, name="Tidewater Hours.iso.wv", format=made)) is None
+    assert steps.split(_plan(folder, name=name, format=made)) is None
     assert len(removed) == 1 and [step["state"] for step in database.steps.values()] == ["done"]
     # The step records the format its parts were made in: recovery never reads the setting.
     assert [move["format"] for step in database.steps.values() for move in step["moves"]] == [made]
@@ -1635,6 +1640,50 @@ def test_a_high_sample_rate_disc_image_makes_mp3_parts_at_its_familys_rate(tmp_p
     for part in _split_image(folder, "mp3"):
         assert (MP3(part).info.sample_rate, MP3(part).info.bitrate) == (part_rate, 320000)
         assert abs(decoded_length(str(part)) - 2.0) <= 0.05
+
+
+# Every rare lossless format the library holds is converted the same way, not only a disc image.
+@pytest.mark.parametrize("ending", [".wv", ".tta"])
+def test_a_rare_lossless_album_file_splits_into_flac_files_that_joined_are_its_every_sample(tmp_path, ending):
+    source = write_tagged_track(tmp_path / f"Tidewater Hours{ending}", seconds=6, tags={"genre": "Shoegaze"})
+    samples = _pcm(str(source), "s16le")
+
+    parts = _split_image(tmp_path, "flac", source.name)
+
+    assert [part.name for part in parts] == ["01 - Harbor Gate.flac", "02 - Low Tide Signal.flac",
+                                             "03 - Copper Morning.flac"]
+    assert b"".join(_pcm(str(part), "s16le") for part in parts) == samples
+
+
+def test_a_dsd_stream_file_splits_into_24_bit_flac_at_half_its_decoded_rate_with_its_tags_and_cover(tmp_path):
+    from mutagen import id3
+    from mutagen.dsf import DSF
+    from mutagen.flac import FLAC
+
+    from music_app.services.musicbrainz_one_file_steps import decoded_length
+    from tests.py.lossless_formats_testing import dsf_audio
+
+    source = tmp_path / "Tidewater Hours.dsf"
+    source.write_bytes(dsf_audio(6, whole=True))
+    import io
+
+    from PIL import Image
+
+    picture = io.BytesIO()
+    Image.new("RGB", (8, 8), (40, 90, 140)).save(picture, format="PNG")
+    cover = picture.getvalue()
+    tagged = DSF(source)
+    tagged.add_tags()
+    tagged.tags.add(id3.TCON(text="Shoegaze"))
+    tagged.tags.add(id3.APIC(mime="image/png", type=3, data=cover))
+    tagged.save()
+
+    for part in _split_image(tmp_path, "flac", source.name):
+        audio = FLAC(part)
+        # DSD64 has no PCM form to keep: 24-bit PCM at 176.4 kHz, as a disc image's DSD.
+        assert (audio.info.sample_rate, audio.info.bits_per_sample) == (176400, 24)
+        assert abs(decoded_length(str(part)) - 2.0) <= 0.05
+        assert audio["genre"] == ["Shoegaze"] and [found.data for found in audio.pictures] == [cover]
 
 
 @pytest.mark.parametrize("made", ["flac", "mp3"])

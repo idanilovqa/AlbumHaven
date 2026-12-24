@@ -5,7 +5,7 @@ Each is a recorded file step (0433's table, kinds 'cue' and 'split'), so a crash
 with its exact bytes (0459); Undo removes it only while it still holds them.
 
 A split cuts the file into the release's tracks under hidden temporary names in its folder, through the app's ffmpeg (an
-MP3's frames copied without re-encoding; a WavPack disc image, PCM or DSD, converted to FLAC or MP3: the format its
+MP3's frames copied without re-encoding; a rare lossless file, PCM or DSD, converted to FLAC or MP3: the format its
 approval kept), decodes
 each part to check its length, writes its tags through the Edit Tags tag writer, gives the parts
 their names, and only then moves the original to the Recycle Bin (or its root's trash folder). Any failure before
@@ -246,7 +246,11 @@ def album_tags(source: str) -> dict[str, list[str]]:
     try:
         from mutagen import File as MutagenFile
 
+        from music_app.services.dsf_tag_file import DSF, EasyDsf
+
         audio = MutagenFile(source, easy=True)
+        if isinstance(audio, DSF):
+            audio = EasyDsf(audio)  # Its ID3 chunk under the easy names, as an MP3's.
     except Exception:
         return {}
     tags = getattr(audio, "tags", None)
@@ -303,11 +307,14 @@ def part_tags(plan: Mapping[str, object], track: Mapping[str, object], discs: se
 
 
 def embedded_cover(source: str) -> bytes | None:
-    """The picture embedded in the original (a WavPack image's APEv2 front cover), for every converted part. An MP3's
-    cut parts keep its pictures (``cut_mp3``)."""
+    """The picture embedded in the original (the APEv2 front cover of a WavPack, Monkey's Audio or TTA file, a DSD
+    Stream File's ID3 picture), for every converted part. An MP3's cut parts keep its pictures (``cut_mp3``)."""
     from music_app.services.apev2_tag_file import apev2_front_cover
+    from music_app.services.dsf_tag_file import dsf_front_cover
 
     try:
+        if source.casefold().endswith(".dsf"):
+            return dsf_front_cover(Path(source))
         return apev2_front_cover(Path(source))
     except OSError:
         return None

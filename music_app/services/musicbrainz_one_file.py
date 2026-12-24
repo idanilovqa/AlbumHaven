@@ -36,10 +36,12 @@ CUE_REPLACE_FIELD = "cue_replace"
 SPLIT_FIELD = "split"
 FIELDS = frozenset({CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD})
 # The formats a split cuts, by the end of the file name: the one place to extend. Each names how its parts are made
-# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a disc image wrapping a WavPack stream
-# (".iso.wv", PCM or DSD) is converted, its parts written in the library's "Convert rare lossless formats to" choice
-# (FLAC or MP3). FLAC, WAV, other WavPack, TTA and APE stay whole.
-SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert"}
+# (musicbrainz_one_file_steps): an MP3's frames are copied as they are; a rare lossless file (WavPack, also as a disc
+# image ".iso.wv", Monkey's Audio, TTA, a DSD Stream File, an Alcohol 120% CD image) is converted by the shared
+# converter (audio_conversion), its parts written in the library's "Convert rare lossless formats to" choice (FLAC or
+# MP3); DSD becomes 24-bit PCM at half its decoded rate, with no volume change. FLAC and WAV stay whole.
+SPLIT_FORMATS = {".mp3": "copy", ".iso.wv": "convert", ".wv": "convert", ".ape": "convert", ".tta": "convert",
+                 ".dsf": "convert", ".mdf": "convert"}
 # Why a new CUE sheet was not written: one is already there under its name. Its row then waits as a replacement.
 CUE_EXISTS = "A CUE sheet for this file already exists."
 # The file step kinds (0459) of a written CUE sheet and of a split.

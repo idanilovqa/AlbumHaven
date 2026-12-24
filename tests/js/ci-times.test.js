@@ -179,8 +179,9 @@ test('a job list the GitHub API did not answer leaves the run against the model 
     assert.ok(fs.existsSync(out));
     const written = fs.readFileSync(summary, 'utf8');
     assert.match(written, /The run against the model is left out: the run's job list from the GitHub API could not be read \(SyntaxError: /);
-    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*\)/, '(SyntaxError)')),
-      ["::warning::The run against the model is left out: the run's job list from the GitHub API could not be read (SyntaxError)\n"]);
+    assert.deepEqual(warnings.map((text) => text.replace(/\(SyntaxError: .*?\)\. /, '(SyntaxError). ')),
+      ["::warning::The run against the model is left out: the run's job list from the GitHub API could not be read (SyntaxError). "
+        + 'Run 2\'s call GET actions/runs/2/attempts/<attempt>/jobs (step "List the run\'s jobs") got no readable answer, so the table is missing, not empty\n']);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

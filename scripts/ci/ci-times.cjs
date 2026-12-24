@@ -319,7 +319,10 @@ function main(args = process.argv.slice(2), { warn = (text) => process.stdout.wr
         jobs = fs.readFileSync(runJobs, 'utf8').split(/\r?\n/).filter((line) => line.trim()).map((line) => JSON.parse(line));
       } catch (error) {
         // An unanswered API call (a 502 leaves part of a page) costs only this table, never the run or the store's save.
-        const why = `The run against the model is left out: the run's job list from the GitHub API could not be read (${error.name}: ${error.message})`;
+        const run = argument(rest, '--run');
+        const why = `The run against the model is left out: the run's job list from the GitHub API could not be read (${error.name}: ${error.message}). `
+          + `Run ${run}'s call GET actions/runs/${run}/attempts/<attempt>/jobs (step "List the run's jobs") got no readable answer, `
+          + 'so the table is missing, not empty';
         fs.appendFileSync(summary, `\n${why}\n`, 'utf8');
         warn(`::warning::${why}\n`);
       }

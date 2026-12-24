@@ -1366,7 +1366,9 @@ function clearAlbumCardLongPressGesture() {
 }
 
 function beginAlbumCardLongPress(event) {
-  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || event?.isPrimary === false) return false;
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch') return false;
+  // A second finger makes the touch a pinch, never a long press: the waiting menu is dropped.
+  if (event?.isPrimary === false) { clearAlbumCardLongPressGesture(); return false; }
   const target = getAlbumCardLongPressTarget(event.target);
   if (!target) return false;
   clearAlbumCardLongPressGesture();

@@ -78159,7 +78159,9 @@ function clearAlbumCardLongPressGesture() {
 }
 
 function beginAlbumCardLongPress(event) {
-  if (String(event?.pointerType || '').toLowerCase() !== 'touch' || event?.isPrimary === false) return false;
+  if (String(event?.pointerType || '').toLowerCase() !== 'touch') return false;
+  // A second finger makes the touch a pinch, never a long press: the waiting menu is dropped.
+  if (event?.isPrimary === false) { clearAlbumCardLongPressGesture(); return false; }
   const target = getAlbumCardLongPressTarget(event.target);
   if (!target) return false;
   clearAlbumCardLongPressGesture();
@@ -81221,6 +81223,8 @@ function initMobileGalleryPinch() {
       identifiers: Array.from(event.touches, touch => touch.identifier), partiallyReleased: false,
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true };
     if (event.cancelable) event.preventDefault();
+    // A held pinch is no long press: the album menu must not open under the fingers.
+    if (typeof clearAlbumCardLongPressGesture === 'function') clearAlbumCardLongPressGesture();
     closeGalleryMainSurface(false);
   }, { passive: false });
   gallery.addEventListener('touchmove', event => {

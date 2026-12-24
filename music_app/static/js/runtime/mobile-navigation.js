@@ -1255,6 +1255,8 @@ function initMobileGalleryPinch() {
       identifiers: Array.from(event.touches, touch => touch.identifier), partiallyReleased: false,
       reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true };
     if (event.cancelable) event.preventDefault();
+    // A held pinch is no long press: the album menu must not open under the fingers.
+    if (typeof clearAlbumCardLongPressGesture === 'function') clearAlbumCardLongPressGesture();
     closeGalleryMainSurface(false);
   }, { passive: false });
   gallery.addEventListener('touchmove', event => {

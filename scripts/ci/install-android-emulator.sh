@@ -19,10 +19,12 @@ folder() {
   if [ "$1" = emulator ]; then echo "$sdk/emulator"; else echo "$sdk/${1//;//}"; fi
 }
 
-# The emulator answers -version; the image has its package record and its system partition.
+# A finished install has its package record, which sdkmanager writes last. The emulator also has its launcher and
+# the engine the launcher starts; the image has its system partition. The launcher is not run: on a hosted runner a
+# good one answers -version with a failure.
 proved() {
   if [ "$1" = emulator ]; then
-    "$sdk/emulator/emulator" -version >/dev/null 2>&1
+    [ -f "$sdk/emulator/package.xml" ] && [ -x "$sdk/emulator/emulator" ] && compgen -G "$sdk/emulator/qemu/*/qemu-system-*" >/dev/null
   else
     [ -f "$(folder "$1")/package.xml" ] && [ -f "$(folder "$1")/system.img" ]
   fi

@@ -26,7 +26,13 @@ if [ -f "$kept" ]; then outcome=corrupt; fi
 if [ "$outcome" = corrupt ]; then mkdir -p "$ANDROID_HOME/.downloadIntermediates" "$ANDROID_HOME/.temp"; touch "$kept" "$ANDROID_HOME/.temp/$name"; fi
 if [ "$package" = emulator ]; then
   mkdir -p "$ANDROID_HOME/emulator"
-  if [ "$outcome" = good ]; then printf '#!/usr/bin/env bash\\necho emulator 36.1\\n' > "$ANDROID_HOME/emulator/emulator"; chmod +x "$ANDROID_HOME/emulator/emulator"
+  # The launcher is unpacked either way and cannot be asked: on a hosted runner a good one answers -version with a
+  # failure (run 51655932884). Only a finished install has the package record and the engine the launcher starts.
+  printf '#!/usr/bin/env bash\\nexit 1\\n' > "$ANDROID_HOME/emulator/emulator"; chmod +x "$ANDROID_HOME/emulator/emulator"
+  if [ "$outcome" = good ]; then
+    mkdir -p "$ANDROID_HOME/emulator/qemu/linux-x86_64"
+    touch "$ANDROID_HOME/emulator/package.xml"; cp "$ANDROID_HOME/emulator/emulator" "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+    chmod +x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
   else echo "Warning: An error occurred while preparing SDK package Android Emulator: Error reading Zip content from a SeekableByteChannel."; fi
 else
   folder="$ANDROID_HOME/\${package//;//}"

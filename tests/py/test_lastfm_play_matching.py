@@ -219,7 +219,7 @@ def _sent_as(artist, titles, album="First"):
 def test_an_artist_sent_under_another_name_is_recognised_by_its_songs():
     matcher = PlayMatcher(FIRST + OTHER)
     plays = _sent_as("Künstler", ["Overture", "Second Song", "Third Song", "Not Here"])
-    assert [match.evidence for match in matcher.match_plays(plays)] == ["not_in_library"] * 4
+    assert [match.evidence for match in matcher.match_plays(plays)] == ["album_title"] * 3 + ["not_in_library"]
     matcher.learn_artist_names(plays)
     assert [match.song_id for match in matcher.match_plays(plays)] == [1, 2, 3, None]
     assert matcher.loved_songs("Künstler", "Second Song") == (2,)
@@ -368,7 +368,7 @@ def test_a_number_the_artist_or_another_script_in_the_title_is_set_aside(sent, s
 
 @pytest.mark.parametrize("held, sent, same", [
     ("Suite, Part 3: Low", "Low", True), ("Choice (We Stand)", "Choice", True), ("Choice (live)", "Choice", False),
-    ("Creation", "Creation: One Mind/In Light", True), ("Creation", "Creation: One Mind", False)])
+    ("Creation", "Creation: One Mind/In Light", True), ("Creation", "Creation: One Mind", True)])
 def test_a_title_may_leave_out_its_suite_its_note_or_name_its_parts(held, sent, same):
     [match] = _match(_album(1, 10, "First", [held, "Other"]), (T, "Artist", sent, "First"))
     assert (match.song_id == 1) is same
@@ -521,3 +521,20 @@ def test_a_play_older_than_a_later_copy_of_the_album_belongs_to_the_earlier_copy
                               (1_790_000_000, "Artist", "Harbour", "First"))
 
     assert (in_2010.song_id, in_2026.song_id, in_2026.evidence) == (1, None, "ambiguous")
+
+
+@pytest.mark.parametrize("sent, album, song_id", [
+    ("Overture, Whirl", "Storm", 1), ("Overture, Whirl", "Elsewhere", None), ("Second Sung Again", "Storm", None),
+    ("Second Song (Instrumental)", "Storm", 2), ("Second Song (live)", "Storm", None)])
+def test_a_loosely_alike_title_is_the_song_only_on_the_album_the_play_names(sent, album, song_id):
+    songs = _album(1, 10, "Storm", ["The Storm: I. Overture / Whirl", "Second Song"])
+    [(_evidence, found)] = _learned(songs, _sent_as("Artist", [sent], album))
+    assert found == song_id
+
+
+def test_a_song_credited_to_someone_else_is_found_by_its_album_and_title():
+    songs = _album(1, 10, "The Film Soundtrack", ["Main Title", "The Chase"], artist="Various Artists")
+    main, other_album, unknown = _match(songs, (T, "A Singer", "Main Title", "The Film Soundtrack"),
+                                        (T + 900, "A Singer", "Main Title", "Another Film"),
+                                        (T + 1800, "A Singer", "Unheard", "The Film Soundtrack"))
+    assert (main.song_id, main.evidence, other_album.song_id, unknown.song_id) == (1, "album_title", None, None)

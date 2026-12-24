@@ -666,9 +666,10 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     ]
 
 
-def test_relation_index_migration_only_drops_nine_pending_lists():
+def test_relation_index_migration_only_drops_eight_pending_lists():
     """0491: a publication looks each name and connection key up in these GIN indexes of the tables it rewrites;
-    with pending lists every lookup read all that was written since the last vacuum."""
+    with pending lists every lookup read all that was written since the last vacuum. The trigram index of the
+    entries table is not one of them and keeps its pending list."""
     sql = " ".join(_normalized_sql((MIGRATIONS_DIR / "0491_keep_relation_indexes_without_pending_lists.sql").read_text(
         encoding="utf-8")).split()).strip()
     indexes = (
@@ -677,7 +678,6 @@ def test_relation_index_migration_only_drops_nine_pending_lists():
         "local_relation_entry_artists_idx",
         "local_relation_entry_connections_idx",
         "local_relation_entry_low_values_idx",
-        "local_relation_alias_names_folded_trgm_idx",
         "local_relation_compatibility_entries_artist_names_idx",
         "local_relation_compatibility_entries_connection_keys_idx",
         "local_relation_compatibility_entries_low_value_keys_idx",

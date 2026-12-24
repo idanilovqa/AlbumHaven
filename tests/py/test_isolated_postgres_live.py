@@ -3003,7 +3003,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         value_indexes = {row["relname"] for row in connection.execute(
             """select index.relname from pg_index
-               join pg_class index on index.oid = pg_index.indexrelid
+               join pg_class index on index.oid = pg_index.indexrelid and 'fastupdate=off' = any(index.reloptions)
                join pg_am on pg_am.oid = index.relam and pg_am.amname = 'gin'
                where pg_index.indrelid = any(array[
                  'library.local_relation_album_facts', 'library.local_relation_projection_entries',
@@ -3013,24 +3013,37 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     record_property("replay_batch_value_index_blocks_read", str(value_index_blocks))
 
     assert result["replayed"]["albums"] >= albums
-    assert len(value_indexes) == 9
-    # With pending lists a batch read up to 9.1 times the first batch's blocks of these indexes before a vacuum
-    # emptied them (3,000 albums, twelve batches); without, 1.9 times, as the indexes fill from empty. The
+    assert len(value_indexes) == 8
+    # These are the eight indexes migration 0491 alters. With pending lists a batch read up to 9.1 times the
+    # first batch's blocks of the tables' GIN indexes before a vacuum emptied them (3,000 albums, twelve
+    # batches); without, 2.0 times of these eight (23,306 to 46,022), as the indexes fill from empty. The
     # multiple is provisional: it becomes 1.5 times the largest ratio this test records on the hosted runner at
     # 15,000 albums, and never more than 3.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
-    # A batch is 250 albums of 250 artists, by key: it may read those artists' rows, never the rows of the
-    # albums replayed before it. The albums go round the artists, so by batch n each artist has
-    # ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
-    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples
-    # of the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    # A batch is 250 albums of 250 artists, by key. The albums go round the artists, so by batch n each artist
+    # has ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
+    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples of
+    # the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    #
+    # The gallery entries have one accepted read beyond the keyed ones. library.patch_gallery_membership reads
+    # its affected artists' entries on a cached generic plan; chosen while the table was nearly empty, that
+    # plan walks every entry of the scope once and filters by artist, until autoanalyze reaches the table and
+    # the plan is made again by key. So a batch may read each header's whole scope once: 2.2 ms for a scope of
+    # 3,000 entries. Do not rewrite that read as a lookup per artist (a lateral in any form): on the same
+    # stale statistics each lookup walks the whole scope, 250 times the buffers (465,000 against 1,860).
     table_rows = {table: [rows.get(table, 0) for rows, _ in batch_reads] for table in (
         "gallery_membership_entries", "local_relation_projection_entries", "local_relation_compatibility_entries")}
     for table, read in table_rows.items():
         record_property(f"replay_batch_rows_read_{table}", str(read))
     albums_an_artist = [-(-number * scoped.REPLAY_BATCH_ALBUMS // artists) for number in range(1, len(batch_reads) + 1)]
     gallery, *relation_entries = table_rows.values()
-    assert all(rows <= 3 * gallery[0] * most for rows, most in zip(gallery, albums_an_artist)), gallery
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        headers = connection.execute(
+            "select count(*) as headers from library.gallery_membership_headers").fetchone()["headers"]
+    replayed = [update["step"] for _, update in batches]  # albums published by the end of each batch: a scope's entries
+    record_property("replay_gallery_headers", str(headers))
+    assert all(rows <= headers * scope_entries + 3 * gallery[0] * most
+               for rows, scope_entries, most in zip(gallery, replayed, albums_an_artist)), (headers, gallery)
     for read in relation_entries:
         assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS

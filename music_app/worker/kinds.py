@@ -23,6 +23,12 @@ from music_app.services.musicbrainz_artist_sync import hosted_artist_sync
 from music_app.services.musicbrainz_artist_sync import run_wake_job as run_artist_sync_wake_job
 from music_app.services.ordered_cover_sources import hosted_identity_owner
 from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
+from music_app.services.worker_library import CANCEL_JOB_KIND as COVER_CANCEL_JOB_KIND
+from music_app.services.worker_library import REFRESH_JOB_KIND as COVER_REFRESH_JOB_KIND
+from music_app.services.worker_library import WATCHER_JOB_KIND as COVER_WATCHER_JOB_KIND
+from music_app.services.worker_library import run_cancel_job as run_cover_cancel_job
+from music_app.services.worker_library import run_refresh_job as run_cover_refresh_job
+from music_app.services.worker_library import run_watcher_job as run_cover_watcher_job
 from music_app.worker.runner import HostedService, JobKind, Registry
 
 
@@ -89,6 +95,11 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(ARTIST_SYNC_WAKE_JOB_KIND, "integrations", run_artist_sync_wake_job, max_attempts=1))
     # Saved cover selections' source identities (0381): it stats cover files, so it runs with the cover work.
     registry.add_service(HostedService("cover-source-identity", "covers", hosted_identity_owner))
+    # Cover runs: each job starts or stops a run on the worker's library state, where the scan's own lookup runs
+    # too. A request is shown to the user at once, so none is retried behind their back.
+    registry.add_kind(JobKind(COVER_REFRESH_JOB_KIND, "covers", run_cover_refresh_job, max_attempts=1))
+    registry.add_kind(JobKind(COVER_WATCHER_JOB_KIND, "covers", run_cover_watcher_job))
+    registry.add_kind(JobKind(COVER_CANCEL_JOB_KIND, "covers", run_cover_cancel_job, max_attempts=1))
     # Slice 5: the library watcher, one per library (a session advisory lock); web keeps the reconciles its
     # requests wait on.
     registry.add_service(HostedService("library-watch", "watch", _library_watch))

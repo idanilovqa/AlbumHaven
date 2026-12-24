@@ -194,9 +194,12 @@ async def sync_artists(request: Request):
         raise HTTPException(400, "Invalid MusicBrainz sync request.")
     progress = _sync_progress(await _call_service(request, "request_artist_sync", reason="library_menu_sync"))
     worker = getattr(request.app.state, "musicbrainz_artist_sync", None)
-    if worker is not None:
-        # In worker mode the wake-up is one queued row, so it leaves the event loop.
-        await run_in_threadpool(worker.wake)
+    remote = getattr(request.app.state, "musicbrainz_artist_sync_wake", None)
+    if remote is not None:
+        # Worker mode: the worker hosts the sync; the wake-up is one queued row, off the event loop.
+        await run_in_threadpool(remote.queue_wake)
+    elif worker is not None:
+        worker.wake()
     return JSONResponse(progress, status_code=202)
 
 

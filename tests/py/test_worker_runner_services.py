@@ -191,7 +191,7 @@ def test_web_wakes_the_workers_artist_sync_with_one_queued_row_and_the_worker_ru
 
     queued = []
     monkeypatch.setattr(worker, "enqueue", lambda config, kind, **options: queued.append((kind, options)) or 1)
-    artist_sync.ArtistSyncWake({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}).wake()
+    artist_sync.ArtistSyncWake({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}).queue_wake()
     assert queued == [("musicbrainz.artist_sync.wake", {"dedupe_key": "all", "max_attempts": 1})]
 
     class Repository:

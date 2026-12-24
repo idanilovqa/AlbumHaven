@@ -73,19 +73,16 @@ class MusicBrainzArtistSync:
 
 
 class ArtistSyncWake:
-    """Web's handle on the sync the worker hosts (worker mode): `wake()` queues the wake-up, which a waiting
+    """Web's handle on the sync the worker hosts (worker mode): `queue_wake()` queues the wake-up, which a waiting
     one absorbs. A wake-up that is lost only delays the sync to the worker's next idle check."""
 
     def __init__(self, config) -> None:
         self._config = config
 
-    def wake(self) -> None:
+    def queue_wake(self) -> None:
         from music_app.worker import enqueue
 
         enqueue(self._config, WAKE_JOB_KIND, dedupe_key="all", max_attempts=1)
-
-    def stop(self) -> None:
-        return None
 
 
 def hosted_artist_sync(runner) -> MusicBrainzArtistSync:

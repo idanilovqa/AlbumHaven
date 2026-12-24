@@ -39,6 +39,7 @@ from music_app.services.exception_overrides import load_exception_overrides
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
+from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY
 from music_app.services.library_scan_job import (
     ROOT_CHANGE_SCAN_MODE, SCAN_OPTION_FIELDS, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields,
 )
@@ -247,6 +248,10 @@ def queue_watcher_cover_refresh_for_track_paths_for_state(
 ) -> None:
     normalized_paths = {str(path) for path in track_paths if str(path)}
     if not normalized_paths:
+        return
+    worker_covers = library_state.get(COVERS_RUN_IN_WORKER_KEY)
+    if worker_covers is not None:  # worker mode: the lookup runs on the worker's library state
+        worker_covers.watcher(normalized_paths, affected_album_keys)
         return
 
     with _CACHE_LOCK:

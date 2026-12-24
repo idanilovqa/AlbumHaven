@@ -122,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
         while not stop.wait(1.0):
             pass
     finally:
+        from music_app.services.worker_library import stop_worker_library
+
+        stop_worker_library()  # the scan and cover runs stop at their next check while the lanes wind down
         try:
             runner.stop()
         except TimeoutError:

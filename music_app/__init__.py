@@ -690,6 +690,10 @@ def create_asgi_app():
 
             # Slice 4: the worker runs library scans; web queues them and shows the fields the worker announces.
             runtime.library_state[SCAN_RUNS_IN_WORKER_KEY] = WorkerScanControl(runtime.config, runtime.logger)
+            from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY, WorkerCoverControl
+
+            # Slice 4 part 2: cover runs work on the worker's library state; web queues their start and stop.
+            runtime.library_state[COVERS_RUN_IN_WORKER_KEY] = WorkerCoverControl(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
@@ -934,7 +938,7 @@ def create_asgi_app():
                     )
                     _app.state.musicbrainz_artist_sync.start()
                 else:
-                    _app.state.musicbrainz_artist_sync = ArtistSyncWake(runtime.config)
+                    _app.state.musicbrainz_artist_sync_wake = ArtistSyncWake(runtime.config)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
@@ -1026,7 +1030,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index
+            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1042,6 +1046,7 @@ def create_asgi_app():
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,
                                           runtime.library_state),
                 **ordered_cover_sources.web_announcements(runtime.library_state),
+                **worker_library.web_announcements(runtime.library_state, state_cache_lock),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",

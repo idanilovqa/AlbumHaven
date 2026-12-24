@@ -168,9 +168,9 @@ def test_the_sheet_migration_marks_each_album_with_a_one_file_row_once_and_nothi
              " join library.local_albums albums on albums.id = marks.album_id order by 1")
     rows = "select kind, mode from library.local_album_musicbrainz_correction_rows where kind like 'one_file%' order by 1"
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        waiting = connection.execute(marks).fetchall()
         connection.execute(migration)
-        assert connection.execute(marks).fetchall() == [], "no stored one-file row: nothing is marked"
+        assert connection.execute(marks).fetchall() == waiting, "no stored one-file row: nothing more is marked"
     repository.refresh(observed_at=NOW)
     with isolatedPostgres._connect(setup_url) as connection:
         stored = [tuple(row.values()) for row in connection.execute(rows).fetchall()]

@@ -63,3 +63,14 @@ def test_the_songs_of_a_join_that_ended_go_back_to_their_own_album():
 
     assert bonus_join_steps([record]) == [("back", BONUS, [11, 12], MAIN)]
     assert bonus_join_steps([_record(state="apart", reason="songs_overlap")]) == []
+
+
+def test_the_join_triggers_name_no_table_old_or_new():
+    """In a PL/pgSQL trigger, a table alias ``old`` or ``new`` is ambiguous with the trigger's own records, and the
+    statement fails at the first write."""
+    import re
+    from pathlib import Path
+
+    sql = Path(__file__).resolve().parents[2].joinpath(
+        "migrations", "postgres", "0484_apply_album_bonus_joins.sql").read_text(encoding="utf-8")
+    assert not re.search(r"\b(?:from|join)\s+\w+\s+(?:as\s+)?(?:old|new)\b", sql, re.IGNORECASE)

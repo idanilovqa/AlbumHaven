@@ -45,10 +45,10 @@ begin
   else
     select array_agg(changed.library_id), array_agg(changed.album_key) into library_ids, album_keys
     from new_rows rows
-    join old_rows old on old.library_id = rows.library_id and old.bonus_album_key = rows.bonus_album_key
+    join old_rows earlier on earlier.library_id = rows.library_id and earlier.bonus_album_key = rows.bonus_album_key
     cross join lateral (values (rows.library_id, rows.bonus_album_key), (rows.library_id, rows.main_album_key),
-                               (old.library_id, old.main_album_key)) changed(library_id, album_key)
-    where (old.state, old.main_album_key, old.bonus_signature, old.main_signature)
+                               (earlier.library_id, earlier.main_album_key)) changed(library_id, album_key)
+    where (earlier.state, earlier.main_album_key, earlier.bonus_signature, earlier.main_signature)
           is distinct from (rows.state, rows.main_album_key, rows.bonus_signature, rows.main_signature);
   end if;
   if album_keys is not null then

@@ -54,35 +54,74 @@ _COPY_OF = """
 """
 
 
-# The tracks holding the distinct songs of ``tracks`` (a CTE with title_identity, track_number, disc and
-# duration_seconds), those tracks among them: a song held by many albums is looked up once, so the rows grow with
-# its holders, never with holders times holders. Rows: the holding track's id and album, and the song. Each
-# song is looked up through local_tracks_title_identity_number_idx (0415): a lateral lookup, never a scan of
-# the library's tracks.
-def _copies_of(tracks: str) -> str:
+# The albums an album can link to or be linked from: those of its folded title, and its artist's (by artist row).
+# A link needs one or the other (``qualified`` below), and both are read through their indexes
+# (local_albums_title_identity_idx, local_albums_artist_id_idx), so a song every album holds (an "Intro" on many
+# albums) never reads its holders. The artist is its row: an album without one links only by its title, never by
+# its album artist text alone, which has no index.
+# Each an array the index is searched with once, never a join: without statistics a join nested a scan of the
+# albums inside every given album, so a pass over many albums grew with their square.
+def _related_albums(album_ids_sql: str, artist_album_ids_sql: str | None = None) -> str:
+    """``artist_album_ids_sql``: the given albums whose artist's albums are wanted, when only some of them."""
+    artist_album_ids_sql = artist_album_ids_sql or album_ids_sql
+    return f"""
+      select related.id from library.local_albums related
+      where related.library_id = %(library_id)s
+        and library.duplicate_identity_text(related.title) = any(array(
+          select library.duplicate_identity_text(given.title) from library.local_albums given
+          where given.library_id = %(library_id)s and given.id = any({album_ids_sql})
+            and library.duplicate_identity_text(given.title) <> ''))
+      union
+      select related.id from library.local_albums related
+      where related.artist_id = any(array(
+          select given.artist_id from library.local_albums given
+          where given.library_id = %(library_id)s and given.id = any({artist_album_ids_sql})
+            and given.artist_id is not null))
+        and related.library_id = %(library_id)s"""
+
+
+# The tracks of the albums ``album_ids_sql`` names that hold a song of ``tracks`` (a CTE with title_identity,
+# track_number, disc and duration_seconds) at its place. Rows: the holding track's id and album, and the song.
+def _copies_among(tracks: str, album_ids_sql: str) -> str:
     return f"""
       select distinct other.id, other.album_id, song.title_identity, song.track_number, song.disc,
         song.duration_seconds
       from (select distinct title_identity, track_number, disc, duration_seconds from {tracks}
-            where track_number is not null and title_identity <> '') song
-      cross join lateral (
-        select other.id, other.album_id from library.local_tracks other
-        where other.track_number is not null and {_COPY_OF.format(mine='song')} offset 0) other"""
+            where track_number is not null and title_identity <> '' and duration_seconds > 0) song
+      join ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]', album_ids_sql)}) other
+        on other.title_identity = song.title_identity and other.track_number = song.track_number
+       and other.disc = song.disc
+       and other.duration_seconds between song.duration_seconds - 2 and song.duration_seconds + 2"""
 
 
 # The folders whose class a change to the given albums can move: those of their files (stale ones too: a
 # file that left its folder changes that folder's counts) and those of their songs' copies elsewhere. Reads the
-# given albums' tracks as ``mine``.
+# given albums' tracks as ``mine``. A copy elsewhere changes class only when the given albums held its one copy
+# outside its folder, so of each song at most 3 other holders are read, in any order:
+# - if those span two folders, every holder, read or not, has one of them outside its own folder whatever the
+#   given albums do, so no folder of the song's holders is affected;
+# - if they all sit in one folder, that folder is affected and recounted from its files, which is right even
+#   when holders not read would have kept it as it was.
+# A song every album holds therefore reads 3 files, never its holders.
 _AFFECTED_FOLDERS = f"""
     select files.library_root_id, files.folder_key from mine
     cross join lateral (select files.library_root_id, {_FOLDER} as folder_key
                         from library.local_track_files files where files.track_id = mine.id offset 0) files
     union
-    select other_files.library_root_id, other_files.folder_key from ({_copies_of('mine')}) other
-    cross join lateral (select other_files.library_root_id, {_OTHER_FOLDER} as folder_key
-                        from library.local_track_files other_files
-                        where other_files.track_id = other.id and other_files.scan_cache_stale is false
-                        offset 0) other_files
+    select holders.library_root_id, holders.folder_key from (
+      select distinct title_identity, track_number, disc, duration_seconds from mine
+      where track_number is not null and title_identity <> '') song
+    cross join lateral (
+      select min(found.library_root_id) as library_root_id, min(found.folder_key) as folder_key,
+        count(distinct (found.library_root_id, found.folder_key)) as folders
+      from (select other_files.library_root_id, {_OTHER_FOLDER} as folder_key
+            from library.local_tracks other
+            join library.local_track_files other_files
+              on other_files.track_id = other.id and other_files.scan_cache_stale is false
+            where other.track_number is not null and {_COPY_OF.format(mine='song')}
+              and other.album_id <> all(%(album_ids)s::bigint[])
+            limit 3) found) holders
+    where holders.folders = 1
 """
 
 # A folder's live files and their tracks, through 0088's physical-parent index: a lateral lookup per folder
@@ -233,11 +272,15 @@ def _links_ctes(album_ids_sql: str, *, counted: bool) -> str:
        where not coalesce({counted_class}classes.is_copy_container, false))
       union
       select album_id from copy_files where track_count = 1 and loose
+    ), source_albums as materialized (
+      -- A source of another title qualifies only for a copy that may link by its artist (artist_linkable).
+      {_related_albums('array(select id from candidates)', 'array(select album_id from artist_linkable)')}
     ), source_songs as materialized (
-      -- The live tracks holding the candidates' songs in albums of more tracks than the smallest candidate,
-      -- with their album's live track count: only a fuller album can be a source, so equal copies of one song
-      -- never pair up.
-      select copies.*, sizes.track_count, source_album.pair_keys from ({_copies_of('copy_tracks')}) copies
+      -- The live tracks holding the candidates' songs in albums of their title or artist (only those qualify)
+      -- of more tracks than the smallest candidate, with their album's live track count: only a fuller album can
+      -- be a source, so equal copies of one song never pair up.
+      select copies.*, sizes.track_count, source_album.pair_keys
+      from ({_copies_among('copy_tracks', 'array(select id from source_albums)')}) copies
       cross join lateral (
         select count(*) as track_count from library.local_tracks tracks
         where tracks.album_id = copies.album_id and {_LIVE_FILE.format(track='tracks')}) sizes
@@ -369,13 +412,15 @@ COPY_LINK_CTES = (f"""
       cross join lateral ({_FOLDER_TRACKS.format(folder='counted')}) tracks
       where coalesce(previous.is_copy_container, false) <> counted.is_copy_container
         and tracks.album_id is not null
+    ), relinked_related as materialized ({_related_albums('array(select album_id from relinked)')}
     ), relinked_tracks as materialized ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]', 'array(select album_id from relinked)')}
     ), link_candidates as materialized (
-      -- Themselves, the albums holding copies of their songs (a copy of a fuller album holds copies of its
-      -- songs, and so does the fuller album of a copy), and the copies linked to them.
+      -- Themselves, the albums of their title or artist holding copies of their songs (a copy of a fuller album
+      -- holds copies of its songs, and so does the fuller album of a copy; only those can link to them or have
+      -- them as a source), and the copies linked to them.
       select album_id from relinked
       union
-      select other.album_id from ({_copies_of('relinked_tracks')}) other
+      select other.album_id from ({_copies_among('relinked_tracks', 'array(select id from relinked_related)')}) other
       where other.album_id is not null
       union
       select linked.id from library.local_albums linked

@@ -201,12 +201,11 @@ class OrderedCoverSourceIdentityOwner:
             self._progress(progress_fields())
 
     def _run(self) -> None:
-        wait, leased = 0.0, False
+        wait = 0.0
         while not self._stop.wait(wait):
             try:
                 # Leased per pass and returned before the idle wait: the job platform shares this pool.
                 with self._connection() as connection:
-                    leased = True
                     try:
                         self.run_pass(connection)
                         wait = IDLE_SECONDS
@@ -215,9 +214,7 @@ class OrderedCoverSourceIdentityOwner:
                         self._logger.exception("Cover source identities were not recorded; retrying later.")
                         wait = FAILED_RETRY_SECONDS
             except Exception:
-                if not leased:
-                    self._logger.exception("Cover source identity owner stopped: the database was unavailable.")
-                    return
+                # At start too: a database that was down then is retried, and each failure is logged.
                 self._logger.exception("Cover source identities could not lease a connection; retrying later.")
                 wait = FAILED_RETRY_SECONDS
 

@@ -35,9 +35,10 @@ def test_album_artist_mismatch_lists_the_tracks_whose_album_artist_differs():
     assert _rows_with(album, "Album artist mismatch") == {"A/02.flac"}
 
 
-def test_file_rating_mismatch_lists_the_tracks_whose_rating_tag_differs_from_the_app_rating():
-    album = _album(file_rating_mismatch=True, _app_album_rating=6, entries={"A/01.flac": {"album_rating": 6}})
-    assert _rows_with(album, "File rating mismatch") == {"A/02.flac", "B/03.flac"}
+def test_a_rating_tag_that_differs_from_the_app_rating_is_no_problem():
+    """The app rating wins; a file's own rating tag is kept for information only."""
+    album = _album(entries={"A/01.flac": {"album_rating": 6}})
+    assert not _problematic_track_problem_rows(album)
 
 
 def test_duplicate_files_lists_the_tracks_held_twice():

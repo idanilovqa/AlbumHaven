@@ -44,6 +44,7 @@ from pathlib import Path
 from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
+from music_app.services.storage_devices import own_new_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -442,7 +443,8 @@ class HistoryUndo:
         # A file whose old name is taken stays, and so does a file whose old name only it would have freed (a swap).
         while True:
             leaving = {move["source"] for move in moves}
-            blocked = [move for move in moves if move["target"] not in leaving and self._exists(move["target"])]
+            blocked = [move for move in moves if move["target"] not in leaving and self._exists(move["target"])
+                       and not own_new_name(move["target"], leaving)]
             if not blocked:
                 break
             for move in blocked:

@@ -2845,7 +2845,8 @@ function getTrackTagInitialValues(track, album) {
     custom_collection_name: String(track?.custom_collection_name || ''),
     edition: String(track?.edition || album?.edition || ''),
     album_type: String(track?.album_type || ''),
-    album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+    // The account's app rating, never the files' rating tag: a cleared rating starts empty.
+    album_rating: Number.isInteger(album?.album_preference?.rating) ? String(album.album_preference.rating) : '',
   };
 }
 
@@ -3430,7 +3431,8 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
         : track.disc_number_raw,
       total_discs: totalDiscs,
       disc_subtitle: Object.prototype.hasOwnProperty.call(edits, 'disc_subtitle') ? String(edits.disc_subtitle || '').trim() : track.disc_subtitle,
-      album_rating: Object.prototype.hasOwnProperty.call(edits, 'album_rating') ? parseOptionalInteger(edits.album_rating) : track.album_rating,
+      // The typed Album Rating is the album's app rating (below); the file's rating tag never changes.
+      album_rating: track.album_rating,
       album_type: Object.prototype.hasOwnProperty.call(edits, 'album_type')
         ? String(edits.album_type || '').trim()
         : String(track?.album_type || '').trim(),
@@ -3485,10 +3487,7 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
       const visiblePreferenceRating = parseOptionalInteger(
         visibleSourceAlbum?.album_preference?.rating,
       );
-      const legacyRating = parseOptionalInteger(track?.album_rating)
-        ?? parseOptionalInteger(album?.album_rating)
-        ?? parseOptionalInteger(visibleSourceAlbum?.album_rating);
-      const normalizedRating = preferenceRating ?? visiblePreferenceRating ?? legacyRating;
+      const normalizedRating = preferenceRating ?? visiblePreferenceRating;
       if (normalizedRating != null) {
         if (!albumPreference || typeof albumPreference !== 'object' || Array.isArray(albumPreference)) {
           albumPreference = {};
@@ -3549,6 +3548,11 @@ function buildOptimisticUpdatedAlbumsFromEdits(album, updates) {
       bucket.remote_cover_height = track?.remote_cover_height || null;
     }
     if (!bucket.album_rating) bucket.album_rating = parseOptionalInteger(track?.album_rating) || 0;
+    if (edits && typeof edits === 'object' && Object.prototype.hasOwnProperty.call(edits, 'album_rating')) {
+      // A typed Album Rating rates the album the track ends in, at once; empty clears it.
+      const typedRating = parseOptionalInteger(edits.album_rating) ?? null;
+      bucket.album_preference = { ...(bucket.album_preference || {}), rating: typedRating };
+    }
   });
 
   const groupedAlbums = Array.from(grouped.values());

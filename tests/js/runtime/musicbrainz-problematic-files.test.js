@@ -792,3 +792,12 @@ test('the old "MBID: No matching edition" filters as "MBID: Edition missing on M
   assert.equal(context.normalizeProblemFilterReason('MBID: No matching edition'), 'MBID: Edition missing on MusicBrainz');
   assert.equal(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['MBID: No matching edition'] }), '');
 });
+
+test('a filter for the retired "File rating mismatch" is dropped: it matches every album, as no filter does', () => {
+  const { context } = loadContext();
+  assert.equal(context.normalizeProblemFilterReason('File rating mismatch'), '');
+  const album = { problem_reasons: ['Missing year'] };
+  assert.equal(context.albumMatchesProblemFilters(album, ['File rating mismatch']), true);
+  assert.equal(context.albumMatchesProblemFilters(album, ['File rating mismatch', 'Missing cover art']), false);
+  assert.equal(context.albumMatchesProblemFilters(album, ['Missing year']), true);
+});

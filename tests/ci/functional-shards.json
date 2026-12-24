@@ -2896,14 +2896,6 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
-      "case": "FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating",
-      "area": "problematic-files",
-      "suite": "playback-utilities"
-    },
-    {
-      "config": "playwright.config.js",
-      "project": "functional",
-      "test": "tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js",
       "case": "FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks",
       "area": "problematic-files",
       "suite": "playback-utilities",

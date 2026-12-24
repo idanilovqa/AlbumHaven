@@ -10,7 +10,9 @@ choice, and the join carries ratings as it always has (the destination keeps its
 undone for a rating: once the files are written the save completes, and a catch-up that finishes the join
 instead writes no choice either.
 
-Future tag write: the chosen rating stays in the app; the files' rating tags are not rewritten (one place, here).
+A save that also types an Album Rating asks nothing: the typed rating is the choice (provenance ``user``), written
+the same way, so the join drops nothing; the save task then writes it last on the albums the tracks end in
+(edit_tags_album_rating). Ratings stay in the app; the files' rating tags are never rewritten.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from types import SimpleNamespace
 
 from music_app.services.library_roots import library_folder_line
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services.edit_tags_album_rating import USER_PROVENANCE
 from music_app.services.rating_choice import (
     CHOSEN_PROVENANCE, RatingChoiceService, _WRITE_CHOSEN_SQL, _rating, ratings_replaced_history_entry,
 )
@@ -69,11 +72,13 @@ class EditTagsRatingChoice:
         self._roots = tuple(roots)
 
     def check(self, *, account_id: int, previous_entries, updated_entries, changed_fields,
-              choice: object) -> dict[str, object] | None:
+              choice: object, typed_ratings: Mapping[str, int | None] | None = None) -> dict[str, object] | None:
         """What ``hold_in_transaction`` needs, or None when the save joins no albums
         this account rates differently. Raises RatingChoiceRequired for the first such join ``choice`` (one
-        {copy_ref, ratings_ref} or a list of them) does not answer for exactly these ratings. Read-only; bounded
+        {copy_ref, ratings_ref} or a list of them) does not answer for exactly these ratings, unless the save types
+        the rating of one of its moved tracks (``typed_ratings``, by path), which answers it. Read-only; bounded
         by the edited albums."""
+        typed_ratings = dict(typed_ratings or {})
         from music_app.services.stray_fold_decision import joined_albums
 
         with self._connect(self._url) as connection:
@@ -92,11 +97,16 @@ class EditTagsRatingChoice:
                     continue
                 read = {row["album_key"]: row for row in connection.execute(_ALBUMS_SQL, parameters)}
                 copies = [self._copy(key, read.get(key) or {}, rating_of.get(key)) for key in keys]
-                chosen = self._rule.chosen_copy(library_id=library_id, album_key=keys[0], copies=copies,
-                                                choice=choice)
-                rating = _rating(chosen["rating"])
+                typed = [typed_ratings[path] for path in join["moved_paths"] if path in typed_ratings]
+                if typed:
+                    rating, chosen_key, provenance = typed[0], keys[0], USER_PROVENANCE
+                else:
+                    chosen = self._rule.chosen_copy(library_id=library_id, album_key=keys[0], copies=copies,
+                                                    choice=choice)
+                    rating, chosen_key, provenance = _rating(chosen["rating"]), chosen["ref"], CHOSEN_PROVENANCE
                 planned.append({
-                    "album_keys": keys, "title": join["title"] or copies[0]["album"], "chosen_key": chosen["ref"],
+                    "album_keys": keys, "title": join["title"] or copies[0]["album"], "chosen_key": chosen_key,
+                    "provenance": provenance,
                     "emptied_keys": list(join["emptied_keys"]), "moved_paths": list(join["moved_paths"]),
                     "rating": rating, "held": _held(held),
                     "held_discs": _held(connection.execute(_DISCS_SQL.replace(" for update", ""), parameters)),
@@ -161,7 +171,7 @@ def hold_in_transaction(connection, plan: Mapping[str, object]) -> list[dict[str
             continue
         winners = _disc_winners(join, discs)
         replaced = [*join["replaced"], *(entry for _disc, _kept, entries in winners for entry in entries)]
-        write = {**base, "rating": join["rating"], "provenance": CHOSEN_PROVENANCE}
+        write = {**base, "rating": join["rating"], "provenance": join.get("provenance", CHOSEN_PROVENANCE)}
         entry = append_params(ratings_replaced_history_entry(join["title"], join["rating"], replaced,
                                                              source="edit_tags"),
                               scope=SimpleNamespace(library_id=int(plan["library_id"])))
@@ -206,7 +216,7 @@ def confirm_in_transaction(connection, plan: Mapping[str, object], written) -> N
             {**base, "paths": join["moved_paths"]}).fetchone()["n"]
         if remaining == 0 and albums == 1:
             continue
-        restore = {**base, "album_keys": join["album_keys"], "provenance": CHOSEN_PROVENANCE}
+        restore = {**base, "album_keys": join["album_keys"], "provenance": join.get("provenance", CHOSEN_PROVENANCE)}
         for held, sql in ((join["held"], _PUT_BACK_SQL), (record["discs"], _PUT_BACK_DISCS_SQL)):
             connection.execute(sql, {"rows": Jsonb([{"id": row_id, "rating": values[2], "provenance": values[3]}
                                                     for row_id, values in held.items()])})

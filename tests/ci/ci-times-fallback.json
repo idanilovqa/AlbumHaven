@@ -1747,9 +1747,6 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-018 a mixed folder lists both albums in one table with its own tracks first and a two-CD folder is not mixed": [
       17.1
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-019 a File rating mismatch entry lists every track with its file rating against the app rating": [
-      19.5
-    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicFilesOwnerDefects.functional.spec.js|FTC-UTIL-PROBLEMS-020 a track problem icon names its problem on hover and opens that exact entry from Album Details and Loose Tracks": [
       17.8
     ],

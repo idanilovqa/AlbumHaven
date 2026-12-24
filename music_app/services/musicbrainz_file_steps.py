@@ -30,7 +30,7 @@ from uuid import uuid4
 from music_app.services.moved_cue_sheets import (
     carry_moved_sheets, plan_moved_sheets, record_moved_sheets, refused, sheet_paths)
 from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
-from music_app.services.storage_devices import file_identity
+from music_app.services.storage_devices import file_identity, own_new_name, same_file_name
 
 _TEMP_PREFIX = ".album-haven-rename-"
 
@@ -94,7 +94,7 @@ def execute_renames(moves: list[Mapping[str, object]]) -> None:
     sources = {str(move["source"]) for move in moves}
     for move in moves:
         target = str(move["target"])
-        if target not in sources and os.path.lexists(target):
+        if target not in sources and os.path.lexists(target) and not own_new_name(target, sources):
             raise FileStepFailed(f"Renaming {_name(str(move['source']))} to {_name(target)} would replace another file.")
     done: list[tuple[str, str]] = []
     made: list[str] = []
@@ -186,7 +186,8 @@ def relocate_file(move: Mapping[str, object], *, same_device=_same_device) -> No
 
 def roll_forward(moves: list[Mapping[str, object]]) -> None:
     """Finish a recorded step a crash interrupted: each file, found by its identity at its old, temporary or new
-    name, ends at its new name. A file found nowhere, or without an identity to find it by, stops it."""
+    name, ends at its new name. A file found nowhere, or without an identity to find it by, stops it. A new name that
+    differs only in case also finds a file still at its old one: that file is renamed (again, when it already was)."""
     def holds(path: str, move: Mapping[str, object]) -> bool:
         identity = _identity(path)
         return identity is not None and identity == (move["volume_id"], move["object_id"])
@@ -197,6 +198,8 @@ def roll_forward(moves: list[Mapping[str, object]]) -> None:
     places = []
     for move in moves:
         place = next((key for key in ("target", "temp", "source") if holds(str(move[key]), move)), None)
+        if place == "target" and same_file_name(str(move["source"]), str(move["target"])):
+            place = "source"
         if place is None:
             raise FileStepFailed(f"{_name(str(move['source']))} is no longer in its folder.")
         places.append(place)
@@ -519,8 +522,8 @@ class FileStepsPostgres:
         source = str(move["source"])
         try:
             parent = resolve_parent_folder(str(move["parent_path"]), self._configured_roots())
-        except FolderRefused as refused:
-            return str(refused)
+        except FolderRefused as error:
+            return str(error)
         paths = _paths(parent["path"])
         target = paths.join(parent["path"], str(move["folder_name"]), str(move["file_name"]))
         planned = {**plan_relocation(source, target), "track_id": int(move["track_id"]), "root_id": parent["root_id"],
@@ -632,7 +635,8 @@ class FileStepsPostgres:
         moved = []
         for move in step["moves"]:
             source, target, temp = str(move["source"]), str(move["target"]), str(move["temp"])
-            if os.path.lexists(target) and (not os.path.lexists(source) or _digest(target) == _digest(source)):
+            if os.path.lexists(target) and not same_file_name(source, target) \
+                    and (not os.path.lexists(source) or _digest(target) == _digest(source)):
                 if os.path.lexists(source):
                     os.remove(source)  # The checked copy took its new name before the crash.
                 moved.append(move)

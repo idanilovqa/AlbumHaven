@@ -106,4 +106,4 @@ def test_the_old_label_name_filters_as_the_one_label():
 def test_the_index_is_filled_again_for_the_one_label():
     from music_app.services import problematic_index
 
-    assert problematic_index.BUILDER_VERSION == "16", "stored items still name the old label"
+    assert int(problematic_index.BUILDER_VERSION) >= 16, "stored items still name the old label"

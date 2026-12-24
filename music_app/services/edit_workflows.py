@@ -709,9 +709,12 @@ def _handle_edit_tags_request_after_reservation(
     narrow_tag_edit_intent: Callable[[str, list[str]], None] | None = None,
     validate_proposals: Callable | None = None,
     check_rating_choice: Callable[[JsonDict], object] | None = None,
+    album_rating_writer: object | None = None,
     reservation_wait_ms: float = 0.0,
     request_phases_ms: Mapping[str, float] | None = None,
 ) -> JsonDict | tuple[JsonDict, int]:
+    from music_app.services.edit_tags_album_rating import parse_album_rating
+
     st = get_state()
     if validate_proposals is not None:
         try:
@@ -725,22 +728,31 @@ def _handle_edit_tags_request_after_reservation(
     repair_jobs: list[tuple[str, JsonDict, dict[str, str]]] = []
     skipped_files: list[str] = []
     exception_updates: list[tuple[str, JsonDict, dict[str, str]]] = []
+    # The typed Album Rating, by track: this account's app rating, never a file tag (edit_tags_album_rating).
+    rating_updates: dict[str, int | None] = {}
 
     for raw_path, raw_edits in updates.items():
         path = str(raw_path or "")
         if not path or not isinstance(raw_edits, dict):
             continue
+        if "album_rating" in raw_edits:
+            # Rates the track's album; it needs no file entry.
+            try:
+                rating_updates[path] = parse_album_rating(raw_edits["album_rating"])
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}, 400
 
         entry = file_cache.get(path)
         if not isinstance(entry, dict):
-            skipped_files.append(path)
+            if path not in rating_updates:
+                skipped_files.append(path)
             continue
 
         repairs: dict[str, str] = {}
         app_owned_updates: dict[str, str] = {}
         for field, value in raw_edits.items():
             field_name = str(field or "")
-            if field_name not in _ALLOWED_TAG_EDIT_FIELDS:
+            if field_name not in _ALLOWED_TAG_EDIT_FIELDS or field_name == "album_rating":
                 continue
             text_value = normalize_exception_value(value) if field_name == "exception_type" else str(value or "").strip()
             current_value = str(entry.get(field_name) or "").strip()
@@ -788,10 +800,16 @@ def _handle_edit_tags_request_after_reservation(
             exception_updates.append((path, entry, app_owned_updates))
 
         if not repairs and not app_owned_updates:
-            skipped_files.append(path)
+            if path not in rating_updates:
+                skipped_files.append(path)
             continue
         if repairs:
             repair_jobs.append((path, entry, repairs))
+
+    if rating_updates and album_rating_writer is None:
+        return {"ok": False, "error": "Sign in to rate albums."}, 403
+    # A save that changes only the album rating reads no album and writes no file.
+    rating_only = bool(rating_updates) and not repair_jobs and not exception_updates
 
     if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
@@ -1103,8 +1121,9 @@ def _handle_edit_tags_request_after_reservation(
         for field in item.get("fields", [])
         if str(field or "")
     }
-    separate_release_keys = set(st.get("separate_release_keys") or load_separate_release_keys(config))
-    updated_albums = build_affected_album_dicts(
+    separate_release_keys = set() if rating_only else set(
+        st.get("separate_release_keys") or load_separate_release_keys(config))
+    updated_albums = [] if rating_only else build_affected_album_dicts(
         file_cache,
         updated_file_cache,
         requested_track_paths,
@@ -1151,6 +1170,9 @@ def _handle_edit_tags_request_after_reservation(
                else {}),
             # The finalizer drops the unsaved files from the record in the statement that finishes it.
             **({"tag_edit_unsaved_paths": unsaved_paths} if unsaved_paths else {}),
+            # Written last in the save's transaction, on the albums the tracks end in.
+            **({"album_ratings": {"account_id": album_rating_writer.account_id, "ratings": dict(rating_updates)}}
+               if rating_updates else {}),
             log_entry={
                 "id": uuid.uuid4().hex,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1161,23 +1183,33 @@ def _handle_edit_tags_request_after_reservation(
             },
             **finalizer_options,
         )
+    elif rating_updates:
+        # No file changes: the rating is written now, and the save makes no save task.
+        try:
+            album_rating_writer.write(rating_updates)
+        except Exception as exc:
+            logger.warning("Album rating save failed: %s", type(exc).__name__)
+            return {"ok": False, "error": "The album rating could not be saved. Try again."}, 500
 
+    committed_values = {
+        path: {
+            field: str(
+                ""
+                if (updated_file_cache.get(path) or {}).get(field) is None
+                else (updated_file_cache.get(path) or {}).get(field)
+            ).strip()
+            for field in raw_edits
+            if field in _ALLOWED_TAG_EDIT_FIELDS and field != "album_rating"
+        }
+        for path, raw_edits in updates.items()
+        if path in changed_file_map and isinstance(raw_edits, dict)
+    }
+    for path, rating in rating_updates.items():
+        committed_values.setdefault(path, {})["album_rating"] = "" if rating is None else str(rating)
     return {
         "ok": True,
         "changed_files": changed_files,
-        "committed_values": {
-            path: {
-                field: str(
-                    ""
-                    if (updated_file_cache.get(path) or {}).get(field) is None
-                    else (updated_file_cache.get(path) or {}).get(field)
-                ).strip()
-                for field in raw_edits
-                if field in _ALLOWED_TAG_EDIT_FIELDS
-            }
-            for path, raw_edits in updates.items()
-            if path in changed_file_map and isinstance(raw_edits, dict)
-        },
+        "committed_values": committed_values,
         "skipped_files": skipped_files,
         "changed_count": len(changed_files),
         "updated_album": updated_albums[0] if updated_albums else None,

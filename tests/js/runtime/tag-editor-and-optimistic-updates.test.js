@@ -363,7 +363,7 @@ function loadHelper(albums, overrides = {}) {
         disc_number: String(track?.disc_number ?? ''),
         exception_type: String(track?.exception_type || ''),
         edition: String(track?.edition || album?.edition || ''),
-        album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+        album_rating: Number.isInteger(album?.album_preference?.rating) ? String(album.album_preference.rating) : '',
       };
     },
     state: {

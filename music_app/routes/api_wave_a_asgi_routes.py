@@ -273,7 +273,6 @@ _MEDIA_TAG_EDIT_FIELDS = {
     "disc_subtitle",
     "edition",
     "album_type",
-    "album_rating",
 }
 _SELECTED_POSTGRES_MEDIA_WRITE_REFRESH_FIELDS = _STRUCTURAL_EDIT_FIELDS | _MEDIA_TAG_EDIT_FIELDS
 
@@ -698,14 +697,22 @@ class _TagEditIntentFinalizer:
     steps do nothing, and there is no step that completes it on its own."""
 
     def __init__(self, config, intent_id: str, exception_updates: dict, unsaved_paths: list[str],
-                 rating_choice: object = None) -> None:
+                 rating_choice: object = None, album_ratings: Mapping[str, object] | None = None) -> None:
         self._config = config
         self._rating_choice = rating_choice
         self._intent_id = intent_id
         self._exception_updates = exception_updates
         self._narrowing = {"unsaved_paths": unsaved_paths} if unsaved_paths else {}
         self._repository = PostgresTagEditIntentRepository(config) if intent_id else None
-        self.complete = self._complete if self._repository is not None else None
+        # The typed Album Rating, written once: last in the save's transaction, or when a save that commits no
+        # transaction of its own completes.
+        self._album_ratings = dict((album_ratings or {}).get("ratings") or {})
+        self._album_rating_writer = None
+        if self._album_ratings:
+            from music_app.services.edit_tags_album_rating import AlbumRatingWriter
+
+            self._album_rating_writer = AlbumRatingWriter(config, int(album_ratings["account_id"]))
+        self.complete = self._complete if self._repository is not None or self._album_ratings else None
         self.catch_up = _verified_save_catch_up(config, intent_id)
         # Marked for a future tag write: a rating choice stays in the app, the files' rating tags as they are.
         self.before_commit = self._before_commit
@@ -724,6 +731,7 @@ class _TagEditIntentFinalizer:
             dict(options.pop("exception_updates", {}) or {}),
             list(options.pop("tag_edit_unsaved_paths", ()) or ()),
             options.pop("rating_choice", None),
+            options.pop("album_ratings", None),
         )
 
     def _hold_rating_choice(self, connection) -> None:
@@ -736,14 +744,22 @@ class _TagEditIntentFinalizer:
             from music_app.services.edit_tags_rating_choice import confirm_in_transaction
 
             confirm_in_transaction(connection, self._rating_choice, self._rating_written)
+        self._write_album_ratings(connection)
         if self._repository is None:
             return None
         return self._repository.complete_in_transaction(
             connection, self._intent_id, exception_updates=self._exception_updates, **self._narrowing,
         )
 
+    def _write_album_ratings(self, connection) -> None:
+        if self._album_ratings:
+            ratings, self._album_ratings = self._album_ratings, {}
+            self._album_rating_writer.write(ratings, connection=connection)
+
     def _complete(self) -> None:
-        self._repository.complete(self._intent_id, exception_updates=self._exception_updates, **self._narrowing)
+        self._write_album_ratings(None)
+        if self._repository is not None:
+            self._repository.complete(self._intent_id, exception_updates=self._exception_updates, **self._narrowing)
 
     def record_failure(self, compensation_succeeded: bool, error: object) -> None:
         if self._repository is None:
@@ -768,18 +784,25 @@ def _edit_tags_rating_check(config, auth_policy_config, account_id: int, choice:
         from music_app.services.rating_choice import RatingChoiceRequired
         from music_app.services.scan_cache_persistence import _TARGETED_INVENTORY_EDIT_FIELDS
 
+        from music_app.services.edit_tags_album_rating import parse_album_rating
+
         moving_fields = stray_fold_decision._DECIDING_FIELDS - _TARGETED_INVENTORY_EDIT_FIELDS
         # A save that moves no track to another album joins nothing: it reads nothing.
         if not any(moving_fields & set(values) for values in updates.values() if isinstance(values, Mapping)):
             return None
+        # A typed Album Rating is the choice; it is no file tag, so it moves no track.
+        typed = {str(path): parse_album_rating(values["album_rating"]) for path, values in updates.items()
+                 if isinstance(values, Mapping) and "album_rating" in values}
+        updates = {str(path): {field: value for field, value in values.items() if field != "album_rating"}
+                   for path, values in updates.items() if isinstance(values, Mapping)}
         try:
-            entries = stray_fold_decision.save_entries(config, {str(path): values for path, values in updates.items()})
+            entries = stray_fold_decision.save_entries(config, updates)
             if entries is None or not entries[2] & moving_fields:
                 return None
             previous, updated, changed_fields = entries
             return EditTagsRatingChoice({**config, **auth_policy_config}, roots=get_library_roots(config)).check(
                 account_id=account_id, previous_entries=previous, updated_entries=updated,
-                changed_fields=changed_fields, choice=choice)
+                changed_fields=changed_fields, choice=choice, typed_ratings=typed)
         except RatingChoiceRequired:
             raise
         except Exception as exc:
@@ -1096,7 +1119,7 @@ def _is_selected_postgres_targeted_structural_edit_request(
             return False
         field_sets.add(frozenset(str(field or "") for field in raw_edits))
     return any(fields & _MEDIA_TAG_EDIT_FIELDS for fields in field_sets) and all(
-        bool(fields) and fields <= (_MEDIA_TAG_EDIT_FIELDS | {"exception_type", "custom_collection_name"})
+        bool(fields) and fields <= (_MEDIA_TAG_EDIT_FIELDS | {"exception_type", "custom_collection_name", "album_rating"})
         for fields in field_sets
     )
 
@@ -2765,6 +2788,12 @@ async def _run_edit_tags_payload(
 
         handler_options["validate_proposals"] = validate_proposals
     account_id = getattr(getattr(request.state, "current_actor", None), "account_id", None)
+    if account_id is not None:
+        from music_app.services.edit_tags_album_rating import AlbumRatingWriter
+
+        # Whoever may edit tags rates albums for their own account only.
+        handler_options["album_rating_writer"] = AlbumRatingWriter(
+            {**config, **request.app.state.auth_policy_config}, int(account_id))
     # Only the Postgres library holds ratings and the albums a save joins.
     if account_id is not None and _is_selected_postgres_library_browse_request(request):
         handler_options["check_rating_choice"] = _edit_tags_rating_check(

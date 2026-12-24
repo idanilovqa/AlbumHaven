@@ -255,7 +255,9 @@ This rule outranks convenience and applies to every agent, chat, and change.
   a route, middleware, poller, scheduler, or watcher reaches, instead of a
   lease from the shared pool (BI-15); and filesystem, media or database work per item of a
   loop over the whole library state (`library-state-scan-io`) in a save,
-  finalize, watcher or reconciler entry narrower than `background-batch`. Fix BI-08 by making a route that awaits nothing a plain
+  finalize, watcher or reconciler entry narrower than `background-batch`; and, in any
+  runtime module, an `offset 0` subquery joined as a set to another relation (BI-21): key it by the outer
+  row in a lateral, or compute the set once in a materialized CTE. Fix BI-08 by making a route that awaits nothing a plain
   `def`, or by handing the blocking part to `run_in_threadpool` after
   authorization. Fix BI-05 at the owning boundary: load once and pass the
   snapshot down, or write a batch in one transaction; do not add a

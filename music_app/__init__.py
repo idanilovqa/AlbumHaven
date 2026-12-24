@@ -955,16 +955,6 @@ def create_asgi_app():
                 _app.state.musicbrainz_enrichment_api_service = (
                     build_musicbrainz_enrichment_api_service(runtime.config)
                 )
-                # Stored data corrections follow tag changes from here on (S4).
-                enable_background_correction_refresh(
-                    runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-                    # Corrected values feed search and the gallery: the existing targeted
-                    # invalidation drops their caches and Problematic Files'.
-                    on_change=lambda album_keys: invalidate_targeted_library_projections(
-                        runtime.library_state, runtime.config,
-                        revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
-                        affected_album_keys=tuple(album_keys)),
-                )
                 try:
                     schedule_startup_backfill(enrichment_scheduler)
                 except Exception:
@@ -975,6 +965,17 @@ def create_asgi_app():
             # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
             start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+                # Stored data corrections follow tag changes and a migration's marks from here on (S4): the
+                # refresh compares stored rows alone, so it runs with enrichment off too.
+                enable_background_correction_refresh(
+                    runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
+                    # Corrected values feed search and the gallery: the existing targeted
+                    # invalidation drops their caches and Problematic Files'.
+                    on_change=lambda album_keys: invalidate_targeted_library_projections(
+                        runtime.library_state, runtime.config,
+                        revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
+                        affected_album_keys=tuple(album_keys)),
+                )
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
                 _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
                     runtime.config, logger=runtime.logger,

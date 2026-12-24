@@ -18,11 +18,21 @@ from music_app.services.storage_devices import ignores_case
 OLD, NEW = "01 - Copper Tide (Harbour Mix).mp3", "01 - Copper Tide (Harbour mix).mp3"
 
 
+# A case that has a meaning in one kind of folder only asks for that kind, and so runs there and nowhere else.
+ONLY_CASE_SENSITIVE = pytest.mark.parametrize("folder", ["case-sensitive"], indirect=True)
+ONLY_AS_THE_DRIVE_IS = pytest.mark.parametrize("folder", ["as the drive is"], indirect=True)
+
+
 @pytest.fixture(params=["as the drive is", "case-sensitive"])
 def folder(request, tmp_path):
     if request.param == "case-sensitive" and os.name == "nt":
-        made = subprocess.run(["fsutil.exe", "file", "setCaseSensitiveInfo", str(tmp_path), "enable"], capture_output=True)
-        if made.returncode:
+        subprocess.run(["fsutil.exe", "file", "setCaseSensitiveInfo", str(tmp_path), "enable"], capture_output=True)
+        # The command reports success also when it was refused: the folder itself says whether it took.
+        probe = tmp_path / "probe"
+        probe.write_bytes(b"")
+        refused = ignores_case(str(probe))
+        probe.unlink()
+        if refused:
             pytest.skip("Windows cannot make a case-sensitive folder here")
     return tmp_path
 
@@ -54,10 +64,11 @@ def test_a_title_changed_only_in_case_renames_its_file(folder):
     assert _names(folder) == [NEW] and (folder / NEW).read_bytes() == OLD.encode()
 
 
+@ONLY_CASE_SENSITIVE
 def test_another_file_of_that_name_is_never_replaced(folder):
+    # Only a folder that tells the two names apart can hold both.
     (folder / OLD).write_bytes(b"")
-    if ignores_case(str(folder / OLD)):
-        pytest.skip("this folder cannot hold both names")
+    assert not ignores_case(str(folder / OLD))
     (folder / NEW).write_bytes(b"another file")
     with pytest.raises(AlbumNotWritable, match="would replace another file"):
         _renames(folder, [(OLD, "Copper Tide (Harbour mix)")])
@@ -122,13 +133,14 @@ def test_the_sheet_named_after_the_file_is_renamed_with_it(folder):
     assert [name for name in _names(folder) if name.endswith((".cue", ".mp3"))] == sorted([new_sheet, NEW])
 
 
+@ONLY_AS_THE_DRIVE_IS
 def test_recovery_never_removes_a_file_whose_new_place_is_its_own(folder, monkeypatch):
     # A move whose folder differs only in case names the file itself: never the checked copy of it.
     (folder / "Tidewater").mkdir()
     source = folder / "Tidewater" / "Song.mp3"
     source.write_bytes(b"audio")
     if not ignores_case(str(folder / "Tidewater" / "Song.mp3")):
-        pytest.skip("another folder in a case-sensitive one")
+        pytest.skip("this drive tells the two folders apart")
     store = steps.FileStepsPostgres({}, connect=None)
     finished = []
     monkeypatch.setattr(store, "finish", lambda step, state, reason=None: finished.append(state))

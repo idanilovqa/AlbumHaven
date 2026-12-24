@@ -2877,7 +2877,7 @@ def test_postgres_targeted_structural_edit_accepts_edition_and_combined_year(
 
 
 @pytest.mark.parametrize("fields", [
-    {"edition"}, {"album_type"}, {"album_rating"}, {"album", "year"},
+    {"edition"}, {"album_type"}, {"album", "year"},
     {"album", "title", "disc_number"}, {"artist", "edition", "album_rating"},
 ])
 def test_supported_media_field_combinations_select_targeted_finalizer(monkeypatch, fields):
@@ -2886,6 +2886,16 @@ def test_supported_media_field_combinations_select_targeted_finalizer(monkeypatc
     assert routes._is_selected_postgres_targeted_structural_edit_request(object(), {
         "updates": {"selected.flac": {field: "new value" for field in fields}},
     })
+
+
+def test_an_album_rating_alone_is_no_media_write(monkeypatch):
+    """Ratings live in the app: a save of the rating alone writes no file, so it takes no media-write path."""
+    from music_app.routes import api_wave_a_asgi_routes as routes
+    monkeypatch.setattr(routes, "_is_selected_postgres_library_browse_request", lambda _: True)
+    payload = {"updates": {"selected.flac": {"album_rating": "8"}}}
+
+    assert not routes._is_selected_postgres_targeted_structural_edit_request(object(), payload)
+    assert not routes._has_edit_tags_media_write_fields(payload)
 
 
 def test_tag_edit_prevalidation_never_waits_for_publishes_or_prepares_an_unready_baseline(monkeypatch):

@@ -625,19 +625,6 @@ async function buildWatchedAlbumFixture({
         isCompilation,
       });
     },
-    // An external tagger rewrites every track's album rating tag.
-    async retagAlbumRating(rating) {
-      for (const [index, track] of tracks.entries()) {
-        await retag(track.path, {
-          trackArtist, albumArtist, album, year, title: track.title, trackNumber: index + 1,
-          discTag: `${track.discNumber}/${track.discTotal}`,
-          discSubtitle: track.discSubtitle,
-          removeEmbeddedArtwork,
-          isCompilation,
-          albumRating: rating,
-        });
-      }
-    },
     createSiblingAlbum(options) {
       return createAlbum(options);
     },

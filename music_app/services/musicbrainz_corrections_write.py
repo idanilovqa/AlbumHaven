@@ -178,12 +178,14 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     number in place of its leading one, with the same padding ("12 - Song.flac" becomes "08 - Song.flac"); a
     retitled track's "NN - Title" file takes the new title, made safe for the file system ("09 - .mp3" becomes
     "09 - Song.mp3"). Other names are left as they are. A name another file keeps (``exists`` says, beyond the
-    album's renamed files), or two files taking one name, stops the album's write. Renames that swap names are
+    album's renamed files, under any spelling of their names), or two files taking one name (names that differ only in
+    case are one where the folder says so), stops the album's write. Renames that swap names are
     both made. The album's own song renumbered (at a place it shared with a release song, or after a gap) is renamed only
     from the number it leaves: a file already saying another number keeps its name. A track moving to another disc
     of the release keeps its name. An untagged file's row leaves
     the number of its place."""
     from music_app.services.move_planner import safe_path_name
+    from music_app.services.storage_devices import ignores_case, own_new_name
 
     wanted = None if picked is None else {row_identity(row) for row in picked}
     # Each change by its track's place, or by ("track", id) for a row naming its track.
@@ -231,10 +233,13 @@ def file_renames(album: Mapping[str, object], picked: Iterable[Mapping[str, obje
     freed = {source for source, _target in renames}
     kept = {str(track.get("path") or "") for track in album.get("tracks") or ()} - freed
     targets: set[str] = set()
+    folded: set[str] = set()
     for source, target in renames:
-        if target in targets or target in kept or (target not in freed and exists(target)):
+        if target in targets or target in kept or (target.casefold() in folded and ignores_case(source)) \
+                or (target not in freed and exists(target) and not own_new_name(target, freed)):
             raise AlbumNotWritable(f"Renaming {posixpath.basename(source.replace(chr(92), '/'))} to "
                                    f"{posixpath.basename(target.replace(chr(92), '/'))} would replace another file.")
         targets.add(target)
+        folded.add(target.casefold())
     return renames
 

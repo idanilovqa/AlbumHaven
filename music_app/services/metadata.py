@@ -3,6 +3,7 @@ from collections.abc import Iterator, Mapping, Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import TYPE_CHECKING
 import re
 try:
     from mutagen import File as MutagenFile
@@ -21,6 +22,9 @@ from music_app.services.file_write_access import clear_read_only_flag
 from music_app.services.storage_devices import file_identity
 from music_app.services.artist_credits import track_artist_credit_members
 from music_app.services.music_identity_matching import same_artist_credit_spelling
+
+if TYPE_CHECKING:
+    from music_app.services.cue_program import CueProgram
 
 
 def preload_tag_formats() -> None:
@@ -694,6 +698,9 @@ class TagVerificationError(RuntimeError):
 
 
 def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[bool, list[str]]:
+    # Ratings live only in the app (edit_tags_album_rating): no save, repair or retry writes a rating tag.
+    if "album_rating" in (repairs or {}):
+        raise ValueError("A rating is never written into a file; it is kept in the app.")
     if MutagenFile is None or not repairs:
         return False, []
 
@@ -716,7 +723,6 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         "year": "date",
         "track_number": "tracknumber",
         "edition": "albumedition",
-        "album_rating": "albumrating",
         "disc_subtitle": "discsubtitle",
         "album_type": "musicbrainz_albumtype",
         "label": "organization",
@@ -973,10 +979,8 @@ def known_cue_sheets(sheets_by_folder: Mapping[str, tuple[Path, ...]]) -> Iterat
         _KNOWN_CUE_SHEETS.reset(token)
 
 
-def sheet_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions: AbstractSet[str]) -> Path | None:
-    """The audio file a one-file CUE sheet plays when its FILE line names no file in its folder (the image was
-    renamed after the sheet was written): the folder's only audio file. A CUE sheet always wins over its image,
-    so such a sheet still gives the image its tracks; with no audio file or several, it plays nothing."""
+def folder_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions: AbstractSet[str]) -> Path | None:
+    """The folder's only audio file, when a one-file CUE sheet's FILE line names no file in its folder; else None."""
     if len(file_refs) != 1 or (sheet_folder / Path(file_refs[0].replace("\\", "/")).name).is_file():
         return None
     try:
@@ -987,11 +991,26 @@ def sheet_image(sheet_folder: Path, file_refs: tuple[str, ...], audio_extensions
     return found[0] if len(found) == 1 else None
 
 
+def sheet_image(sheet_folder: Path, program: "CueProgram", audio_extensions: AbstractSet[str]) -> Path | None:
+    """The audio file a one-file CUE sheet plays when its FILE line names no file in its folder (the image was
+    renamed after the sheet was written): the folder's only audio file, when the sheet can be that file's
+    (``cue_sheet_fit``, by the file's own tags). A CUE sheet always wins over its image, so such a sheet still gives
+    the image its tracks; with no audio file or several, or beside another album's file, it plays nothing."""
+    from music_app.services.cue_sheet_fit import sheet_fits
+
+    image = folder_image(sheet_folder, program.files, audio_extensions)
+    if image is None:
+        return None
+    tags = read_tags(image)
+    names = [first_tag(tags, ["album", "talb"]), first_tag(tags, _ARTIST_TAG_KEYS), first_tag(tags, ["artist", "tpe1"])]
+    return image if sheet_fits(program, image, tagged_names=names, seconds=safe_int(tags.get("duration_seconds"))) else None
+
+
 def external_sheet_playing(path: Path):
     """The external CUE sheet in ``path``'s folder that plays it, with its parsed program, or None: the one place
     that decides "this sheet belongs to this image". A sheet plays the file its FILE line names, or the folder's
-    one audio file when that line names no file there (``sheet_image``). Sheets are read in name order, at most
-    ``_CUE_SHEETS_PER_FOLDER`` of them and each within ``_CUE_SHEET_BYTE_LIMIT``."""
+    one audio file when that line names no file there and the sheet fits it (``sheet_image``). Sheets are read in
+    name order, at most ``_CUE_SHEETS_PER_FOLDER`` of them and each within ``_CUE_SHEET_BYTE_LIMIT``."""
     from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
     from music_app.services.cue_program import decode_cue_text, parse_cue_program
 
@@ -1015,7 +1034,7 @@ def external_sheet_playing(path: Path):
         if any(
             Path(str(reference).replace("\\", "/")).name.casefold() == path.name.casefold()
             for reference in program.files
-        ) or sheet_image(sheet.parent, program.files, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path:
+        ) or sheet_image(sheet.parent, program, {*LIBRARY_AUDIO_EXTENSIONS, path.suffix.casefold()}) == path:
             return sheet, program
     return None
 

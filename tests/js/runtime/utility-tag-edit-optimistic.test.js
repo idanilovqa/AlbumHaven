@@ -439,9 +439,11 @@ test('all exposed tag fields are applied optimistically and committed values rep
       disc_number_raw: '3/4',
       total_discs: 4,
       disc_subtitle: 'Act III',
-      album_rating: 8,
+      // The file's rating tag stays; the typed rating is the album's app rating.
+      album_rating: 4,
     },
   );
+  assert.equal(optimisticAlbums[0].album_preference.rating, 8);
   assert.deepEqual(
     JSON.parse(JSON.stringify(context.state.tagEditor.values[trackPath])),
     committedValues,
@@ -995,7 +997,7 @@ test('a track artist edit shows on its own row at Save', () => {
   ]);
 });
 
-test('optimistic album split normalizes legacy album rating into each preference', () => {
+test("optimistic album split never turns the files' rating tag into the app rating", () => {
   const context = loadHelpers();
   const firstPath = 'C:\\Music\\Artist\\Legacy\\01 First.flac';
   const secondPath = 'C:\\Music\\Artist\\Legacy\\02 Second.flac';
@@ -1029,9 +1031,8 @@ test('optimistic album split normalizes legacy album rating into each preference
   const insertedAlbum = updatedAlbums.find((item) => item.name === 'Legacy 2');
   const sourceAlbum = updatedAlbums.find((item) => item.name === 'Legacy');
 
-  assert.equal(insertedAlbum?.album_preference?.rating, 8);
-  assert.equal(sourceAlbum?.album_preference?.rating, 8);
-  assert.notStrictEqual(insertedAlbum.album_preference, sourceAlbum.album_preference);
+  assert.equal(insertedAlbum?.album_preference?.rating ?? null, null);
+  assert.equal(sourceAlbum?.album_preference?.rating ?? null, null);
 });
 
 test('optimistic album split inherits the visible source preference when modal data omits it', () => {
@@ -1636,4 +1637,28 @@ test('an edit that empties the open collection opens the collection its tracks w
   context.applyTagEditsToNonAlbumView({ tracks: songs }, { [songs[0].path]: { custom_collection_name: 'Mix 2' } });
   assert.deepEqual(opened, ['Mix 3']);
   assert.equal(redraws, 1);
+});
+
+test('the Album Rating field starts from the app rating, and a typed or cleared rating shows at once', () => {
+  const context = loadHelpers();
+  const path = 'C:\\Music\\Artist\\Rated\\01 First.flac';
+  const album = {
+    key: 'artist::rated::2026',
+    name: 'Rated',
+    album_artist: 'Artist',
+    year: 2026,
+    album_rating: 6,
+    album_preference: { rating: 9 },
+    tracks: [{ path, album: 'Rated', album_artist: 'Artist', title: 'First', album_rating: 6 }],
+  };
+
+  assert.equal(context.getTrackTagInitialValues(album.tracks[0], album).album_rating, '9');
+  assert.equal(context.getTrackTagInitialValues(album.tracks[0], { ...album, album_preference: { rating: null } })
+    .album_rating, '', 'a cleared app rating started from the file rating');
+
+  const [rated] = context.buildOptimisticUpdatedAlbumsFromEdits(album, { [path]: { album_rating: '3' } });
+  assert.equal(rated.album_preference.rating, 3);
+  assert.equal(rated.tracks[0].album_rating, 6, "the file's rating tag changed");
+  const [cleared] = context.buildOptimisticUpdatedAlbumsFromEdits(album, { [path]: { album_rating: '' } });
+  assert.equal(cleared.album_preference.rating, null);
 });

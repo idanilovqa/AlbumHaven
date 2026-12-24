@@ -242,5 +242,6 @@ def ratings_replaced_history_entry(album: str, rating: int, replaced: Sequence[M
                                    source: str = "combine") -> dict[str, object]:
     """The Log History entry naming the ratings the choice replaced (by album, or by copy folder for a delete)."""
     listed = "; ".join(f"{entry['album']}: {entry['rating']}" for entry in replaced)
+    kept = "no rating" if rating is None else f"rating {rating}"
     return {"action": "Rating chosen", "event_type": "album_rating_chosen", "source": source, "level": "info",
-            "album": album, "message": f"Kept rating {rating}; replaced {listed}."}
+            "album": album, "message": f"Kept {kept}; replaced {listed}."}

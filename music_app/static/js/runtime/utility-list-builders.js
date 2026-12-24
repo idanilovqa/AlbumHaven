@@ -3642,6 +3642,8 @@ function normalizeProblemFilterReason(reason) {
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
   // The retired name of the one edition label (a filter saved under it still finds the label).
   if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
+  // Retired: the app rating wins over a file's rating tag, so a filter for it is dropped.
+  if (normalized === 'File rating mismatch') return '';
   return normalized.startsWith('Incomplete track order:')
     ? 'Incomplete track order'
     : normalized;
@@ -3785,10 +3787,12 @@ function getProblemReasonTypes() {
 }
 
 function albumMatchesProblemFilters(album, selectedFilters = state.utility.selectedProblemFilters || []) {
-  const selected = Array.isArray(selectedFilters) ? selectedFilters : [];
+  const selected = (Array.isArray(selectedFilters) ? selectedFilters : [])
+    .map((reason) => normalizeProblemFilterReason(reason))
+    .filter(Boolean);
   if (!selected.length) return true;
   const reasons = new Set(getAlbumProblemFilterReasons(album));
-  return selected.some((reason) => reasons.has(normalizeProblemFilterReason(reason)));
+  return selected.some((reason) => reasons.has(reason));
 }
 
 function getAlbumProblemFilterSortIndex(album) {

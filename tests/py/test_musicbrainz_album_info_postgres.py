@@ -63,6 +63,27 @@ def test_opening_reads_the_album_and_writes_nothing(album):
     assert album["rows"]("select 1 from app.security_audit_events where reason_code like 'musicbrainz_album_info%'") == []
 
 
+def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fallbacks_comes_first(album):
+    read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+    before = read()
+    assert before["discogs_release"] is None
+
+    album["rows"]("insert into integration.discogs_releases (id, title, release_year, refreshed_at)"
+                  " values (7301, 'Harbour Lights', '2004', now()), (7302, 'Harbour Lights (Reissue)', '2011', now())"
+                  " returning id")
+    album["rows"]("insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+                  " searched_signature, observed_at) select library_id, album_key, 'found', 7301, 'signature', now()"
+                  " from library.local_albums where album_key = 'info-album' returning album_key")
+    looked_up = read()
+    assert looked_up["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004"}
+    assert looked_up["revision"] != before["revision"]
+
+    album["rows"]("insert into library.local_album_discogs_releases (library_id, album_key, discogs_release_id,"
+                  " observed_at) select library_id, album_key, 7302, now() from library.local_albums"
+                  " where album_key = 'info-album' returning album_key")
+    assert read()["discogs_release"]["id"] == 7302
+
+
 def test_saving_a_release_decides_that_album_manually_with_who_and_when(album):
     assert album["save"](_verified()) == "saved"
 

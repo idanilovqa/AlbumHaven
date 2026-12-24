@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -205,7 +206,11 @@ _FACTS_SQL = """
        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key),
       (select row(discogs.discogs_release_id, discogs.updated_at)::text
        from library.local_album_discogs_releases discogs
-       where discogs.library_id = albums.library_id and discogs.album_key = albums.album_key)) as facts
+       where discogs.library_id = albums.library_id and discogs.album_key = albums.album_key),
+      (select row(lookups.discogs_release_id, lookups.observed_at)::text
+       from library.local_album_discogs_lookups lookups
+       where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
+         and lookups.state = 'found')) as facts
 """
 
 _READ_SQL = _active_library_cte() + """
@@ -232,8 +237,8 @@ _READ_SQL = _active_library_cte() + """
      and not """ + out_of_scope_decision_sql("releases", "albums") + """
     left join integration.musicbrainz_release_groups groups on groups.mbid = releases.release_group_mbid
     left join integration.musicbrainz_releases editions on editions.mbid = releases.release_mbid
-    left join library.local_album_discogs_releases discogs
-      on discogs.library_id = albums.library_id and discogs.album_key = albums.album_key
+    -- The release whichever Discogs job found it, as Album Details shows it.
+    cross join lateral (select """ + discogs_release_id_sql("albums") + """ as discogs_release_id) discogs
     left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
 

@@ -603,6 +603,18 @@ def test_a_split_names_album_musicbrainz_left_unresolved_is_asked(seeded):
         (albums["elsewhere"], "musicbrainz_unresolved", None)]
 
 
+def test_a_collaborations_album_musicbrainz_left_unresolved_is_asked(seeded):
+    # A name settled as a collaboration of several artists, no MusicBrainz artist standing for the album.
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update library.local_artist_musicbrainz_matches set state = 'collaboration',"
+                           " artist_mbid = null, confidence = 0 where local_artist_id = %s", (artists["other"],))
+        connection.commit()
+    _job, due = _queue_and_load(repository, artists["other"])
+    assert [(album["id"], album["reason"], album["canonical_name"]) for album in due] == [
+        (albums["elsewhere"], "musicbrainz_unresolved", None)]
+
+
 def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found_one_is_not(seeded):
     from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
 

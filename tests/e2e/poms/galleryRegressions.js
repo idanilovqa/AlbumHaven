@@ -1221,13 +1221,19 @@ export class GalleryRegressions {
       return null;
     }, text);
   }
-  // Where a row's title text ends.
+  // Where the text of a row's title cell ends: its title or its credit line, whichever is drawn further right. The
+  // credit line is a block as wide as the cell, so only the text itself is measured.
   async titleTextRight(row) {
     // parity-check: allow-read-only-measurement-evaluate -- measure the title's drawn text; the detached range selects nothing.
     return this.title(row).evaluate((element) => {
       const range = document.createRange();
-      range.selectNodeContents(element);
-      return range.getBoundingClientRect().right;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let right = element.getBoundingClientRect().left;
+      while (walker.nextNode()) {
+        range.selectNodeContents(walker.currentNode);
+        right = Math.max(right, range.getBoundingClientRect().right);
+      }
+      return right;
     });
   }
   async center(locator) { const box=await locator.boundingBox(); return box.x+box.width/2; }

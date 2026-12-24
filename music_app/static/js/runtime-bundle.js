@@ -27306,6 +27306,9 @@ async function refreshOpenTrackModalAfterInventoryMutation() {
     )
   ) return false;
   if (loadError?.status === 404) {
+    // A card clicked after the change is still loading its details: that open gives way to the refreshed
+    // gallery when its own request is answered. Only Album Details that had opened is followed or asked.
+    if (String(state.ui?.pendingTrackModalLoadAlbumKey || '').trim() === albumKey) return false;
     const release = await findLocallyEditedSplitRelease(albumKey, openAlbum);
     if (els.overlay.hidden || state.modalReleases?.[state.modalReleaseIndex] !== currentAlbum) return false;
     if (release) {

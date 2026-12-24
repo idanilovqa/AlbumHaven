@@ -879,6 +879,22 @@ test('an open album regrouped into several albums asks which one to open, and op
   assert.deepEqual(run.context.showToastCalls, []);
 });
 
+test('FTC-ALBUM-DETAILS-029 a card opened after the regroup, its details still loading, is never asked which album to open', async () => {
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('a gallery open never asks'); };
+  // The stale card was clicked and its own details request is still out: that open gives way to the
+  // refreshed gallery when it is answered.
+  run.context.state.ui.pendingTrackModalLoadAlbumKey = 'artist::old';
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), false);
+
+  assert.ok(run.urls.every((url) => !url.includes('resolve_lineage=1')), 'no lineage is asked for');
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
 test('closing the regroup chooser leaves Album Details closed on the refreshed gallery', async () => {
   const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
   const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({

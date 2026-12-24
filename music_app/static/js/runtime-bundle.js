@@ -7232,7 +7232,7 @@ const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none'
 function trackTableField() {
   const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
   if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
-  return usesMobilePageLayout() ? 'plays' : 'rating';
+  return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
 }
 
 function trackTableFieldLabel() {

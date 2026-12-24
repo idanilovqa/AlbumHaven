@@ -856,6 +856,35 @@
     },
     "ops.worker_instances": {
       "kind": "ephemeral"
+    },
+    "integration.lastfm_artist_links": {
+      "account": "account_id"
+    },
+    "integration.lastfm_import_state": {
+      "account": "account_id"
+    },
+    "integration.lastfm_love_changes": {
+      "account": "account_id"
+    },
+    "integration.lastfm_loves": {
+      "account": "account_id"
+    },
+    "integration.lastfm_play_names": {
+      "account": "account_id"
+    },
+    "integration.lastfm_plays": {
+      "account": "account_id"
+    },
+    "integration.lastfm_track_plays": {
+      "account": "account_id"
+    },
+    "integration.lastfm_love_tracks": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
     }
   }
 }

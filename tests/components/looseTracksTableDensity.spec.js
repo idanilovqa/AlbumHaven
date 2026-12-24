@@ -27,7 +27,8 @@ async function mountTables(page, width) {
     window.formatAlbumDuration = window.formatTrackDuration;
     window.buildProblematicAlbumTrackPathIndex = () => new Map();
   });
-  for (const file of ['running-line.js', 'compact-data-table.js', 'player-track-source.js', 'gallery-main-components.js', 'ratings-and-love.js', 'album-track-table.js', 'modal-and-overlay-helpers.js']) {
+  await page.addScriptTag({ path: path.join(jsRoot, '..', 'button-component.js') });
+  for (const file of ['running-line.js', 'compact-data-table.js', 'player-track-source.js', 'gallery-main-components.js', 'browser-storage-helpers.js', 'ratings-and-love.js', 'album-track-table.js', 'modal-and-overlay-helpers.js']) {
     await page.addScriptTag({ path: path.join(jsRoot, file) });
   }
   await page.evaluate(() => {

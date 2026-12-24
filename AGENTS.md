@@ -306,7 +306,12 @@ This rule outranks convenience and applies to every agent, chat, and change.
   is final; wait or cancel your own older run, never
   work around it. Wait with `gh run watch`; read failures
   with `gh run view --log-failed`, the job summary timing table, and the
-  `heavy-gate-<gate>` artifacts (one per part of a split gate). Locally,
+  run's artifacts. A gate run as one job leaves `heavy-gate-<gate>-<attempt>`.
+  A split gate (search, problematic-files, edit-tags) leaves
+  `heavy-gate-<gate>-checks-<attempt>` (checks and measured targets),
+  `heavy-gate-<gate>-<lane>-<attempt>` for a lane that left results, and
+  `heavy-gate-blobs-<gate>-<lane>` (each lane's case reports, which the
+  gate's verdict job reads); `heavy-gate-plan` holds the lanes' plan. Locally,
   `scripts/run-regression-gate.ps1 -Gate <gate>` runs the same stages, one
   after another.
 - Start heavy gates sparingly (owner rule, 2026-12-05). The account runs at

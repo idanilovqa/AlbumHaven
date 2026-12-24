@@ -280,9 +280,13 @@ def test_the_cancel_job_stops_the_cover_run_on_the_workers_state(monkeypatch, wo
     assert worker_state["covers_in_progress"] is False and worker_state["covers_outcome"] == "cancelled"
     assert worker_state["cover_generation"] == 4, "the run's jobs stop at their next generation check"
     deadline = time.monotonic() + 5
-    while not announced.messages and time.monotonic() < deadline:
+    # The announcer may send the state as it stood before the cancel first; the cancelled one follows.
+    def cancel_announced():
+        return bool(announced.messages) and announced.messages[-1][1]["fields"]["covers_outcome"] == "cancelled"
+
+    while not cancel_announced() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert announced.messages and announced.messages[-1][1]["fields"]["covers_outcome"] == "cancelled"
+    assert cancel_announced(), announced.messages
 
 
 def test_the_watcher_job_queues_the_lookup_on_the_workers_state(monkeypatch, worker_state):

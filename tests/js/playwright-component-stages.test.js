@@ -52,3 +52,8 @@ test('an unknown stage stops the run instead of running every spec', () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /PLAYWRIGHT_COMPONENT_STAGE is "serial"/);
 });
+
+test('the alone specs are the ones the CI planner counts as one-worker time', () => {
+  const { alone } = require('../ci/ci-plan-constraints.json').browser.components;
+  assert.deepEqual(JSON.parse(loadConfig('alone').stdout).testMatch, alone.map((file) => `**/${file}`));
+});

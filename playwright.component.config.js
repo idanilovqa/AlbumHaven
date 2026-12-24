@@ -30,11 +30,10 @@ const chromeDiagnosticArgs = [
 // 51516459140). A job runs the suite in two stages, as scripts/ci/run-node-tests.cjs does for the Node tests:
 // PLAYWRIGHT_COMPONENT_STAGE=shared is the two-worker pass without these, =alone the one-worker pass of just
 // these. Unset, one pass runs every spec, as the local gates do with --workers=1.
-const WALL_CLOCK_SPECS = Object.freeze([
-  'dropdownControl.spec.js',
-  'looseTracksNavigationCycles.spec.js',
-  'looseTracksPerformance.spec.js',
-].map((name) => `**/tests/components/${name}`));
+// The list is the CI planner's, which counts these files as one-worker time (tests/ci/ci-plan-constraints.json).
+const WALL_CLOCK_SPECS = Object.freeze(
+  require('./tests/ci/ci-plan-constraints.json').browser.components.alone.map((file) => `**/${file}`),
+);
 const stage = String(process.env.PLAYWRIGHT_COMPONENT_STAGE || '').trim();
 if (!['', 'shared', 'alone'].includes(stage)) {
   throw new Error(`PLAYWRIGHT_COMPONENT_STAGE is "${stage}"; it is "shared", "alone" or unset.`);

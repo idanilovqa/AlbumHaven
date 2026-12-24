@@ -250,3 +250,19 @@ test('a focused job\'s partial report may leave its planned files out, never run
   const twice = { ...reports[0], units: [{ unit: first.units[0], passed: true }, { unit: first.units[0], passed: true }] };
   assert.deepEqual(planCi.verifyRan(planned, [twice, ...reports.slice(1)]), [`${first.units[0]} ran 2 times`]);
 });
+
+test('files --stage lists a component job\'s shared files or its alone files, together every file once', () => {
+  const alone = require('../ci/ci-plan-constraints.json').browser.components.alone;
+  const files = ['tests/components/a.spec.js', alone[1], 'tests/components/b.spec.js'];
+  const env = { BROWSER_PLAN_JSON: JSON.stringify({ 'components:1': { components: files } }) };
+  const listed = (stage) => {
+    const lines = [];
+    planCi.main(['files', '--job', 'components:1', '--suite', 'components', ...(stage ? ['--stage', stage] : [])],
+      { env, write: (text) => lines.push(text.trim()) });
+    return lines;
+  };
+  assert.deepEqual(listed(null), files);
+  assert.deepEqual(listed('shared'), ['tests/components/a.spec.js', 'tests/components/b.spec.js']);
+  assert.deepEqual(listed('alone'), [alone[1]]);
+  assert.throws(() => listed('serial'), /--stage is shared or alone/);
+});

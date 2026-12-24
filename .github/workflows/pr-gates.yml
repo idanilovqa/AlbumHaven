@@ -816,9 +816,24 @@ jobs:
           BROWSER_PLAN_JSON: ${{ needs.review_scope.outputs.browser_plan_json }}
           CI_TIMES_PARTS_DIR: ${{ runner.temp }}\ci-times-parts
         run: |
-          $files = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components)
-          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
-          node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @files
+          # Two passes (playwright.component.config.js): the job's files on two workers, then its specs that assert
+          # elapsed time alone on one worker. Both run before the step fails.
+          $shared = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage shared)
+          if ($LASTEXITCODE -ne 0) { throw "Component job ${{ matrix.shard }} has no plan." }
+          $alone = @(node scripts/ci/plan-ci.cjs files --job "components:${{ matrix.shard }}" --suite components --stage alone)
+          if ($LASTEXITCODE -ne 0 -or ($shared.Count + $alone.Count) -eq 0) { throw "Component job ${{ matrix.shard }} has no files." }
+          $failed = @()
+          if ($shared.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'shared'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @shared
+            if ($LASTEXITCODE -ne 0) { $failed += 'shared' }
+          }
+          if ($alone.Count) {
+            $env:PLAYWRIGHT_COMPONENT_STAGE = 'alone'
+            node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js @alone
+            if ($LASTEXITCODE -ne 0) { $failed += 'alone' }
+          }
+          if ($failed.Count) { throw "Component stage failed: $($failed -join ', ')." }
 
       # The job's time report (scripts/ci/playwright-times-reporter.cjs): each spec file it ran, and its time from
       # the runner's start of the job, for the gate's exactly-once check and the ci_times store.

@@ -423,7 +423,13 @@ function main(args = process.argv.slice(2), { env = process.env, write = (text) 
     const job = argument(rest, '--job');
     const files = JSON.parse(env.BROWSER_PLAN_JSON || '{}')[job];
     if (!files) throw new Error(`the run's plan has no browser job ${job}`);
-    for (const file of files[argument(rest, '--suite')] || []) write(`${file}\n`);
+    // --stage: a group's alone files (ci-plan-constraints.json) or the rest; a job runs each stage in its own pass.
+    const stage = argument(rest, '--stage');
+    if (stage && !['shared', 'alone'].includes(stage)) throw new Error(`--stage is shared or alone, not ${stage}`);
+    const alone = BROWSER_CONSTRAINTS[job.slice(0, job.indexOf(':'))]?.alone || [];
+    for (const file of files[argument(rest, '--suite')] || []) {
+      if (!stage || alone.includes(file) === (stage === 'alone')) write(`${file}\n`);
+    }
     return 0;
   }
   if (command === 'plan') {

@@ -468,8 +468,8 @@ class _Database:
     def __init__(self, written=None, segments=SEGMENTS):
         self.statements, self.steps, self.written = [], {}, written
         self.segments = list(segments)
-        # A handed-off split's parts still waiting for their apply, and the originals done splits keep handed off.
-        self.waiting, self.kept = False, []
+        # A handed-off split's parts still waiting for their apply.
+        self.waiting = False
 
     def __call__(self, _url):
         return self
@@ -492,6 +492,13 @@ class _Database:
             step = len(self.steps) + 1
             self.steps[step] = {**params, "state": "planned", "moves": json.loads(params["moves"])}
             return _Result({"id": step})
+        if "update library.musicbrainz_file_steps set reason" in sql:
+            # An open step's reason: noted once, answered only when it changed.
+            step = self.steps[params["id"]]
+            if step["state"] != "planned" or step.get("reason") == params["reason"]:
+                return _Result()
+            step["reason"] = params["reason"]
+            return _Result({"id": params["id"]})
         if "update library.musicbrainz_file_steps" in sql:
             self.steps[params["id"]].update(state=params["state"], reason=params["reason"])
             return _Result()
@@ -509,8 +516,6 @@ class _Database:
             return _Result([{"track_id": track, "start_frame": start} for track, start in self.segments])
         if "track_file_handoffs" in sql and "'new'" in sql:
             return _Result({"waiting": self.waiting})
-        if "track_file_handoffs" in sql and "'original'" in sql:
-            return _Result([{"library_id": 7, "step_id": step, "path": path} for step, path in self.kept])
         return _Result()
 
     def undone(self):
@@ -1835,34 +1840,6 @@ def test_recovery_of_a_handed_off_split_not_proven_removes_its_parts_and_release
     assert [path.name for path in one_file_album.iterdir()] == ["Tidewater Hours.mp3"]
 
 
-def test_an_original_the_recycle_bin_refuses_stays_on_disk_the_split_is_complete_and_log_history_says_so(
-        one_file_album):
-    from music_app.services.musicbrainz_file_steps import FileStepFailed
-
-    events = []
-    database = _Database()
-    refusal = "Tidewater Hours.mp3 could not be moved to the Recycle Bin: The file is too large."
-
-    def refuse(_removal):
-        events.append(("refused",))
-        raise FileStepFailed(refusal)
-
-    steps, _reconciled = _steps(database, file_changes=_Changes(events), remove_original=refuse)
-    steps._root_of = lambda _path: ("root-1", str(one_file_album))
-
-    assert steps.split(_plan(one_file_album, album_id=5)) is None
-
-    # Applied first, then refused: the parts play, the original stays where it was, never deleted, and still out of
-    # the library (its path stays handed off); the step is done and Log History says why the original stayed.
-    assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused"]
-    assert (one_file_album / "Tidewater Hours.mp3").exists() and len(list(one_file_album.glob("0*.mp3"))) == 3
-    assert [step["state"] for step in database.steps.values()] == ["done"]
-    [entry] = [payload.obj for _sql, params in database.statements if isinstance(params, dict)
-               for payload in params.get("payloads") or ()]
-    assert (entry["action"], entry["message"]) == (
-        "Original kept", f"{refusal} It stays in its folder, out of the library.")
-
-
 def test_an_original_without_a_recycle_bin_goes_to_its_roots_trash_folder_never_deleted(one_file_album, monkeypatch):
     from music_app.services import musicbrainz_file_steps
 
@@ -1936,19 +1913,7 @@ def test_recovery_of_a_split_whose_original_and_a_part_are_gone_says_so_and_rele
     assert entry["message"] == reason
 
 
-def test_a_kept_originals_path_is_released_once_the_file_is_gone(one_file_album):
-    events = []
-    database, steps, _reconciled = _publishing_split(one_file_album, events)
-    there = one_file_album / "Tidewater Hours.mp3"
-    database.kept = [(1, str(there)), (2, str(one_file_album / "Deleted.mp3"))]
-
-    steps.release_gone_originals()
-
-    # Only the original no longer on disk is read by scans again; the one still there stays out of the library.
-    assert events == [("release_originals", 2)]
-
-
-def test_a_scan_leaves_a_kept_originals_path_out():
+def test_a_scan_leaves_an_open_splits_original_out():
     from music_app.services.file_lock_keys import local_path_key
     from music_app.services.library_file_changes import handed_off
 
@@ -1961,3 +1926,100 @@ def test_a_scan_leaves_a_kept_originals_path_out():
 
     found = handed_off(Connection(), {kept: {"path": kept}, other: {"path": other}})
     assert found.skip == frozenset({kept}) and found.ready == ()
+
+
+BIN_REFUSED = "Tidewater Hours.mp3 could not be moved to the Recycle Bin: The file is too large."
+TRASH_REFUSED = "Tidewater Hours.mp3 could not be moved to the trash: Access is denied."
+
+
+def _messages(database):
+    return [payload.obj["message"] for _sql, params in database.statements if isinstance(params, dict)
+            for payload in params.get("payloads") or ()]
+
+
+def _removing(events, *, trash_blocked):
+    """An original's removal: the Recycle Bin refuses it; the root's trash folder takes it unless ``trash_blocked``."""
+    from music_app.services.musicbrainz_file_steps import FileStepFailed
+
+    def remove(removal):
+        if removal["recycle"]:
+            events.append(("refused",))
+            raise FileStepFailed(BIN_REFUSED)
+        if trash_blocked[0]:
+            events.append(("blocked",))
+            raise FileStepFailed(TRASH_REFUSED)
+        events.append(("trashed",))
+        Path(removal["source"]).unlink()
+    return remove
+
+
+@pytest.fixture
+def recycle_bin_drive(monkeypatch):
+    """The album's drive has a Recycle Bin, so its originals go there first."""
+    from music_app.services import musicbrainz_file_steps
+
+    real_plan = musicbrainz_file_steps.plan_removal
+    monkeypatch.setattr(musicbrainz_file_steps, "plan_removal",
+                        lambda path, root, *, today: real_plan(path, root, today=today, recycle_bin=lambda _p: True))
+
+
+def test_an_original_the_recycle_bin_refuses_goes_to_the_roots_trash_folder_and_the_split_is_done(
+        one_file_album, recycle_bin_drive):
+    events, database = [], _Database()
+    steps, _reconciled = _steps(database, file_changes=_Changes(events),
+                                remove_original=_removing(events, trash_blocked=[False]))
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    # Applied first; refused by the Recycle Bin, then moved to the trash folder on the same drive; never deleted.
+    assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused", "trashed", "release_originals"]
+    assert not (one_file_album / "Tidewater Hours.mp3").exists()
+    assert [step["state"] for step in database.steps.values()] == ["done"]
+    assert _messages(database) == [
+        "Tidewater Hours.mp3 could not be moved to the Recycle Bin, so it was moved to the library's trash folder."]
+
+
+def test_an_original_neither_bin_nor_trash_folder_takes_keeps_its_split_open_and_recovery_takes_it_out_later(
+        one_file_album, recycle_bin_drive):
+    events, database, blocked = [], _Database(), [True]
+    steps, _reconciled = _steps(database, file_changes=_Changes(events),
+                                remove_original=_removing(events, trash_blocked=blocked))
+    steps._root_of = lambda _path: ("root-1", str(one_file_album))
+
+    assert steps.split(_plan(one_file_album, album_id=5)) is None
+
+    # The parts play; the original stays for the moment, still out of the library (its path handed off), the step
+    # open, and Log History says so once.
+    assert [event[0] for event in events] == ["hand_off", "prove", "apply", "refused", "blocked"]
+    assert (one_file_album / "Tidewater Hours.mp3").exists()
+    assert database.steps[1]["state"] == "planned"
+    assert _messages(database) == [f"{TRASH_REFUSED} The app tries again."]
+
+    step = {**database.steps[1], "id": 1}
+    events.clear()
+    assert steps.recover(step) is None
+    assert [event[0] for event in events] == ["refused", "blocked"], "tried again by itself, never published again"
+    assert len(_messages(database)) == 1, "said once, not at every try"
+
+    blocked[0] = False
+    events.clear()
+    assert steps.recover({**database.steps[1], "id": 1}) is None
+    assert [event[0] for event in events] == ["refused", "trashed", "release_originals"]
+    assert not (one_file_album / "Tidewater Hours.mp3").exists() and database.steps[1]["state"] == "done"
+
+
+@pytest.mark.parametrize("waiting,parts_there", [(True, 0), (True, 2), (False, 3)])
+def test_recovery_leaves_a_split_as_it_is_while_its_root_cannot_be_read(one_file_album, monkeypatch, waiting,
+                                                                         parts_there):
+    from music_app.services import musicbrainz_one_file_steps
+
+    # The drive or share dropped out: what is not there is not gone.
+    monkeypatch.setattr(musicbrainz_one_file_steps, "missing_reason_for_path", lambda _root, _path: "unreachable")
+    events = []
+    database, steps, _reconciled = _publishing_split(one_file_album, events)
+    step = _handed_off_split(one_file_album, parts_there=parts_there)
+    database.steps[1], database.waiting = {"state": "planned"}, waiting
+
+    assert steps.recover(step) is None
+    assert events == [] and database.steps[1]["state"] == "planned" and _messages(database) == []

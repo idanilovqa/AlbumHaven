@@ -22,13 +22,14 @@ beside a corrected title, which it was not made from.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import _connect, _row_mapping
+from music_app.services.postgres_connections import pooled_connection
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 from music_app.services.track_transliteration import latin_form_language
 
@@ -165,6 +166,24 @@ _PAYLOAD_SQL = """
 """
 
 
+# The long lists of a gallery response that hold songs or tree rows, never album cards.
+_LISTS_WITHOUT_CARDS = frozenset({"artists_sidebar", "library_non_album_tracks", "non_album_tracks", "tracks"})
+
+
+def _album_cards(value: object) -> Iterator[MutableMapping[str, object]]:
+    """The album cards of a view payload. A card's own fields are not read: it holds no other card."""
+    if isinstance(value, MutableMapping):
+        if value.get("key") and "name" in value and "album_artist" in value:
+            yield value
+            return
+        for field, nested in value.items():
+            if field not in _LISTS_WITHOUT_CARDS and isinstance(nested, (MutableMapping, list)):
+                yield from _album_cards(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            yield from _album_cards(nested)
+
+
 def project_correction_display(config: Mapping[str, object], payload: object, *, connect=None) -> object:
     """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
     ``display_year`` from its stored corrected values, only when they differ from what it shows
@@ -172,25 +191,14 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     original year, ``title_latin`` (with ``title_latin_language``) when its tag title
     shows and has a stored Latin form, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
     (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings.
-    One indexed read per response; a failure changes nothing."""
-    albums: list[MutableMapping[str, object]] = []
-
-    def visit(value: object) -> None:
-        if isinstance(value, MutableMapping):
-            if value.get("key") and "name" in value and "album_artist" in value:
-                albums.append(value)
-            for nested in tuple(value.values()):
-                visit(nested)
-        elif isinstance(value, list):
-            for nested in value:
-                visit(nested)
-
-    visit(payload)
+    One indexed read per response, on the connections requests use, so background work never delays it; a
+    failure changes nothing."""
+    albums = list(_album_cards(payload))
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if not albums or not database_url:
         return payload
     try:
-        with (connect or _connect)(database_url) as connection:
+        with (connect or pooled_connection)(database_url) as connection:
             rows = {str(row["album_key"]): row for row in map(_row_mapping, connection.execute(
                 _PAYLOAD_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
     except Exception:

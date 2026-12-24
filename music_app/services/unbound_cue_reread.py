@@ -154,7 +154,7 @@ def candidates(connection: Any) -> list[dict[str, object]]:
         if not set(row["problems"] or ()) & set(_FILE_REFERENCE_PROBLEMS):
             continue
         sheet = Path(str(row["root_path"])) / Path(str(row["source_identity"]))
-        image = sheet_image(sheet.parent, _program(sheet, bytes(row["source_bytes"])).files,
+        image = sheet_image(sheet.parent, _program(sheet, bytes(row["source_bytes"])),
                             set(LIBRARY_AUDIO_EXTENSIONS))
         album = image and connection.execute(
             _IMAGE_ALBUM_SQL, {"path": str(image), "library_id": row["library_id"]}).fetchone()

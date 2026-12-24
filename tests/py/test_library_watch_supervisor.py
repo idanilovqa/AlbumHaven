@@ -322,6 +322,8 @@ def test_no_watcher_catch_up_path_starts_a_full_scan(monkeypatch, tmp_path, reas
     captured = {}
 
     class Supervisor:
+        stopping = False
+
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
@@ -432,7 +434,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
 
     monkeypatch.setattr(library_change_catch_up, "LibraryChangeCatchUp", CatchUp)
     monkeypatch.setattr(library_watch_supervisor, "LibraryWatchSupervisor",
-                        lambda **_kwargs: SimpleNamespace(start=lambda: None))
+                        lambda **_kwargs: SimpleNamespace(start=lambda: None, stopping=False))
     monkeypatch.setattr(
         library_watch_recovery_postgres, "LibraryWatchRecoveryRepository", lambda _config: SimpleNamespace(
             load_checkpoints=dict, save_checkpoint=lambda *_args: None,
@@ -454,7 +456,7 @@ def test_a_deadlocked_whole_root_catch_up_is_tried_again(monkeypatch):
 
     calls = []
 
-    def catch_up_library_roots(root_ids):
+    def catch_up_library_roots(root_ids, *, stopping):
         calls.append(root_ids)
         if len(calls) == 1:
             raise psycopg.errors.DeadlockDetected("deadlock detected")
@@ -473,7 +475,7 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
     import psycopg
     from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
 
-    def catch_up_library_roots(_root_ids):
+    def catch_up_library_roots(_root_ids, *, stopping):
         if error == "deadlock":
             raise psycopg.errors.DeadlockDetected("deadlock detected")
         if error == "roots":

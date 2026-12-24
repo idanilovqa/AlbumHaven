@@ -23,9 +23,9 @@ def _run(setup_url, *statements):
     connection = isolatedPostgres._connect(setup_url)
     try:
         connection.execute("delete from ops.metadata_enrichment_jobs")
-        _clear(connection)
         for statement in statements:
             connection.execute(*statement)
+        _clear(connection)  # a changed tag marks its album by itself
         connection.execute(MIGRATION.read_text(encoding="utf-8"))
         jobs = connection.execute("select reason, job_kind from ops.metadata_enrichment_jobs"
                                   " where reason = 'version_and_part_rules'").fetchall()

@@ -234,7 +234,8 @@ class MusicBrainzArtistEnrichmentProcessor:
             raise RuntimeError("Claimed MusicBrainz job has no accessible artist context.")
         # A split name's folder fallback reads where each album's files sit, relative to its root.
         load_folders = getattr(self._repository, "load_album_folders", None)
-        if callable(load_folders) and context.get("albums"):
+        # The repository's own context brings them along; one that does not is asked for them.
+        if callable(load_folders) and any("folders" not in album for album in context.get("albums") or ()):
             folders = load_folders(job_id=job_id, worker_id=worker_id)
             context["albums"] = [{**album, "folders": folders.get(int(album.get("id") or 0), [])}
                                  for album in context["albums"]]

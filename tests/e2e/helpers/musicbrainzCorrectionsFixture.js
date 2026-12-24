@@ -58,9 +58,11 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
         " from jsonb_to_recordset(%s::jsonb) as rows(release uuid, title text) on conflict (mbid) do nothing",
         (group, json.dumps(rows)))
     connection.execute(
+        # A match the matcher holds back on (its closest edition): an album's own fields wait for review on such
+        # a match, and apply by themselves only on a certain one.
         "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-        " release_mbid, matcher_version, observed_at)"
-        " select %s, rows.album_key, 'release', %s, rows.release, 2, now()"
+        " release_mbid, matcher_version, observed_at, certainty_tier, uncertain_evidence)"
+        " select %s, rows.album_key, 'release', %s, rows.release, 2, now(), 'cautious', array['closest_edition']"
         " from jsonb_to_recordset(%s::jsonb) as rows(album_key text, release uuid)"
         " on conflict (library_id, album_key) do nothing", (library_id, group, json.dumps(rows)))
 repository = MusicBrainzCorrectionsPostgresRepository(

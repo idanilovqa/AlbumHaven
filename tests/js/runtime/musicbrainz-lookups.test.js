@@ -245,6 +245,22 @@ test('notifications load only for the library owner and are throttled between st
   assert.deepEqual(stranger.requests, []);
 });
 
+test('an opened drawer asks for the lookups only when the last answer is over a minute old', async () => {
+  const listed = { 'GET /api/musicbrainz/lookups': { status: 200, body: {
+    queued: [], batches: [{ batch_id: 4, finished_at: null, total: 1 }] } } };
+  const { context, requests } = loadContext({ responses: listed });
+  let now = 1_000_000;
+  context.Date = { now: () => now };
+
+  assert.equal(await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true }), true, 'never asked before');
+  now += 59_999;
+  assert.equal(await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true }), false);
+  assert.equal(requests.length, 1);
+  now += 1;
+  await context.refreshMusicBrainzLookupNotifications({ drawerOpened: true });
+  assert.equal(requests.length, 2);
+});
+
 test('Problematic Files offers the same lookups for an artist, Search only while it has no MBID', () => {
   const { context } = loadContext();
   const html = (detail) => context.buildMusicBrainzArtistProblemDetail({

@@ -940,10 +940,13 @@ async function handleUtilityBootstrapClick(event) {
   const toggleCoverLookupDrawerButton = event.target.closest('[data-toggle-cover-lookup-drawer="1"]');
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
-    toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
-    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
-    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
-      void refreshMusicBrainzLookupNotifications({ force: true });
+    const firstPage = toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards. The look ups
+    // are asked for once the drawer shows its first page, so they never delay its opening.
+    if (firstPage && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void firstPage.then(() => {
+        if (state.coverLookup.drawerOpen) void refreshMusicBrainzLookupNotifications({ drawerOpened: true });
+      });
     }
     return;
   }

@@ -56230,19 +56230,21 @@ async function chooseCurrentAlbumRelease(releases, {
 
 // As for the navigation drawer: a keyboard open moves focus to the panel's first enabled
 // control, and closing it while focus is inside (or on its trigger) returns it to the trigger.
+// Resolves once an opened drawer has loaded its first page; null when this closed the drawer.
 function toggleCoverLookupDrawer({ fromKeyboard = false } = {}) {
   if (state.coverLookup.drawerOpen) {
     closeCoverLookupDrawer();
-    return;
+    return null;
   }
   state.coverLookup.drawerOpen = true;
   ensureCoverLookupPolling();
-  loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
+  const firstPage = loadCoverLookupTasks({ toast: false, mergeFirstPage: true });
   renderCoverLookupDrawer();
-  if (!fromKeyboard) return;
+  if (!fromKeyboard) return firstPage;
   Array.from(document.querySelectorAll('#cover-lookup-drawer :is(button, [href], input, select, textarea, [tabindex])'))
     .find(control => !control.disabled && control.tabIndex >= 0 && !control.closest('[hidden], [inert]'))
     ?.focus({ preventScroll: true });
+  return firstPage;
 }
 
 function closeCoverLookupDrawer() {
@@ -58572,7 +58574,7 @@ function settleArtistTreeEdit(id, { failed = false, committedRevision = null } =
 // Files queue or search one artist or album; each batch is one "MusicBrainz lookup" card in
 // the notification drawer (the cover-lookup card component), and opening it shows the
 // results popup.
-const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000 };
+const MUSICBRAINZ_LOOKUP_REFRESH_MS = { running: 10000, queued: 60000, idle: 300000, drawer: 60000 };
 const musicBrainzLookups = { batches: [], queuedCount: 0, signature: '', loadedAt: 0, promise: null, queueAvailable: false };
 
 function mayRequestMusicBrainzLookups() {
@@ -58589,10 +58591,12 @@ function getMusicBrainzLookupBatches() {
 }
 
 // Piggybacks on the status poll: soon while a batch runs, every minute while lookups wait.
-function refreshMusicBrainzLookupNotifications({ force = false } = {}) {
+function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = false } = {}) {
   if (!mayRequestMusicBrainzLookups()) return Promise.resolve(false);
   if (musicBrainzLookups.promise) return musicBrainzLookups.promise;
-  const interval = musicBrainzLookups.batches.some((batch) => !batch.finished_at)
+  const interval = drawerOpened
+    ? MUSICBRAINZ_LOOKUP_REFRESH_MS.drawer
+    : musicBrainzLookups.batches.some((batch) => !batch.finished_at)
     ? MUSICBRAINZ_LOOKUP_REFRESH_MS.running
     : musicBrainzLookups.queuedCount ? MUSICBRAINZ_LOOKUP_REFRESH_MS.queued : MUSICBRAINZ_LOOKUP_REFRESH_MS.idle;
   if (!force && Date.now() - musicBrainzLookups.loadedAt < interval) return Promise.resolve(false);
@@ -75950,10 +75954,13 @@ async function handleUtilityBootstrapClick(event) {
   const toggleCoverLookupDrawerButton = event.target.closest('[data-toggle-cover-lookup-drawer="1"]');
   if (toggleCoverLookupDrawerButton) {
     event.preventDefault();
-    toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
-    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards.
-    if (state.coverLookup.drawerOpen && typeof refreshMusicBrainzLookupNotifications === 'function') {
-      void refreshMusicBrainzLookupNotifications({ force: true });
+    const firstPage = toggleCoverLookupDrawer({ fromKeyboard: event.detail === 0 });
+    // Hosts without the MusicBrainz look ups (the drawer alone) open it with only their own cards. The look ups
+    // are asked for once the drawer shows its first page, so they never delay its opening.
+    if (firstPage && typeof refreshMusicBrainzLookupNotifications === 'function') {
+      void firstPage.then(() => {
+        if (state.coverLookup.drawerOpen) void refreshMusicBrainzLookupNotifications({ drawerOpened: true });
+      });
     }
     return;
   }

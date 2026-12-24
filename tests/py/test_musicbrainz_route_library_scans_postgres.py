@@ -159,9 +159,12 @@ class _MusicBrainzLibrary(_Library):
             + albums + " on conflict (mbid) do nothing", params)
         connection.execute(
             "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
-            " release_mbid, matcher_version, observed_at, match_quality)"
+            " release_mbid, matcher_version, observed_at, match_quality, certainty_tier, uncertain_evidence)"
             " select albums.library_id, albums.album_key, 'release', %(group)s,"
-            "        md5('scan' || albums.album_key)::uuid, 4, %(now)s, 'order_exact'"
+            "        md5('scan' || albums.album_key)::uuid, 4, %(now)s, 'order_exact',"
+            # The matcher holds back on every release but an "applied" album's: its album title waits for approval.
+            "        case when albums.title not like 'applied %%' then 'cautious' end,"
+            "        case when albums.title not like 'applied %%' then array['bonus_extras'] end"
             + albums + " on conflict (library_id, album_key) do nothing", params)
         if connection.execute("select 1 from integration.musicbrainz_releases where mbid = %s", (ONE_FILE,)).fetchone() is None:
             media = [_medium(1, *((f"Part {number}", "One File Artist") for number in (1, 2, 3)))]

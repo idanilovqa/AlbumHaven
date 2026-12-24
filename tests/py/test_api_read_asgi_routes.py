@@ -5016,7 +5016,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
                 return None
             return {"key": "track-album", "focused_path": track_path, "detail_loaded": True}
 
-        def build_problematic_file_detail_payload(self, album_key):
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
             if album_key == "missing":
                 return None
             return {
@@ -6023,7 +6023,7 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
         def __init__(self, config):
             pass
 
-        def build_problematic_file_detail_payload(self, album_key):
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
             return _problematic_detail_with_copies()
 
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)

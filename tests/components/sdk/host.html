@@ -14,7 +14,9 @@
     @font-face { font-family: "{{ family }}"; font-weight: 100 500; src: url("/__component-sdk/fonts/Roboto-Regular.ttf"); }
     @font-face { font-family: "{{ family }}"; font-weight: 600 900; src: url("/__component-sdk/fonts/Roboto-Bold.ttf"); }
     {% endfor %}
-    [data-component-root] { display: contents; }
+    {# The root stands between <body> and the component. The app hands the panel's width from parent to child
+       (app-chrome.css registers it as not inherited), so the root hands it on as <body> does. #}
+    [data-component-root] { display: contents; --compact-rail-width: inherit; }
   </style>
   {% for entry in head %}
   {% if entry.partial %}{% include entry.partial %}{% else %}<link rel="stylesheet" href="{{ entry.href }}">{% endif %}

@@ -68,7 +68,25 @@ test('mobile collection GalleryBar keeps the track count directly under its titl
   expect(geometry.verticalGap).toBeLessThanOrEqual(4);
 });
 
-async function expectApprovedHover(page, mode) {
+async function expectApprovedHover(mount, mode, viewport) {
+  const { page, root } = await mount('GalleryBar', { theme: mode === 'light' ? 'paper' : 'steelblue', viewport });
+  const probe = {
+    '--appearance-main-surface': 'rgb(100, 120, 140)', '--appearance-control': 'rgb(100, 120, 140)',
+    '--appearance-item-action-hover-background': 'rgb(20, 30, 40)',
+    '--appearance-item-action-hover-border': 'rgb(60, 70, 80)', '--appearance-play': 'rgb(0, 160, 80)',
+    '--text': 'rgb(10, 12, 14)', '--border': 'rgb(50, 55, 60)',
+  };
+  await root.evaluate((element, tokens) => {
+    for (const [name, value] of Object.entries(tokens)) document.documentElement.style.setProperty(name, value);
+    element.innerHTML = `
+      <div class="gallery-bar__actions">
+        <button id="action" class="gallery-action-button" type="button">Types</button>
+        <div id="cluster" class="gallery-view-cluster"><button id="choice" class="gallery-view-choice" type="button">View</button></div>
+      </div>
+      <button id="ordinary-action" type="button">Other action</button>
+      <div id="light-expected" style="background:color-mix(in srgb, rgb(100, 120, 140) 85%, white 15%)"></div>`;
+  }, probe);
+
   await page.locator('#action').hover();
   const action = await page.locator('#action').evaluate(element => {
     const style = getComputedStyle(element);
@@ -91,9 +109,20 @@ async function expectApprovedHover(page, mode) {
   await page.locator('#ordinary-action').hover();
   await expect(page.locator('#ordinary-action')).toHaveCSS('background-color', 'rgb(20, 30, 40)');
   await expect(page.locator('#ordinary-action')).toHaveCSS('border-color', 'rgb(60, 70, 80)');
-}
 
-async function expectSavedOutline(page) {
+  // A saved explicit outline remains authoritative over the automatic neutral edge.
+  await page.evaluate(({ tokens, saved }) => {
+    for (const name of tokens) document.documentElement.style.removeProperty(name);
+    AlbumHavenAppearance.applyTheme(saved, document.documentElement);
+  }, { tokens: Object.keys(probe), saved: {
+    main_surface_color: null, panel_background_color: null, player_override: null,
+    palette_id: mode === 'light' ? 'paper' : 'steelblue', panel_index: 0,
+    selection_accent: { enabled: true, color: '#A1B2C3' },
+    interaction_overrides: {
+      item_hover: null, item_selected: null, button_hover_background: '#27384B',
+      button_pressed: '#203246', item_outline: { source: 'custom', color: '#86B7EF' },
+    },
+  } });
   await page.locator('#action').hover();
   await expect(page.locator('#action')).toHaveCSS('border-color', 'rgb(134, 183, 239)');
   await page.locator('#ordinary-action').hover();
@@ -110,46 +139,6 @@ const HOVER_VIEWPORTS = [{ width: 1280, height: 800 }, { width: 480, height: 640
 
 for (const mode of ['light', 'dark']) {
   test(`${mode} Gallery-bar hover uses its approved surface`, async ({ mount }) => {
-    const { page, root } = await mount('GalleryBar', { theme: mode === 'light' ? 'paper' : 'steelblue', viewport: HOVER_VIEWPORTS[0] });
-    const probe = {
-      '--appearance-main-surface': 'rgb(100, 120, 140)', '--appearance-control': 'rgb(100, 120, 140)',
-      '--appearance-item-action-hover-background': 'rgb(20, 30, 40)',
-      '--appearance-item-action-hover-border': 'rgb(60, 70, 80)', '--appearance-play': 'rgb(0, 160, 80)',
-      '--text': 'rgb(10, 12, 14)', '--border': 'rgb(50, 55, 60)',
-    };
-    await root.evaluate((element, tokens) => {
-      for (const [name, value] of Object.entries(tokens)) document.documentElement.style.setProperty(name, value);
-      element.innerHTML = `
-        <div class="gallery-bar__actions">
-          <button id="action" class="gallery-action-button" type="button">Types</button>
-          <div id="cluster" class="gallery-view-cluster"><button id="choice" class="gallery-view-choice" type="button">View</button></div>
-        </div>
-        <button id="ordinary-action" type="button">Other action</button>
-        <div id="light-expected" style="background:color-mix(in srgb, rgb(100, 120, 140) 85%, white 15%)"></div>`;
-    }, probe);
-
-    for (const viewport of HOVER_VIEWPORTS) {
-      await page.setViewportSize(viewport);
-      await expectApprovedHover(page, mode);
-    }
-
-    // A saved explicit outline remains authoritative over the automatic neutral edge.
-    await page.evaluate(({ tokens, saved }) => {
-      for (const name of tokens) document.documentElement.style.removeProperty(name);
-      AlbumHavenAppearance.applyTheme(saved, document.documentElement);
-    }, { tokens: Object.keys(probe), saved: {
-      main_surface_color: null, panel_background_color: null, player_override: null,
-      palette_id: mode === 'light' ? 'paper' : 'steelblue', panel_index: 0,
-      selection_accent: { enabled: true, color: '#A1B2C3' },
-      interaction_overrides: {
-        item_hover: null, item_selected: null, button_hover_background: '#27384B',
-        button_pressed: '#203246', item_outline: { source: 'custom', color: '#86B7EF' },
-      },
-    } });
-    for (const viewport of HOVER_VIEWPORTS) {
-      await page.setViewportSize(viewport);
-      await page.locator('#action').blur();
-      await expectSavedOutline(page);
-    }
+    for (const viewport of HOVER_VIEWPORTS) await expectApprovedHover(mount, mode, viewport);
   });
 }

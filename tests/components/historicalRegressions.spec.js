@@ -202,6 +202,8 @@ regression('HR-10 a drawer redraw keeps keyboard focus on the notification', asy
   await expect(opener, 'the notification keeps keyboard focus').toBeFocused();
 });
 
+// With its bug back in, the step redraws the whole column. Since b7081cc5c a redraw with unchanged covers draws
+// nothing, so today the bug shows as a step that does not happen, before the album cover is looked at.
 regression('HR-11 stepping the second artbox leaves the album cover alone', async ({ mount }) => {
   const { page, main, second } = await openAlbumDetails(mount, { mainCovers: ['teal'], secondCovers: ['red', 'green', 'blue'] });
   const picture = main.locator('img').first();
@@ -210,7 +212,7 @@ regression('HR-11 stepping the second artbox leaves the album cover alone', asyn
     { message: 'every cover is drawn' }).toEqual([]);
   await picture.evaluate((element) => { window.albumCover = element; });
   await second.locator('[data-album-details-cover-step="1"]').click();
-  await expect(second.locator('.album-details-cover-stack')).toHaveAttribute('data-album-details-cover-active-index', '1');
+  await expect(second.locator('.album-details-cover-stack'), 'the second artbox steps').toHaveAttribute('data-album-details-cover-active-index', '1');
   expect(await picture.evaluate(element => element === window.albumCover && element.isConnected), 'the album cover keeps its picture').toBe(true);
   await expect(picture).toHaveAttribute('src', art('teal'));
 });

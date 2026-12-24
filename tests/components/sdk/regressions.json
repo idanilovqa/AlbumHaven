@@ -165,7 +165,7 @@
     "regression": "Stepping the second artbox redraws the album cover.",
     "fix": "df5167abd",
     "origin": "acceptance report",
-    "failure": "the album cover keeps its picture",
+    "failure": "the second artbox steps",
     "edits": [
       {
         "file": "music_app/static/js/runtime/tag-editor-and-optimistic-updates.js",

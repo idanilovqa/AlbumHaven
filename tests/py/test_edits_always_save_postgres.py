@@ -341,7 +341,8 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
-@pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
+@pytest.mark.parametrize("analysed", [False, True, "all"],
+                         ids=["never-analysed", "inventory-analysed", "all-analysed"])
 def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(library, analysed, monkeypatch):
     """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
     the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
@@ -444,7 +445,8 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
     assert len(rows) == 2, rows
 
 
-@pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
+@pytest.mark.parametrize("analysed", [False, True, "all"],
+                         ids=["never-analysed", "inventory-analysed", "all-analysed"])
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
         numbered_library, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
@@ -477,7 +479,8 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
-@pytest.mark.parametrize("analysed", [False, True], ids=["never-analysed", "analysed"])
+@pytest.mark.parametrize("analysed", [False, True, "all"],
+                         ids=["never-analysed", "inventory-analysed", "all-analysed"])
 def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
     """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those 200 albums, at
     a small constant per album, and the same whether the library around them holds 1,000 or 6,001 albums."""
@@ -662,7 +665,8 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
     entry's artist fields and its album's artist lists; its file entry's album and path are its own too. A
     clone never copies the tags an earlier save left on the source track, so a guest edited in before the seed
     is not on every clone, and a read by the edited names meets the saved album's component, not the library.
-    _assert_clones_name_only_themselves checks that after every seed."""
+    _assert_clones_name_only_themselves checks that after every seed. ``analyse`` True analyses the inventory
+    tables, leaving the relation tables as a rebuild does; "all" analyses those too (production's daily state)."""
     artist_name = f"'{tag} artist ' || n"
     album_title = f"'{tag} album ' || n"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -734,7 +738,20 @@ def _seed_albums(fixture, count, *, tag="bulk", own_artist=True, analyse=True):
     if analyse:
         _vacuum_and_analyse(fixture)
     _finish_live_reconciliation(fixture.config)
+    if analyse == "all":
+        _analyse_relation_tables(fixture)
     _assert_clones_name_only_themselves(fixture, tag, count, forbidden)
+
+
+RELATION_TABLES = ("library.local_relation_album_facts", "library.local_relation_projection_entries",
+                   "library.local_relation_compatibility_entries")
+
+
+def _analyse_relation_tables(fixture):
+    """Production's daily state: autovacuum has analysed the relation tables too, not only the inventory. Without
+    it the reconciliation has just filled them, as after a rebuild."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("analyze " + ", ".join(RELATION_TABLES))
 
 
 def _saved_album_names(connection, album_id, *, keep_owner):

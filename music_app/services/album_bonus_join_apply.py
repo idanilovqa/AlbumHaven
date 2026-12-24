@@ -176,6 +176,7 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
     every song, and the Log History lines."""
     from psycopg.rows import dict_row
 
+    from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
     from music_app.services.log_history_postgres import append_many
 
     ids = sorted({int(album_id) for album_id in album_ids})
@@ -194,6 +195,11 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         if by_kind["apart"]:
             cursor.execute(_APART_SQL, {**parameters, "keys": [step[1] for step in by_kind["apart"]],
                                         "reasons": [step[2] for step in by_kind["apart"]]})
+            # A bonus album whose songs are all gone (deleted with its main album) is no longer kept: retired as
+            # any empty album is, so no empty row stays behind. One whose songs still exist stays, for them.
+            retire_vacated_local_albums(connection, [
+                (int(records[step[1]]["bonus_album_id"]), None) for step in by_kind["apart"]
+                if records[step[1]].get("bonus_album_id") is not None and not records[step[1]].get("bonus_songs")])
         if by_kind["back"]:
             cursor.execute(_BACK_SQL, {**parameters, "keys": [step[1] for step in by_kind["back"]]})
         moves = [(track_id, step[3] if step[0] == "join" else step[1])

@@ -166,8 +166,11 @@ _ARTIST_RENAME = """left join library.local_album_musicbrainz_artist_renames lis
     left join library.local_artist_musicbrainz_renames artist_rename
       on artist_rename.library_id = listed_rename.library_id
      and artist_rename.local_artist_id = listed_rename.local_artist_id"""
+# An album is compared only while it holds a song: a bonus album whose songs a bonus-only join put on its main
+# album (album_bonus_joins) keeps its row and decision, and its corrections go until the songs are back.
 _COMPARED = ("(decision.album_key is not null or discogs.id is not null"
-             " or artist_rename.local_artist_id is not null)")
+             " or artist_rename.local_artist_id is not null)"
+             " and exists (select 1 from library.local_tracks held where held.album_id = albums.id)")
 # Where an album is compared against its MusicBrainz release and a Discogs release also matched it (the artist
 # fallback's, else a per-album lookup's, as ``discogs_release_id_sql`` orders them): that release's tracks and how
 # the files pair with them, for a title it holds richer than MusicBrainz (G8). Two primary-key reads; 0404's

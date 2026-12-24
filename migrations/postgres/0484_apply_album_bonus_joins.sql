@@ -51,7 +51,9 @@ begin
     where (old.state, old.main_album_key, old.bonus_signature, old.main_signature)
           is distinct from (rows.state, rows.main_album_key, rows.bonus_signature, rows.main_signature);
   end if;
-  perform library.queue_album_separation_families(library_ids, album_keys, false);
+  if album_keys is not null then
+    perform library.queue_album_separation_families(library_ids, album_keys, false);
+  end if;
   return null;
 end
 $$;
@@ -65,3 +67,30 @@ create trigger album_bonus_joins_queue_update after update on library.album_bonu
   execute function library.queue_album_bonus_joins();
 
 revoke all on function library.queue_album_bonus_joins() from public;
+
+-- A main album removed (all its files gone, or retired once empty) queues the bonus albums joined to it: the pass
+-- ends those joins and retires a bonus album left without songs, so no empty row stays behind.
+create or replace function library.queue_album_bonus_joins_of_removed_mains()
+returns trigger language plpgsql security definer set search_path = pg_catalog as $$
+declare
+  library_ids bigint[];
+  album_keys text[];
+begin
+  select array_agg(joins.library_id), array_agg(joins.bonus_album_key) into library_ids, album_keys
+  from old_rows removed
+  join library.album_bonus_joins joins
+    on joins.library_id = removed.library_id and joins.main_album_key = removed.album_key
+  where joins.applied_at is not null;
+  if album_keys is not null then
+    perform library.queue_album_separation_families(library_ids, album_keys, false);
+  end if;
+  return null;
+end
+$$;
+
+drop trigger if exists album_bonus_joins_queue_removed_mains on library.local_albums;
+create trigger album_bonus_joins_queue_removed_mains after delete on library.local_albums
+  referencing old table as old_rows for each statement
+  execute function library.queue_album_bonus_joins_of_removed_mains();
+
+revoke all on function library.queue_album_bonus_joins_of_removed_mains() from public;

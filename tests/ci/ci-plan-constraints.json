@@ -5,6 +5,12 @@
     "components": {
       "reason": "Component tests split by spec file; two Playwright workers in a job.",
       "workers": 2,
+      "alone": [
+        "tests/components/dropdownControl.spec.js",
+        "tests/components/looseTracksNavigationCycles.spec.js",
+        "tests/components/looseTracksPerformance.spec.js"
+      ],
+      "aloneReason": "These assert a limit on real elapsed time, so they run after the two-worker pass, alone on one worker (playwright.component.config.js, PLAYWRIGHT_COMPONENT_STAGE). The planner counts their time one after another.",
       "suites": {
         "components": { "config": "playwright.component.config.js", "testDir": "tests/components" }
       }

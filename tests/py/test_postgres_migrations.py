@@ -477,7 +477,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-183:] == [
+    assert migration_names[-184:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -661,7 +661,23 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0461_mark_lagging_gallery_headers.sql",
         "0462_vacuum_media_write_reservations_after_each_release.sql",
         "0482_read_cover_task_album_after_its_key_matches.sql",
+        "0486_analyze_tables_during_bulk_scan_saves.sql",
     ]
+
+
+def test_bulk_scan_save_statistics_function_only_analyzes_seven_tables_for_the_app_role():
+    """0486: no argument, no other table, no other right."""
+    sql = " ".join(_normalized_sql((MIGRATIONS_DIR / "0486_analyze_tables_during_bulk_scan_saves.sql").read_text(
+        encoding="utf-8")).split()).strip()
+    tables = ("local_artists", "local_albums", "local_album_featured_artists", "local_tracks", "local_track_files",
+              "local_relation_dirty_albums", "musicbrainz_artist_attention")
+    assert sql == (
+        "create or replace function library.analyze_bulk_scan_save_tables() returns void "
+        "language plpgsql security definer set search_path = pg_catalog, pg_temp as $$ begin analyze (skip_locked) "
+        + ", ".join(f"library.{table}" for table in tables) + "; end $$; "
+        "revoke all on function library.analyze_bulk_scan_save_tables() from public; "
+        "do $grant$ begin if exists (select 1 from pg_roles where rolname = 'album_haven_app') then "
+        "grant execute on function library.analyze_bulk_scan_save_tables() to album_haven_app; end if; end $grant$;")
 
 
 def test_casefold_sensitive_index_predicate_is_the_pg17_duplicate_read_filter():

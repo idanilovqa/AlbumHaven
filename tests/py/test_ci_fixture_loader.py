@@ -2625,6 +2625,7 @@ def _stub_one_time_passes(monkeypatch, calls=None, *, retirement=True, grouping=
                 finished(name, seconds, {"ready": True, "done": 10000, "total": 10000, "changed": changed})
         return grouping
 
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)  # a test never writes into a real job summary
     monkeypatch.setattr(empty_album_retirement_backfill.EmptyAlbumRetirementBackfill, "run", retire)
     monkeypatch.setattr(one_time_grouping_passes.GroupingPasses, "run", group)
 
@@ -2645,15 +2646,22 @@ def _stub_ready_publications(monkeypatch, calls):
 _FIXTURE_URL = "postgresql://album_haven_migrator_123@localhost/album_haven_ci_123"
 
 
-def test_the_ready_preparation_runs_the_one_time_passes_and_prints_what_each_cost(monkeypatch, capsys):
+def test_the_ready_preparation_runs_the_one_time_passes_and_records_what_each_cost(monkeypatch, capsys, tmp_path):
     """A speed run starts as a settled server does: the one-time passes have run, by the app's own code, after the
     relationships they publish through and before the gallery, Loose Tracks and Problematic Files states built
     from their result. The build log keeps each pass's duration and what it changed."""
     calls = []
     _stub_ready_publications(monkeypatch, calls)
     _stub_one_time_passes(monkeypatch, calls)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
 
     _load_fixture_loader_module().prepare_relation_projection(_FIXTURE_URL)
+
+    rows = summary.read_text(encoding="utf-8").splitlines()
+    assert rows[0] == "### One-time passes in the ready image"
+    assert "| regroup | 4.25 | done 10000, total 10000, changed 3 |" in rows
+    assert any(row.startswith("| empty_album_retirement | ") and row.endswith(" | - |") for row in rows)
 
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": _FIXTURE_URL}
     assert calls == ["relations", ("empty album retirement", config), ("grouping passes", config),

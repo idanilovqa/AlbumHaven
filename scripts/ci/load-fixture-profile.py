@@ -2240,6 +2240,13 @@ def _run_one_time_passes(config: Mapping[str, object]) -> dict[str, dict[str, ob
 
     if not GroupingPasses(config).run(finished=finished):
         raise RuntimeError("Fixture grouping passes did not finish")
+    summary = str(os.environ.get("GITHUB_STEP_SUMMARY") or "").strip()
+    if summary:  # the job summary keeps what each pass cost on this fixture
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("### One-time passes in the ready image\n\n| Pass | Seconds | Counts |\n|---|---|---|\n" + "".join(
+                f"| {name} | {entry['seconds']} | "
+                f"{', '.join(f'{key} {value}' for key, value in entry.items() if key != 'seconds') or '-'} |\n"
+                for name, entry in cost.items()) + "\n")
     return cost
 
 

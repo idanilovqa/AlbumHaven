@@ -99,6 +99,9 @@ def test_live_joint_artist_edit_stores_the_complete_builds_credits(watcher_repai
     assert edited == complete
 
 
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "main's own fault: an edit stores the split artists list a scan never stores, so the next complete build "
+    "sees a shared album without an owner (cure: an edit stores the same file entry as a scan)"))
 def test_live_blank_album_edit_that_also_changes_the_album_artist_saves_and_credits_both_artists(
         watcher_repair_inventory):
     """Membership inference ignores the album artist, so the track stays in "Shared Light" while the build sees

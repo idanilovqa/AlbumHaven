@@ -720,6 +720,11 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
   const guardRoot = path.join(fixtureWorkRoot, 'write-guard');
   // Outside the uploaded blob folder, whose files are merged as reports.
   const marksRoot = path.join(fixtureWorkRoot, 'invocation-marks');
+  // Playwright keeps its compiled test files under TEMP, and each invocation's wrapper gives it a TEMP of its
+  // own (run-playwright.cjs), so every invocation compiled them again: 2.6 s of each one's start in run
+  // 51516459140. One folder for the lane, which only its own invocations use, one after another. It holds
+  // compiled source keyed by each file's path and content, and nothing a case writes.
+  const compileCacheRoot = path.join(fixtureWorkRoot, 'playwright-compile-cache');
   fs.mkdirSync(outputRoot, { recursive: true });
   fs.mkdirSync(blobRoot, { recursive: true });
   fs.mkdirSync(fixtureWorkRoot, { recursive: true });
@@ -1114,7 +1119,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
       ],
       {
         cwd: repoRoot,
-        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile, ...marksEnv },
+        env: { ...childEnv, PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile, PWTEST_CACHE_DIR: compileCacheRoot, ...marksEnv },
         stdio: 'inherit',
         windowsHide: true,
       },

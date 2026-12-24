@@ -548,6 +548,10 @@ validatorTest(name, () => {
       }
       assert.ok(call.options.env.PLAYWRIGHT_BLOB_OUTPUT_FILE.startsWith(path.join(runnerTemp, 'blob')));
     }
+    // Each invocation's wrapper gives Playwright a TEMP of its own, where Playwright would also keep its
+    // compiled test files: the lane names one folder for them, so only its first invocation compiles.
+    const compileCaches = new Set(playwrightCalls.map((call) => call.options.env.PWTEST_CACHE_DIR));
+    assert.deepEqual([...compileCaches], [path.join(fixtureWorkRoot, 'playwright-compile-cache')]);
   } finally {
     fs.rmSync(runnerTemp, { recursive: true, force: true });
   }

@@ -348,8 +348,7 @@ test('FTC-SETTINGS-L02 native panel drag persists order while another loop retai
   await utilityLoopsActions.selectGroupByTitle(LOOP_TRACK_TITLE);
   const card = utilityLoopsActions.utilityLoopsTab.loopEntryCard;
   const before = await card.readPanelOrder();
-  const playingId = await utilityLoopsActions.playLoopByName(names[0]);
-  await utilityLoopsActions.enableRepeatByName(names[0]);
+  const playingId = await utilityLoopsActions.playLoopOnRepeatByName(names[0]);
   await utilityLoopsActions.revealCreateAnotherLoopEditorByName(names[0]);
   await utilityLoopsActions.adjustLoopBoundaryWithKeyboard(names[0], 'start', 'ArrowRight');
   await utilityLoopsActions.adjustLoopBoundaryWithKeyboard(names[0], 'end', 'ArrowLeft');

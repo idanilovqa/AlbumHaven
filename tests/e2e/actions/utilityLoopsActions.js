@@ -689,8 +689,16 @@ export class UtilityLoopsActions {
     if (await repeatButton.getAttribute('aria-pressed') !== 'true') {
       await repeatButton.click();
     }
-    await expect(repeatButton).toHaveAttribute('aria-pressed', 'true');
+    await this.utilityLoopsTab.loopEntryCard.expectRepeatPressedForEntry(entry);
     return loopId;
+  }
+
+  // Repeat first, then Play, as a user can: the repeat button works on a paused loop. Pressing repeat after Play
+  // races the loop's own end, and a loop that ended before the click stays paused at its end with repeat on
+  // (FTC-PLAYER-017, PR Gates run 51674354272: a 0.6 s loop left the click 0.4 s).
+  async playLoopOnRepeatByName(name, options = {}) {
+    await this.enableRepeatByName(name);
+    return this.playLoopByName(name, options);
   }
 
   async readRepeatPressedByName(name) {

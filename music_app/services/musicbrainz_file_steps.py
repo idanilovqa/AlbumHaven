@@ -519,8 +519,8 @@ class FileStepsPostgres:
         source = str(move["source"])
         try:
             parent = resolve_parent_folder(str(move["parent_path"]), self._configured_roots())
-        except FolderRefused as refused:
-            return str(refused)
+        except FolderRefused as error:
+            return str(error)
         paths = _paths(parent["path"])
         target = paths.join(parent["path"], str(move["folder_name"]), str(move["file_name"]))
         planned = {**plan_relocation(source, target), "track_id": int(move["track_id"]), "root_id": parent["root_id"],

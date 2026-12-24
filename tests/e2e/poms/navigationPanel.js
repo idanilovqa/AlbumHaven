@@ -26,7 +26,8 @@ export class NavigationPanel extends BasePage {
     this.activeSidebarLink = page.locator(this.activeSidebarLinkSelector);
     this.activeAllArtistsLink = page.locator(this.activeAllArtistsSelector);
     this.layoutPreferenceSync = page.locator('html');
-    this.artistTreeFoldButton = page.getByRole('button', { name: 'Collapse Artist Tree', exact: true });
+    // One button; the Series tree names it for itself.
+    this.artistTreeFoldButton = page.getByRole('button', { name: /^Collapse (?:Artist|Series) Tree$/u });
     this.artistTreeNavigationButton = page.getByRole('button', { name: 'Artist Tree', exact: true });
     this.artistRail = page.locator('#shell-navigation-rail');
     this.navigationTreeHeader = page.locator('#shell-navigation-rail .shell-navigation-rail-header');

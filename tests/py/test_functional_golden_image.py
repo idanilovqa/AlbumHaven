@@ -559,6 +559,59 @@ def test_backfills_reads_persisted_completion_so_a_backfill_not_started_is_not_d
     }
 
 
+@pytest.mark.parametrize(
+    ("retired", "grouping", "pending"),
+    [
+        (True, [], []),
+        (False, [], ["empty_album_retirement"]),
+        (True, ["carry", "copy_labels"], ["grouping:carry", "grouping:copy_labels"]),
+        (False, ["regroup"], ["empty_album_retirement", "grouping:regroup"]),
+    ],
+)
+def test_the_passes_an_image_holds_are_named_while_pending_and_the_machines_own_backfills_are_not(
+        monkeypatch, retired, grouping, pending):
+    """A ready image holds every one-time pass that works on the database alone; the grouping passes are the
+    app's own list at their current versions, so one added later is pending until an image holds it. The two
+    backfills that read the machine's files cannot be held by a database image and are reported, not required."""
+    from music_app.services import one_time_grouping_passes
+
+    monkeypatch.setattr(one_time_grouping_passes, "pending_passes", lambda connection: list(grouping))
+
+    class Connection:
+        def execute(self, query, params=None):
+            return type("Result", (), {"fetchone": lambda _self: (None, False, retired, not grouping, 0)})()
+
+    report = image.one_time_passes(Connection(), Connection())
+    assert report["golden_image"] == "one-time-passes"
+    assert report["pending_in_image"] == pending
+    assert report["machine_backfills_pending"] == ["file_identity", "folder_file_counts"]
+
+
+def test_the_one_time_passes_mode_fails_and_names_each_pending_pass(monkeypatch, capsys):
+    url = "postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1"
+
+    class Connected:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(image.psycopg, "connect", lambda *args, **kwargs: Connected())
+    monkeypatch.setattr(image.loader, "validate_connected_identity", lambda connection, database_url: None)
+    monkeypatch.setattr(image, "one_time_passes", lambda connection, rows: {
+        "golden_image": "one-time-passes", "pending_in_image": ["grouping:carry"], "machine_backfills_pending": []})
+    monkeypatch.setattr(image.sys, "argv", ["tool", "--mode=one-time-passes", f"--database-url={url}"])
+
+    with pytest.raises(SystemExit, match="one-time passes pending in the image: grouping:carry"):
+        image.main()
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["pending_in_image"] == ["grouping:carry"]
+
+    monkeypatch.setattr(image, "one_time_passes", lambda connection, rows: {
+        "golden_image": "one-time-passes", "pending_in_image": [], "machine_backfills_pending": ["file_identity"]})
+    assert image.main() == 0
+
+
 # The performance shards' shared library image (P9-CI-047).
 _TABLE_GRANT = ("table", "library.local_albums", None, "SELECT", "album_haven_app_f_1", False)
 _OWNER = ("table", "library.local_albums", None, "OWNER", "album_haven_migrator_f_1", False)

@@ -201,11 +201,14 @@ _SESSION_WORKLOAD = "session"
 # An edit holds its session lease through the media writes, so session leases need the request
 # pool's headroom or a fifth concurrent save would wait for the first.
 _LARGE_WORKLOADS = frozenset({"default", _SESSION_WORKLOAD})
-# A pass that keeps one connection for its whole run (the grouping passes, the empty-album retirement, the
-# Series tree pass) leases it here, never from a warm request pool: the start-up warm-up waits for every
-# connection of a pool it warms, so one lent for a whole run cost each start that whole wait, and every pool
-# warmed after it stayed cold as long. Each such pass holds one; the pool is theirs alone.
+# Background work that keeps one connection for its whole run leases it here, never from a warm request pool:
+# the start-up warm-up waits for every connection of a pool it warms, so one lent for a whole run cost each
+# start that whole wait, and every pool warmed after it stayed cold as long. Six users, one connection each:
+# the one-time grouping passes, the empty-album retirement, the Series tree pass, the Loose Tracks store's
+# one-time build, and the journal drain at a scan's end and when queued. The pool holds all six at once, opens
+# a connection only when one is asked for and keeps none warm; a lease it cannot serve waits 30 s, then fails.
 MAINTENANCE_WORKLOAD = "maintenance"
+_MAINTENANCE_WORKLOAD_MAX_SIZE = 6
 # A user's save leases its default-workload connections from a pool of its own (6.5, 11-23, row B3), so
 # publications and browse reads holding every request connection never make a save wait or fail.
 _SAVE_WORKLOAD = "save"
@@ -388,6 +391,8 @@ def _pool_max_size(workload: str, depth: int) -> int:
         return _SAVE_WORKLOAD_MAX_SIZE
     if depth == 0 and workload == _PLAYBACK_WORKLOAD:
         return _PLAYBACK_WORKLOAD_MAX_SIZE
+    if depth == 0 and workload == MAINTENANCE_WORKLOAD:
+        return _MAINTENANCE_WORKLOAD_MAX_SIZE
     return _DEFAULT_WORKLOAD_MAX_SIZE if depth == 0 and workload in _LARGE_WORKLOADS else _MAX_SIZE
 
 

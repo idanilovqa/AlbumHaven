@@ -51,7 +51,7 @@
   .gallery-bar.is-controls-below { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 2px 16px; }
   .gallery-bar.is-controls-below > .gallery-bar__context { display: contents; }
   .gallery-bar.is-controls-below .gallery-bar__title { grid-column: 1 / -1; grid-row: 1; }
-  .gallery-bar.is-controls-below .gallery-bar__summary { grid-column: 1; grid-row: 2; margin: 0; }
+  .gallery-bar.is-controls-below .gallery-bar__summary { grid-column: 1; grid-row: 2; align-self: start; margin: 0; }
   .gallery-bar.is-controls-below > .gallery-bar__actions { grid-column: 2; grid-row: 2; }
 }
 .gallery-view-choice:not(:disabled):not([aria-disabled='true']) { cursor: pointer; }

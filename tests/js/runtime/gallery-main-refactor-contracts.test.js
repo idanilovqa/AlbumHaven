@@ -948,6 +948,8 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): moved controls share line two; the header never grows a third line.
   assert.match(mobileLayoutCssSource, /is-controls-below > \.gallery-bar__actions\s*\{[^}]*grid-row:\s*2;/s);
   assert.doesNotMatch(mobileLayoutCssSource, /grid-template-rows:\s*24px 40px auto/);
+  // FTC-GALLERY-HDR-001: on a desktop the moved controls are taller than the sub-line; it stays right under the name.
+  assert.match(galleryMainCssSource, /\.gallery-bar\.is-controls-below \.gallery-bar__summary\s*\{[^}]*align-self:\s*start;/s);
   assert.match(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^}]*\.gallery-bar__summary\s*\{\s*display:\s*none;/s);
   assert.match(galleryMainCssSource, /\.gallery-bar__artist-genres\s*\{[^}]*overflow:\s*hidden/s);
 });

@@ -565,7 +565,9 @@ def _steps(database, **options):
     options.setdefault("file_changes", _Changes())
     options.setdefault("read_entry", lambda path, _root: {"path": str(path)})
     options.setdefault("stored_levels", _measured_six_seconds)
-    options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs))
+    options.setdefault("reconcile_cue", lambda **kwargs: reconciled.append(kwargs) or "the sheet as read")
+    # Indexed in the step's transaction: True when it changed a library row.
+    options.setdefault("publish_cue", lambda _connection, _found: True)
     # The file change begun and the album published in the step's transaction (library_file_changes), recorded with
     # the statements so far.
     options.setdefault("begin_change", lambda connection, library_id: connection.execute("select begin_file_change"))
@@ -1037,6 +1039,23 @@ def test_undo_records_its_log_history_entry_in_the_statement_that_records_the_ro
     # The album is published in that transaction, after its undone row.
     assert reconciled[-2] == {"published": "marlow kite|tidewater hours", "action": "CUE sheet undone",
                               "after": len(database.statements)}
+
+
+def test_undo_of_a_sheet_the_library_never_indexed_records_it_undone_and_publishes_nothing(tmp_path):
+    """Indexing changed no library row (the sheet was never in the index): the album is not published and no
+    relation pass starts; the row is still recorded undone, with its Log History entry."""
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, reconciled = _steps(database, publish_cue=lambda _connection, _found: False)
+    steps._root_of = lambda _path: ("root-1", str(tmp_path))
+    steps.write_cue(_plan(tmp_path))
+    reconciled.clear()
+
+    assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
+
+    assert not (tmp_path / "Tidewater Hours.cue").exists()
+    assert len([sql for sql, _params in database.statements if "'undone'" in sql]) == 1
+    assert [entry for entry in reconciled if "published" in entry] == []
 
 
 def test_undo_keeps_a_cue_sheet_edited_since_it_was_written(tmp_path):

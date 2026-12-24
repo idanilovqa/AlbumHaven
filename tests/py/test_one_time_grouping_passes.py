@@ -71,3 +71,25 @@ def test_a_pass_that_stops_ends_the_run_and_later_passes_wait(monkeypatch):
     monkeypatch.setattr(album_copy_label_pass, "apply", lambda *_a, **_k: pytest.fail("waits for carry"))
     assert passes.run_passes({}, Commits([]), report=lambda _line: None) is False
     assert ran == ["regroup", "carry"]
+
+
+def test_each_finished_pass_is_reported_with_its_duration_and_result(monkeypatch):
+    """The cost of a pass on a real library is on record: its name, how long it took and what it counted."""
+    from music_app.services import album_copy_label_pass, album_part_carry_over, album_regroup_backfill
+
+    class Commits(Connection):
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(album_regroup_backfill, "apply", lambda *_a, **_k: {"ready": True, "changed": 2})
+    monkeypatch.setattr(album_part_carry_over, "carry_pass", lambda *_a, **_k: {"ready": True, "changed": 0})
+    monkeypatch.setattr(album_copy_label_pass, "apply", lambda *_a, **_k: {"ready": False, "cleared": 1})
+    finished = []
+
+    assert passes.run_passes({}, Commits([]), report=lambda _line: None,
+                             finished=lambda name, seconds, result: finished.append((name, seconds, result))) is False
+
+    assert [(name, result) for name, _seconds, result in finished] == [
+        ("regroup", {"ready": True, "changed": 2}), ("carry", {"ready": True, "changed": 0})
+    ], "a pass that stopped has not finished"
+    assert all(seconds >= 0 for _name, seconds, _result in finished)

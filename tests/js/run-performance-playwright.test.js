@@ -3604,3 +3604,58 @@ test('a hard ceiling in a serial block keeps its name when the cases after it ha
     outcome: 'failed', eligibleForRecovery: false, failureCategory: 'timing-hard-ceiling', attributionFailures: ['unattributed-test'],
   });
 });
+
+const settledEnv = {
+  PLAYWRIGHT_PYTHON: 'python',
+  DATABASE_MIGRATOR_URL: 'postgresql://album_haven_migrator_p_1@127.0.0.1:5432/album_haven_ci_p_1',
+};
+
+test('a measured attempt on the ready state asks whether any one-time pass is pending, before it starts', () => {
+  const calls = [];
+  const spawnSync = (command, args) => { calls.push(args); return { status: 0, stdout: '', stderr: '' }; };
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+  );
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0][0].endsWith(path.join('scripts', 'ci', 'functional-golden-image.py')));
+  assert.ok(calls[0].includes('--mode=one-time-passes'));
+  assert.ok(calls[0].includes(`--database-url=${settledEnv.DATABASE_MIGRATOR_URL}`));
+  assert.ok(!calls[0].some((arg) => arg.startsWith('--cloner-url')), 'the check never receives the cloner login');
+});
+
+test('a pending one-time pass fails the attempt before any measure and names the pass', () => {
+  const report = { golden_image: 'one-time-passes', pending_in_image: ['empty_album_retirement', 'grouping:carry'] };
+  const spawnSync = () => ({ status: 1, stdout: `noise\n${JSON.stringify(report)}\n`, stderr: '' });
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['notification-history'] }, settledEnv, spawnSync,
+    ),
+    /notification-history would run beside one-time passes still pending in its ready state: empty_album_retirement, grouping:carry/,
+  );
+});
+
+test('the pending-pass check needs its interpreter and database, and never passes without them', () => {
+  assert.throws(
+    () => _private.assertOneTimePassesSettled(
+      { fixtureMode: 'preloaded-release', aliasNames: ['search-browse'] }, {}, () => assert.fail('no check without them'),
+    ),
+    /search-browse cannot check its one-time passes: PLAYWRIGHT_PYTHON and DATABASE_MIGRATOR_URL are required/,
+  );
+});
+
+test('the cold start and targets with a fixture of their own are not asked: their first start runs the passes', () => {
+  const spawnSync = () => assert.fail('no check');
+  _private.assertOneTimePassesSettled(
+    { fixtureMode: 'preloaded-release', fixtureState: 'deploy', aliasNames: ['cold-start'] }, settledEnv, spawnSync,
+  );
+  _private.assertOneTimePassesSettled({ aliasNames: ['own-fixture'] }, settledEnv, spawnSync);
+});
+
+test('every performance attempt checks its one-time passes after its state is restored and before it runs', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-performance-playwright.cjs'), 'utf8');
+  const attempt = source.slice(source.indexOf('function runPerformanceAttempt('));
+  const restored = attempt.indexOf('reloadPreloadedFixtureForAttempt(target, attemptEnv)');
+  const checked = attempt.indexOf('assertOneTimePassesSettled(target, attemptEnv)');
+  const started = attempt.indexOf('resolvePlaywrightLastRunPath(attemptRunnerArgs)');
+  assert.ok(restored > 0 && checked > restored && started > checked);
+});

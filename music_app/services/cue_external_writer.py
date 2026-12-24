@@ -417,13 +417,15 @@ def discover_external_cue(config: Mapping[str, object], *, root_path: Path, root
     return ExternalCueFound(str(root_id), tuple(candidates), missing)
 
 
-def index_external_cue_in(config: Mapping[str, object], connection: Any, found: ExternalCueFound) -> tuple[object, ...]:
+def index_external_cue_in(config: Mapping[str, object], connection: Any, found: ExternalCueFound) -> bool:
     """Index a sheet ``discover_external_cue`` read, in the caller's transaction (which holds the inventory
-    publication lock and commits); reads no file."""
+    publication lock and commits); reads no file. Whether it changed a library row: a sheet written, or a stored
+    one marked unavailable. A sheet gone from disk that the library never held changes none."""
     from music_app.services.scan_cache_persistence import select_scan_cache_adapter
 
-    return select_scan_cache_adapter(dict(config)).write_cue_sources_in(
+    written, marked = select_scan_cache_adapter(dict(config)).write_cue_sources_in(
         connection, root_id=found.root_id, candidates=found.candidates, missing_paths=found.missing)
+    return bool(written) or marked > 0
 
 
 class CueExternalWriteService:

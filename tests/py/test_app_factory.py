@@ -1091,7 +1091,7 @@ def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
         state,
     )
 
-    database_url = "postgresql://album_haven_app@localhost/app"
+    database_url = "postgresql://album_haven_app@127.0.0.1:1/app"
     monkeypatch.setattr(Config, "ALBUM_HAVEN_APP_DATABASE_URL", database_url)
     monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_ENABLED", enrichment)
     monkeypatch.setattr(Config, "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED", False, raising=False)
@@ -1119,6 +1119,7 @@ def test_an_app_start_settles_the_waiting_corrections_with_enrichment_on_or_off(
     assert set(corrections._ON_CHANGE) == {database_url}
 
 
+@pytest.mark.usefixtures("migrated_empty_library")
 def test_postgres_lifespan_cancels_relation_projection_warmup_before_shutdown(
     monkeypatch, unreachable_postgres_pool,
 ):

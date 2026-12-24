@@ -264,6 +264,11 @@ def saved(library, entries, **options):
     return time.perf_counter() - began
 
 
+def reconciled(library):
+    """What follows every scan save in the app: the next one is refused until then."""
+    edits._finish_live_reconciliation(library.config)
+
+
 def counted_save(library, monkeypatch, out, entries, shown=9):
     main, totals = threading.get_ident(), {}
 
@@ -327,13 +332,20 @@ def rescan_case(library, monkeypatch, capfd, case, limit_minutes):
         return
     from music_app.services import postgres_connections
 
-    albums = int(case[1])
+    albums, option = int(case[1]), (case[2] if len(case) > 2 else "base")
     saved(library, one_track_albums(library, albums))
+    reconciled(library)
+    install_cure(library.setup_url, option)
     if case[0] == "settled":
         isolatedPostgres.settle_maintenance(library.setup_url)
-    for title in ("New Title", "New Title"):
-        postgres_connections.close_pools()
-        counted_save(library, monkeypatch, out, one_track_albums(library, albums, title), shown=5)
+    try:
+        for what, title in (("every title changed", "New Title"), ("nothing changed", "New Title")):
+            postgres_connections.close_pools()
+            out(f"  = {what}")
+            counted_save(library, monkeypatch, out, one_track_albums(library, albums, title), shown=5)
+            reconciled(library)
+    finally:
+        install_cure(library.setup_url, "base")
 
 
 def track_copies(connection, albums, count):
@@ -378,6 +390,7 @@ def cost_case(library, monkeypatch, capfd, limit_minutes):
                 changes += 1
                 changed = {**library.tracks[0], "title": f"Change {changes}"}
                 single.append(1000 * saved(library, [changed, *library.tracks[1:]], publish_paths={changed["path"]}))
+                reconciled(library)
             out(f"  {name}: 10,000 tracks, median of 5, ms: "
                 + ", ".join(f"{key.removeprefix('Trigger local_tracks_')} {statistics.median(values):.0f} "
                             f"({min(values):.0f}-{max(values):.0f})" for key, values in times.items())

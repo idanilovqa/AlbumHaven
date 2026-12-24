@@ -24,18 +24,25 @@ TRIGGERS = {
     "nojournal": {"local_artists": ("local_artists_empty_relation_dirty",), "local_albums": ("local_albums_relation_dirty",),
                   "local_tracks": ("local_tracks_relation_dirty",), "local_track_files": ("local_files_relation_dirty",),
                   "local_album_featured_artists": ("local_featured_relation_dirty",)},
+    "neither": {},
     "notrigger": {"local_tracks": ("local_tracks_relation_dirty",)},
     "noattention": {table: tuple(f"{table}_musicbrainz_attention_{event}" for event in ("insert", "update"))
                     for table in ("local_albums", "local_tracks")},
 }
 
 
+for one in ("nojournal", "noattention"):
+    for changed_table, trigger_names in TRIGGERS[one].items():
+        TRIGGERS["neither"][changed_table] = TRIGGERS["neither"].get(changed_table, ()) + trigger_names
+
 ATTENTION = "library.refresh_musicbrainz_artist_attention(bigint, bigint)"
 MARK = "library.mark_relation_album_dirty(bigint, bigint, text)"
 # Each condition that a library-wide index can answer instead of the row's own key: `+ 0` leaves only that key.
+# `offset 0` keeps the EXISTS a lookup per album; without it the planner may hash every track of the library.
 KEYED = {
     ATTENTION: (("artists.library_id = p_library_id", "artists.library_id + 0 = p_library_id", 2),
-                ("tracks.library_id = albums.library_id", "tracks.library_id + 0 = albums.library_id", 1),
+                ("tracks.library_id = albums.library_id and tracks.album_id = albums.id)",
+                 "tracks.library_id + 0 = albums.library_id and tracks.album_id = albums.id offset 0)", 1),
                 ("albums.library_id = p_library_id", "albums.library_id + 0 = p_library_id", 1)),
     MARK: (("albums.library_id=selected_library_id", "albums.library_id + 0=selected_library_id", 2),
            ("albums.library_id=libraries.id", "albums.library_id + 0=libraries.id", 1)),

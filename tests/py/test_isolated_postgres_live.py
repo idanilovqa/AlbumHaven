@@ -9988,9 +9988,10 @@ def test_live_watcher_publication_imports_a_rating_tagged_outside_the_app(
         ).fetchone()["tag"] == 6
 
 
-def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_tag(
+def test_live_an_app_rating_that_differs_from_the_file_tag_wins_and_is_no_problem(
     watcher_repair_inventory,
 ):
+    """The app rating is the one shown; a differing file rating tag stays in the data for information only."""
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository,
         invalidate_postgres_utility_projection_cache,
@@ -10001,7 +10002,7 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
         fixture, {"Differs": (5, 5), "Agrees": (5, 5), "Cleared": (5, 5), "Untagged": (5, 5)},
     )
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        # A good cover leaves the rating mismatch as the only problem to discover.
+        # A good cover leaves a rating mismatch as the only problem there could be.
         connection.execute(
             "update library.local_albums set cover_path = 'cover.jpg', metadata = metadata"
             " || '{\"local_cover_width\": 1200, \"local_cover_height\": 1200}'::jsonb"
@@ -10020,21 +10021,14 @@ def test_live_problematic_files_flags_an_app_rating_that_differs_from_the_file_t
     repository = PostgresLibraryBrowseRepository(fixture.config)
 
     items = repository.build_problematic_files_payload()["items"]
-    reasons = {item["name"]: item["problem_reasons"] for item in items}
-
-    assert reasons["Differs"] == ["File rating mismatch"]
-    assert not {"Agrees", "Cleared", "Untagged"} & set(reasons)
-    differs = next(item for item in items if item["name"] == "Differs")
-    detail = repository.build_problematic_file_detail_payload(differs["key"])
-    assert "File rating mismatch" in detail["problem_reasons"]
-    # FTC-UTIL-PROBLEMS-019: the open entry lists every file whose rating tag differs, with that file rating.
-    rating_rows = [row for row in detail["track_problem_rows"] if "File rating mismatch" in row["reasons"]]
-    assert len(rating_rows) == 4
-    assert all({"field": "album_rating", "label": "Rating", "value": 5} in row["current_values"] for row in rating_rows)
     page = repository.build_problematic_files_page(limit=50)
-    assert "File rating mismatch" in next(
-        item for item in page["items"] if item["name"] == "Differs"
-    )["problem_reasons"]
+
+    assert not {"Differs", "Agrees", "Cleared", "Untagged"} & {item["name"] for item in items}
+    assert not {"Differs", "Agrees", "Cleared", "Untagged"} & {item["name"] for item in page["items"]}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select metadata -> 'tag_album_rating' as tag from library.local_albums where album_key = 'owner::differs'"
+        ).fetchone()["tag"] == 5, "the file's rating tag left the data"
 
 
 def test_live_tag_save_moves_duplicate_badges_at_once_and_keeps_untouched_albums_cached(

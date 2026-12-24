@@ -500,44 +500,32 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await settingsModalAppBarActions.closeSettings();
     });
 
-    await stepLogger.step('MBD1-43: File rating mismatch filters exact rows without changing app ratings', async () => {
+    await stepLogger.step('MBD1-43: the app rating wins over a differing file rating tag, which is no problem', async () => {
       const ratingCases = [
         { artist: 'Arcade Fire', album: 'Reflektor', rating: 6 },
         { artist: 'Orphaned Land', album: 'Mabool: the Story of the Three Sons of Seven', rating: 10 },
       ];
-      const before = [];
       for (const ratingCase of ratingCases) {
         await openArtist({ galleryActions, searchToolbarActions }, ratingCase.artist);
-        let rating;
         await expect.poll(async () => {
-          rating = await galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album);
+          const rating = await galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album);
           return {
             filledStarCount: rating.filledStarCount,
             colorsReady: Boolean(rating.filledColor && (rating.emptyStarCount === 0 || rating.emptyColor)),
           };
         }, { timeout: 60000 }).toEqual({ filledStarCount: ratingCase.rating, colorsReady: true });
-        before.push(rating);
       }
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.applySingleProblemFilter('File rating mismatch');
-      for (const ratingCase of ratingCases) {
-        const detail = await utilityProblematicFilesActions.selectAlbumByTitle(ratingCase.album);
-        expect(detail.artist).toBe(ratingCase.artist);
-        expect(detail.problemReasons).toContain('File rating mismatch');
-      }
+      await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+      await utilityProblematicFilesActions.openProblemFilterMenu();
+      const filterValues = await utilityProblematicFilesActions.readProblemFilterValues();
+      await utilityProblematicFilesActions.closeProblemFilterMenu();
+      expect(filterValues.length).toBeGreaterThan(0);
+      expect(filterValues).not.toContain('File rating mismatch');
       await settingsModalAppBarActions.closeSettings();
-      for (let index = 0; index < ratingCases.length; index += 1) {
-        const ratingCase = ratingCases[index];
-        await openArtist({ galleryActions, searchToolbarActions }, ratingCase.artist);
-        await expect.poll(
-          () => galleryActions.readAlbumRatingSurface(ratingCase.artist, ratingCase.album),
-          { timeout: 60000 },
-        ).toEqual(before[index]);
-      }
     });
 });
 

@@ -274,6 +274,11 @@ export class TrackModal extends BasePage {
     return '#track-modal';
   }
 
+  // Every picture the dialog shows: covers, rear covers, the second artbox.
+  get pictureSelector() {
+    return '#track-modal img';
+  }
+
   get loadingRowSelector() {
     return '#track-modal .track-modal-loading-row';
   }

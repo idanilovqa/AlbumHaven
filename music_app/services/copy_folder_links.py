@@ -77,24 +77,18 @@ def _related_albums(album_ids_sql: str, artist_album_ids_sql: str | None = None)
           select given.artist_id from library.local_albums given
           where given.library_id = %(library_id)s and given.id = any({artist_album_ids_sql})
             and given.artist_id is not null))
-        -- "+ 0": the artist's albums are read through the artist index and their library checked on those rows.
-        -- As a plain predicate the library has indexes of its own, and without statistics the planner
-        -- intersects one of them, read from end to end, with the artist's few albums.
-        and related.library_id + 0 = %(library_id)s"""
+        and related.library_id = %(library_id)s"""
 
 
 # The tracks of the albums ``album_ids_sql`` names that hold a song of ``tracks`` (a CTE with title_identity,
 # track_number, disc and duration_seconds) at its place. Rows: the holding track's id and album, and the song.
-# ``offset 0``: those albums' tracks are read first, by album. Left to the planner, the song is looked up through
-# 0415's index and its holders outside those albums are read and discarded: every album of a library that all
-# holds the song.
 def _copies_among(tracks: str, album_ids_sql: str) -> str:
     return f"""
       select distinct other.id, other.album_id, song.title_identity, song.track_number, song.disc,
         song.duration_seconds
       from (select distinct title_identity, track_number, disc, duration_seconds from {tracks}
             where track_number is not null and title_identity <> '' and duration_seconds > 0) song
-      join ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]', album_ids_sql)} offset 0) other
+      join ({_GIVEN_TRACKS.replace('%(album_ids)s::bigint[]', album_ids_sql)}) other
         on other.title_identity = song.title_identity and other.track_number = song.track_number
        and other.disc = song.disc
        and other.duration_seconds between song.duration_seconds - 2 and song.duration_seconds + 2"""

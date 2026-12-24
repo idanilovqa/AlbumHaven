@@ -136,6 +136,8 @@ from music_app.services.edit_workflows import (
     handle_repair_album_request,
     previous_tag_values,
     restore_media_tag_values,
+    track_names_for_refusal,
+    tracks_not_in_library_text,
 )
 
 
@@ -1529,20 +1531,13 @@ class EditTagsTracksNotInLibrary(ValueError):
 
     def __init__(self, names: list[str]):
         # Owner (2026-11-23): "Name the songs". The failed-save alert shows this text.
-        super().__init__(
-            "These tracks are no longer in the library: " + ", ".join(names) + ". Reload the album and try again."
-        )
+        super().__init__(tracks_not_in_library_text(names))
 
 
 def _edit_tags_track_names(payload: Mapping[str, object], paths: set[str]) -> list[str]:
     """Each path's track title from the request's album, or the album's name: never the path."""
     album = payload.get("album") if isinstance(payload.get("album"), Mapping) else {}
-    titles = {
-        str(track.get("path") or "").strip(): str(track.get("title") or "").strip()
-        for track in album.get("tracks") or [] if isinstance(track, Mapping)
-    }
-    fallback = str(album.get("name") or album.get("title") or "").strip() or "this album"
-    return sorted({titles.get(path) or fallback for path in paths})
+    return track_names_for_refusal(album, paths)
 
 
 # Longer than the watcher's 0.5 s debounce, so a pass re-adding a file has started publishing.

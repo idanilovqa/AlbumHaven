@@ -55,6 +55,7 @@ export {
   sampleMemoryPoint,
   samplePeakMemory,
   summarizePeakMemory,
+  watchImageRequests,
 } from './performanceHelpers.js';
 export {
   observeProductionAppLiveness,

@@ -796,6 +796,100 @@ for (const phone of [false, true]) {
   });
 }
 
+// The end of a long kind and the headings of the kinds below it can be on screen together; the long kind reads on
+// there. Its next page arriving, and a kind below closing or opening (alone, or as a page arrives), leave the rows
+// above where they are: each is watched every frame, so the step that moves them is the one named.
+test('R27: with a long kind\'s end and the kinds below it on screen, a page arriving and a kind closing or opening never move the rows above', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(() => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (kind, index) => ({ album_key: `${kind} ${index}`, album_title: `${kind} album ${index}`,
+      artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+        current_value: `song ${index}`, proposed_value: `Song ${index}`, kind, state: 'applied' }] });
+    const longPage = (offset) => Array.from({ length: 50 }, (_, index) => album('case', offset + index));
+    const short = (kind) => ({ albums: [0, 1, 2].map((index) => album(kind, index)), next_after: null });
+    // Each next page of the long kind waits until the test lets it through.
+    window.pageGates = [];
+    let pagesRead = 0;
+    window.fetch = async (url) => {
+      const paged = /edits\/case\?/.test(url);
+      if (paged) await new Promise((resolve) => window.pageGates.push(resolve));
+      if (paged) pagesRead += 1;
+      const body = paged ? { albums: longPage(50 * pagesRead), next_after: pagesRead < 17 ? '["x","y"]' : null }
+        : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+          kinds: [{ kind: 'case', albums: 900, rows: 900 }, { kind: 'punctuation', albums: 3, rows: 3 },
+            { kind: 'spacing', albums: 3, rows: 3 }],
+          pages: { case: { albums: longPage(0), next_after: '["x","49"]' }, punctuation: short('punctuation'),
+            spacing: short('spacing') } } } };
+      return { ok: true, status: 200, json: async () => body };
+    };
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+  });
+  await page.evaluate(() => loadUtilityEditsQueue(true));
+  const detail = page.locator('#utility-problematic-detail');
+  const scroller = await detail.locator('.edits-queue-controls').evaluateHandle((node) => {
+    let parent = node.parentElement;
+    while (!/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
+    return parent;
+  });
+  const summary = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+  const rowsRead = () => page.evaluate(() => editsQueue.pages['applied:case'].rows.length);
+  const waiting = () => page.evaluate(() => window.pageGates.length);
+  const release = () => page.evaluate(() => window.pageGates.shift()());
+  // The lowest kind's heading brought into the lower part of the list; then the first row below the controls.
+  const place = async () => {
+    await scroller.evaluate((node, heading) => {
+      node.scrollTop += heading.getBoundingClientRect().top - (node.getBoundingClientRect().top + node.clientHeight * 0.7);
+    }, await summary.elementHandle());
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(summary).toBeInViewport();
+    return page.evaluate(() => {
+      const below = document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom + 4;
+      const row = [...document.querySelectorAll('[data-edits-queue-row]')].find((item) => item.getBoundingClientRect().top >= below);
+      return { id: row.getAttribute('data-edits-queue-row'), top: row.getBoundingClientRect().top };
+    });
+  };
+  // How far the row strayed from its place, read every frame while `act` runs and for 600 ms after it started
+  // (a row no longer mounted counts as gone: 1e9).
+  const strayed = async ({ id, top }, act) => {
+    await page.evaluate(({ rowId, rowTop }) => {
+      window.rowStrayed = new Promise((resolve) => {
+        let worst = 0;
+        const startedAt = performance.now();
+        const sample = () => {
+          const row = document.querySelector(`[data-edits-queue-row="${CSS.escape(rowId)}"]`);
+          worst = Math.max(worst, row ? Math.abs(row.getBoundingClientRect().top - rowTop) : 1e9);
+          if (performance.now() - startedAt < 600) requestAnimationFrame(sample);
+          else resolve(worst);
+        };
+        requestAnimationFrame(sample);
+      });
+    }, { rowId: id, rowTop: top });
+    await act();
+    return page.evaluate(() => window.rowStrayed);
+  };
+  const nextPageArrives = async () => {
+    const before = await rowsRead();
+    await release();
+    await expect.poll(rowsRead).toBe(before + 50);
+  };
+
+  await expect.poll(waiting, 'the long kind, its end near the screen, asks for its next page').toBeGreaterThan(0);
+  expect(await rowsRead(), 'and holds its first page until that one arrives').toBe(50);
+  let row = await place();
+  expect(row.id, 'the row at the top is one of the long kind').toContain('case');
+  expect(await strayed(row, nextPageArrives), 'a page arriving, the kinds below on screen').toBeLessThanOrEqual(1);
+
+  await expect.poll(waiting, 'the long kind asks for the page after it').toBeGreaterThan(0);
+  row = await place();
+  expect(await strayed(row, () => summary.click()), 'the kind below closed').toBeLessThanOrEqual(1);
+  await expect(page.locator('[data-edits-queue-kind-group="spacing"]')).not.toHaveAttribute('open', /.*/);
+  expect(await strayed(row, () => summary.click()), 'the kind below opened').toBeLessThanOrEqual(1);
+  expect(await strayed(row, async () => { await summary.click(); await nextPageArrives(); }),
+    'the kind below closed as a page arrives').toBeLessThanOrEqual(1);
+});
+
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off
 // Text Switch keeps its neutral Off.
 test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; an On/Off switch keeps a neutral Off', async ({ page }) => {

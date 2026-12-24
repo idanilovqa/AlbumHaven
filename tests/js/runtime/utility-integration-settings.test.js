@@ -62,10 +62,11 @@ test('the Last.fm history section follows the import from start to ready and off
   {ok:true,phase:'ready',plays_stored:225745,plays_expected:225745,error:'',can_import:true},
  ];
  const requests=[],timers=[];
+ // The section on screen; closing the page hides it, which ends the following.
+ const section={offsetParent:{},outerHTML:''};
  const c=loadLastfmActions({fetch:async(url,options={})=>{requests.push([url,options.method||'GET',options.body||'']);return {ok:true,json:async()=>answers.shift()};},
-  getUtilityModalElements:()=>({overlay:{hidden:false}}),document:{querySelector:()=>null},setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
+  document:{querySelector:()=>section},setTimeout:(run,delay)=>{timers.push([run,delay]);return timers.length;},clearTimeout(){},
   });
- c.state.utility.activeTab='integrations';
  const shown=()=>c.buildUtilityIntegrationDetail(lastfm);
  assert.match(shown(),/Listening history and loved songs/);
  assert.match(shown(),/data-lastfm-history-import="1"[^>]*disabled/);
@@ -82,6 +83,7 @@ test('the Last.fm history section follows the import from start to ready and off
  // A running import is read again a few seconds later; a finished one is not.
  assert.equal(timers.length,1);assert.equal(timers[0][1],3000);
 
+ assert.match(section.outerHTML,/Reading your history: 1,200 of 225,745 plays/);
  await timers[0][0]();
  assert.match(shown(),/225,745 plays imported\. New plays are added about every 30 minutes\.</);
  assert.match(shown(),/>Match again</);
@@ -91,8 +93,7 @@ test('the Last.fm history section follows the import from start to ready and off
 test('a failed import shows its message and the section is absent while Last.fm is disconnected', async () => {
  const c=loadLastfmActions({fetch:async()=>({ok:true,json:async()=>({ok:true,phase:'reading',plays_stored:400,plays_expected:900,
   error:'Album Haven could not finish reading your Last.fm history. It will try again.',can_import:true})}),
-  getUtilityModalElements:()=>({overlay:{hidden:false}}),document:{querySelector:()=>null},setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
- c.state.utility.activeTab='integrations';
+  setTimeout:()=>assert.fail('a failed import is not followed'),clearTimeout(){}});
  await c.loadLastfmHistoryImport();
  const html=c.buildUtilityIntegrationDetail({key:'lastfm',connected:true,api_configured:true});
  assert.match(html,/data-lastfm-history-status[^>]*>Album Haven could not finish reading your Last\.fm history\. It will try again\.</);

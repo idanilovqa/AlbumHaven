@@ -8336,22 +8336,6 @@
       }
     },
     {
-      "id": "js:runtime/ratings-and-love.js#openRatingSheet",
-      "action": "Closing the phone rating panel steps back over its one history entry",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/ratings-and-love.js#openRatingSheet:event:close"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/ratings-and-love.js"
-      ],
-      "rules": [
-        "BI-01",
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/ratings-and-love.js#saveTrackPreference",
       "action": "Save the picked stars and love of one song; picks made during a save send only the last one",
       "entrypoints": [
@@ -8394,6 +8378,22 @@
         ],
         "forbidden": []
       }
+    },
+    {
+      "id": "js:runtime/ratings-and-love.js#showRatingSheet",
+      "action": "Closing the phone's bottom panel (rating, or the track table's field) steps back over its one history entry",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/ratings-and-love.js#showRatingSheet:event:close"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/ratings-and-love.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/save-fold-decisions.js#<top-level>",

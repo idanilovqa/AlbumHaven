@@ -3,6 +3,7 @@ after a stop, every play is matched and each song's plays are stored, and a late
 touched. Each test owns its account and library, and asserts only on their rows."""
 from __future__ import annotations
 
+import logging
 import uuid
 from types import SimpleNamespace
 
@@ -99,7 +100,8 @@ def _add_album(library, artist: str, album: str, titles: list[str]) -> list[int]
 def _run(library) -> None:
     history.run_import_job(SimpleNamespace(
         payload={"account_id": library.account_id}, config=library.config,
-        checkpoint=lambda: None, progress=lambda **_fields: None, wait=lambda _seconds: False))
+        checkpoint=lambda: None, progress=lambda **_fields: None, wait=lambda _seconds: False,
+        logger=logging.getLogger(__name__)))
 
 
 def _start(library) -> None:
@@ -146,11 +148,12 @@ def test_a_read_that_fails_continues_from_the_page_it_reached(library):
     library.lastfm.fail_after_pages = 2
     _start(library)
 
-    with pytest.raises(LastfmError):
-        _run(library)
+    _run(library)
 
     [state] = _rows(library, "select * from integration.lastfm_import_state where account_id = %s")
     assert state["last_error"] == "Last.fm is unavailable." and not state["history_complete"]
+    # The failed run asks for the next one sooner than a finished run does.
+    assert [options["delay_seconds"] for _kind, options in library.queued[-1:]] == [history.RETRY_SECONDS]
     # A page starts at the oldest second already read, so two pages of two reached the fourth newest play.
     assert state["history_before"] == START + 3 * DAY + 1
     library.lastfm.fail_after_pages = None

@@ -21,6 +21,7 @@ from music_app.services.lastfm_play_matching import LocalSong, Play, PlayMatcher
 
 IMPORT_JOB_KIND = "lastfm.history_import"
 # New plays are read this often, from a little before the newest one stored.
+RETRY_SECONDS = 300
 REFRESH_SECONDS = 30 * 60
 OVERLAP_SECONDS = 10 * 60
 # Only a complete read of the loved list shows a love was removed; in between, the newest page shows new ones.
@@ -73,6 +74,7 @@ def imported_track_plays(config: Any, account_id: int, library_id: int,
 def run_import_job(context) -> None:
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue
+    from music_app.worker.runner import JobStopped
 
     account_id = int(context.payload["account_id"])
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
@@ -87,13 +89,19 @@ def run_import_job(context) -> None:
             _match(context, connection, account_id)
             store.save_state(connection, account_id, last_error=None, plays_counted_at=read_at)
             connection.commit()
+        except JobStopped:
+            raise
         except Exception as error:
+            # Recorded and tried again from the page it reached; a failed run never ends the account's refreshes.
             connection.rollback()
             store.save_state(connection, account_id, last_error=str(error)[:500])
             connection.commit()
-            raise
+            context.logger.exception("The Last.fm history import of account %s failed.", account_id)
+            delay = RETRY_SECONDS
+        else:
+            delay = REFRESH_SECONDS
     enqueue(context.config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id},
-            delay_seconds=REFRESH_SECONDS)
+            delay_seconds=delay)
 
 
 def _read_history(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> datetime:

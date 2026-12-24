@@ -1641,13 +1641,13 @@ function showListenStatistics(utility, owner, data) {
   if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
 
-// The import's section, read from its state row. A first import runs for minutes, so an open page follows it;
-// `start` begins the import, or from a finished one has every play matched again.
+// The import's section, read from its state row. A first import runs for minutes, so the section follows it
+// while it is on screen; `start` begins the import, or from a finished one has every play matched again.
 async function loadLastfmHistoryImport({ start = false } = {}) {
   const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
+  const section = () => document.querySelector('#utility-modal [data-lastfm-history]');
   const show = () => {
-    const section = document.querySelector('#utility-modal [data-lastfm-history]');
-    if (section) section.outerHTML = buildLastfmHistoryImportSection();
+    if (section()) section().outerHTML = buildLastfmHistoryImportSection();
   };
   clearTimeout(owner.timer);
   if (start) {
@@ -1669,7 +1669,7 @@ async function loadLastfmHistoryImport({ start = false } = {}) {
   }
   owner.starting = false;
   show();
-  if (isIntegrationsPageOpen() && !owner.status.error && ['reading', 'matching'].includes(owner.status.phase)) {
+  if (section()?.offsetParent && !owner.status.error && ['reading', 'matching'].includes(owner.status.phase)) {
     owner.timer = setTimeout(loadLastfmHistoryImport, 3000);
   }
 }

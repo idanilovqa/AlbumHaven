@@ -408,6 +408,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              discogs.artists::text,
              releases.refreshed_at, decision.disc_position,
              decision.match_quality, decision.track_pairing::text, albums.title, artists.name,
+             -- Null for a certain match, so its signature holds.
+             'tier:' || decision.certainty_tier,
              -- Null without a Discogs match paired to the files, so the signatures stored before it hold.
              case when jsonb_typeof(richer.track_pairing) = 'array' and jsonb_array_length(richer.track_pairing) > 0
                   then concat_ws(E'\\x1e', 'discogs-titles:' || richer.discogs_release_id, richer.tracks::text,
@@ -485,6 +487,7 @@ _COMPARE_SQL = f"""
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
            releases.artist_credit, releases.media, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
+           decision.certainty_tier,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
            discogs.artists as discogs_artists,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
@@ -1508,6 +1511,8 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         local = {"disc_position": row.get("disc_position"), "other_discs_local": bool(row.get("other_discs_local")),
                  "edition_titles": _json(row.get("edition_titles")) or [],
                  "pairing": parse_track_pairing(row),
+                 # The matcher's own certainty decides the album's fields: a release it holds back on has a tier.
+                 "certain_match": row.get("state") == "release" and row.get("certainty_tier") is None,
                  "pairing_entries": _json(row.get("track_pairing")) or [],
                  "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
                                                   _json(row.get("richer_discogs_pairing")) or []),

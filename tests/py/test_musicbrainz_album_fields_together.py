@@ -78,3 +78,12 @@ def test_a_field_the_user_kept_stays_theirs_on_a_certain_match():
 def test_an_album_whose_only_difference_is_its_year_applies_it_on_a_certain_match():
     album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, proposals=[_YEAR]))
     assert _modes(album) == {("year", 0): "auto"}
+
+
+def test_the_matchers_stored_certainty_decides_the_album_fields_not_every_tracks_agreement():
+    # One length disagrees, so the tracks do not all agree; the matcher still holds the release certain.
+    certain = _modes({**_uncertain_lengths(_lantern()), "certain_match": True})
+    assert {certain[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"auto"}
+    # Every track agrees, and the matcher holds back on the release (it stored a certainty tier).
+    held_back = _modes({**_perfect(_lantern()), "certain_match": False})
+    assert {held_back[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"review"}

@@ -34,6 +34,26 @@ def numbered_library(watcher_repair_inventory):
     yield from _library(watcher_repair_inventory, numbered=True)
 
 
+def test_live_an_edited_track_loads_its_folder_and_disc_subfolders_only(watcher_repair_inventory):
+    """The sibling load of an edit: the edited file's own folder and that folder's disc subfolders, nothing
+    else. The folder name carries characters special to a pattern, a neighbour shares its name as a prefix,
+    and the other root holds the same relative folder."""
+    fixture = watcher_repair_inventory
+    folder = "Owner/Rain [Live] (a+b)"
+    inside = [f"{folder}/01.flac", f"{folder}/02.flac", f"{folder}/CD 2/01.flac", f"{folder}/disc-3/01.flac"]
+    outside = [f"{folder}/Scans/01.flac", f"{folder}/CD 2/Deep/01.flac", f"{folder} Extra/01.flac",
+               f"{folder}0/01.flac", "Owner/Rain L (aab)/01.flac", "Owner/Other/CD 2/01.flac"]
+    entries = {relative: fixture.entry(relative, album="Rain") for relative in inside + outside}
+    other_root = fixture.entry(f"{folder}/01.flac", root=1, album="Rain")
+    fixture.seed(*entries.values(), other_root)
+
+    loaded = fixture.adapter.load_file_entries({entries[inside[0]]["path"]}, include_siblings=True)
+
+    assert set(loaded) == {entries[relative]["path"] for relative in inside}
+    from_disc = fixture.adapter.load_file_entries({entries[inside[2]]["path"]}, include_siblings=True)
+    assert set(from_disc) == set(loaded)
+
+
 def _library(watcher_repair_inventory, *, numbered):
     """The save leases from the app's connection pool, as production's adapter does, so the drain it queues
     inherits pooled connections, not a fresh connection per call. R4 polls over one connection opened here,

@@ -28,12 +28,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
+from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, AlbumNotWritable, album_folder_moves, album_updates, broken_files, file_renames,
     folder_moves, row_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
-from music_app.services.musicbrainz_history import change_text, file_names, move_text, record
+from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record
 from music_app.services.musicbrainz_history_undo import (
     album_lock, read_fields, record_tag_write, record_write_rows, ref, tag_write_fields)
 
@@ -437,7 +438,10 @@ class MusicBrainzCorrectionsWriter:
                        and (wanted is None or row_identity(row) in wanted)]
         one_file = [row for row in album["rows"] if row.get("kind") in (CUE_KIND, SPLIT_KIND)
                     and (wanted is None or row_identity(row) in wanted)]
-        if not updates and not cue and not broken and not bonus_items and not relocations and not one_file:
+        converting = [row for row in album["rows"] if row.get("kind") == CONVERT_KIND
+                      and (wanted is None or row_identity(row) in wanted)]
+        if not updates and not cue and not broken and not bonus_items and not relocations and not one_file \
+                and not converting:
             return 0
         tag_rows = [row for row in album["rows"] if row["field"] in TAG_FIELDS and row.get("kind") != "broken_file"
                     and (wanted is None or row_identity(row) in wanted)]
@@ -548,6 +552,18 @@ class MusicBrainzCorrectionsWriter:
                     message=f"{row['current_value']} → {row['proposed_value']} "
                             f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
                     undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets))
+        # An album's files in a rare lossless format: each converted to its own new file, all or none. The originals
+        # are out of the folder (Recycle Bin or trash folder), so it has no Undo.
+        if converting:
+            made: dict[str, object] = {}
+            reason = await run_in_threadpool(self._convert_files, album, album_key, made)
+            if reason:
+                _LOGGER.warning("MusicBrainz corrections could not convert an album's files: %s", reason)
+                refused.append(reason)
+            else:
+                removed += len(converting)
+                await log("files_convert", files=made["files"], count=len(made["files"]),
+                          message=conversion_text(made["folder"], len(made["files"]), made["format"]))
         applied = 0
         for row in bonus_items:
             if await self._write_bonus_disc(album, album_key, row, actor_account_id):
@@ -599,6 +615,24 @@ class MusicBrainzCorrectionsWriter:
                               rows=[{"album_key": album_key, **{key: row[key] for key in (
                                   "field", "disc_number", "track_number", "current_value", "proposed_value")}}
                                     for row in rows])
+
+    def _convert_files(self, album, album_key: str, made: dict[str, object]) -> str | None:
+        """Convert the album's rare lossless files; the readable reason they were not, or None with ``made`` holding
+        the new files, their folder and their format for its Log History entry."""
+        from music_app.services.musicbrainz_file_conversion import format_name, new_file_name
+        from music_app.services.musicbrainz_one_file import file_name
+        from music_app.services.musicbrainz_one_file_steps import OneFileSteps
+
+        plan = _repository(self._config).conversion_plan(library_id=int(album["library_id"]), album_key=album_key)
+        if plan is None:
+            return "The album is no longer in the library."
+        reason = OneFileSteps(self._config).convert_files(plan)
+        if reason is None:
+            sources = [str(file["path"]) for file in plan["files"] if format_name(file_name(str(file["path"])))]
+            chosen = "mp3" if plan.get("format") == "mp3" else "flac"
+            made.update(format=chosen, folder=ntpath.basename(ntpath.dirname(sources[0])),
+                        files=[new_file_name(file_name(source), chosen) for source in sources])
+        return reason
 
     def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None) -> str | None:
         from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP

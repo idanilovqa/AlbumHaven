@@ -1103,7 +1103,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
         and page_tracks.disc_number = listed.disc_number and page_tracks.track_number = listed.track_number
     ) track on true
     -- Why a broken file stayed: its latest removal's reason (none once one was done or cancelled); likewise why an
-    -- album's CUE sheet was not written or its file not split. The album's steps index answers it.
+    -- album's CUE sheet was not written, its file not split or its files not converted. The album's steps index
+    -- answers it.
     left join lateral (
       -- A sheet found already there is no failure: its row waits as the sheet's replacement.
       select nullif(steps.reason, '{CUE_EXISTS}') as reason from library.musicbrainz_file_steps steps
@@ -1111,7 +1112,9 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
         and ((listed.kind = 'broken_file' and steps.kind = 'trash' and steps.moves @> jsonb_build_array(
                 jsonb_build_object('disc_number', listed.disc_number, 'track_number', listed.track_number)))
              or (listed.kind = '{CUE_KIND}' and listed.state <> 'written' and steps.kind = '{CUE_STEP}')
-             or (listed.kind = '{SPLIT_KIND}' and steps.kind = '{SPLIT_STEP}'))
+             or (listed.kind = '{SPLIT_KIND}' and steps.kind = '{SPLIT_STEP}')
+             -- A conversion's files are each recorded as a split of that file into one new file.
+             or (listed.kind = '{CONVERT_KIND}' and steps.kind = '{SPLIT_STEP}'))
       order by steps.id desc limit 1
     ) removal on true
     -- The folder a user named for a found track, by its key.

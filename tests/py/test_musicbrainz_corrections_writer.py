@@ -189,6 +189,40 @@ def test_an_album_in_one_file_records_its_split_or_cue_sheet(monkeypatch, saves,
     assert entry["undo_ref"] == (None if kind == "one_file_split" else "cue_sheet:4")
 
 
+def _convert_row():
+    return {**_row("convert", "2", current="WavPack"), "kind": "files_convert"}
+
+
+def test_an_albums_converted_files_are_one_log_history_entry_without_undo(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "rows": [_convert_row()]}})
+    writer = _writer(monkeypatch, repository)
+    plans = []
+    repository.conversion_plan = lambda **kwargs: plans.append(kwargs) or {
+        "format": "flac", "files": [{"path": r"C:\fixture\Tide Tables\01 - Low Water.wv", "track_id": 1},
+                                    {"path": r"C:\fixture\Tide Tables\02 - Slack.wv", "track_id": 2},
+                                    {"path": r"C:\fixture\Tide Tables\03 - Spring Tide.flac", "track_id": 3}]}
+    converted = []
+    monkeypatch.setattr("music_app.services.musicbrainz_one_file_steps.OneFileSteps.convert_files",
+                        lambda _steps, plan: converted.append(plan))
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert plans == [{"library_id": 1, "album_key": "lumor"}] and len(converted) == 1
+    [(event, _album, entry)] = logged
+    assert (event, entry["count"], entry.get("undo_ref")) == ("files_convert", 2, None)
+    assert entry["files"] == ["01 - Low Water.flac", "02 - Slack.flac"]
+    assert entry["message"] == "Tide Tables: 2 files → FLAC"
+
+
+def test_files_that_were_not_converted_fail_the_album_with_the_reason(monkeypatch, saves, logged):
+    repository = Repository({"lumor": {**ALBUM, "rows": [_convert_row()]}})
+    writer = _writer(monkeypatch, repository)
+    repository.conversion_plan = lambda **kwargs: {"format": "flac", "files": [{"path": "/fixture/a/01.wv"}]}
+    monkeypatch.setattr("music_app.services.musicbrainz_one_file_steps.OneFileSteps.convert_files",
+                        lambda _steps, plan: "01.flac already exists, so the files were not converted.")
+    _run(writer, actor_account_id=7, total_rows=1)
+    assert [(event, entry.get("reason")) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "01.flac already exists, so the files were not converted.")]
+
+
 def test_a_tag_write_names_its_record_for_undo_each_field_read_before_and_after(monkeypatch, saves, logged):
     reads = [{"/fixture/a/02.flac": {"title": "Lantern Sng", "album_artist": "old", "total_discs": ""}},
              {"/fixture/a/02.flac": {"title": "Lantern Song", "album_artist": "Fixture Band", "total_discs": "1"}}]

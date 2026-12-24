@@ -36,6 +36,7 @@ from music_app.services.musicbrainz_enrichment_postgres import _active_library_c
 from music_app.services.library_reachability import MISSING_DELETED, missing_reason_for_path
 from music_app.services.musicbrainz_file_steps import (
     FileStepFailed, FileStepMismatch, finish_step, note_step, record_step)
+from music_app.services.musicbrainz_file_conversion_steps import FileConversion
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
@@ -240,9 +241,18 @@ _NOT_CARRIED = frozenset({
 _NOT_CARRIED_PREFIXES = ("replaygain_", "musicbrainz_", "musicbrainz ", "itun")
 
 
-def album_tags(source: str) -> dict[str, list[str]]:
+# A file converted whole keeps every text tag: only what describes the old file itself stays behind. Its APEv2
+# names for a song's own tags go under the names the new file's tags take.
+_NOT_CARRIED_WHOLE = frozenset({"cuesheet", "encoder", "encodedby", "encoded by", "encodersettings", "length",
+                                "cover art (front)", "cover art (back)"})
+_SONG_TAG_NAMES = {"tracknumber": ("track",), "discnumber": ("disc",), "date": ("year",),
+                   "albumartist": ("album artist",)}
+
+
+def album_tags(source: str, *, whole_file: bool = False) -> dict[str, list[str]]:
     """The original file's tags that hold for the whole album, every value, read once: the named album tags under
-    their easy names and any other text tag under its own name (lower case); none when unreadable."""
+    their easy names and any other text tag under its own name (lower case); none when unreadable. ``whole_file``:
+    every text tag, the song's own too, for a file converted as it is."""
     try:
         from mutagen import File as MutagenFile
 
@@ -256,11 +266,13 @@ def album_tags(source: str) -> dict[str, list[str]]:
     tags = getattr(audio, "tags", None)
     if tags is None:
         return {}
-    aliases = {alias: name for name, names in _ALBUM_TAG_NAMES.items() for alias in names}
+    named = {**_ALBUM_TAG_NAMES, **_SONG_TAG_NAMES} if whole_file else _ALBUM_TAG_NAMES
+    aliases = {alias: name for name, names in named.items() for alias in names}
+    left, left_prefixes = (_NOT_CARRIED_WHOLE, ()) if whole_file else (_NOT_CARRIED, _NOT_CARRIED_PREFIXES)
     found: dict[str, list[str]] = {}
     for stored in list(tags.keys()):
         key = str(stored).casefold()
-        if key in _NOT_CARRIED or key.startswith(_NOT_CARRIED_PREFIXES):
+        if key in left or key.startswith(left_prefixes):
             continue
         value = tags[stored]
         if getattr(value, "kind", 0) != 0:
@@ -348,8 +360,9 @@ def decoded_length(path: str) -> float:
     return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
-class OneFileSteps:
-    """The writer's CUE sheet and split steps for one album; run only by its own task (and Undo's route)."""
+class OneFileSteps(FileConversion):
+    """The writer's CUE sheet, split and file conversion steps for one album; run only by its own task (and Undo's
+    route)."""
 
     def __init__(self, config: Mapping[str, object], *, connect=None, reconcile_cue=None, publish_cue=None,
                  begin_change=None, publish_change=None,
@@ -714,8 +727,8 @@ class OneFileSteps:
         root = tuple(move["root"])
         entries = {str(part["target"]): self._read_entry(Path(str(part["target"])), root) for part in move["parts"]}
         with self._connect(self._database_url) as connection:
-            applied = self._file_changes.apply_handed_off(connection, library_id, step, entries, action="Split",
-                                                          config=self._config)
+            applied = self._file_changes.apply_handed_off(connection, library_id, step, entries,
+                                                          action=_action(move), config=self._config)
             if applied is None and self._file_changes.originals_playing(connection, library_id, {source},
                                                                         config=self._config):
                 return
@@ -740,7 +753,7 @@ class OneFileSteps:
                 message = f"{refused} The app tries again."
                 if note_step(connection, step, message):
                     append_many(connection, int(move["library_id"]), [{
-                        "action": "Split", "event_type": "file_change", "source": "library", "level": "warning",
+                        "action": _action(move), "event_type": "file_change", "source": "library", "level": "warning",
                         "message": message}])
             return
         except Exception as error:  # The parts play already; the next pass takes the original out.
@@ -769,7 +782,7 @@ class OneFileSteps:
                                                      "cue_path": str(cue["path"])})
             self._file_changes.release_originals(connection, library_id, step)
             if said:
-                append_many(connection, library_id, [{"action": "Split", "event_type": "file_change",
+                append_many(connection, library_id, [{"action": _action(move), "event_type": "file_change",
                                                       "source": "library", "level": said[0], "message": said[1]}])
             finish_step(connection, step, "done")
         if cue:
@@ -958,8 +971,8 @@ class OneFileSteps:
                 self._file_changes.prove_handoff(connection, library_id, step_id)
             entries = {path: self._read_entry(Path(path), tuple(move["root"])) for path in targets}
             with self._connect(self._database_url) as connection:
-                self._file_changes.apply_handed_off(connection, library_id, step_id, entries, action="Split",
-                                                    config=self._config)
+                self._file_changes.apply_handed_off(connection, library_id, step_id, entries,
+                                                    action=_action(move), config=self._config)
             self._finish_split(step_id, move)
             return None
         reason = (f"{file_name(source)} was gone before its split was published, and "
@@ -1072,6 +1085,11 @@ def apply_album_file_change(config: Mapping[str, object], connection, *, library
     if album_id is not None:
         apply_file_change(connection, int(library_id), FileChange(action=action, album_id=int(album_id)),
                           config=config, begun=True)
+
+
+def _action(move: Mapping[str, object]) -> str:
+    """The Log History action of a step's own lines: a split's, or the one its move names (a conversion's)."""
+    return str(move.get("action") or "Split")
 
 
 def _one_track_per_song(segments: list[Mapping[str, object]], tracks: list[Mapping[str, object]]) -> bool:

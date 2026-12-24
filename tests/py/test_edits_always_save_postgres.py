@@ -362,26 +362,11 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
 
 
 STATISTICS_STATES = {"never-analysed": False, "inventory-analysed": True, "all-analysed": "all"}
-RELATION_READS = ("scoped_relation_projection.py _load_affected_component, _patch_entry_contract and "
-                  "_patch_family_links read the library's relation rows when those tables have no statistics "
-                  "(cure: the relation-read change)")
-MANY_KEY_READS = ("scoped_relation_projection.py _load_affected_component reads every relation fact and "
-                  "gallery_projection_postgres.py publish_all every album for an artist's 200 albums "
-                  "(cure: the relation-read change)")
+STATISTICS_PARAMETERS = pytest.mark.parametrize(
+    "analysed", list(STATISTICS_STATES.values()), ids=list(STATISTICS_STATES))
 
 
-def _statistics_states(*, main_reads=None, withheld=()):
-    """A size contract's statistics states. ``main_reads`` maps a state to the reader on main that makes it red
-    today: a strict expected failure, so the cure has to remove the mark. ``withheld`` names states whose
-    result is not the same on every run yet; they come back, as plain strict cases, once it is."""
-    return pytest.mark.parametrize("analysed", [
-        pytest.param(value, id=state, marks=[pytest.mark.xfail(
-            strict=True, raises=AssertionError, reason=f"main's own reader: {main_reads[state]}")]
-            if state in (main_reads or {}) else [])
-        for state, value in STATISTICS_STATES.items() if state not in withheld])
-
-
-@_statistics_states(main_reads={"never-analysed": RELATION_READS}, withheld=("inventory-analysed",))
+@STATISTICS_PARAMETERS
 def test_live_a_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(library, analysed, monkeypatch):
     """An artist edit stores the split track artist and the album's guest credit (the complete build's rows over
     the edited album): the statements stay the same and the rows read stay flat from 1 to 6,001 albums."""
@@ -507,7 +492,7 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
     assert len(rows) == 2, rows
 
 
-@_statistics_states(main_reads={"never-analysed": RELATION_READS, "inventory-analysed": RELATION_READS})
+@STATISTICS_PARAMETERS
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
         numbered_library, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
@@ -540,8 +525,7 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
-@_statistics_states(main_reads={"never-analysed": MANY_KEY_READS, "all-analysed": MANY_KEY_READS},
-                    withheld=("inventory-analysed",))
+@STATISTICS_PARAMETERS
 def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
     """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those 200 albums, at
     a small constant per album, and the same whether the library around them holds 1,000 or 6,001 albums."""

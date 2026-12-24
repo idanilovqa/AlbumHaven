@@ -303,3 +303,43 @@ test('leave-one-out judges each recorded value by the limit made from the other 
     '',
   ].join('\n'));
 });
+
+// A "ci" budget follows the values recorded under its measure. A spec that judged some other value by a benchmark's
+// budget (a first-use search by the budget of a warm one) was failed by the lowering, with values nobody had recorded.
+test('a performance spec judges by a benchmark\'s budget only when it is that benchmark\'s own spec', () => {
+  const path = require('node:path');
+  const e2e = path.resolve(__dirname, '..', 'e2e');
+  const benchmarks = Object.entries(require('../e2e/helpers/syntheticPerformanceBenchmark.js'))
+    .filter(([, value]) => value && typeof value === 'object' && value.id && Array.isArray(value.expectations));
+  assert.ok(benchmarks.length >= 6);
+  const specs = ['syntheticLargeLibrary', 'utilityProblematicFiles', 'scanPerformance', 'performance']
+    .flatMap((folder) => fs.readdirSync(path.join(e2e, folder), { recursive: true })
+      .filter((file) => String(file).endsWith('.js')).map((file) => path.join(e2e, folder, String(file))));
+  assert.ok(specs.length > 20);
+  const borrowed = specs.flatMap((file) => {
+    const source = fs.readFileSync(file, 'utf8');
+    return [...source.matchAll(/performanceTimingBudget\(\s*'([^']+)'/g)].map(([, metricId]) => metricId)
+      .filter((metricId) => benchmarks.some(([name, benchmark]) => metricId.startsWith(`${benchmark.id}.`) && !source.includes(name)))
+      .map((metricId) => `${path.basename(file)}: ${metricId}`);
+  });
+  assert.deepEqual(borrowed, []);
+});
+
+test('the specs that borrowed a budget have measures of their own, at the budgets they were judged by before', () => {
+  const times = require('../ci/performance-times.json');
+  const triplet = (targetMs, graceMs) => ({ targetMs, graceMs, hardCeilingMs: targetMs + graceMs });
+  for (const [metricId, targetMs, graceMs] of [
+    ['search-browse.searchAutoSelectionMs', 100, 200], ['search-browse.searchGalleryReadyMs', 800, 400],
+    ['problematic-files-focused.searchReadyMs', 1000, 400], ['problematic-files-focused.cachedReenterMs', 1000, 200],
+  ]) assert.deepEqual(times[metricId], { local: triplet(targetMs, graceMs), ci: triplet(targetMs, graceMs) }, metricId);
+});
+
+// The whole paged list is judged by the approved fixture budget, not by the hosted ceiling of the first page.
+test('a bytes expectation keeps its approved ceiling beside the one its contract judges by', () => {
+  const { UTILITY_PROBLEMATIC_FILES_LOCAL_BENCHMARK: benchmark } = require('../e2e/helpers/syntheticPerformanceBenchmark.js');
+  const payload = benchmark.expectations.find((expectation) => expectation.key === 'problematicResponseBytes');
+  assert.equal(payload.approvedMaxAllowed, 2 * 1024 * 1024);
+  assert.ok(payload.maxAllowed <= payload.approvedMaxAllowed);
+  const spec = fs.readFileSync(require.resolve('../e2e/utilityProblematicFiles/utilitiesResponsiveness.spec.js'), 'utf8');
+  assert.match(spec, /pages of the whole list'\)\s*\.toBeLessThanOrEqual\(payloadBudget\.approvedMaxAllowed\)/);
+});

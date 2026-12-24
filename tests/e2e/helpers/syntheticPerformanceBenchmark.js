@@ -22,9 +22,11 @@ function defineBenchmark(benchmark) {
     ...benchmark,
     expectations: benchmark.expectations.map((expectation) => {
       if (expectation.units === 'bytes') {
-        // The ceiling written below is the "local" one; the "ci" contract has its own, never above it.
+        // The ceiling written below is the "local" one; the "ci" contract has its own, never above it. The written
+        // one stays readable as approvedMaxAllowed, for a check that judges some other size by the approved budget.
         return {
           ...expectation,
+          approvedMaxAllowed: expectation.maxAllowed,
           maxAllowed: byteCeilings.performanceByteCeiling(
             `${benchmark.id}.${expectation.key}`, selectedPerformanceContractName(), expectation.maxAllowed,
           ),

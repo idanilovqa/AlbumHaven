@@ -28,6 +28,7 @@
   }
  },
  "workList": [
-  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule."
+  "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",
+  "artist-family-local-managed-chrome.nealFirstAlbumCloseMs and nealSecondAlbumCloseMs: the two speeds came from timing the close before the opened details had settled; with the settle wait the close took 43 to 51 ms in five of five (run 51564229630). Once ten full runs with the settle wait are recorded, nealSecondAlbumCloseMs leaves the exceptions and both are lowered by this rule; decide then whether the runs from before the wait are excluded for these two measures, since their maxima (183 and 143 ms) come from those runs."
  ]
 }

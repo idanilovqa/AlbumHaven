@@ -388,6 +388,17 @@ test('the measures those specs judge are written as report rows, each under its 
   assert.match(rules.workList.join('\n'), /search-browse\.firstUseSearchAutoSelectionMs[^\n]*record five runs/i);
 });
 
+// The settle wait before the timed close ended the two speeds of these closes; the exception is not for ever.
+test('the work list says when the two Album Details close measures are judged by the rule again', () => {
+  const rules = require('../ci/performance-limit-rules.json');
+  const note = rules.workList.find((entry) => entry.includes('nealSecondAlbumCloseMs'));
+  assert.ok(note, 'a work-list entry names the measure the exceptions list still holds');
+  assert.match(note, /nealFirstAlbumCloseMs/);
+  assert.match(note, /ten full runs/);
+  assert.match(note, /leaves the exceptions/);
+  assert.ok(rules.exceptions['artist-family-local-managed-chrome.nealSecondAlbumCloseMs'], 'until then the exception stands');
+});
+
 test('the slowest value of a measure is the row a case with several values of it reports', async () => {
   const { evaluateTimingBudget, slowestTimingOutcome } = await import('../e2e/helpers/timingBudget.js');
   const search = { metricId: 'x.searchReadyMs', targetMaximum: 100, graceMs: 200 };

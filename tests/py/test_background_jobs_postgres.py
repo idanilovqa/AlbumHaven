@@ -343,10 +343,15 @@ def test_the_listener_stops_at_once_and_its_notice_leaves_another_listener_liste
         assert second._thread.is_alive()
         # It heard the stop's notice too (other tests' stops may add their own) and took it for no job kind.
         assert listener_module.STOP_PAYLOAD in staying.woken
+        # The shutdown order may have closed the pools before the listener stops: the notice still goes out.
+        postgres_connections.close_pools()
+        started = time.monotonic()
+        second.stop(30)
+        assert not second._thread.is_alive()
+        assert time.monotonic() - started < 10
     finally:
         first.stop(30)
         second.stop(30)
-    assert not second._thread.is_alive()
 
 
 def test_without_notifications_the_poll_still_runs_the_job(store, prefix, connect):

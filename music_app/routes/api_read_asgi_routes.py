@@ -224,29 +224,56 @@ def _project_album_payload_for_request(
 
 
 def _project_imported_plays_for_request(request: Request, payload: object) -> object:
-    """An open album's songs carry the reader's plays once their Last.fm history is imported: one read by the
-    songs' keys. The payload may be a shared cache entry, so the rows are copied."""
-    rows = payload.get("track_rows") if isinstance(payload, dict) else None
-    if not isinstance(rows, list):
-        return payload
-    refs = sorted({str(row.get("path") or "") for row in rows if isinstance(row, dict)} - {""})
+    """An open album's songs and the Loose Tracks carry the reader's plays once their Last.fm history is
+    imported: one read by the songs' keys. The payload may be a shared cache entry, so changed rows are copied."""
+    track_list_keys = _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
+    refs: set[str] = set()
+
+    def collect(value: object) -> None:
+        if isinstance(value, list):
+            for nested in value:
+                collect(nested)
+        elif isinstance(value, dict):
+            for key, nested in value.items():
+                if key in track_list_keys and isinstance(nested, list):
+                    refs.update(str(row.get("path") or "") for row in nested if isinstance(row, dict))
+                else:
+                    collect(nested)
+
+    collect(payload)
+    refs.discard("")
     if not refs:
         return payload
     from music_app.services.lastfm_history_import import imported_track_plays
 
     actor = request.state.current_actor
     try:
-        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, refs)
+        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, sorted(refs))
     except Exception:
-        # Missing plays never block Album Details.
-        logging.getLogger(__name__).exception("Could not load the album's imported plays.")
+        # Missing plays never block a page.
+        logging.getLogger(__name__).exception("Could not load the imported plays.")
         return payload
     if not plays:
         return payload
-    return {**payload, "track_rows": [
-        {**row, "track_stats": {**(row.get("track_stats") or {}), "scrobble_count": plays[row["path"]][0],
-                                "estimated": plays[row["path"]][1]}}
-        if isinstance(row, dict) and row.get("path") in plays else row for row in rows]}
+
+    def project(value: object) -> object:
+        if isinstance(value, list):
+            nested = [project(item) for item in value]
+            return nested if any(a is not b for a, b in zip(nested, value)) else value
+        if not isinstance(value, dict):
+            return value
+        changes: dict[str, object] = {}
+        for key, item in value.items():
+            if key in track_list_keys and isinstance(item, list):
+                changes[key] = [
+                    {**row, "track_stats": {**(row.get("track_stats") or {}), "scrobble_count": plays[row["path"]][0],
+                                            "estimated": plays[row["path"]][1]}}
+                    if isinstance(row, dict) and row.get("path") in plays else row for row in item]
+            elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
+                changes[key] = projected
+        return {**value, **changes} if changes else value
+
+    return project(payload)
 
 
 # Projected separately, with their references, by _project_non_album_tracks_for_request.

@@ -16,8 +16,8 @@ _LOVE_IDENTITY = "md5({0}artist || chr(31) || {0}title)"
 
 
 def apply_new_loves(connection: Any, account_id: int, library_id: int) -> None:
-    """Turns Love on for the songs imported loves mark, once each. Obsessed stays; a song never rated gets five
-    stars with it."""
+    """Turns Love on for the songs imported loves mark, once each. Obsessed and the song's stars stay as
+    they are."""
     connection.execute(
         """with due as (
              select ties.love_id, ties.track_id, files.private_path
@@ -27,14 +27,13 @@ def apply_new_loves(connection: Any, account_id: int, library_id: int) -> None:
              where ties.applied_at is null and ties.removed_here_at is null
                and loves.account_id = %(account_id)s and loves.removed_at is null
            ), saved as (
-             insert into app.track_preferences (account_id, library_id, track_key, rating, love_tier, metadata)
-             select distinct on (private_path) %(account_id)s, %(library_id)s, private_path, 5, 'loved',
+             insert into app.track_preferences (account_id, library_id, track_key, love_tier, metadata)
+             select distinct on (private_path) %(account_id)s, %(library_id)s, private_path, 'loved',
                     '{"source":"lastfm_love_import"}'::jsonb
              from due
              on conflict (account_id, track_key) do update
                set love_tier = case when coalesce(app.track_preferences.love_tier, 'off') = 'off'
                                     then 'loved' else app.track_preferences.love_tier end,
-                   rating = coalesce(app.track_preferences.rating, 5),
                    updated_at = now()
            )
            update integration.lastfm_love_tracks ties set applied_at = now()

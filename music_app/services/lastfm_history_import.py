@@ -26,6 +26,8 @@ RETRY_SECONDS = 300
 PAGES_PER_RUN = 20
 REFRESH_SECONDS = 30 * 60
 OVERLAP_SECONDS = 10 * 60
+# Last.fm accepts a play up to two weeks after it happened.
+LATE_PLAY_SECONDS = 15 * 24 * 60 * 60
 # Only a complete read of the loved list shows a love was removed; in between, the newest page shows new ones.
 COMPLETE_LOVES_EVERY = timedelta(days=1)
 # Between pages, so a long first read stays far below Last.fm's rate limit.
@@ -152,18 +154,30 @@ def _read_history(context, connection: Any, state: dict[str, Any], session: Last
             context.wait(PAGE_PAUSE_SECONDS)
         store.save_state(connection, account_id, history_complete=True)
         connection.commit()
-    page_number, pages, read_at = 1, 1, datetime.now(timezone.utc)
-    after, before = max(0, newest - OVERLAP_SECONDS), int(time.time()) + 1
+    # Last.fm's own total is read first: when it grew by more plays than this run finds after the newest one,
+    # some arrived late with an older time, and the whole span Last.fm accepts late plays for is read again.
+    total, read_at = get_lastfm_total_scrobbles(context.config, session=session), datetime.now(timezone.utc)
+    before = int(time.time()) + 1
+    added, newest = _read_span(context, connection, account_id, session, newest - OVERLAP_SECONDS, before, newest)
+    if state["history_complete"] and total - state["plays_expected"] > added:
+        _read_span(context, connection, account_id, session, newest - LATE_PLAY_SECONDS, before, newest)
+    store.save_state(connection, account_id, newest_played_at=newest, plays_expected=total)
+    connection.commit()
+    return read_at
+
+
+def _read_span(context, connection: Any, account_id: int, session: LastfmSession, after: int, before: int,
+               newest: int) -> tuple[int, int]:
+    """Stores the plays between two moments and says how many were new, and the newest play's time."""
+    page_number, pages, added = 1, 1, 0
     while page_number <= pages:
         context.checkpoint()
         page, pages = get_lastfm_scrobbles_between(
-            context.config, session=session, after=after, before=before, page=page_number)
-        store.add_plays(connection, account_id, page)
+            context.config, session=session, after=max(0, after), before=before, page=page_number)
+        added += store.add_plays(connection, account_id, page)
         newest = max([newest, *(scrobble.timestamp for scrobble in page)])
         page_number += 1
-    store.save_state(connection, account_id, newest_played_at=newest)
-    connection.commit()
-    return read_at
+    return added, newest
 
 
 def _read_loves(context, connection: Any, state: dict[str, Any], session: LastfmSession) -> None:

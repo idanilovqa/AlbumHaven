@@ -193,6 +193,26 @@ def test_a_later_run_reads_only_new_plays_and_matches_only_their_artist(library,
     assert _track_plays(library) == {arrival: (1, 0), tide: (2, 0)}
 
 
+def test_a_play_that_reaches_lastfm_late_with_an_older_time_is_still_counted(library):
+    [tide] = _add_album(library, "Southern Cross", "Dusk", ["Tide"])
+    library.lastfm.plays = [_play(1, "Southern Cross", "Tide", "Dusk"), _play(3, "Southern Cross", "Tide", "Dusk")]
+    _start(library)
+    _run(library)
+    library.lastfm.plays.append(_play(2, "Southern Cross", "Tide", "Dusk"))
+    library.lastfm.requests.clear()
+
+    _run(library)
+
+    assert {after for after, _before in library.lastfm.requests} == {
+        START + 3 * DAY - history.OVERLAP_SECONDS, START + 3 * DAY - history.LATE_PLAY_SECONDS}
+    assert _track_plays(library) == {tide: (3, 0)}
+    library.lastfm.requests.clear()
+
+    _run(library)
+
+    assert len(library.lastfm.requests) == 1
+
+
 def test_a_compilation_does_not_tie_its_artists_to_each_other(library, monkeypatch):
     [arrival] = _add_album(library, "Northern Lights", "Dawn", ["Arrival"])
     [tide] = _add_album(library, "Southern Cross", "Dusk", ["Tide"])
@@ -411,13 +431,13 @@ def test_an_imported_love_turns_love_on_once_and_one_song_can_leave_it_without_t
 
     _run(library)
 
-    # Never rated gets five stars; a rating and Obsessed stay as they were.
-    assert _preferences(library) == {first_path: ("loved", 5), second_path: ("obsessed", 3)}
+    # A love gives no stars; a rating and Obsessed stay as they were.
+    assert _preferences(library) == {first_path: ("loved", None), second_path: ("obsessed", 3)}
 
     _love(library, first_path, "off")
     _run(library)
 
-    assert _preferences(library)[first_path] == ("off", 5)
+    assert _preferences(library)[first_path] == ("off", None)
     assert _waiting(library) == [] and library.queued[-1][0] == history.IMPORT_JOB_KIND
 
     _love(library, second_path, "off")

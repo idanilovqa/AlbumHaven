@@ -5664,6 +5664,7 @@ def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
     )
     # The route's other actor projections (ordered covers, missing-album actions) are covered elsewhere.
     monkeypatch.setattr(routes, "_project_member_preferences_for_request", lambda _request, payload: payload)
+    monkeypatch.setattr(routes, "_project_imported_plays_for_request", lambda _request, payload: payload)
     monkeypatch.setattr(routes, "project_ordered_covers_for_request", lambda _request, payload: payload)
     monkeypatch.setattr(routes, "_project_missing_album_actions_for_request", lambda _request, payload, **_kw: payload)
 
@@ -6081,3 +6082,30 @@ def test_the_owners_payload_is_returned_without_a_read(monkeypatch):
 
     assert routes._project_member_preferences_for_request(_member_preference_request(owner=True), payload) is payload
     assert calls == []
+
+
+def test_imported_plays_reach_album_songs_and_loose_tracks_in_one_read_without_changing_the_payload(monkeypatch):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    payload = {
+        "track_rows": [{"path": "a.flac", "track_stats": {"scrobble_count": 1, "last_played": "x"}}],
+        "view": {"non_album_tracks": [{"path": "b.flac"}, {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]},
+    }
+    reads = []
+    monkeypatch.setattr(
+        "music_app.services.lastfm_history_import.imported_track_plays",
+        lambda _config, account_id, library_id, refs: reads.append((account_id, library_id, refs)) or {
+            "a.flac": (9, False), "b.flac": (3, True)})
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(config={})),
+        state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7, current_library_id=2)))
+
+    projected = routes._project_imported_plays_for_request(request, payload)
+
+    assert reads == [(7, 2, ["a.flac", "b.flac", "c.flac"])]
+    assert projected["track_rows"] == [
+        {"path": "a.flac", "track_stats": {"scrobble_count": 9, "last_played": "x", "estimated": False}}]
+    assert projected["view"]["non_album_tracks"] == [
+        {"path": "b.flac", "track_stats": {"scrobble_count": 3, "estimated": True}},
+        {"path": "c.flac", "track_stats": {"scrobble_count": 4}}]
+    assert payload["track_rows"][0]["track_stats"] == {"scrobble_count": 1, "last_played": "x"}

@@ -26,6 +26,7 @@ from music_app.services.album_local_membership import physical_album_folder, phy
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.library_reachability import missing_reasons
+from music_app.services.moved_track_files import adopt_moved_files
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
@@ -1406,6 +1407,10 @@ class PostgresScanCacheAdapter:
                     (publication_guard or guard_destructive_library_publication)(connection, sorted(affected_roots))
                 )
             separate_release_keys = _load_separate_release_keys(connection)
+            if retirement is None:
+                # A moved file's rows take its new path before anything reads them, so this publication and every
+                # later one see the file as it always was there.
+                adopt_moved_files(connection, _identities(file_cache.values()))
             lap("targeted.prepare")
             context_seed_paths = set(file_cache)
             stale_context_paths: set[str] = set()
@@ -3679,6 +3684,11 @@ class PostgresScanCacheAdapter:
                 raise ScanCacheInventorySuperseded(
                     "Inventory changed through a structural tag edit while the scan snapshot was being prepared."
                 )
+            # A moved file's rows take its new path before the upserts, so its track and album carry over. A new path
+            # is never an unchanged row, so only the rows this publication writes are looked up.
+            adopt_moved_files(connection, _identities(
+                row for row in track_file_rows if _row_fingerprint(row) not in unchanged_track_file_rows
+            ))
             from music_app.services.scoped_relation_projection import pending_scan_baseline, record_pending_scan_receipt
             pending_baseline = pending_scan_baseline(connection) if not rebuild_relation_projection else None
             # Relations belong to the library, not to one root's file snapshot: with a proven baseline, a fresh
@@ -4588,7 +4598,7 @@ def _withhold_file_aliases(
         try:
             existing = stat(existing_path)
         except OSError:
-            continue  # the file moved here: its old row is retired as missing
+            continue  # moved here unproven (adopt_moved_files took the proven moves): its old row is marked missing
         if existing.st_ino and (int(existing.st_dev), str(int(existing.st_ino))) == (
             int(row["file_volume_id"]), str(row["file_object_id"]),
         ):
@@ -7295,6 +7305,15 @@ def _hydrated_file_entry(row_payload: dict[str, object]) -> tuple[str, dict[str,
     _hydrate_ordered_album_cover(hydrated_entry, row_payload)
     hydrated_entry["album_id"] = row_payload.get("album_id")
     return path, hydrated_entry
+
+
+def _identities(entries: Iterable[Mapping[str, object]]) -> list[tuple[str, object, object]]:
+    """(path, volume id, object id) of file entries or track file rows; the identity is null unless read from disk."""
+    return [
+        (str(entry.get("private_path") or entry.get("path") or ""), entry.get("file_volume_id"),
+         entry.get("file_object_id"))
+        for entry in entries
+    ]
 
 
 def _file_identity_columns(file_entry: dict[str, object]) -> dict[str, object]:

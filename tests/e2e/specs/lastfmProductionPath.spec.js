@@ -240,6 +240,7 @@ test(`${CASE_ID} production UI connects and scrobbles through the signed Last.fm
 });
 
 test('FTC-PLAYBACK-LASTFM-016 consecutive tracks over 30 s each scrobble exactly once in order and a shorter one never does', { tag: '@area:playback' }, async ({
+  page,
   galleryActions,
   navigationPanelActions,
   playbackEvidence,
@@ -249,128 +250,134 @@ test('FTC-PLAYBACK-LASTFM-016 consecutive tracks over 30 s each scrobble exactly
   utilityIntegrationsActions,
   utilityTabBarActions,
 }, testInfo) => {
-  // The 14 s loop source leads three 32 s tracks; Last.fm never scrobbles a track of 30 s or less.
-  const playedTitles = [LASTFM_PLAYBACK_TARGET.track, ...LASTFM_CONSECUTIVE_PLAYBACK_TRACKS];
-  let providerRequestBaseline = 0;
-  let statisticsBaseline;
-  let summaryBaseline;
+  try {
+    // The 14 s loop source leads three 32 s tracks; Last.fm never scrobbles a track of 30 s or less.
+    const playedTitles = [LASTFM_PLAYBACK_TARGET.track, ...LASTFM_CONSECUTIVE_PLAYBACK_TRACKS];
+    let providerRequestBaseline = 0;
+    let statisticsBaseline;
+    let summaryBaseline;
 
-  await stepLogger.step('Ensure the isolated Postgres app is connected to the loopback Last.fm provider', async () => {
-    await galleryActions.goto();
-    await galleryActions.waitForGalleryReady();
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('integrations');
-    await utilityIntegrationsActions.waitForReady();
-    await utilityIntegrationsActions.ensureLastfmConnected({
-      username: LASTFM_USER,
-      password: LASTFM_PASSWORD,
+    await stepLogger.step('Ensure the isolated Postgres app is connected to the loopback Last.fm provider', async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('integrations');
+      await utilityIntegrationsActions.waitForReady();
+      await utilityIntegrationsActions.ensureLastfmConnected({
+        username: LASTFM_USER,
+        password: LASTFM_PASSWORD,
+      });
+      statisticsBaseline = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
+      summaryBaseline = await utilityIntegrationsActions.readLastfmSummary();
+      await settingsModalAppBarActions.closeSettings();
+      providerRequestBaseline = (await readLastfmProviderRequests(testInfo)).length;
     });
-    statisticsBaseline = await utilityIntegrationsActions.readPersistedPlaybackStatistics();
-    summaryBaseline = await utilityIntegrationsActions.readLastfmSummary();
-    await settingsModalAppBarActions.closeSettings();
-    providerRequestBaseline = (await readLastfmProviderRequests(testInfo)).length;
-  });
 
-  let journeys;
-  await stepLogger.step('Play the short loop source and three following longer tracks through the production queue', async () => {
-    await navigationPanelActions.selectSidebarArtistByName(LASTFM_PLAYBACK_TARGET.artist);
-    await navigationPanelActions.waitForSidebarSelection(LASTFM_PLAYBACK_TARGET.artist);
-    await galleryActions.waitForAlbumVisibleUnderHeading(
-      LASTFM_PLAYBACK_TARGET.artist,
-      LASTFM_PLAYBACK_TARGET.album,
-    );
-    await galleryActions.clickAlbumDetailsByArtistAndAlbum(
-      LASTFM_PLAYBACK_TARGET.artist,
-      LASTFM_PLAYBACK_TARGET.album,
-    );
-    await trackModalActions.waitForInteractiveSummary();
-    const tracks = await Promise.all(playedTitles.map(
-      (_title, offset) => trackModalActions.readTrackAt(offset),
-    ));
-    const playbackMark = await playbackEvidence.playbackMark();
-    const evidencePromises = tracks.map((track) => playbackEvidence.waitForTrackPlaybackEvidence({
-      after: playbackMark,
-      path: track.path,
-    }, { timeout: CONSECUTIVE_JOURNEY_TIMEOUT_MS }));
-    journeys = await trackModalActions.playTrackAtAndWaitForConsecutiveLastfmJourneys(
-      0,
-      playedTitles,
-      { scrobbleTitles: LASTFM_CONSECUTIVE_PLAYBACK_TRACKS, timeout: CONSECUTIVE_JOURNEY_TIMEOUT_MS },
-    );
-    const evidence = await Promise.all(evidencePromises);
-    expect(evidence.map((entry) => entry.path)).toEqual(tracks.map((track) => track.path));
-    expect(evidence.every((entry) => entry.nonZeroSamples > 0)).toBe(true);
-    expect(evidence.every((entry) => entry.renderedFrameDelta > 0)).toBe(true);
-    expect(journeys.scrobbles.map((event) => event.request.title)).toEqual(
-      LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
-    );
-    expect(journeys.completions.map((event) => event.request.title)).toEqual(playedTitles);
-    expect(journeys.completions).toHaveLength(playedTitles.length);
-    const [shortCompletion, ...longCompletions] = journeys.completions;
-    expect(Number(shortCompletion.request.duration_seconds)).toBeLessThanOrEqual(30);
-    expect(shortCompletion.response.entry).toMatchObject({
-      finalized: true,
-      scrobble_eligible: false,
-      scrobbled: false,
-    });
-    expect(longCompletions.every((event) => (
-      Number(event.request.duration_seconds) > 30
-      && event.response.entry?.scrobble_eligible === true
-      && event.response.entry?.scrobbled === true
-    ))).toBe(true);
-    const scrobbleStartedAt = journeys.scrobbles.map(
-      (event) => String(event.request.started_at || '').trim(),
-    );
-    const completionStartedAt = journeys.completions.map(
-      (event) => String(event.request.started_at || '').trim(),
-    );
-    expect(completionStartedAt.every((startedAt) => startedAt.length > 0)).toBe(true);
-    expect(new Set(completionStartedAt).size).toBe(playedTitles.length);
-    expect(completionStartedAt.slice(1)).toEqual(scrobbleStartedAt);
-  });
-
-  await stepLogger.step('Count the longer tracks as full plays and scrobbles, the short one as a partial play', async () => {
-    // The tracks played from Album Details, which covers the app bar until it is closed.
-    await trackModalActions.close();
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('integrations');
-    await utilityIntegrationsActions.waitForReady();
-    // A track of 30 s or less is only ever a partial play, as Last.fm never counts it.
-    await utilityIntegrationsActions.expectPlaybackStatistics({
-      fullPlays: statisticsBaseline.full_plays + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
-      partialPlays: statisticsBaseline.partial_plays + playedTitles.length - LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
-      totalListeningSeconds: statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
-        (total, event) => total + Number(event.response.entry.measured_listened_seconds),
+    let journeys;
+    await stepLogger.step('Play the short loop source and three following longer tracks through the production queue', async () => {
+      await navigationPanelActions.selectSidebarArtistByName(LASTFM_PLAYBACK_TARGET.artist);
+      await navigationPanelActions.waitForSidebarSelection(LASTFM_PLAYBACK_TARGET.artist);
+      await galleryActions.waitForAlbumVisibleUnderHeading(
+        LASTFM_PLAYBACK_TARGET.artist,
+        LASTFM_PLAYBACK_TARGET.album,
+      );
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(
+        LASTFM_PLAYBACK_TARGET.artist,
+        LASTFM_PLAYBACK_TARGET.album,
+      );
+      await trackModalActions.waitForInteractiveSummary();
+      const tracks = await Promise.all(playedTitles.map(
+        (_title, offset) => trackModalActions.readTrackAt(offset),
+      ));
+      const playbackMark = await playbackEvidence.playbackMark();
+      const evidencePromises = tracks.map((track) => playbackEvidence.waitForTrackPlaybackEvidence({
+        after: playbackMark,
+        path: track.path,
+      }, { timeout: CONSECUTIVE_JOURNEY_TIMEOUT_MS }));
+      journeys = await trackModalActions.playTrackAtAndWaitForConsecutiveLastfmJourneys(
         0,
-      ),
+        playedTitles,
+        { scrobbleTitles: LASTFM_CONSECUTIVE_PLAYBACK_TRACKS, timeout: CONSECUTIVE_JOURNEY_TIMEOUT_MS },
+      );
+      const evidence = await Promise.all(evidencePromises);
+      expect(evidence.map((entry) => entry.path)).toEqual(tracks.map((track) => track.path));
+      expect(evidence.every((entry) => entry.nonZeroSamples > 0)).toBe(true);
+      expect(evidence.every((entry) => entry.renderedFrameDelta > 0)).toBe(true);
+      expect(journeys.scrobbles.map((event) => event.request.title)).toEqual(
+        LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
+      );
+      expect(journeys.completions.map((event) => event.request.title)).toEqual(playedTitles);
+      expect(journeys.completions).toHaveLength(playedTitles.length);
+      const [shortCompletion, ...longCompletions] = journeys.completions;
+      expect(Number(shortCompletion.request.duration_seconds)).toBeLessThanOrEqual(30);
+      expect(shortCompletion.response.entry).toMatchObject({
+        finalized: true,
+        scrobble_eligible: false,
+        scrobbled: false,
+      });
+      expect(longCompletions.every((event) => (
+        Number(event.request.duration_seconds) > 30
+        && event.response.entry?.scrobble_eligible === true
+        && event.response.entry?.scrobbled === true
+      ))).toBe(true);
+      const scrobbleStartedAt = journeys.scrobbles.map(
+        (event) => String(event.request.started_at || '').trim(),
+      );
+      const completionStartedAt = journeys.completions.map(
+        (event) => String(event.request.started_at || '').trim(),
+      );
+      expect(completionStartedAt.every((startedAt) => startedAt.length > 0)).toBe(true);
+      expect(new Set(completionStartedAt).size).toBe(playedTitles.length);
+      expect(completionStartedAt.slice(1)).toEqual(scrobbleStartedAt);
     });
-    await utilityIntegrationsActions.waitForLastfmSummary({
-      scrobbled: summaryBaseline.scrobbled + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
-      pending: summaryBaseline.pending,
-      lastfmTotal: summaryBaseline.lastfmTotal + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
-    });
-    await settingsModalAppBarActions.closeSettings();
-  });
 
-  await stepLogger.step('Verify the provider recorded one signed scrobble for each longer track in exact order', async () => {
-    const requests = (await readLastfmProviderRequests(testInfo)).slice(providerRequestBaseline);
-    const scrobbles = requests.filter((request) => request.method === 'track.scrobble');
-    expect(scrobbles.map((request) => request.track)).toEqual(
-      LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
-    );
-    expect(scrobbles).toHaveLength(LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length);
-    expect(scrobbles.every((request) => (
-      request.signature_valid
-      && request.api_key_valid
-      && request.session_key_valid
-      && request.chosen_by_user === '1'
-      && Number(request.timestamp) > 0
-      && Number(request.duration) > 30
-    ))).toBe(true);
-    expect(new Set(scrobbles.map((request) => request.timestamp)).size).toBe(
-      LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
-    );
-  });
+    await stepLogger.step('Count the longer tracks as full plays and scrobbles, the short one as a partial play', async () => {
+      // The tracks played from Album Details, which covers the app bar until it is closed.
+      await trackModalActions.close();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('integrations');
+      await utilityIntegrationsActions.waitForReady();
+      // A track of 30 s or less is only ever a partial play, as Last.fm never counts it.
+      await utilityIntegrationsActions.expectPlaybackStatistics({
+        fullPlays: statisticsBaseline.full_plays + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+        partialPlays: statisticsBaseline.partial_plays + playedTitles.length - LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+        totalListeningSeconds: statisticsBaseline.total_listening_seconds + journeys.completions.reduce(
+          (total, event) => total + Number(event.response.entry.measured_listened_seconds),
+          0,
+        ),
+      });
+      await utilityIntegrationsActions.waitForLastfmSummary({
+        scrobbled: summaryBaseline.scrobbled + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+        pending: summaryBaseline.pending,
+        lastfmTotal: summaryBaseline.lastfmTotal + LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      });
+      await settingsModalAppBarActions.closeSettings();
+    });
+
+    await stepLogger.step('Verify the provider recorded one signed scrobble for each longer track in exact order', async () => {
+      const requests = (await readLastfmProviderRequests(testInfo)).slice(providerRequestBaseline);
+      const scrobbles = requests.filter((request) => request.method === 'track.scrobble');
+      expect(scrobbles.map((request) => request.track)).toEqual(
+        LASTFM_CONSECUTIVE_PLAYBACK_TRACKS,
+      );
+      expect(scrobbles).toHaveLength(LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length);
+      expect(scrobbles.every((request) => (
+        request.signature_valid
+        && request.api_key_valid
+        && request.session_key_valid
+        && request.chosen_by_user === '1'
+        && Number(request.timestamp) > 0
+        && Number(request.duration) > 30
+      ))).toBe(true);
+      expect(new Set(scrobbles.map((request) => request.timestamp)).size).toBe(
+        LASTFM_CONSECUTIVE_PLAYBACK_TRACKS.length,
+      );
+    });
+  } finally {
+    // The worker-account reset puts the Last.fm rows and the listens back only once the app has disconnected.
+    // When this fails the reset refuses and says so, and the case's own failure stays the one reported.
+    await disconnectLastfmAfterTest(page).catch((error) => console.error(`[lastfm-teardown] ${error.message}`));
+  }
 });
 
 test('FTC-PLAYBACK-LASTFM-017 pending scrobbles report failure in Logs and submit after recovery', { tag: '@area:playback' }, async ({

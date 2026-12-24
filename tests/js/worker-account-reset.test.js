@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const test = require('node:test');
+const acorn = require('acorn');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const load = () => import(pathToFileURL(path.join(repoRoot, 'tests/e2e/helpers/workerAccountReset.js')).href);
@@ -43,6 +44,124 @@ test('declared resets name only the reset tables, and the declaring cases no lon
       assert.ok(row.workerAccountReset.includes('integration.lastfm_settings'), row.case);
     }
   }
+});
+
+// The restore's Last.fm rules (worker_account_reset.py): settings and sessions go back only once the account is
+// disconnected, listen history only once it holds no session row at all. So a case that connects declares the
+// settings and the sessions with whatever else it declares, and disconnects in its own body. Read from the spec's
+// source: the known-polluter list above only knows the writes some run has already been charged with.
+const LASTFM_CONNECTION_TABLES = ['integration.lastfm_settings', 'integration.lastfm_sessions'];
+const LASTFM_RESET_TABLES = [...LASTFM_CONNECTION_TABLES, 'integration.listen_history'];
+const CONNECTS_LASTFM = /\b(?:connectLastfm|ensureLastfmConnected)\(/u;
+const DISCONNECTS_LASTFM = /\bdisconnectLastfmAfterTest\(/u;
+const E2E_ROOT = 'tests/e2e';
+const CONNECT_OWNER = 'tests/e2e/actions/utilityIntegrationsActions.js';
+
+function sourceFiles(relativeDir) {
+  return fs.readdirSync(path.join(repoRoot, relativeDir), { withFileTypes: true }).flatMap((entry) => {
+    const relativePath = `${relativeDir}/${entry.name}`;
+    if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : sourceFiles(relativePath);
+    return /\.[cm]?js$/u.test(entry.name) ? [relativePath] : [];
+  });
+}
+
+// Each test(...) call of a spec, with the fixed text of its title, and the spec's source outside every test.
+function specTests(source) {
+  const tests = [];
+  const visit = (node) => {
+    if (!node || typeof node.type !== 'string') return;
+    const callee = node.type === 'CallExpression' ? node.callee : null;
+    const title = callee && (callee.name === 'test' || (callee.object?.name === 'test' && /^(?:only|skip|fixme|fail)$/u.test(callee.property?.name)))
+      ? node.arguments[0] : null;
+    // A plain title is the case's whole title; a template's fixed pieces appear in it in order.
+    const parts = title?.type === 'Literal' && typeof title.value === 'string' ? [title.value]
+      : title?.type === 'TemplateLiteral' ? title.quasis.map((quasi) => quasi.value.cooked).filter(Boolean) : null;
+    if (parts) {
+      tests.push({ parts, whole: title.type === 'Literal', start: node.start, end: node.end });
+      return;
+    }
+    for (const value of Object.values(node)) {
+      for (const child of Array.isArray(value) ? value : [value]) visit(child);
+    }
+  };
+  visit(acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' }));
+  let outside = source;
+  for (const { start, end } of tests) outside = outside.slice(0, start) + ' '.repeat(end - start) + outside.slice(end);
+  return { tests: tests.map((entry) => ({ ...entry, source: source.slice(entry.start, entry.end) })), outside };
+}
+
+function lastfmResetProblems(rows, readSource) {
+  const problems = [];
+  const specs = new Map();
+  for (const row of rows) {
+    const declared = row.workerAccountReset || [];
+    if (!declared.some((table) => LASTFM_RESET_TABLES.includes(table))) continue;
+    if (!specs.has(row.test)) {
+      const source = readSource(row.test);
+      specs.set(row.test, CONNECTS_LASTFM.test(source) ? specTests(source) : null);
+    }
+    const spec = specs.get(row.test);
+    if (!spec) continue; // nothing in the spec connects
+    const found = spec.tests.filter(({ parts, whole }) => {
+      if (whole) return parts[0] === row.case;
+      let from = 0;
+      return parts.length > 0 && parts.every((part) => {
+        const at = row.case.indexOf(part, from);
+        from = at + part.length;
+        return at >= 0;
+      });
+    });
+    if (found.length !== 1) {
+      problems.push(`${row.case}: ${found.length} tests of ${row.test} carry this title, so its Last.fm connection cannot be read`);
+      continue;
+    }
+    if (!CONNECTS_LASTFM.test(found[0].source) && !CONNECTS_LASTFM.test(spec.outside)) continue;
+    const missing = LASTFM_CONNECTION_TABLES.filter((table) => !declared.includes(table));
+    if (missing.length) problems.push(`${row.case}: connects to Last.fm and declares ${declared.join(', ')} without ${missing.join(' and ')}`);
+    if (!DISCONNECTS_LASTFM.test(found[0].source)) problems.push(`${row.case}: connects to Last.fm and declares a reset without disconnectLastfmAfterTest in its own body`);
+  }
+  return problems;
+}
+
+test('a case that connects to Last.fm declares the settings and sessions with its reset and disconnects itself', () => {
+  const readSource = (relativePath) => fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+  assert.deepEqual(lastfmResetProblems(readJson('tests/ci/test-data-matrix.json'), readSource), []);
+  // The check reads each spec's own source, so nothing shared between specs may connect for them.
+  assert.deepEqual(
+    sourceFiles(E2E_ROOT).filter((file) => !file.startsWith(`${E2E_ROOT}/specs/`) && file !== CONNECT_OWNER
+      && CONNECTS_LASTFM.test(readSource(file))),
+    [],
+  );
+});
+
+test('the Last.fm reset check names a connecting case that declares listen history alone, and passes its fixed form', () => {
+  const spec = [
+    "import { test } from '../support/baseFixtures.js';",
+    "const ID = 'FTC-X-001';",
+    "test('FTC-X-002 plays without connecting', async ({ page }) => { await page.goto('/'); });",
+    'test(`${ID} connects and stays connected`, async ({ actions }) => { await actions.ensureLastfmConnected({}); });',
+    "test('FTC-X-003 connects and disconnects', async ({ actions, page }) => {",
+    '  try { await actions.connectLastfm({}); } finally { await disconnectLastfmAfterTest(page); }',
+    '});',
+  ].join('\n');
+  const row = (title, tables) => ({ case: title, test: 'spec.js', workerAccountReset: tables });
+  const history = ['app.playback_last_played', 'integration.listen_history'];
+  const full = ['app.playback_last_played', ...LASTFM_RESET_TABLES];
+  assert.deepEqual(lastfmResetProblems([
+    row('FTC-X-002 plays without connecting', history),
+    row('FTC-X-003 connects and disconnects', full),
+    { case: 'FTC-X-001 connects and stays connected', test: 'spec.js' },
+  ], () => spec), []);
+  assert.deepEqual(lastfmResetProblems([row('FTC-X-001 connects and stays connected', history)], () => spec), [
+    'FTC-X-001 connects and stays connected: connects to Last.fm and declares app.playback_last_played, integration.listen_history without integration.lastfm_settings and integration.lastfm_sessions',
+    'FTC-X-001 connects and stays connected: connects to Last.fm and declares a reset without disconnectLastfmAfterTest in its own body',
+  ]);
+  assert.deepEqual(lastfmResetProblems([row('FTC-X-003 connects and disconnects', history)], () => spec), [
+    'FTC-X-003 connects and disconnects: connects to Last.fm and declares app.playback_last_played, integration.listen_history without integration.lastfm_settings and integration.lastfm_sessions',
+  ]);
+  assert.deepEqual(lastfmResetProblems([row('FTC-X-009 renamed', history)], () => spec), [
+    'FTC-X-009 renamed: 0 tests of spec.js carry this title, so its Last.fm connection cannot be read',
+  ]);
 });
 
 test('a case is found by its title without area tags, and an undeclared case opens nothing', async () => {

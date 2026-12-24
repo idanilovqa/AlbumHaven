@@ -364,13 +364,6 @@ def test_live_a_structural_save_reads_and_runs_the_same_at_three_library_sizes_w
 STATISTICS_STATES = {"never-analysed": False, "inventory-analysed": True, "all-analysed": "all"}
 STATISTICS_PARAMETERS = pytest.mark.parametrize(
     "analysed", list(STATISTICS_STATES.values()), ids=list(STATISTICS_STATES))
-# Not yet added for the blank-Album save and the 200-album artist save: the never-analysed state. Their
-# statements were never measured without statistics, and two of them then walk a whole-library index: the
-# blank-Album save read 2,951 rows at 2,001 albums and 6,953 at 6,001, and the artist save 42.4 rows per added
-# album. Both pass with statistics. The state joins these two tests with the commit that keys those statements.
-ANALYSED_STATES = {state: analysed for state, analysed in STATISTICS_STATES.items() if analysed}
-ANALYSED_PARAMETERS = pytest.mark.parametrize(
-    "analysed", list(ANALYSED_STATES.values()), ids=list(ANALYSED_STATES))
 
 
 @STATISTICS_PARAMETERS
@@ -502,7 +495,7 @@ def test_live_a_blank_album_track_without_numbered_neighbours_becomes_a_loose_tr
     assert len(rows) == 2, rows
 
 
-@ANALYSED_PARAMETERS
+@STATISTICS_PARAMETERS
 def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_library_sizes(
         numbered_library, analysed, monkeypatch):
     """(d)'s edit, a blank Album and a joint credit on a track its numbered siblings keep: the statements stay the
@@ -535,29 +528,35 @@ def test_live_a_blank_album_joint_artist_save_reads_and_runs_the_same_at_three_l
             f"The save's rows read grew with the library: {small} vs {large}.")
 
 
-@ANALYSED_PARAMETERS
+@STATISTICS_PARAMETERS
 def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(library, analysed, monkeypatch):
-    """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those 200 albums, at
-    a small constant per album, and the same whether the library around them holds 1,000 or 6,001 albums. The
-    first two points (20 of 820, 200 of 1,000) grow the library and the artist together, so a whole pass over
-    a small table counts once per added album; sizes that grow them apart come with the statements that keep
-    the never-analysed state within the same limit."""
+    """An artist with 200 albums: a joint-artist save on one of them reads in proportion to those albums, at a
+    small constant per album, and no more in a larger library. Three points: 20 of the artist's albums in a
+    library of 2,020, 200 in 2,200, and 200 in 6,001. The first pair isolates the artist's albums (180 added);
+    the second pair isolates the library around them (3,801 added). The ordered-cover identity check, which
+    looks for the artist's album of the saved title twice per save, reads that album and not the artist's.
+
+    What still grows with the artist, about 17 rows per album, is the artist's own gallery rows: the membership
+    read of the gallery publication (8 per album) and its change log (2), then the relation facts and the
+    projection state of each album. A save that changes the artist's credit republishes those rows."""
     fixture = library
     _hold_background_owners(monkeypatch)
     adapter, counted = _counting_adapter(fixture)
     components = _component_sizes(monkeypatch)
     if not analysed:
         _set_statistics(fixture, analysed=False)
-    _seed_albums(fixture, 800, tag="unrelated", analyse=analysed)
+    _seed_albums(fixture, 2000, tag="unrelated", analyse=analysed)
     _seed_albums(fixture, 19, tag="family", own_artist=False, analyse=analysed)
     components.clear()
     twenty = _measure_save(fixture, "Wick Guest", adapter, counted, edit=_joint_artist)
+    cover_checks = {"twenty": _rows_read_by(counted, COVER_IDENTITY_CHECK)}
     read = {"twenty": max(components, default=0)}
     _seed_albums(fixture, 180, tag="relatives", own_artist=False, analyse=analysed)
     components.clear()
     two_hundred = _measure_save(fixture, "Ember Guest", adapter, counted, edit=_joint_artist)
+    cover_checks["two_hundred"] = _rows_read_by(counted, COVER_IDENTITY_CHECK)
     read["two_hundred"] = max(components, default=0)
-    _seed_albums(fixture, 5001, tag="more", analyse=analysed)
+    _seed_albums(fixture, 3801, tag="more", analyse=analysed)
     components.clear()
     in_6001 = _measure_save(fixture, "Lamp Guest", adapter, counted, edit=_joint_artist)
     read["in_6001"] = max(components, default=0)
@@ -565,10 +564,12 @@ def test_live_a_joint_artist_save_reads_its_artists_albums_not_the_library(libra
     assert read == {"twenty": 20, "two_hundred": 200, "in_6001": 200}, f"The save's relation component: {read}."
 
     per_album = (two_hundred[1] - twenty[1]) / 180
-    print("joint artist save, (statements, rows read, seconds, per table) at 20 of 820, 200 of 1,000 and 200 of "
+    print("joint artist save, (statements, rows read, seconds, per table) at 20 of 2,020, 200 of 2,200 and 200 of "
           "6,001 albums:", twenty, two_hundred, in_6001, f"rows per added album of the artist={per_album:.1f}")
     assert twenty[0] == two_hundred[0] == in_6001[0], (
         f"The save's statements grew: {twenty[0]}, {two_hundred[0]}, {in_6001[0]}.")
+    assert cover_checks["two_hundred"] - cover_checks["twenty"] <= SIZE_GROWTH_ROWS, (
+        f"The ordered-cover identity check read the artist's albums: {cover_checks}.")
     assert per_album <= COMPONENT_ROWS_PER_ALBUM, (
         f"The artist's albums cost {per_album:.1f} rows each: {twenty} vs {two_hundred}.")
     assert in_6001[1] - two_hundred[1] <= SIZE_GROWTH_ROWS, (
@@ -668,6 +669,14 @@ def _counting_adapter(fixture):
     counted.clear()
     adapter = PostgresScanCacheAdapter(fixture.config, connect=lambda url: Counting(isolatedPostgres._connect(url)))
     return adapter, counted
+
+
+COVER_IDENTITY_CHECK = "_assert_ordered_cover_structural_identity_preserved"
+
+
+def _rows_read_by(counted, caller):
+    """Rows and index entries the last measured save read in the statements ``caller`` ran (those of 20 or more)."""
+    return sum(read for read, statement in counted.heavy if f" {caller} | " in statement)
 
 
 def _measure_save(fixture, title, adapter, counted, *, edit=None):

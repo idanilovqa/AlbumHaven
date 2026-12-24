@@ -12,7 +12,8 @@ from tests.py.test_root_gallery_pagination import (
 def test_scoped_missing_gallery_candidates_are_filtered_before_materialization():
     sql = browse._missing_albums_sql(scoped_albums=True)
     candidate = sql.split("stale_album_candidates as materialized (", 1)[1].split("missing_albums as (", 1)[0]
-    assert "scoped_album.album_key = any(%(album_keys)s::text[])" in candidate
+    assert "unnest(%(album_keys)s::text[]) as named(album_key)" in candidate
+    assert "albums.album_key = wanted.album_key" in candidate
     assert "__STALE_ALBUM_SCOPE__" not in browse._missing_albums_sql()
 
 

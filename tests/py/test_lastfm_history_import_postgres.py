@@ -81,6 +81,7 @@ def library(connect, runtime_url, monkeypatch):
 
 
 def _add_album(library, artist: str, album: str, titles: list[str], song_artists: list[str] | None = None) -> list[int]:
+    """Songs of one album; each album has its own lengths, so a title two albums share is two recordings."""
     with library.owner_connect() as connection:
         key = uuid.uuid4().hex
 
@@ -99,7 +100,7 @@ def _add_album(library, artist: str, album: str, titles: list[str], song_artists
             "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number, "
             "duration_seconds) values (%s, %s, %s, %s, %s, %s, %s) returning id",
             (library.library_id, album_id, artist_id_of((song_artists or [artist] * number)[number - 1]),
-             f"{key}-{number}", title, number, 200 + number)
+             f"{key}-{number}", title, number, 200 + number + 20 * (sum(map(ord, album)) % 9))
         ).fetchone()["id"] for number, title in enumerate(titles, 1)]
         connection.commit()
     return track_ids

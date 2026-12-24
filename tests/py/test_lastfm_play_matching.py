@@ -563,3 +563,13 @@ def test_musicbrainz_recordings_decide_whether_a_song_on_another_album_is_the_sa
                            song(3, 30, "Later", 240.0, "bb"), song(4, 40, "Unknown", 240.0, "")])
     # The same recording whatever the lengths; another one though as long; unknown falls back to the lengths.
     assert [matcher.recording(song_id) for song_id in (1, 2, 3, 4)] == [1, 1, 3, 1]
+
+
+@pytest.mark.parametrize("lengths, song_id", [((200, 201, 199), 2), ((90, 95, 300), None), ((200,), None)])
+def test_a_title_holding_the_artists_one_such_title_is_that_song_when_the_plays_last_as_long(lengths, song_id):
+    songs = _album(1, 10, "First", ["Overture", "Second Song", "Third Song"], durations={2: 200.0})
+    plays, at = [], T
+    for length in lengths:
+        plays += [Play(at, "Artist", "This Is My Second Song", "Collected"), Play(at + length, "Artist", "Overture", "First")]
+        at += 9000
+    assert _learned(songs, plays)[0][1] == song_id

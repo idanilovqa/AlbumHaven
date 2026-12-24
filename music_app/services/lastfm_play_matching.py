@@ -47,6 +47,8 @@ SAME_RECORDING_ELSEWHERE_SECONDS = 2.0
 # A title this close, or wholly inside the other, is the same song when the album named is the song's own.
 LOOSE_SPELLING = 0.72
 LOOSE_TITLE_LENGTH = 5
+# Plays whose length must be known before a length vouches for a title.
+HEARD_PLAYS = 2
 
 _FEATURED = re.compile(r"\s*[\(\[]\s*(?:feat|ft|featuring)\b\.?[^)\]]*[\)\]]|\s+(?:feat\.|ft\.|featuring\s).*$", re.I)
 # The same recording under another label. Live, demo, acoustic and remix are other recordings and stay in the key.
@@ -288,6 +290,7 @@ class PlayMatcher:
         self._album_names: dict[tuple[str, str], str] = {}
         self._repeating_albums: set[tuple[str, str]] = set()
         self._heard_lengths: dict[tuple[str, str, str], list[int]] = {}
+        self._heard_titles: dict[tuple[str, str], list[int]] = {}
         self._titles: dict[str, list[str]] = defaultdict(list)
         self._title_artists: dict[str, list[str]] = defaultdict(list)
         for artist, title in self._by_name:
@@ -432,11 +435,16 @@ class PlayMatcher:
             elif not _OTHER_RECORDING.search(spelled[artist, album]) and (
                     len(repeated) >= 2 and 2 * len(repeated) >= len(titles) or titles == repeated == {album}):
                 self._repeating_albums.add((artist, album))
+        self._heard_titles = defaultdict(list)
         for play, following in zip(plays, plays[1:]):
             album = artist_key(play.artist), album_key(play.album)
             heard = following.timestamp - play.timestamp
-            if album in self._repeating_albums and 0 < heard <= SESSION_GAP_SECONDS:
+            if not 0 < heard <= SESSION_GAP_SECONDS:
+                continue
+            if album in self._repeating_albums:
                 self._heard_lengths[(*album, title_key(play.title))].append(heard)
+            if title_key(play.title) not in self._titles.get(album[0], ()):
+                self._heard_titles[album[0], title_key(play.title)].append(heard)
 
     def _heard_as_long(self, sent: tuple[str, str, str], song: LocalSong) -> bool:
         """Whether some play lasted as long as the song. Unknown lengths say nothing against it."""
@@ -487,6 +495,28 @@ class PlayMatcher:
                          if album in self._album_keys[song.id] and not self._is_other_recording(song))
         songs = [found[song_id] for song_id in sorted(found)]
         return songs if len(self._distinct(songs)) == 1 else []
+
+    def _inside_and_as_long(self, play: Play) -> list[LocalSong]:
+        """The artist's one song whose title is inside this one, or holds it, when the plays lasted as long as it:
+        no album vouches, so the length must."""
+        if _OTHER_RECORDING.search(play.title):
+            return []
+        artist, wanted = artist_key(play.artist), title_key(play.title)
+        heard = self._heard_titles.get((artist, wanted), ())
+        found: dict[int, LocalSong] = {}
+        for name in (artist, *self._other_names.get(artist, ())):
+            for held in self._titles.get(name, ()):
+                short, long = sorted((wanted, held), key=len)
+                if len(short) >= LOOSE_TITLE_LENGTH and " " in short and f" {short} " in f" {long} ":
+                    found.update((song.id, song) for song in self._by_name[name, held]
+                                 if not self._is_other_recording(song))
+        songs = [found[song_id] for song_id in sorted(found)]
+        if len({_song_title_key(song) for song in songs}) != 1 or len(heard) < HEARD_PLAYS:
+            return []
+        # Several copies of that one title (an album's and a loose one): those as long as the plays.
+        songs = [song for song in songs if song.duration and 2 * sum(
+            abs(song.duration - length) <= HEARD_LENGTH_SECONDS for length in heard) >= len(heard)]
+        return self._distinct(songs)
 
     def _with_rewritten_title(self, artist: str, title: str) -> list[LocalSong]:
         """The artist's songs whose title this is with a number, the artist or another script beside it, or cut off."""
@@ -735,6 +765,12 @@ class PlayMatcher:
                                             or self._with_rewritten_title(play.artist, play.title))
             if match.evidence == "not_in_library" and play.album:
                 match, left = self._match_named(play, self._alike_on_album(play))
+            if match.evidence == "not_in_library":
+                as_long = self._inside_and_as_long(play)
+                if len(as_long) == 1:
+                    return self._placed(as_long[0], "title_length", as_long), []
+                if as_long:
+                    return self._unplaced("ambiguous", as_long), []
             if match.evidence == "not_in_library" and play.album:
                 # A soundtrack, a classical album or a collection: the library credits someone else for the song.
                 on_album = self._on_albums.get((album_key(play.album), title_key(play.title)), [])

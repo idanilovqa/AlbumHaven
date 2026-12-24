@@ -201,3 +201,21 @@ def test_moving_files_is_the_owners_alone_and_the_older_album_move_stays_unavail
     assert allowed(member_owner, "library.files.move", surface) is (surface in {"desktop", "private_web"})
     # The older album move tool (Move to Library or Hoard) is not complete: refused on its own, even to the owner.
     assert not allowed(owner, "library.albums.move", surface)
+
+
+@pytest.mark.parametrize("roles", [["viewer"], ["musician", "admin"]])
+@pytest.mark.parametrize("surface", ["desktop", "private_web"])
+def test_a_move_grant_stored_for_a_member_without_the_owner_role_moves_nothing(roles, surface):
+    from dataclasses import replace
+
+    member = actor_for(*roles)
+    member = replace(member, capability_grants=member.capability_grants + (
+        CapabilityGrant("capability.move", "library", 23), CapabilityGrant("library.files.move", "library", 23)))
+    for action in ("library.files.move", "capability.move"):
+        assert not allowed(member, action, surface)
+    # What the grant unlocked beside moving stays as its other grants decide.
+    assert allowed(member, "library.browse.read", surface)
+    # The Owner role held for another library does not count for this one.
+    elsewhere = replace(member, capability_grants=member.capability_grants + tuple(
+        CapabilityGrant(key, "library", 24) for key in capability_keys_for_roles(["owner"])))
+    assert not allowed(elsewhere, "library.files.move", surface)

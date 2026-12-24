@@ -13,6 +13,7 @@ from music_app.routes.musicbrainz_corrections_asgi import (
     project_correction_into_problematic_detail,
     project_correction_problems_into_problematic_files,
 )
+from music_app.services.capabilities import capability_keys_for_roles
 from music_app.services.private_route_boundary import private_action_for_route
 from tests.py.asgi_testing import collect_route_paths
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with, app_for
@@ -533,9 +534,10 @@ def test_non_owners_and_failures_leave_problematic_files_unchanged():
 
 
 def mover():
-    # On the web, moving files takes the administrator capability besides Move (capability presets).
-    return actor_with("library.problems.read", "library.metadata_matches.review", "library.files.move",
-                      "capability.admin")
+    # Moving files takes the Owner role itself (a Move grant without it moves nothing) and, on the web, the
+    # administrator capability besides (capability presets).
+    return actor_with(*capability_keys_for_roles(["owner"]), "library.problems.read",
+                      "library.metadata_matches.review", "library.files.move", "capability.admin")
 
 
 @pytest.fixture()
@@ -707,7 +709,8 @@ def test_approving_a_split_needs_the_move_capability_and_nothing_is_decided_with
 def test_approving_a_cue_sheet_needs_the_write_files_capability(field):
     corrections = Corrections()
     row = {**SPLIT, "field": field, "current_value": "Harbor Lights.flac"}
-    status, _payload = request(app(mover(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
+    # A reviewer who may not write files (who may move them holds the Owner role, and so may write them).
+    status, _payload = request(app(owner(), corrections), "POST", "/api/musicbrainz/corrections/rows/approve",
                                json_body={"section": "review", "rows": [row]})
     assert status == 403 and corrections.calls == []
 

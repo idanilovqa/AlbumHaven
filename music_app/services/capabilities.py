@@ -160,6 +160,16 @@ def grant_keys_for_action(action: str) -> frozenset[str]:
     return frozenset(keys)
 
 
+def role_grants_required_for_action(action: str) -> frozenset[str]:
+    """Every grant of the role an action comes with alone, or none: a grant of the action's own, stored for a
+    member without that role, authorizes nothing."""
+    names = action_capabilities(action)
+    return frozenset().union(*(
+        effective_capability_keys(ROLE_PRESETS[role])
+        for key, (role, _refusal, _reason) in PRESET_ONLY_CAPABILITIES.items()
+        if key.removeprefix("capability.") in names))
+
+
 def action_capabilities(action: str) -> frozenset[str]:
     """Classify actions for client ceilings, including direct coarse-key queries."""
     action = CAPABILITY_ALIASES.get(action, action)

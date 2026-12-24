@@ -1020,7 +1020,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     for row in rows:
         kept = row.pop("kept")
         if row["field"] in ALBUM_OWN_FIELDS:
-            row["mode"] = "auto" if certain and not kept else "review"
+            # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier.
+            row["mode"] = "auto" if certain and not review_whole and not kept else "review"
         else:
             row["mode"] = "auto" if row["kind"] in automatic and not review_whole and not kept else "review"
     # Review whole names what waits: an album with nothing waiting is never listed as needing it. An original year

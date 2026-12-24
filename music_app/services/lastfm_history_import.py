@@ -48,8 +48,10 @@ def request_history_import(config: Any, account_id: int, library_id: int, userna
     enqueue(config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
 
 
-def resume_history_import(config: Any, account_id: int) -> None:
-    """Last.fm was connected again: an account that imported before is refreshed again (one read by key)."""
+def resume_after_connecting(config: Any, account_id: int) -> None:
+    """Last.fm was connected again: an account that imported before is refreshed again (one read by key), and
+    love changes that waited for a connection are sent."""
+    from music_app.services.lastfm_love_sync import request_love_send
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import database_url, enqueue
 
@@ -57,6 +59,7 @@ def resume_history_import(config: Any, account_id: int) -> None:
         known = store.load_state(connection, account_id) is not None
     if known:
         enqueue(config, IMPORT_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
+    request_love_send(config, account_id)
 
 
 def history_import_status(config: Any, account_id: int) -> dict[str, object]:

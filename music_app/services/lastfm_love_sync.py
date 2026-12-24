@@ -123,7 +123,7 @@ def forget_love_changes(config: Any, account_id: int) -> None:
 
 def run_love_send_job(context) -> None:
     """Sends the account's waiting love changes. One Last.fm could not take right now stays and is sent again
-    later; one it refuses is dropped."""
+    later; one it refuses is dropped. When it refuses the account itself, all wait for the next connection."""
     from music_app.services.postgres_connections import leased_connection
     from music_app.worker import DATABASE_WORKLOAD, database_url
 
@@ -144,13 +144,17 @@ def run_love_send_job(context) -> None:
                                 loved=change["loved"])
             except LastfmError as error:
                 context.logger.warning("Last.fm did not take a love change of account %s: %s", account_id, error)
-                if error.retryable:
-                    waiting = True
+                if error.retryable or error.reauthentication_required:
+                    waiting = error.retryable
                     connection.execute("update integration.lastfm_love_changes set last_error = %s where id = %s",
                                        (str(error)[:500], change["id"]))
                 else:
-                    connection.execute("delete from integration.lastfm_love_changes where id = %s", (change["id"],))
+                    connection.execute(
+                        "delete from integration.lastfm_love_changes where id = %s and requested_at = %s",
+                        (change["id"], change["requested_at"]))
                 connection.commit()
+                if error.reauthentication_required:
+                    return
                 continue
             # What was sent is what Last.fm now has, so the next read of its loves reports no change.
             if change["loved"]:

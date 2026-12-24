@@ -792,7 +792,7 @@ def queued_scrobble_route(app, monkeypatch):
     monkeypatch.setattr(routes, "lastfm_api_enabled", lambda _config: True)
     monkeypatch.setitem(app.config, "ALBUM_HAVEN_APP_DATABASE_URL", "postgresql://isolated.invalid/lastfm-routes")
     # The history import's resume is one read by key outside this ledger; its Postgres test covers it.
-    monkeypatch.setattr(routes, "resume_history_import", lambda _config, _account_id: None)
+    monkeypatch.setattr(routes, "resume_after_connecting", lambda _config, _account_id: None)
     monkeypatch.setattr(lastfm_retry, "_REQUESTS", {})
     monkeypatch.setattr(lastfm_retry, "_SUBMISSIONS", {})
     provider_methods = []
@@ -1200,7 +1200,7 @@ def test_asgi_lastfm_settings_authenticates_and_saves_session(app, monkeypatch, 
     retry_calls: list[object] = []
     monkeypatch.setattr(asgi_routes, "lastfm_api_enabled", lambda config: True)
     resumed: list[object] = []
-    monkeypatch.setattr(asgi_routes, "resume_history_import", lambda config, account_id: resumed.append(account_id))
+    monkeypatch.setattr(asgi_routes, "resume_after_connecting", lambda config, account_id: resumed.append(account_id))
     monkeypatch.setattr(
         asgi_routes,
         "request_lastfm_reconnect_retry",

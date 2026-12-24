@@ -241,15 +241,16 @@ def test_a_long_first_import_is_read_in_parts_that_give_the_lane_back(library, m
 
 
 def test_connecting_again_refreshes_only_an_account_that_imported_before(library):
-    history.resume_history_import(library.config, library.account_id)
-    assert library.queued == []
+    history.resume_after_connecting(library.config, library.account_id)
+    # Love changes that waited for a connection are sent either way.
+    assert [kind for kind, _options in library.queued] == ["lastfm.love_send"]
 
     _start(library)
     library.queued.clear()
-    history.resume_history_import(library.config, library.account_id)
+    history.resume_after_connecting(library.config, library.account_id)
 
     assert [(kind, options["dedupe_key"]) for kind, options in library.queued] == [
-        ("lastfm.history_import", str(library.account_id))]
+        ("lastfm.history_import", str(library.account_id)), ("lastfm.love_send", str(library.account_id))]
 
 
 def test_an_account_last_fm_refuses_stops_until_it_connects_again(library):
@@ -502,3 +503,11 @@ def test_a_love_that_cannot_be_sent_waits_and_an_unconnected_account_sends_nothi
     library.queued.clear()
     send()
     assert _waiting(library) == [] and library.queued == []
+
+    # When Last.fm refuses the account itself, the change waits for the next connection.
+    _love(library, path, "off")
+    monkeypatch.setattr(lastfm_love_sync, "set_lastfm_love", lambda _config, **_love: (_ for _ in ()).throw(
+        LastfmError("Invalid session key.", reauthentication_required=True)))
+    library.queued.clear()
+    send()
+    assert _waiting(library) == [("Northern Lights", "Overture", False)] and library.queued == []

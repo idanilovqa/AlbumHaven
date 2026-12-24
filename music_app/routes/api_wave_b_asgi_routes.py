@@ -59,7 +59,7 @@ from music_app.services.lastfm import (
     update_now_playing,
 )
 from music_app.services.lastfm_history_import import (
-    history_import_status, request_history_import, resume_history_import,
+    history_import_status, request_history_import, resume_after_connecting,
 )
 from music_app.services.lastfm_love_sync import forget_love_changes
 from music_app.services.lastfm_listen_sync import has_heard_scrobble_threshold
@@ -836,7 +836,7 @@ async def utilities_lastfm_settings(request: Request) -> JSONResponse:
         raise
 
     await run_in_threadpool(request_lastfm_reconnect_retry, history_scope.account_id, config=config)
-    await run_in_threadpool(resume_history_import, config, history_scope.account_id)
+    await run_in_threadpool(resume_after_connecting, config, history_scope.account_id)
     return JSONResponse({"ok": True, "integration": await run_in_threadpool(_enrich_lastfm_status, config, integration, **owner)})
 
 

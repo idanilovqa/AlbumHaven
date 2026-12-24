@@ -31472,7 +31472,7 @@
         ],
         "sessions": [
           "worker storageState reused, no login/logout",
-          "Last.fm provider session created (or reused) for the worker account; never disconnected",
+          "Last.fm provider session created (or reused) for the worker account; disconnected in the case's finally (disconnectLastfmAfterTest), so the worker-account reset puts the settings, the session and the listens back",
           "playbackClaimRelease pauses only if the player still shows Pause after the queue (tests/e2e/support/baseFixtures.js:550-553; globalPlayerActions.js:398-407), DELETE /playback/state releases the claim"
         ],
         "providers": [
@@ -31673,6 +31673,8 @@
     },
     "workerAccountReset": [
       "app.playback_last_played",
+      "integration.lastfm_settings",
+      "integration.lastfm_sessions",
       "integration.listen_history"
     ]
   },

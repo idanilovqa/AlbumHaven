@@ -110,25 +110,35 @@ function formatLeftTargetMet(rows, maxima) {
       const status = `${worst.performanceStatus === 'hard-fail' ? 'HARD FAIL' : 'GRACE USED'}${attempts > 1 ? ` (${attempts} attempts)` : ''}`;
       return `| ${worst.metricId} | ${ms(worst.actual)} | ${status} | ${ms(worst.targetMaximum)} | ${ms(worst.hardCeiling)} | `
         + `${!known ? 'not recorded' : known.values[lastRun] === undefined ? 'not counted' : ms(known.values[lastRun])} | `
-        + `${known ? ms(known.maximumMs) : 'not recorded'} |`;
+        + `${known?.maximumMs == null ? 'not recorded' : ms(known.maximumMs)} |`;
     }),
   ].join('\n')}\n`;
 }
 
 // resultsByRun: { runId: [{ metricId, actual }] } in the order the runs were given. A rule's excludedRuns leaves a
-// measure's values from those runs out (a known regression period).
+// measure's values from those runs out (a known regression period). A rule's methodChanges names the runs from
+// before a measure was taken another way: their values are kept beside the measure (valuesBeforeMethodChange) and
+// count for nothing, so the measure starts a new history and has no maximum until a later run records one.
 function maximaFromRuns(resultsByRun, rules) {
   const measures = {};
+  const before = {};
   for (const [run, results] of Object.entries(resultsByRun)) {
     for (const { metricId, actual } of results) {
       if (rules.excludedRuns?.[metricId]?.runs.includes(run)) continue;
-      const values = (measures[metricId] ||= {});
+      const values = rules.methodChanges?.[metricId]?.runsBefore.includes(run)
+        ? (before[metricId] ||= {})
+        : (measures[metricId] ||= {});
       values[run] = Math.max(values[run] ?? 0, round(actual));
     }
   }
-  return Object.fromEntries(Object.keys(measures).sort().map((metricId) => [metricId, {
-    values: measures[metricId], maximumMs: Math.max(...Object.values(measures[metricId])),
-  }]));
+  return Object.fromEntries([...new Set([...Object.keys(measures), ...Object.keys(before)])].sort().map((metricId) => {
+    const values = measures[metricId] || {};
+    return [metricId, {
+      values,
+      maximumMs: Object.keys(values).length ? Math.max(...Object.values(values)) : null,
+      ...(before[metricId] ? { valuesBeforeMethodChange: before[metricId] } : {}),
+    }];
+  }));
 }
 
 // byteResultsByRun: { runId: [{ report, key, actual }] }. A byte measure is named after its benchmark, which the
@@ -187,7 +197,11 @@ function unjudged(metricId, measure, rules) {
   if (rules.exceptions?.[metricId]) return rules.exceptions[metricId].reason;
   if (rules.heldFromLowering?.ids.includes(metricId)) return rules.heldFromLowering.reason;
   const runs = Object.keys(measure.values).length;
-  return runs < rules.minimumRuns ? `${runs} recorded runs, under ${rules.minimumRuns}` : null;
+  if (runs >= rules.minimumRuns) return null;
+  const changed = rules.methodChanges?.[metricId];
+  return changed
+    ? `${runs} recorded runs since its measuring method changed, under ${rules.minimumRuns}: ${changed.reason}`
+    : `${runs} recorded runs, under ${rules.minimumRuns}`;
 }
 
 // Every "ci" ceiling above its limit, widest first.

@@ -20,6 +20,36 @@ test('a run counts by its slowest passing value, and an excluded run does not co
   });
 });
 
+test('a measure taken another way starts a new history: the runs before are kept beside it and count for nothing', () => {
+  const rules = {
+    ...RULES,
+    methodChanges: { 'a.jumpMs': { runsBefore: ['1', '2'], reason: 'its clock ended on a 100 and 250 ms retry step (143-150, 175-219, 420-453 ms)' } },
+  };
+  const results = (jumpMs) => [{ metricId: 'a.jumpMs', actual: jumpMs }, { metricId: 'a.openMs', actual: 100 }];
+  const before = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145) }, rules);
+  assert.deepEqual(before['a.jumpMs'], { values: {}, maximumMs: null, valuesBeforeMethodChange: { 1: 420.2, 2: 145 } });
+  assert.deepEqual(before['a.openMs'], { values: { 1: 100, 2: 100 }, maximumMs: 100 });
+
+  // No maximum yet: the rule neither judges nor lowers the measure, whatever its ceiling.
+  const contract = { 'a.jumpMs': budget(2000), 'a.openMs': budget(150) };
+  assert.match(
+    recorded.unjudged('a.jumpMs', before['a.jumpMs'], rules),
+    /^0 recorded runs since its measuring method changed, under 2: its clock ended on a 100 and 250 ms retry step/u,
+  );
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: before }, rules), []);
+  assert.deepEqual(recorded.leaveOneOut({ measures: before }, rules).failures, []);
+
+  // One later run is still under the minimum; with two the new values alone make the limit, and the old 420 does not.
+  const one = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160) }, rules);
+  assert.deepEqual(one['a.jumpMs'], { values: { 3: 160 }, maximumMs: 160, valuesBeforeMethodChange: { 1: 420.2, 2: 145 } });
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: one }, rules), []);
+  const two = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160), 4: results(170.5) }, rules);
+  assert.equal(recorded.unjudged('a.jumpMs', two['a.jumpMs'], rules), null);
+  assert.deepEqual(recorded.ceilingErrors(contract, { measures: two }, rules), [
+    'a.jumpMs: ceiling 2000 ms is above 256 ms (recorded maximum 170.5 ms, margin 1.5, room 50 ms)',
+  ]);
+});
+
 test('a ceiling may be the margin times the recorded maximum, and at least the minimum room above it', () => {
   assert.equal(recorded.allowedCeilingMs(1000, RULES), 1500);
   assert.equal(recorded.allowedCeilingMs(11, RULES), 61);
@@ -87,8 +117,13 @@ test('no checked-in "ci" ceiling is above its limit over the recorded maximum', 
   const rules = readJson(recorded.RULES_PATH);
   const contract = timesContract.loadPerformanceTimesContract();
   assert.deepEqual(Object.keys(maxima.measures).filter((metricId) => !contract[metricId]), []);
-  for (const metricId of [...Object.keys(rules.exceptions), ...Object.keys(rules.excludedRuns)]) {
+  for (const metricId of [...Object.keys(rules.exceptions), ...Object.keys(rules.excludedRuns), ...Object.keys(rules.methodChanges)]) {
     assert.ok(contract[metricId], `${metricId} of the rules file is not a measure of the contract`);
+  }
+  // A run named as from before a method change is a recorded run, and its values are not in the measure's history.
+  for (const [metricId, { runsBefore }] of Object.entries(rules.methodChanges)) {
+    assert.deepEqual(runsBefore.filter((run) => !maxima.runs.includes(run)), [], metricId);
+    assert.deepEqual(runsBefore.filter((run) => run in maxima.measures[metricId].values), [], metricId);
   }
   assert.deepEqual(recorded.ceilingErrors(contract, maxima, rules), []);
 });

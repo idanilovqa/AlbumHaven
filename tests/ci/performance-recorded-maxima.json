@@ -937,7 +937,9 @@
    "maximumMs": 362.3
   },
   "edit-tags-post-edit.albumDetailsShellMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 69.3,
     "51051191244": 62,
     "51074597324": 57.6,
@@ -951,11 +953,12 @@
     "51547718423": 44.8,
     "51578675529": 60.3,
     "51612935831": 43.4
-   },
-   "maximumMs": 83
+   }
   },
   "edit-tags-post-edit.artistJumpAlignedMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 420,
     "51051191244": 419.7,
     "51074597324": 422.9,
@@ -969,11 +972,12 @@
     "51547718423": 219,
     "51578675529": 452.5,
     "51612935831": 145.8
-   },
-   "maximumMs": 452.5
+   }
   },
   "edit-tags-post-edit.rootContinuationCommittedMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 40.5,
     "51051191244": 39.8,
     "51074597324": 42,
@@ -987,8 +991,7 @@
     "51547718423": 35.2,
     "51578675529": 32.4,
     "51612935831": 22.8
-   },
-   "maximumMs": 42
+   }
   },
   "edit-tags-post-edit.searchGalleryReadyMs": {
    "values": {
@@ -1009,7 +1012,9 @@
    "maximumMs": 596.2
   },
   "edit-tags-post-edit.tagEditorOpenMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 159,
     "51051191244": 248.7,
     "51074597324": 199.4,
@@ -1023,8 +1028,7 @@
     "51547718423": 267.2,
     "51578675529": 165.8,
     "51612935831": 203.4
-   },
-   "maximumMs": 267.2
+   }
   },
   "edit-tags-post-edit.treeGalleryReadyMs": {
    "values": {

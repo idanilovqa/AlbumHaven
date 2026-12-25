@@ -44,7 +44,7 @@ def edition_placement(releases: Sequence[Mapping[str, object]], *, release_mbid:
     """The placement of the own songs of ``release_mbid``, one of its group's ``releases``, and the album's places
     (disc, track) that hold them, by ``pairing`` (the decision's track_pairing). ``disc_position``: the album is that
     one disc of the release, and its files are paired with that disc."""
-    matched = next((release for release in releases if release["release_mbid"] == release_mbid), None)
+    matched = _listed(releases, release_mbid)
     plain = plain_edition(releases)
     return _placement(matched, plain, disc_position, pairing) if matched and plain else (None, [])
 
@@ -73,13 +73,17 @@ def settled_placement(releases: Sequence[Mapping[str, object]], *, release_mbid:
                       pairing: Sequence[Mapping[str, object]]) -> tuple[str | None, list[Place]] | None:
     """``edition_placement`` from releases stored without their dates: None where it depends on which release that
     names no edition came first, or where the matched release is not listed."""
-    matched = next((release for release in releases if release["release_mbid"] == release_mbid), None)
+    matched = _listed(releases, release_mbid)
     if not matched:
         return None
     answers = [_placement(matched, release, disc_position, pairing) for release in releases if plain_edition([release])]
     if not answers:
         return None, []
     return answers[0] if all(answer == answers[0] for answer in answers) else None
+
+
+def _listed(releases: Iterable[Mapping[str, object]], release_mbid: object) -> Mapping[str, object] | None:
+    return next((release for release in releases if release["release_mbid"] == release_mbid and release["tracks"]), None)
 
 
 def _songs(release: Mapping[str, object]) -> list[tuple[Place, object, object]]:

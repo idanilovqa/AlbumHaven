@@ -93,12 +93,14 @@ def test_an_album_of_the_bonus_disc_alone_has_no_main_list_to_follow():
     [],
     # Only editions are listed: nothing says which songs the album had.
     [_release("deluxe", [*MAIN, "Night Ferry"], title="Quiet Harbour (Deluxe Edition)")],
-    # The matched release is not among those listed.
+    # The matched release is not among those listed, or is listed without its songs.
     [PLAIN],
+    [PLAIN, _release("deluxe")],
 ])
 def test_nothing_is_guessed(releases):
     files = _files(_release("deluxe", [*MAIN, "Night Ferry"]))
     assert edition_placement(releases, release_mbid="deluxe", disc_position=None, pairing=files) == (None, [])
+    assert settled_placement(releases, release_mbid="deluxe", disc_position=None, pairing=files) in (None, (None, []))
 
 
 def test_an_album_with_no_paired_file_is_not_judged():

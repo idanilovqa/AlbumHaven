@@ -880,6 +880,8 @@ async function useSyntheticPerformanceReportFixture({ page, performanceReport },
 }
 
 export const test = base.extend({
+  // A performance case times what the page does; an image body read for every response would run inside its clocks.
+  coverImageEvidence: ['on-demand', { option: true }],
   performanceQuarantine: [async ({}, use, testInfo) => {
     const quarantined = findQuarantinedCase(testInfo);
     testInfo.skip(Boolean(quarantined), quarantined ? describeQuarantine(quarantined) : '');

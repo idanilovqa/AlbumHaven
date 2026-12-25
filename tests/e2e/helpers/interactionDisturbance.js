@@ -64,7 +64,8 @@ export function interactionDisturbance({ seen, startedAtMs, endedAtMs, bodyReads
 
 // The forced garbage collections of one test and the clocks timed around them. Kept in the test's own process and
 // written with its report (rawMetrics.clockDisturbances); nothing here is judged, and noting takes no page call.
-const disturbances = { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [] };
+const noImageResponses = () => ({ seen: 0, bodiesRead: 0, bodyReadMs: 0 });
+const disturbances = { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses() };
 // A test without a performance report never drains its list: it is kept short instead of growing with the run.
 const KEPT_NOTES = 2000;
 const keep = (list, note) => {
@@ -102,13 +103,25 @@ export function noteTimingCheckpoint(key, timingMs) {
   });
 }
 
+// The image responses the cover-lookup actions saw, and the bodies of them the test read over the protocol.
+export function noteImageResponseSeen() {
+  disturbances.imageResponses.seen += 1;
+}
+
+export function noteImageBodyRead(durationMs) {
+  disturbances.imageResponses.bodiesRead += 1;
+  disturbances.imageResponses.bodyReadMs = round(disturbances.imageResponses.bodyReadMs + durationMs);
+}
+
 export function resetClockDisturbances() {
-  Object.assign(disturbances, { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [] });
+  Object.assign(disturbances, {
+    lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses(),
+  });
 }
 
 // The test's list, for its report; the next test starts empty.
 export function drainClockDisturbances() {
-  const { forcedCollections, clocks, checkpoints } = disturbances;
+  const { forcedCollections, clocks, checkpoints, imageResponses } = disturbances;
   resetClockDisturbances();
-  return { forcedCollections, clocks, checkpoints };
+  return { forcedCollections, clocks, checkpoints, imageResponses };
 }

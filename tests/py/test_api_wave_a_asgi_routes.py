@@ -4351,6 +4351,34 @@ def test_completed_save_without_a_fold_decision_answers_with_its_committed_folds
     assert answer(asked, completed) == completed
 
 
+def test_the_steps_after_a_save_task_are_timed_in_the_answer_and_in_one_log_line():
+    """The save task logs its line when it completes; what the request still does then must not hide."""
+    from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services.edit_tag_timings import EditTagTimingRecorder
+    from music_app.services.save_tasks import create_save_task, update_save_task
+
+    task_id = create_save_task("edit-tags")
+    recorder = EditTagTimingRecorder(task_id)
+    recorder.record("postgres_commit", 4.25)
+    update_save_task(task_id, status="completed", _timing_recorder=recorder)
+    lines: list[str] = []
+    logger = SimpleNamespace(info=lambda message, *values: lines.append(message % values))
+    completed = {"ok": True, "save_task_id": task_id, "save_task_status": "completed"}
+
+    answer = asgi_routes._with_response_step_timings(
+        completed, {"problematic_origin_album": 1.5, "committed_folds": 2.0}, total_ms=30.0, logger=logger)
+
+    assert answer["phase_timings_ms"] == {
+        "postgres_commit": 4.25, "problematic_origin_album": 1.5, "committed_folds": 2.0}
+    assert lines == ["Edit Tags save response timings request_ms=30.00"
+                     " phases={'problematic_origin_album': 1.5, 'committed_folds': 2.0}"]
+
+    # A refused or unfinished save has no such steps.
+    refused = ({"ok": False, "error": "no"}, 409)
+    assert asgi_routes._with_response_step_timings(refused, {}, total_ms=1.0, logger=logger) is refused
+    assert len(lines) == 1
+
+
 def test_postgres_exception_edit_state_hydrates_requested_paths_without_replacing_full_runtime_cache(
     app, asgi_app, monkeypatch
 ):

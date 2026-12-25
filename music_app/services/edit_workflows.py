@@ -767,6 +767,7 @@ def _handle_edit_tags_request_after_reservation(
 ) -> JsonDict | tuple[JsonDict, int]:
     from music_app.services.edit_tags_album_rating import parse_album_rating
 
+    validation_started = perf_counter()
     st = get_state()
     if validate_proposals is not None:
         try:
@@ -937,6 +938,7 @@ def _handle_edit_tags_request_after_reservation(
     from music_app.services.edit_tags_rating_choice import without_unsaved
 
     rating_choice = None
+    rating_question_started = perf_counter()
     if check_rating_choice is not None:
         from music_app.services.rating_choice import RatingChoiceRequired
 
@@ -944,6 +946,7 @@ def _handle_edit_tags_request_after_reservation(
             rating_choice = check_rating_choice(updates)
         except RatingChoiceRequired as exc:
             return {"ok": False, **exc.payload}, 409
+    rating_question_ms = (perf_counter() - rating_question_started) * 1000.0
     tag_edit_intent_id = ""
     intent_prepare_ms = 0.0
     if prepare_tag_edit_intent is not None:
@@ -1202,6 +1205,8 @@ def _handle_edit_tags_request_after_reservation(
         for phase, elapsed_ms in (request_phases_ms or {}).items():
             timing_recorder.record(phase, elapsed_ms)
         timing_recorder.record("reservation_wait", reservation_wait_ms)
+        timing_recorder.record("edit_validation", (rating_question_started - validation_started) * 1000.0)
+        timing_recorder.record("rating_question", rating_question_ms)
         timing_recorder.record("intent_prepare", intent_prepare_ms)
         timing_recorder.record("media_writes", media_writes_ms)
         timing_recorder.record(

@@ -2855,7 +2855,10 @@ class PostgresScanCacheAdapter:
                     inherited_destination_ids.add(int(result["destination_album_id"]))
             for rebind in cover_lookup_rebinds:
                 connection.execute(_rebind_cover_lookup_tasks_after_structural_edit_sql(), rebind)
-            retire_vacated_local_albums(connection, vacated_album_moves)
+            # Every move is given, as an album's tracks may have gone to several; none is, where no group emptied an
+            # album. A group whose tracks leave for Loose Tracks does not say whether it did.
+            if any(result.get("retired_album_keys") or "retained_album_membership" in result for result in results):
+                retire_vacated_local_albums(connection, vacated_album_moves)
             affected_ids = source_ids | {int(result[field]) for result in results
                 for field in ("source_album_id", "destination_album_id") if result.get(field)}
             selected_paths = {str(Path(value)) for path in changed_paths
@@ -3372,19 +3375,19 @@ class PostgresScanCacheAdapter:
                 if rebuild_relation_projection
                 else None
             )
-            if source_album_id and source_album_id != destination_album_id:
-                # Tracks joined another album: the row they emptied goes, unless it holds a user decision; its
-                # ratings and artist identity move with the tracks first (the scan's rule, in this transaction).
-                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
-                # every destination is known (a split carries nothing).
-                if vacated_album_moves is None:
-                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
-                else:
-                    vacated_album_moves.append((source_album_id, destination_album_id))
             retired_album_keys = _retired_album_keys(connection, {
                 **{album_id: str(merged["redundant_album_key"]) for album_id, merged in merged_albums.items()},
                 **({source_album_id: source_album_key} if source_album_id != destination_album_id else {}),
             })
+            if source_album_id and source_album_id != destination_album_id:
+                # Tracks joined another album: the row they emptied goes; its ratings and artist identity move with
+                # the tracks first (the scan's rule, in this transaction). An album that keeps a track costs nothing.
+                # A multi-group save retires after its last group, once the Cover Look Up cards moved on and
+                # every destination is known (a split carries nothing).
+                if vacated_album_moves is not None:
+                    vacated_album_moves.append((source_album_id, destination_album_id))
+                elif source_album_key in retired_album_keys:
+                    retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:

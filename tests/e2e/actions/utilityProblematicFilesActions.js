@@ -677,6 +677,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     const fileTypes = await this.utilityProblematicFilesTab.detailFileTypeChips.allTextContents();
     // parity-check: allow-read-only-measurement-evaluate -- expose the server summary count with the selected detail
     const issueCount = await this.utilityProblematicFilesTab.page.evaluate(() => (
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       typeof getSelectedProblematicAlbum === 'function'
         ? Number(getSelectedProblematicAlbum()?.issue_count)
         : Number.NaN
@@ -851,6 +852,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       if (expected.key && activeKey !== expected.key) {
         return false;
       }
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       const selectedAlbum = typeof getSelectedProblematicAlbum === 'function'
         ? getSelectedProblematicAlbum()
         : null;
@@ -1602,6 +1604,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
             .some(row => row.getAttribute('data-problematic-album-key') === selectedKey),
           detailMutation: mutations.some(mutation => ['childList', 'characterData'].includes(mutation.type)
             && (detail === mutation.target || detail?.contains(mutation.target))),
+          // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
           runtimeKey: String(typeof getSelectedProblematicAlbum === 'function'
             ? getSelectedProblematicAlbum()?.key || '' : ''),
           detailTitle: String(detail?.querySelector(selectors.detailTitleSelector)?.textContent || '').trim(),

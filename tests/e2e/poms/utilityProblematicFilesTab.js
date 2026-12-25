@@ -431,6 +431,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     })));
     // parity-check: allow-read-only-measurement-evaluate -- the selected entry's payload as the server sent it
     const payload = await this.page.evaluate(() => {
+      // Not a pure read: this calls the app's own selection getter, which may fill the app's memo earlier than the app would.
       const album = typeof getSelectedProblematicAlbum === 'function' ? getSelectedProblematicAlbum() : null;
       return { hasAlbumFolders: Boolean(album && 'album_folders' in album),
         hasDuplicateFolders: Boolean(album && 'duplicate_folders' in album), allowed: album?.allowed_actions || {} };

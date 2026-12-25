@@ -102,7 +102,9 @@ async function runTest({ failed, body = async () => {}, timeout = 0, steps = fal
       try {
         await body({ context, page, collector, logger });
       } catch (error) {
-        if (!failed) throw error;
+        // A failing stand-in test swallows what its body throws, as the test under it failed; never an assertion
+        // of this file, which would then be unable to fail.
+        if (!failed || error instanceof assert.AssertionError) throw error;
       }
       if (failed) {
         testInfo.status = 'failed';
@@ -155,7 +157,18 @@ test('another tab of the test keeps its own log and screenshot, apart from the l
   assert.equal(attachments.get('tab-2-failure-screenshot.png'), `screenshot of ${ORIGIN}/artist/1`);
 });
 
+test('an assertion inside the body of a failing stand-in test fails the test that made it', async () => {
+  await assert.rejects(
+    runTest({ failed: true, body: async () => { assert.equal(1, 2, 'seeded'); } }),
+    (error) => error instanceof assert.AssertionError && error.message.startsWith('seeded'),
+  );
+  // What the body throws as the test's own failure is still the stand-in test's failure, not this file's.
+  const { attachments } = await runTest({ failed: true, body: async () => { throw new Error('the view never appeared'); } });
+  assert.ok(attachments.has('runtime-log.txt'));
+});
+
 test('the evidence stays bounded: 200 lines a tab, four other tabs, and a closed tab is not photographed', async () => {
+  const listeners = [];
   const { attachments } = await runTest({
     failed: true,
     body: async ({ context }) => {
@@ -164,10 +177,10 @@ test('the evidence stays bounded: 200 lines a tab, four other tabs, and a closed
       for (let line = 0; line < 250; line += 1) tabs[0].emit('console', consoleError(`line ${line}`));
       tabs[1].isClosed = () => true;
       tabs[5].emit('console', consoleError('past the limit'));
-      assert.equal(listenerCount(tabs[0]), 5);
-      assert.equal(listenerCount(tabs[5]), 0);
+      listeners.push(listenerCount(tabs[0]), listenerCount(tabs[5]));
     },
   });
+  assert.deepEqual(listeners, [5, 0], 'five listeners on a recorded tab, none on a tab past the limit');
   const logs = [...attachments.keys()].filter((name) => /^tab-\d-runtime-log\.txt$/.test(name)).sort();
   assert.deepEqual(logs, ['tab-2-runtime-log.txt', 'tab-3-runtime-log.txt', 'tab-4-runtime-log.txt', 'tab-5-runtime-log.txt']);
   const lines = attachments.get('tab-2-runtime-log.txt').split('\n').slice(1);
@@ -330,14 +343,16 @@ test('a failing test keeps its state-changing requests: time, method, status and
 });
 
 test('the request log is bounded on its own: 200 a tab, and console noise does not push a request out', async () => {
+  let listeners = null;
   const { attachments } = await runTest({
     failed: true,
     body: async ({ page }) => {
       page.emit('response', response('POST', 200, `${ORIGIN}/first`));
       for (let line = 0; line < 250; line += 1) page.emit('console', consoleError(`line ${line}`));
-      assert.equal(listenerCount(page), 5, 'no listener of its own');
+      listeners = listenerCount(page);
     },
   });
+  assert.equal(listeners, 5, 'no listener of its own');
   assert.match(attachments.get('requests.txt'), /POST 200 \/first$/);
   const many = await runTest({
     failed: true,

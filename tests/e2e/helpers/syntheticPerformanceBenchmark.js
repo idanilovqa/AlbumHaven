@@ -48,7 +48,8 @@ function defineBenchmark(benchmark) {
 }
 
 function formatMilliseconds(value) {
-  return Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
+  // A value that was never taken (null) is unavailable, not 0 ms.
+  return value !== null && Number.isFinite(Number(value)) ? `${Math.round(Number(value))} ms` : 'unavailable';
 }
 
 function formatBytes(value) {
@@ -481,6 +482,28 @@ export const ALL_ARTISTS_LOCAL_BENCHMARK = defineBenchmark({
       description: 'Opening one visible album details modal should stay inside the current warm real-data latency envelope.',
       observedBaseline: 400,
       observedRange: { min: 427, max: 1609 },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsShellMs',
+      checkpointKey: 'album-details-shell',
+      metricPath: 'albumDetailsShellMs',
+      units: 'ms',
+      description: 'The album details shell should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
+      maxAllowed: 800,
+    },
+    {
+      key: 'albumDetailsCoverMs',
+      checkpointKey: 'album-details-cover',
+      metricPath: 'albumDetailsCoverMs',
+      units: 'ms',
+      description: 'The album details decoded cover should be visible within its budget of the click that opens it.',
+      // Not recorded before this row existed.
+      observedBaseline: null,
+      observedRange: { min: null, max: null },
       maxAllowed: 800,
     },
     {

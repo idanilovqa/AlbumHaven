@@ -625,3 +625,23 @@ test('the Edit Tags post-edit case notes and reports the five values it judges h
     assert.ok(spec.slice(0, at).trimEnd().endsWith(note), `noted just before: ${judgement}`);
   }
 });
+
+// The All Artists case judged the Album Details shell and decoded cover under their contract budgets and handed the
+// outcomes to a report that only writes the benchmark's rows, so neither value was ever recorded.
+test('the All Artists benchmark writes the Album Details shell and cover it judges', async () => {
+  const path = require('node:path');
+  const { ALL_ARTISTS_LOCAL_BENCHMARK, evaluateAllArtistsLocalBenchmark, buildBenchmarkValidationPayload } = await import('../e2e/helpers/syntheticPerformanceBenchmark.js');
+  const rows = Object.fromEntries(ALL_ARTISTS_LOCAL_BENCHMARK.expectations.map((expectation) => [expectation.key, expectation]));
+  for (const [key, checkpointKey] of [['albumDetailsShellMs', 'album-details-shell'], ['albumDetailsCoverMs', 'album-details-cover']]) {
+    assert.equal(rows[key].metricId, `all-artists-local-managed-chrome.${key}`);
+    assert.equal(rows[key].checkpointKey, checkpointKey);
+    assert.equal(rows[key].metricPath, key);
+  }
+  const payload = buildBenchmarkValidationPayload(evaluateAllArtistsLocalBenchmark({ albumDetailsShellMs: 61, albumDetailsCoverMs: 240 }));
+  const written = Object.fromEntries(payload.results.map((row) => [row.metricId, row.actual]));
+  assert.equal(written['all-artists-local-managed-chrome.albumDetailsShellMs'], 61);
+  assert.equal(written['all-artists-local-managed-chrome.albumDetailsCoverMs'], 240);
+  const spec = fs.readFileSync(path.resolve(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'allArtistsResponsiveness.spec.js'), 'utf8');
+  assert.doesNotMatch(spec, /allArtistsLocalReport\.recordTerminalTimingOutcome/, 'no outcome is handed to a report that drops it');
+  assert.match(spec, /expectTimingBudget\(expect\.soft, timingMs, ALBUM_DETAILS_BUDGETS\[key\], label\);/, 'judged where it was');
+});

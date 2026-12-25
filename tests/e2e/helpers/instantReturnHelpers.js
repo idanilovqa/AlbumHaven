@@ -187,6 +187,34 @@ export function failedStaticRequests(page) {
   return failed;
 }
 
+// Empties the browser's own cache of files, as time or its size limit does; the copy's storage stays.
+export async function clearBrowserHttpCache(page) {
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send('Network.clearBrowserCache');
+  } finally {
+    await session.detach();
+  }
+}
+
+// The same-origin pictures [page] asks for from now on, by path: all of them, and those not answered yet.
+export function recordPictures(page) {
+  const pictures = new Map();
+  const ended = (request) => { if (pictures.has(request)) pictures.get(request).ended = true; };
+  page.on('request', (request) => {
+    if (request.resourceType() === 'image' && request.url().startsWith('http')) {
+      pictures.set(request, { path: new URL(request.url()).pathname, ended: false });
+    }
+  });
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  const paths = entries => [...new Set(entries.map(({ path }) => path))];
+  return {
+    asked: () => paths([...pictures.values()]),
+    waiting: () => paths([...pictures.values()].filter(entry => !entry.ended)),
+  };
+}
+
 // Records the page's Offline line from now on: each change of whether it shows and of its reason,
 // and the browser's `online` event, in order, with the page's clock. read() returns the record.
 export async function recordOfflineLine(page) {

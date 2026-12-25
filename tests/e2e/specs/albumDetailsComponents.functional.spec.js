@@ -280,9 +280,14 @@ test('FTC-ALBUM-DETAILS-019 keeps all persisted layouts on the shared compact Al
       // INT-040 (owner, 11-09): the album shows the chosen layout from its first frame, including while its
       // details load (a fresh document has none cached), never the previous layout.
       const layoutFrameObservation = await trackModalActions.trackModal.startAlbumDetailsLayoutFrameObservation();
-      await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
-      await trackModalActions.waitForReady();
-      const layoutFrames = await layoutFrameObservation.finish();
+      let layoutFrames;
+      try {
+        await galleryActions.clickAlbumDetailsByAlbumName(MULTI_DISC_ALBUM);
+        await trackModalActions.waitForReady();
+        layoutFrames = await layoutFrameObservation.finish();
+      } finally {
+        await layoutFrameObservation.stop();
+      }
       expect(layoutFrames.length, JSON.stringify(layoutFrames)).toBeGreaterThan(0);
       expect(layoutFrames.every((frame) => frame.startsWith(`${layout}|`)), JSON.stringify(layoutFrames)).toBe(true);
       await expect(trackModalActions.trackModal.coverImage).toHaveCSS('object-fit', 'fill');

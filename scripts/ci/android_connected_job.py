@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -169,22 +170,100 @@ def gradle(config: dict, run: dict) -> list[str]:
     return command
 
 
+# The lines a leg's logcat says about memory: a collector's pass or wait, an allocation that failed, the low
+# memory killer. A stalled or killed test is read against these first.
+COLLECTOR_LINE = re.compile(rb"\bGC\b|WaitForGc|OutOfMemoryError|lowmemorykiller|\blmkd\b")
+MONOTONIC_STAMP = ["-v", "threadtime", "-v", "monotonic", "-v", "usec"]
+WALL_STAMP = ["-v", "threadtime"]
+# device-logcat.txt stops growing here and says so; the collector lines are a small part of it.
+LOGCAT_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+class LogcatCapture:
+    """A leg's device log, kept under its reports: device-logcat.txt and, beside it, its collector lines.
+
+    It is evidence only: a host process reading `adb logcat`, nothing run in the app or between a test's steps, and
+    nothing it meets (no adb, a refused stamp, a full file) changes the leg's result. Lines are stamped with seconds
+    since boot when the image's logcat takes that stamp (one probe says), with device wall time otherwise, and the
+    first line of each file says which. Neither file is printed into the job log.
+    """
+
+    def __init__(self, reports: Path, *, popen=None, call=None, limit: int = LOGCAT_LIMIT_BYTES):
+        self.reports = reports
+        self.popen = popen or subprocess.Popen
+        self.call = call or subprocess.call
+        self.limit = limit
+        self.process = None
+        self.reader = None
+
+    def start(self) -> None:
+        try:
+            self.reports.mkdir(parents=True, exist_ok=True)
+            probe = self.call(["adb", "logcat", "-d", "-t", "1", *MONOTONIC_STAMP],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            stamp, clock = (MONOTONIC_STAMP, "seconds since boot") if probe == 0 else (WALL_STAMP, "device wall time")
+            command = ["adb", "logcat", *stamp]
+            self.process = self.popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            header = f"# {' '.join(command)} (stamps: {clock})\n".encode()
+            self.reader = threading.Thread(target=self._read, args=(header,), daemon=True)
+            self.reader.start()
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"device logcat is not captured: {type(error).__name__}", flush=True)
+
+    def _read(self, header: bytes) -> None:
+        written = left_out_lines = left_out_bytes = 0
+        with open(self.reports / "device-logcat.txt", "wb") as full, \
+                open(self.reports / "device-logcat-collector.txt", "wb") as collector:
+            full.write(header)
+            collector.write(header)
+            for line in self.process.stdout:
+                if written + len(line) > self.limit:
+                    left_out_lines += 1
+                    left_out_bytes += len(line)
+                else:
+                    full.write(line)
+                    written += len(line)
+                if COLLECTOR_LINE.search(line):
+                    # A killed job keeps what was written: these are the lines read first.
+                    collector.write(line)
+                    collector.flush()
+            if left_out_lines:
+                full.write(f"# stopped at the {self.limit} byte limit; {left_out_lines} later lines "
+                           f"({left_out_bytes} bytes) are not in this file\n".encode())
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        try:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.reader.join(timeout=10)
+
+
 def run_job(config: dict, job_id: str, reports: Path) -> int:
     entry = job(config, job_id)
     status = 0
     kept = []
-    for run in entry["runs"]:
-        if run.get("runBy"):
-            raise SystemExit(f"{job_id}: {run['module']} {run['annotation']} runs by {run['runBy']}; use verify")
-        command = gradle(config, run)
-        print("$ " + " ".join(command), flush=True)
-        status = subprocess.call(command, cwd=SHELL_DIR) or status
-        source = ROOT / config["modules"][run["module"]]["results"]
-        target = reports / run["module"]
-        shutil.rmtree(target, ignore_errors=True)
-        if source.exists():
-            shutil.copytree(source, target)
-        kept.append((run, [target]))
+    logcat = LogcatCapture(reports)
+    logcat.start()
+    try:
+        for run in entry["runs"]:
+            if run.get("runBy"):
+                raise SystemExit(f"{job_id}: {run['module']} {run['annotation']} runs by {run['runBy']}; use verify")
+            command = gradle(config, run)
+            print("$ " + " ".join(command), flush=True)
+            status = subprocess.call(command, cwd=SHELL_DIR) or status
+            source = ROOT / config["modules"][run["module"]]["results"]
+            target = reports / run["module"]
+            shutil.rmtree(target, ignore_errors=True)
+            if source.exists():
+                shutil.copytree(source, target)
+            kept.append((run, [target]))
+    finally:
+        # A failed leg uploads its reports too; the capture is stopped and its files closed before that.
+        logcat.stop()
     errors = [error for run, directories in kept for error in verify_run(config, run, directories)]
     return report(errors) or (1 if status else 0)
 

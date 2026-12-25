@@ -22,7 +22,9 @@ or database work done per item of a loop over the whole library state
 rejects in any background entry narrower than background-batch. One rule is not
 about reachability: a structured file store (a JSON, YAML, TOML, CSV, pickle,
 shelve, dbm, marshal or SQLite file the app keeps its data in) is rejected in
-every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`).
+every runtime module, module level included (`STRUCTURED_FILE_STORE_RULE`). So is a planner fence
+around a set that is then joined: an `offset 0` subquery joined to another relation by anything but a
+lateral (`FENCED_SET_JOIN_RULE`).
 
 Background work out of the server process (design slice 1, owner 2026-12-09): the background runner's own
 threads in `music_app/worker` are `worker:lane` entrypoints, and every handler registered with `JobKind(...)`
@@ -191,6 +193,7 @@ BLOCKING_WAITS = {
 WAIT_METHODS = frozenset(name for names in BLOCKING_WAITS.values() for name in names)
 # Calls whose callable runs on another thread: the event loop is free while it
 # runs. `executor.submit(fn).result()` waits for it and is not a hand-off.
+TASK_LAUNCHERS = frozenset({"create_task", "ensure_future"})
 OFFLOADING_CALLS = frozenset({"run_in_threadpool", "to_thread", "run_sync", "run_in_executor", "submit"})
 # Dispatchers whose callable runs before the caller continues: the callable is
 # the first argument, or the second for `loop.run_in_executor(executor, fn)`.
@@ -712,6 +715,10 @@ def _launched_callable(node: ast.Call) -> tuple[str, ast.AST] | None:
         return "executor", _context_run_target(node.args, 0)
     if name == "run_in_executor" and len(node.args) > 1:
         return "executor", _context_run_target(node.args, 1)
+    # `asyncio.create_task(coroutine())`, a loop's or task group's `create_task`,
+    # and `ensure_future`: the coroutine function runs as a task on the loop.
+    if name in TASK_LAUNCHERS and node.args and isinstance(node.args[0], ast.Call):
+        return "task", node.args[0].func
     return None
 
 
@@ -2120,6 +2127,10 @@ class EventLoopAnalysis:
                 blocking = []
                 if id(node) not in awaited and (direct := _blocking_operation(node, module, current)) is not None:
                     blocking.append((*direct, current.path, node.lineno, []))
+                if id(node) in awaited and any(isinstance(target.node, ast.AsyncFunctionDef) for target in targets):
+                    # An awaited call resolved by name (`await stream.decoder.finish()`) runs a coroutine
+                    # function: a synchronous method of the same name elsewhere is not what it awaits.
+                    targets = [target for target in targets if isinstance(target.node, ast.AsyncFunctionDef)]
                 for target in targets:
                     if isinstance(target.node, ast.AsyncFunctionDef):
                         if id(target.node) not in seen:
@@ -2223,7 +2234,8 @@ def _launcher_parameters(modules: list[Module], index: Index) -> dict[int, dict[
 def _launched_entrypoints(module: Module, index: Index, launchers: dict[int, dict[str, str]]) -> list[tuple[str, Definition]]:
     """Background entrypoints found by how they start: thread and executor
     targets, including a lambda, `partial`, or function passed to a helper that
-    launches that parameter."""
+    launches that parameter, and coroutine functions with a `while` loop started
+    as event-loop tasks."""
     found = []
     for definition in _all_definitions([module]):
         facts = _facts(definition)
@@ -2238,7 +2250,14 @@ def _launched_entrypoints(module: Module, index: Index, launchers: dict[int, dic
                     if argument is not None:
                         handed.append((trigger, argument))
             for trigger, target in handed:
-                found.extend((trigger, callee) for callee in resolve(_callable_target(target)))
+                found.extend(
+                    (trigger, callee) for callee in resolve(_callable_target(target))
+                    # A task is an entrypoint of its own when it loops: a one-shot task a route
+                    # starts is judged as part of that route.
+                    if trigger != "task" or (
+                        isinstance(callee.node, ast.AsyncFunctionDef) and _facts(callee).has_while
+                    )
+                )
     return found
 
 
@@ -2684,6 +2703,152 @@ def _structured_file_store_hazards(root: Path, overrides: dict[str, str] | None)
     return hazards
 
 
+# Fenced set join: a subquery closed by `offset 0`, which the planner can neither flatten nor size, joined as a
+# set to another relation. Such a join can turn a seconds-long statement into minutes when the planner
+# under-estimates it (measured: 2.6 s plain, cancelled at 120 s fenced, for 563 albums and 5,886 tracks). Like the
+# structured file store it is judged in every runtime module, reachable or not. A fenced subquery passes when it is
+#   - opened by `lateral`, or nested inside one: keyed by the outer row, so bounded per row;
+#   - not a FROM item (an `exists`, a scalar subquery, a member of a union), or the only item of its FROM;
+#   - a FROM item whose every join partner is a lateral.
+# It cannot see: a fence that reaches the text through an interpolation, `str.replace` or `str.format` (an
+# interpolation reads as `x`); a fence spelled otherwise than `offset 0`; whether a subquery that passes is
+# small, which only a measured contract shows; SQL outside the runtime's Python.
+FENCED_SET_JOIN_RULE = "BI-21"
+FENCED_SET_JOIN_CURES = (
+    'an "offset 0" subquery joined as a set: key it by the outer row in a lateral, '
+    "or compute it once in a materialized CTE"
+)
+_SQL_FENCE = re.compile(r"offset\s+0\s*\)", re.IGNORECASE)
+_SQL_COMMENT = re.compile(r"--[^\n]*")
+_SQL_CLAUSE = re.compile(
+    r"\b(select|from|where|having|group|order|limit|window|returning|union|intersect|except|set|values)\b",
+    re.IGNORECASE,
+)
+_SQL_FROM_END = re.compile(
+    r"\b(where|having|group|order|limit|window|returning|union|intersect|except|for)\b", re.IGNORECASE)
+_SQL_PLAIN_JOIN = re.compile(r"\bjoin\b(?!\s+lateral\b)|,", re.IGNORECASE)
+_SQL_LATERAL_BEFORE = re.compile(r"\blateral\s*$", re.IGNORECASE)
+
+
+def _sql_literal(node: ast.AST) -> str:
+    """The text a string expression spells without resolving a name: an interpolation reads as `x`."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else "x"
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_sql_literal(part) if isinstance(part, ast.Constant) else "x" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _sql_literal(node.left) + _sql_literal(node.right)
+    return "x"
+
+
+def _sql_opening(text: str, close: int) -> int:
+    """The index of the parenthesis that `close` closes, or -1."""
+    depth = 0
+    for index in range(close, -1, -1):
+        if text[index] == ")":
+            depth += 1
+        elif text[index] == "(":
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _sql_same_level(text: str, start: int, step: int) -> str:
+    """The text from `start` in direction `step` at the parenthesis level of `start`, nested groups left out."""
+    kept, depth, index = [], 0, start
+    while 0 <= index < len(text):
+        char = text[index]
+        if char == ("(" if step > 0 else ")"):
+            depth += 1
+        elif char == (")" if step > 0 else "("):
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0:
+            kept.append(char)
+        index += step
+    return "".join(kept if step > 0 else reversed(kept))
+
+
+def _fenced_set_joins(text: str) -> list[int]:
+    """Offsets in `text` of the `offset 0` of each fenced subquery joined as a set."""
+    text = _SQL_COMMENT.sub(lambda match: " " * len(match.group()), text)
+    found = []
+    for fence in _SQL_FENCE.finditer(text):
+        close = fence.end() - 1
+        opening = enclosing = _sql_opening(text, close)
+        keyed = False
+        while enclosing >= 0 and not keyed:
+            keyed = bool(_SQL_LATERAL_BEFORE.search(text[:enclosing]))
+            enclosing = _sql_opening(text, enclosing - 1) if enclosing > 0 else -1
+        if keyed or opening < 0:
+            continue
+        before = _sql_same_level(text, opening - 1, -1)
+        clauses = list(_SQL_CLAUSE.finditer(before))
+        if not clauses or clauses[-1].group().lower() != "from":
+            continue
+        partners_before = before[clauses[-1].end():].strip()
+        after = _sql_same_level(text, close + 1, 1)
+        end = _SQL_FROM_END.search(after)
+        if partners_before or _SQL_PLAIN_JOIN.search(after[: end.start() if end else len(after)]):
+            found.append(fence.start())
+    return found
+
+
+def _fenced_set_join_hazards(root: Path, overrides: dict[str, str] | None) -> list[dict[str, object]]:
+    hazards = []
+    for relative, source in _runtime_sources(root, overrides or {}).items():
+        if not _SQL_FENCE.search(source):
+            continue
+        tree = ast.parse(source, filename=relative)
+        lines = source.splitlines(keepends=True)
+        # Each whole string expression once: a part of an f-string or of a concatenation is read with its whole.
+        parts = {
+            id(child)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
+            for child in ast.iter_child_nodes(node)
+        }
+        owners = {
+            id(node): name
+            for name, nodes in _structured_scopes(tree)
+            for node in nodes
+        }
+        for node in ast.walk(tree):
+            if id(node) in parts or not isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+                continue
+            text = _sql_literal(node)
+            if not _SQL_FENCE.search(text):
+                continue
+            # The line is counted in the source, where the n-th fence of the expression is the n-th of its text.
+            segment = "".join([
+                lines[node.lineno - 1].encode("utf-8")[node.col_offset:].decode("utf-8", "replace"),
+                *lines[node.lineno:node.end_lineno],
+            ])
+            written = [match.start() for match in _SQL_FENCE.finditer(_SQL_COMMENT.sub(
+                lambda match: " " * len(match.group()), segment))]
+            spelled = [match.start() for match in _SQL_FENCE.finditer(_SQL_COMMENT.sub(
+                lambda match: " " * len(match.group()), text))]
+            function = owners.get(id(node), "<module>")
+            for offset in _fenced_set_joins(text):
+                place = spelled.index(offset)
+                line = node.lineno + (segment.count("\n", 0, written[place]) if place < len(written) else 0)
+                hazards.append({
+                    "rule": FENCED_SET_JOIN_RULE,
+                    "operation": "fenced-set-join",
+                    "witness": FENCED_SET_JOIN_CURES,
+                    "path": relative,
+                    "function": function,
+                    "line": line,
+                    "entrypoint": f"py:{relative}#{function}",
+                    "depth": "direct",
+                    "via": [],
+                    "reject": True,
+                })
+    return hazards
+
+
 def load_modules(root: Path, overrides: dict[str, str] | None = None) -> list[Module]:
     overrides = overrides or {}
     return [
@@ -2906,6 +3071,7 @@ def analyze_python_repository(
             hazards.extend(_forbidden_work_below_library_scale(entry, definition, forbidden, index, callee_cache))
     hazards.extend(_session_state_hazards(modules))
     hazards.extend(_structured_file_store_hazards(root, overrides))
+    hazards.extend(_fenced_set_join_hazards(root, overrides))
     unique: dict[str, dict[str, object]] = {}
     for hazard in hazards:
         site = f"{hazard['path']}#{hazard['function']}"

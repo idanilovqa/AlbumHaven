@@ -61,6 +61,11 @@ export class UtilityRulesTab extends BasePage {
     return '[role="row"][data-cdt-row-key]';
   }
 
+  // The same rows as exclusionRows, for code that reads the page itself.
+  get exclusionRowsSelector() {
+    return `#utility-problematic-detail .utility-rule-detail ${this.keyedTableRowSelector}`;
+  }
+
   get reasonColumnSelector() {
     return '[data-cdt-column="reason"]';
   }

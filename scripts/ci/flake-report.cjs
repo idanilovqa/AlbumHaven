@@ -15,8 +15,8 @@
 // failed in one attempt and passed in a later one, and each test that passed on a
 // retry in the same attempt: Playwright's own retry, or the functional shard runner's
 // rerun from restored state (its blob is `<invocation>-retry.zip`). A performance target whose
-// hard-ceiling failure passed on a recovery run is named too (P9-CI-059): that target counts as
-// passed. The report never retries, skips or changes a test's outcome, and CI runs it without
+// hard-ceiling failure passed on a later attempt is named too (P9-CI-059): that target failed,
+// since its first attempt decides. The report never retries, skips or changes a test's outcome, and CI runs it without
 // affecting pass/fail.
 //
 // `--build-history` aggregates many runs (`<artifacts>/<run id>/...` plus a run list
@@ -173,8 +173,9 @@ function failingStep(metrics) {
   return line ? line.replace(/^\s*\[FAIL\]\s*/u, '').replace(/\s*\(\d+ ms\)$/u, '') : '';
 }
 
+// A target whose hard-ceiling failure a later attempt did not repeat. It failed: the first attempt decides.
 function isRecovered(policy) {
-  return policy.finalStatus === 'passed' && policy.recoveryUsed === true;
+  return policy.recoveryUsed === true && (policy.attemptRecords || []).some((record) => record.outcome === 'passed');
 }
 
 function hardCeilingFailures(validationResults = []) {
@@ -184,8 +185,8 @@ function hardCeilingFailures(validationResults = []) {
     .join('; ');
 }
 
-// One result per performance target: its final status under the target's attempt policy, plus the
-// failure itself when a recovery run turned it into a pass.
+// One result per performance target: its final status under the target's attempt policy. A failure that a later
+// attempt did not repeat carries every ceiling it broke instead of the last failing step.
 // The failing test itself, when Playwright got that far, comes from its error-context.md.
 function performanceResults(policyPath) {
   const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
@@ -197,15 +198,17 @@ function performanceResults(policyPath) {
     return record?.metricsPath && fs.existsSync(metricsPath) ? JSON.parse(fs.readFileSync(metricsPath, 'utf8')) : {};
   };
   const step = failed ? failingStep(readMetrics(lastFailure)) : '';
-  const recoveredFailures = isRecovered(policy) ? [{
-    identity: `performance: ${policy.target}`,
-    status: 'failed',
-    recovered: true,
-    errorSignature: failures.map((record) => (
-      hardCeilingFailures(readMetrics(record).rawMetrics?.benchmarkValidation?.results) || record.failureCategory
-    )).join('; then '),
-  }] : [];
-  return [...recoveredFailures, {
+  if (isRecovered(policy)) {
+    return [{
+      identity: `performance: ${policy.target}`,
+      status: 'failed',
+      recovered: true,
+      errorSignature: failures.map((record) => (
+        hardCeilingFailures(readMetrics(record).rawMetrics?.benchmarkValidation?.results) || record.failureCategory
+      )).join('; then '),
+    }];
+  }
+  return [{
     identity: `performance: ${policy.target}`,
     status: failed ? 'failed' : 'passed',
     errorSignature: failed ? [step, lastFailure?.failureCategory].filter(Boolean).join(' — ') : '',
@@ -297,7 +300,7 @@ function buildReport({ results, unreadable }, history, run) {
       attempt: result.attempt,
       errorSignature: result.errorSignature,
       passedInLaterAttempt: latest.attempt > result.attempt && latest.status === 'passed',
-      // A performance hard-ceiling failure its target recovered from, so it counts as passed.
+      // A performance hard-ceiling failure that a later attempt of its target did not repeat; the target failed.
       passedOnRecovery: result.recovered === true,
       // Flaky: it passed on a retry within this attempt (a pass that never counts: failOnFlakyTests).
       passedOnRetry: results.some((other) => (
@@ -337,7 +340,7 @@ function toMarkdown(report) {
   lines.push('', 'This report never changes the run\'s outcome. A recurring failure needs a root-cause fix, not a retry.');
   const recoveries = report.failing.filter((entry) => entry.passedOnRecovery && entry.identity.startsWith('performance: '));
   if (recoveries.length) {
-    lines.push('', `**Performance hard-ceiling failures that passed on a recovery run: ${recoveries.length}.** These targets count as passed.`, '');
+    lines.push('', `**Performance hard-ceiling failures that passed on a later attempt: ${recoveries.length}.** These targets failed: the first attempt decides.`, '');
     for (const entry of recoveries) {
       lines.push(`- ${entry.identity.slice('performance: '.length)} (attempt ${entry.attempt}): ${entry.errorSignature}`);
     }

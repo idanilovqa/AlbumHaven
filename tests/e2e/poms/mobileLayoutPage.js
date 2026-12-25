@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { resolveTextBaselines } from '../helpers/textBaseline.js';
 
 /** Selectors and user interactions for the shared responsive application shell. */
@@ -297,6 +298,7 @@ export class MobileLayoutPage {
    * selector and its controls while it loads. Read-only: it only observes the rendered nodes.
    */
   async startSettingsHeaderObservation(durationMs = 2500) {
+    // parity-check: allow-read-only-measurement-evaluate -- records each change of the Settings header (title, top, height) and of the Appearance device selector's look, for the given time; reads only
     this.settingsHeaderObservation = await this.page.evaluateHandle(({ selectors, durationMs }) => {
       const frames = [];
       const looks = [];
@@ -920,19 +922,25 @@ export class MobileLayoutPage {
     );
   }
 
-  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and release with dispose().
+  // Counts gallery DOM changes from now on; read with readGalleryMutationCount and end with
+  // stopGalleryMutationCount in a finally.
   async startGalleryMutationCount() {
+// parity-check: allow-read-only-measurement-evaluate -- counts child-list mutation records under the gallery; listens only
     return this.page.evaluateHandle((gallerySelector) => {
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });
       observer.observe(document.querySelector(gallerySelector), { childList: true, subtree: true });
-      return { count: () => mutations };
+      return { count: () => mutations, stop: () => observer.disconnect() };
     }, '#artist-groups');
   }
 
   async readGalleryMutationCount(observation) {
     // parity-check: allow-read-only-measurement-evaluate -- read the read-only gallery MutationObserver count
     return observation.evaluate((handle) => handle.count());
+  }
+
+  async stopGalleryMutationCount(observation) {
+    await stopPageRecorder(observation);
   }
 
   // The shared GalleryBar slots: hamburger, its icon, Back, and the main text's start and baseline.

@@ -273,6 +273,87 @@ def test_a_notification_wakes_the_lane_long_before_its_poll(store, prefix, conne
         runner.stop(timeout_seconds=10)
 
 
+def test_the_listener_stops_at_once_and_its_notice_leaves_another_listener_listening(runtime_url, connect, prefix, monkeypatch):
+    import logging
+    from contextlib import contextmanager
+
+    from music_app.services import postgres_connections
+    from music_app.worker import listener as listener_module
+
+    real_session_connection = postgres_connections.session_connection
+
+    class _PatientConnection:
+        """The listener's own connection, with a LISTEN wait that a stop could not wait out in time."""
+
+        def __init__(self, connection):
+            self._connection = connection
+
+        def notifies(self, *, timeout, stop_after):
+            return self._connection.notifies(timeout=60.0, stop_after=stop_after)
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+        def __setattr__(self, name, value):
+            if name == "_connection":
+                object.__setattr__(self, name, value)
+            else:
+                setattr(self._connection, name, value)
+
+    @contextmanager
+    def patient_session_connection(url):
+        with real_session_connection(url) as connection:
+            yield _PatientConnection(connection)
+
+    monkeypatch.setattr(postgres_connections, "session_connection", patient_session_connection)
+
+    class _Runner:
+        logger = logging.getLogger("test.listener.stop")
+        announcements = {}
+
+        def __init__(self):
+            self.woken = []
+            self.heard = threading.Event()
+
+        def claims_jobs(self):
+            return True
+
+        def wake_all(self):
+            pass
+
+        def wake_kind(self, kind):
+            self.woken.append(kind)
+            if kind == f"{prefix}.later":
+                self.heard.set()
+
+    stopping, staying = _Runner(), _Runner()
+    first = listener_module.JobNotificationListener(stopping, runtime_url).start()
+    second = listener_module.JobNotificationListener(staying, runtime_url).start()
+    try:
+        assert first.listening.wait(15) and second.listening.wait(15)
+        started = time.monotonic()
+        first.stop(30)
+        assert not first._thread.is_alive()
+        assert time.monotonic() - started < 10
+
+        with connect() as sender:
+            sender.execute("select pg_notify('album_haven_jobs', %s)", (f"{prefix}.later",))
+            sender.commit()
+        assert staying.heard.wait(15)
+        assert second._thread.is_alive()
+        # It heard the stop's notice too (other tests' stops may add their own) and took it for no job kind.
+        assert listener_module.STOP_PAYLOAD in staying.woken
+        # The shutdown order may have closed the pools before the listener stops: the notice still goes out.
+        postgres_connections.close_pools()
+        started = time.monotonic()
+        second.stop(30)
+        assert not second._thread.is_alive()
+        assert time.monotonic() - started < 10
+    finally:
+        first.stop(30)
+        second.stop(30)
+
+
 def test_without_notifications_the_poll_still_runs_the_job(store, prefix, connect):
     from music_app.worker.runner import JobKind, Registry
 
@@ -385,7 +466,18 @@ def test_prune_deletes_only_expired_finished_rows_in_bounded_batches(store, pref
     assert all(_row(connect, job_id) is None for job_id in finished)
 
 
-def test_the_worker_process_registers_runs_and_stops_on_ctrl_break(store, prefix, connect, runtime_url):
+@pytest.fixture
+def own_baseline(monkeypatch):
+    """This worker's database to itself, at the prepared baseline (an empty library), whatever earlier tests left.
+
+    The real process runs the startup gate: a library with albums is refused while the duplicate results its cards
+    read are not ready, and conftest switches the Problematic Files index off for every test. Albums an earlier test
+    left would make the worker refuse to start."""
+    setup_url, _runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
+    isolatedPostgres.reset_to_prepared_baseline(setup_url, _runtime_url)
+
+
+def test_the_worker_process_registers_runs_and_stops_on_ctrl_break(own_baseline, store, prefix, connect, runtime_url):
     if sys.platform != "win32":
         pytest.skip("The launcher stops the worker with CTRL_BREAK on Windows.")
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,

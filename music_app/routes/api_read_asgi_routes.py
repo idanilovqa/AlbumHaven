@@ -45,6 +45,7 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
 from music_app.services.album_identity_lineage_postgres import (
     AlbumIdentityLineageRepository,
 )
+from music_app.services.library_album_index import holds_no_library_copy
 from music_app.services.library_indexing import resolve_scan_stage_elapsed_seconds
 from music_app.services.library_browse_postgres import (
     GalleryProjectionPending, InvalidArtistTreeWindow, PostgresLibraryBrowseRepository,
@@ -717,13 +718,17 @@ async def status(request: Request) -> JSONResponse:
 
     try:
         payload["background"] = await run_in_threadpool(background_status, _app_config(request))
+        mark_request_step("status_background_read")
     except Exception as error:
+        mark_request_step("status_background_read")
         await log_caught_off_event_loop(
             logging.getLogger(__name__).warning, "Background work status is unavailable", error=error)
+        mark_request_step("status_background_warning_logged")
         payload["background"] = None
     # In process, this process counts the catch-up; in worker mode its job row does.
     catch_up = gallery_membership_catch_up.progress(_app_config(request)) or job_progress(
         payload["background"], gallery_membership_catch_up.CATCH_UP_JOB_KIND, "albums_done", "albums_total")
+    mark_request_step("status_catch_up_read")
     if catch_up is not None and not payload.get("relations_in_progress"):
         done, total = catch_up
         payload.update({
@@ -752,6 +757,7 @@ async def status(request: Request) -> JSONResponse:
         _project_library_watch_health_for_request,
         request,
     )
+    mark_request_step("status_watcher_health_read")
     health = payload["watcher_health"]
     health["warning_token"] = warning_token(health)
     health["dismissed"] = False
@@ -776,17 +782,21 @@ async def status(request: Request) -> JSONResponse:
             )
         except Exception:
             logging.getLogger(__name__).warning('Operational history revision is unavailable')
+    mark_request_step("status_history_revision_read")
     payload["database_identity"] = await run_in_threadpool(
         _load_application_database_identity_status,
         request,
     )
     identity = payload["database_identity"]
-    if (
-        not payload["scan_in_progress"]
-        and not library_state.get("scan_generation")
-        and not library_state.get("albums")
-        and not library_state.get("file_cache")
-        and identity.get("ready")
+    if identity.get("ready") and (
+        # Worker mode: web never holds the inventory, so the stored count is the only one.
+        holds_no_library_copy(library_state)
+        or (
+            not payload["scan_in_progress"]
+            and not library_state.get("scan_generation")
+            and not library_state.get("albums")
+            and not library_state.get("file_cache")
+        )
     ):
         # Deferred startup has no runtime inventory; reuse the scoped durable count.
         payload["album_total"] = identity.get("catalog_album_count", payload["album_total"])

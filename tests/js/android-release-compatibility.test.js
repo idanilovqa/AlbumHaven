@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
 const {
@@ -243,7 +244,7 @@ test('a pull request range is classified and guarded from its own commits', (t) 
 });
 
 test('the JavaScript job classifies every pull request straight after checkout and enforces the release order after its tests', () => {
-  const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'pr-gates.yml'), 'utf8').replaceAll('\r\n', '\n');
+  const workflow = readPrGates().replaceAll('\r\n', '\n');
   const job = workflow.slice(workflow.indexOf('  test_js:'), workflow.indexOf('  test_components:'));
   assert.match(job, /fetch-depth: 0/);
   const classifyAt = job.indexOf('- name: Classify Android release\n');

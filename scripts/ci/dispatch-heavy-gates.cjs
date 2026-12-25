@@ -5,8 +5,10 @@
 // per commit carrying every gate, case and target it needs. Before dispatching it reads the
 // workflow's most recent runs in one API call and refuses when
 //   - a queued or in-progress run already has the same run-name (same commit and selection), or
-//   - MAX_ACTIVE_HEAVY_RUNS heavy runs are already queued or running (every heavy run lives in
-//     this repository, so this is the account-wide count).
+//   - the run's jobs would take the heavy runs past MAX_ACTIVE_HEAVY_JOBS runner slots (every heavy
+//     run lives in this repository, so this is the account-wide count). A gate with a functional
+//     stage runs as several jobs side by side (scripts/ci/heavy-gate-parts.cjs), so jobs are counted,
+//     not runs; each dispatch prints how many it asks for.
 // A dispatch therefore costs two requests of the shared 5,000/hour API budget: that read and the
 // dispatch itself. A refusal costs one.
 //
@@ -14,17 +16,34 @@
 //     --cases FTC-TAGS-015 --targets artist-family [--repeat 5] [--dry-run] [--workflow-ref main]
 //
 // --gates, --cases and --targets may repeat and take comma-separated lists; everything is merged
-// into one run. Cases or targets imply the focused gate.
+// into one run. Cases or targets imply the focused gate. --cases takes FTC ids, exact functional
+// titles and pytest node ids (tests/py/test_x.py::test_name). A long list is fine: the workflow's
+// concurrency group leaves it out, and GitHub cuts only the shown run-name, never the input.
 //
 // Diagnosis repeats: --repeat N runs the focused case set, and the android-update gate's in-app
 // update E2E, N times in one job, reporting each repetition and failing on any failed one.
 // --installed <ref> makes the android-update gate install that build first (default: the tested
 // commit), e.g. --installed android/stable/13 for the owner's update path.
+//
+// Plan replay: --plan <run-id> --job <shard> runs one performance job of that PR Gates run's plan
+// (its ci-plan artifact, scripts/ci/plan-ci.cjs) as focused targets: the same units, a split
+// target's piece included, in the plan's order (run-regression-gate.ps1 orders them by profile, as
+// the planner does). It is used to diagnose a flake. --job <functional-job-N> names a functional job
+// instead: the focused gate downloads that run's plan and runs each of the job's lanes from it, with
+// their cases, order and neighbours in the lane (run-regression-gate.ps1 -Plan -PlanJob). The lanes run one after
+// another, where the original job ran them side by side: the same cases, not the same load, so a failure that
+// needed the other lane's load on the runner may not repeat.
 
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
-// K: the most heavy runs queued or running at once, account-wide (owner-approved 4, 2026-12-05).
-const MAX_ACTIVE_HEAVY_RUNS = 4;
+const { MAX_PARALLEL, gateJobs: plannedGateJobs } = require('./heavy-gate-parts.cjs');
+
+// The most runner slots the queued and running heavy runs may hold together, account-wide, of the 40 the account
+// has for every workflow.
+const MAX_ACTIVE_HEAVY_JOBS = 30;
 
 // The workflow's gate order; the run-name and the dispatched array always use it.
 const GATES = ['search', 'problematic-files', 'html-reload', 'edit-tags', 'bounded-interactions', 'focused', 'android-update'];
@@ -61,7 +80,9 @@ function approvedFunctionalTitles(ref) {
   const contract = JSON.parse(execFileSync('git', ['show', `${ref}:tests/ci/functional-shards.json`], {
     encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
   }));
-  return contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases.map(({ case: title }) => title)));
+  // The case registry; a commit from before it lists its cases only in its shards.
+  const cases = contract.cases || contract.shards.flatMap((shard) => shard.invocations.flatMap((invocation) => invocation.cases));
+  return cases.map(({ case: title }) => title);
 }
 
 // Lists are comma-separated, so a title that contains a comma arrives in pieces; each piece must
@@ -75,12 +96,13 @@ function checkFocusedCases(cases, titles) {
   }
 }
 
-function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1, installed = '' }) {
+function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1, installed = '', planRun = '', planJob = '' }) {
   const selection = { ref, cases: splitList(cases).sort(), targets: splitList(targets).sort(), repeat, installed };
+  if (planJob) Object.assign(selection, { planRun, planJob });
   const requested = splitList(gates);
   const unknown = requested.filter((gate) => !GATES.includes(gate));
   if (unknown.length > 0) throw new Error(`Unknown gate: ${unknown.join(', ')}. Allowed: ${GATES.join(', ')}`);
-  const focusedSelection = selection.cases.length > 0 || selection.targets.length > 0;
+  const focusedSelection = selection.cases.length > 0 || selection.targets.length > 0 || Boolean(planJob);
   if (focusedSelection) requested.push('focused');
   else if (requested.includes('focused')) throw new Error('The focused gate needs --cases or --targets.');
   if (requested.length === 0) throw new Error('Name at least one gate, case or target.');
@@ -94,40 +116,84 @@ function buildSelection({ ref, gates = [], cases = [], targets = [], repeat = 1,
 }
 
 // Must stay identical to run-name in heavy-gates.yml (tests/js/dispatch-heavy-gates.test.js).
-function runName({ ref, gates, cases, targets, repeat, installed }) {
+function runName({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
   return `Heavy gates ${JSON.stringify(gates)} on ${ref}`
     + (cases.length > 0 ? ` cases ${cases.join(',')}` : '')
     + (targets.length > 0 ? ` targets ${targets.join(',')}` : '')
     + (repeat > 1 ? ` repeat ${repeat}` : '')
-    + (installed ? ` installed ${installed}` : '');
+    + (installed ? ` installed ${installed}` : '')
+    + (planJob ? ` plan ${planRun} job ${planJob}` : '');
 }
 
-// repeat and installed are sent only when set, so a workflow ref from before them still accepts the dispatch.
-function workflowInputs({ ref, gates, cases, targets, repeat, installed }) {
+// repeat, installed and the replayed plan are sent only when set, so a workflow ref from before them still accepts
+// the dispatch.
+function workflowInputs({ ref, gates, cases, targets, repeat, installed, planRun, planJob }) {
   return {
     ref, gates: JSON.stringify(gates), cases: cases.join(','), targets: targets.join(','),
     ...(repeat > 1 ? { repeat: String(repeat) } : {}),
     ...(installed ? { installed } : {}),
+    ...(planJob ? { plan_run: planRun, plan_job: planJob } : {}),
   };
 }
 
-function decide(selection, runs, limit = MAX_ACTIVE_HEAVY_RUNS) {
-  const name = runName(selection);
+// GitHub shows a run-name over 512 characters as its first 509 and "..." (run 51390577131).
+function shownRunName(name) {
+  return name.length > 512 ? `${name.slice(0, 509)}...` : name;
+}
+
+// The gates of a run, from the name the workflow gave it. A name that does not hold them counts as one full gate.
+function runJobs(title, gateJobs) {
+  const listed = /^Heavy gates (\[[^\]]*\]) on /.exec(title || '');
+  try {
+    return gateJobs(JSON.parse(listed[1]).filter((gate) => GATES.includes(gate)));
+  } catch {
+    return MAX_PARALLEL;
+  }
+}
+
+// The slots are counted for a run's whole life, from its dispatch: its lane jobs exist only once its plan job ends.
+function decide(selection, runs, { limit = MAX_ACTIVE_HEAVY_JOBS, gateJobs = plannedGateJobs } = {}) {
+  const name = shownRunName(runName(selection));
   const active = runs.filter((run) => ACTIVE_STATUSES.has(run.status));
   const duplicate = active.find((run) => run.display_title === name);
   if (duplicate) return { dispatch: false, reason: `Already ${duplicate.status}: ${duplicate.html_url}` };
-  if (active.length >= limit) {
+  const asked = gateJobs(selection.gates);
+  const held = active.map((run) => ({ ...run, jobs: runJobs(run.display_title, gateJobs) }));
+  const inUse = held.reduce((sum, run) => sum + run.jobs, 0);
+  if (inUse + asked > limit) {
     return {
       dispatch: false,
-      reason: `${active.length} heavy runs are queued or running (limit ${limit}); wait for one to finish:\n`
-        + active.map((run) => `  ${run.status} ${run.display_title} ${run.html_url}`).join('\n'),
+      reason: `This run asks for ${asked} jobs and the queued and running heavy runs hold ${inUse} (limit ${limit}); `
+        + 'wait for one to finish:\n'
+        + held.map((run) => `  ${run.status} ${run.jobs} jobs ${run.display_title} ${run.html_url}`).join('\n'),
     };
   }
-  return { dispatch: true, reason: `Starting: ${name}` };
+  return { dispatch: true, reason: `Starting: ${name}\nIt asks for ${asked} jobs; the heavy runs then hold ${inUse + asked} of ${limit}.` };
+}
+
+// One planned performance job's units, as the focused gate's targets.
+function planJobTargets(plan, runId, shard) {
+  const performance = (plan.jobs || []).filter((entry) => entry.suite === 'performance');
+  const job = performance.find((entry) => entry.shard === shard);
+  if (!job) {
+    throw new Error(`run ${runId}'s plan has no performance job ${shard}; it has ${performance.map((entry) => entry.shard).join(', ')}`);
+  }
+  return job.targets.map((target) => (target.groups ? `${target.name}#${target.groups.join('+')}` : target.name));
+}
+
+// The run's ci-plan artifact, downloaded into a new empty folder and parsed as data.
+function defaultReadPlan(runId) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-plan-'));
+  try {
+    execFileSync('gh', ['run', 'download', String(runId), '--name', 'ci-plan', '--dir', directory], { stdio: 'ignore' });
+    return JSON.parse(fs.readFileSync(path.join(directory, 'ci-plan.json'), 'utf8'));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 function parseArgs(argv) {
-  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main' };
+  const options = { gates: [], cases: [], targets: [], repeat: 1, installed: '', dryRun: false, workflowRef: 'main', plan: '', job: '' };
   const lists = { '--gates': 'gates', '--cases': 'cases', '--targets': 'targets' };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -140,9 +206,12 @@ function parseArgs(argv) {
     else if (flag === '--workflow-ref') options.workflowRef = value;
     else if (flag === '--repeat') options.repeat = /^\d+$/.test(value) ? Number(value) : NaN;
     else if (flag === '--installed') options.installed = value;
+    else if (flag === '--plan') options.plan = value;
+    else if (flag === '--job') options.job = value;
     else throw new Error(`Unknown option: ${flag}`);
   }
   if (!options.ref) throw new Error('--ref <commit> is required.');
+  if (Boolean(options.plan) !== Boolean(options.job)) throw new Error('--plan and --job go together.');
   return options;
 }
 
@@ -156,15 +225,27 @@ function defaultResolveCommit(ref) {
 
 function main(argv, {
   gh = defaultGh, resolveCommit = defaultResolveCommit, log = console.log, approvedTitles = approvedFunctionalTitles,
+  readPlan = defaultReadPlan, gateJobs = plannedGateJobs,
 } = {}) {
   const options = parseArgs(argv);
+  if (options.plan) {
+    const plan = readPlan(options.plan);
+    const functional = (plan.jobs || []).find((entry) => entry.suite === 'functional' && entry.name === options.job);
+    if (functional) {
+      Object.assign(options, { planRun: options.plan, planJob: options.job });
+      log(`Plan replay: replaying ${options.job} (lanes ${functional.lanes.map((lane) => lane.name).join(', ')}) of run ${options.plan}`);
+    } else {
+      options.targets.push(planJobTargets(plan, options.plan, options.job).join(','));
+      log(`Plan replay: replaying ${options.job} of run ${options.plan}`);
+    }
+  }
   // One commit per run: a branch name is pinned to its commit so duplicates compare equal.
   const selection = buildSelection({
     ...options, ref: resolveCommit(options.ref), installed: options.installed && resolveCommit(options.installed),
   });
   checkFocusedCases(selection.cases, approvedTitles(selection.ref));
   const runs = JSON.parse(gh(['api', RUNS_ENDPOINT, '--jq', '[.workflow_runs[] | {status, display_title, html_url}]']));
-  const decision = decide(selection, runs);
+  const decision = decide(selection, runs, { gateJobs });
   log(decision.reason);
   if (!decision.dispatch) return 1;
   if (options.dryRun) {
@@ -179,7 +260,7 @@ function main(argv, {
 }
 
 module.exports = {
-  MAX_ACTIVE_HEAVY_RUNS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
+  MAX_ACTIVE_HEAVY_JOBS, GATES, MAX_REPEAT, RUNS_ENDPOINT, buildSelection, selectFocusedCases, runName, workflowInputs, decide, main,
 };
 
 if (require.main === module) {

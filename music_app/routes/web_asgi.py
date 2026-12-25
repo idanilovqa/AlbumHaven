@@ -4,6 +4,7 @@ from music_app.services.loop_request_scope import saved_loop_scope
 from music_app.services.loops import get_loop
 
 import asyncio
+import contextvars
 import hashlib
 import logging
 import os
@@ -21,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 
 from music_app.routes.appearance_asgi import load_appearance_context
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -1487,6 +1489,7 @@ def _cached_cover_variant_response(
             )
             if cached_variant is None:
                 continue
+            mark_request_step("cover_preview_ready")
             try:
                 with cached_variant.open("rb") as handle:
                     stat_result = os.fstat(handle.fileno())
@@ -1534,6 +1537,7 @@ def _cover_response(
         )
         if candidate is None:
             return _not_found()
+        mark_request_step("cover_source_found")
         cache_roots = display_cover_variant_cache_roots(
             candidate,
             data_dir=config.get("DATA_DIR"),
@@ -1557,6 +1561,7 @@ def _cover_response(
     )
     if resolved is None:
         return _not_found()
+    mark_request_step("cover_source_found")
     if requested_size > 0:
         if not cache_roots:
             cache_roots = display_cover_variant_cache_roots(
@@ -1603,6 +1608,7 @@ def _cover_response(
                     **generation_options,
                 )
                 if resolved != source_path:
+                    mark_request_step("cover_preview_ready")
                     try:
                         with resolved.open("rb") as handle:
                             stat_result = os.fstat(handle.fileno())
@@ -1649,6 +1655,7 @@ def _referenced_cover_path(request: Request, reference: str) -> str | None:
 
 
 def _referenced_cover_response(request: Request, reference: str, size: str | None, revision: str) -> Response:
+    mark_request_step("handler_started")
     path = _referenced_cover_path(request, reference)
     if path is None:
         return _not_found()
@@ -1659,6 +1666,7 @@ def _referenced_cover_response(request: Request, reference: str, size: str | Non
 
 
 def _legacy_cover_response(request: Request, path: str, size: str | None, revision: str) -> Response:
+    mark_request_step("handler_started")
     # Logged so its retirement can wait until no page still asks for it.
     if not legacy_cover_path_is_named(_cover_reference_store(request), getattr(request.state, "current_actor", None), path):
         _app_logger(request).info("cover: refused an unnamed legacy path request")
@@ -1676,6 +1684,7 @@ async def cover_by_reference(
 ) -> Response:
     return await asyncio.get_running_loop().run_in_executor(
         _COVER_RESPONSE_EXECUTOR,
+        contextvars.copy_context().run,  # the worker marks this request's own steps
         _referenced_cover_response,
         request,
         reference,
@@ -1706,6 +1715,7 @@ async def cover(
         respond = _cover_response
     return await asyncio.get_running_loop().run_in_executor(
         _COVER_RESPONSE_EXECUTOR,
+        contextvars.copy_context().run,
         respond,
         request,
         path,

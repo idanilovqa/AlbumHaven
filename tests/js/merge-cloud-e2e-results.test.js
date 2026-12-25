@@ -8,10 +8,9 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const mergerPath = path.join(repoRoot, 'scripts', 'ci', 'merge-cloud-e2e-results.cjs');
 const materializerPath = path.join(repoRoot, 'scripts', 'ci', 'materialize-cloud-e2e-report.cjs');
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-cloud-test-report.cjs');
-const functionalContract = JSON.parse(fs.readFileSync(
-  path.join(repoRoot, 'tests', 'ci', 'functional-shards.json'),
-  'utf8',
-));
+// The run's functional children are its plan's lanes; a fallback plan of every case stands in for a run's plan.
+const functionalPlan = require('../../scripts/ci/plan-ci.cjs').fallbackPlan();
+const functionalLanes = functionalPlan.jobs.filter((job) => job.suite === 'functional').flatMap((job) => job.lanes);
 const performanceContract = JSON.parse(fs.readFileSync(
   path.join(repoRoot, 'tests', 'ci', 'performance-targets.json'),
   'utf8',
@@ -29,7 +28,7 @@ const SAFE_PNG = Buffer.from(
 
 function exactInventory() {
   return {
-    functional: functionalContract.shards.map((shard) => ({
+    functional: functionalLanes.map((shard) => ({
       childId: `functional:${shard.name}`,
       artifactName: `functional-blob-${shard.name}-${RUN_ATTEMPT}`,
       shard: shard.name,
@@ -157,6 +156,7 @@ function sampleInput() {
   const inventory = exactInventory();
   return {
     repoRoot,
+    functionalPlan,
     run: {
       repository: 'idanilovqa/AlbumHaven',
       commitSha: '0123456789abcdef0123456789abcdef01234567',
@@ -276,7 +276,7 @@ mergerTest('every registered coverage-only target materializes its own functiona
     'scan-error': ['FTC-OPS-003G'],
   };
   const { buildExpectedCloudE2EInventory } = require(mergerPath);
-  const registered = buildExpectedCloudE2EInventory({ runAttempt: RUN_ATTEMPT })
+  const registered = buildExpectedCloudE2EInventory({ functionalPlan, runAttempt: RUN_ATTEMPT })
     .performance.filter(row => row.measurementExpected === false);
   assert.deepEqual(registered.map(row => row.target).sort(), Object.keys(expected).sort());
   for (const row of registered) {
@@ -327,28 +327,35 @@ test('cloud E2E merger module exists', () => {
   assert.equal(mergerExists, true, 'Missing scripts/ci/merge-cloud-e2e-results.cjs');
 });
 
-mergerTest('expected child inventory is exactly 56 functional shards and 34 performance targets', () => {
+mergerTest('expected child inventory is exactly the run plan\'s functional lanes and 34 performance targets', () => {
   const { buildExpectedCloudE2EInventory } = require(mergerPath);
   const expected = exactInventory();
   const actual = buildExpectedCloudE2EInventory({
-    functionalContract,
+    functionalPlan,
     performanceContract,
     runAttempt: RUN_ATTEMPT,
   });
 
-  assert.equal(actual.functional.length, 56);
+  assert.equal(actual.functional.length, functionalLanes.length);
+  assert.ok(functionalLanes.length > 1);
   assert.equal(actual.performance.length, 34);
   assert.deepEqual(actual, expected);
   assert.equal(new Set([
     ...actual.functional.map((row) => row.childId),
     ...actual.performance.map((row) => row.childId),
-  ]).size, 90);
+  ]).size, functionalLanes.length + 34);
+  // Without the run's plan there is no list of functional children to check: the inventory refuses.
+  assert.throws(() => buildExpectedCloudE2EInventory({ performanceContract, runAttempt: RUN_ATTEMPT }),
+    /needs the run's plan \(ci-plan\.json\) for its functional lanes/);
+  const twice = { jobs: [{ suite: 'functional', lanes: [functionalLanes[0], functionalLanes[0]] }] };
+  assert.throws(() => buildExpectedCloudE2EInventory({ functionalPlan: twice, performanceContract, runAttempt: RUN_ATTEMPT }),
+    /expected distinct functional lanes/);
   assert.deepEqual(actual.performance.filter((row) => !row.measurementExpected).map((row) => row.target), ['scan-page', 'scan-health', 'scan-error']);
 
   const driftedContract = clone(performanceContract);
   driftedContract.targets.find((target) => target.name === 'idle-memory').measurementExpected = false;
   assert.throws(() => buildExpectedCloudE2EInventory({
-    functionalContract, performanceContract: driftedContract, runAttempt: RUN_ATTEMPT,
+    functionalPlan, performanceContract: driftedContract, runAttempt: RUN_ATTEMPT,
   }), /only scan-page, scan-health, and scan-error as coverage-only/i);
 });
 
@@ -463,14 +470,14 @@ mergerTest('performance materialization consumes the strict policy result and pr
       }));
     }
     fs.writeFileSync(path.join(targetRoot, 'ci-job.json'), JSON.stringify({
-      target: 'playback-start', runAttempt: RUN_ATTEMPT, conclusion: 'success', blocking: false,
+      target: 'playback-start', runAttempt: RUN_ATTEMPT, conclusion: 'failure', blocking: false,
     }));
-    fs.writeFileSync(path.join(targetRoot, 'policy-result.json'), JSON.stringify({
+    const writePolicy = (finalStatus) => fs.writeFileSync(path.join(targetRoot, 'policy-result.json'), JSON.stringify({
       schemaVersion: 1,
       target: 'playback-start',
       selectedContract: 'ci',
       attemptCount: 2,
-      finalStatus: 'passed',
+      finalStatus,
       recoveryUsed: true,
       primaryAttempt: 2,
       attemptRecords: records.map((record) => ({
@@ -488,13 +495,19 @@ mergerTest('performance materialization consumes the strict policy result and pr
         reportPath: path.relative(targetRoot, path.join(targetRoot, `attempt-${record.attemptNumber}`, 'report.json')),
       })),
     }));
-
-    const artifact = materializePerformance(root, {
+    const materialize = () => materializePerformance(root, {
       target: 'playback-start', artifactName: `performance-result-playback-start-${RUN_ATTEMPT}`,
       childId: 'performance:playback-start', measurementExpected: true, fixtureMode: 'generated-isolated',
     }, { runId: RUN_ID, runAttempt: RUN_ATTEMPT, generatedAt: GENERATED_AT }, fingerprint());
 
-    assert.equal(artifact.payload.conclusion, 'success');
+    // A target is passed only when every attempt passed: a pass claimed over a failed first attempt is refused.
+    writePolicy('passed');
+    assert.throws(materialize, /inconsistent performance policy result playback-start/);
+    writePolicy('failed');
+    const artifact = materialize();
+
+    assert.equal(artifact.payload.conclusion, 'failure');
+    assert.equal(artifact.payload.finalStatus, 'failed');
     assert.equal(artifact.payload.selectedContract, 'ci');
     assert.equal(artifact.payload.attemptCount, 2);
     assert.equal(artifact.payload.primaryAttempt, 2);
@@ -735,7 +748,7 @@ mergerTest('genuine E2E failures produce a failure report with one sanitized scr
   assert.match(html, /Performance E2E/);
   assert.match(html, /renders a safe synthetic failure/);
   assert.match(html, /Expected the synthetic album card at assertion line 42/);
-  assert.match(html, /screenshots\/functional-1-final\.png/);
+  assert.ok(html.includes(`screenshots/${functionalLanes[0].name}-final.png`), 'the first functional child carries the failure');
   assert.equal(pngFiles.length, 1);
   assert.deepEqual(pngFiles[0][1], SAFE_PNG);
 });
@@ -783,7 +796,7 @@ mergerTest('the current fingerprint partition renders first after an environment
   assert.ok(page.indexOf('151.0.7922.138') < page.indexOf('150.0.0.0'));
 });
 
-mergerTest('recovered history retains every attempt and uses the first passing attempt as the primary trend point', () => {
+mergerTest('history retains every attempt of a run that failed first, and its trend point is the attempt that decided it', () => {
   const { mergePerformanceHistory } = require(mergerPath);
   const entry = {
     target: 'idle-memory',
@@ -791,8 +804,9 @@ mergerTest('recovered history retains every attempt and uses the first passing a
     runAttempt: RUN_ATTEMPT,
     generatedAt: GENERATED_AT,
     fingerprint: fingerprint(),
-    finalStatus: 'passed',
+    finalStatus: 'failed',
     recoveryUsed: true,
+    primaryAttempt: 2,
     selectedContract: 'ci',
     attempts: [
       performanceAttempt(1, {
@@ -811,13 +825,17 @@ mergerTest('recovered history retains every attempt and uses the first passing a
     now: new Date('2026-08-25T20:00:00.000Z'),
   });
 
-  assert.deepEqual(history.partitions[0].trend.map((point) => point.attempt), [2]);
-  assert.deepEqual(history.partitions[0].trend.map((point) => point.actualValue), [2250]);
+  assert.deepEqual(history.partitions[0].trend.map((point) => point.attempt), [1]);
+  assert.deepEqual(history.partitions[0].trend.map((point) => point.actualValue), [2600]);
   assert.deepEqual(history.partitions[0].runs[0].attempts.map((attempt) => attempt.attempt), [1, 2]);
   assert.deepEqual(
     history.partitions[0].runs[0].attempts.map((attempt) => attempt.classification),
     ['hard-fail', 'grace-used'],
   );
+
+  // A run stored while a later pass still counted keeps the point it was published with.
+  const stored = mergePerformanceHistory([{ ...entry, finalStatus: 'passed' }], { now: new Date('2026-08-25T20:00:00.000Z') });
+  assert.deepEqual(stored.partitions[0].trend.map((point) => [point.attempt, point.actualValue]), [[2, 2250]]);
 });
 
 mergerTest('performance history rejects a fourth target attempt', () => {
@@ -834,19 +852,19 @@ mergerTest('performance history rejects a fourth target attempt', () => {
   );
 });
 
-mergerTest('a timing-only recovered target publishes passed-after-retry status and attempt two as primary', () => {
+mergerTest('a target that failed first and passed on attempt two publishes as failed, with the failing attempt as its value', () => {
   const { mergeCloudE2EResults } = require(mergerPath);
   const input = sampleInput();
   const artifact = input.resultArtifacts.find((entry) => entry.childId === 'performance:playback-start');
   artifact.payload = {
     schemaVersion: 1,
     target: 'playback-start',
-    conclusion: 'success',
+    conclusion: 'failure',
     blocking: false,
     fingerprint: fingerprint({ measurementContract: 'performance-ci-v1' }),
     selectedContract: 'ci',
     attemptCount: 2,
-    finalStatus: 'passed',
+    finalStatus: 'failed',
     recoveryUsed: true,
     primaryAttempt: 2,
     attempts: [
@@ -867,14 +885,18 @@ mergerTest('a timing-only recovered target publishes passed-after-retry status a
   const summary = report.verificationEvidence.performance.find((entry) => entry.target === 'playback-start');
   const page = report.pagesFiles[`runs/${RUN_ID}/${RUN_ATTEMPT}/performance/playback-start/index.html`];
 
-  assert.equal(summary.finalStatus, 'passed');
+  assert.equal(summary.finalStatus, 'failed');
   assert.equal(summary.recoveryUsed, true);
   assert.equal(summary.selectedContract, 'ci');
   assert.equal(summary.attemptCount, 2);
   assert.equal(summary.primaryAttempt, 2);
-  assert.equal(summary.actualValue, 1950);
-  assert.equal(summary.classification, 'grace-used');
-  assert.match(page, /passed after retry/i);
+  assert.equal(summary.actualValue, 2050, 'the value of the attempt that decided the target');
+  assert.equal(summary.classification, 'hard-fail');
+  assert.match(page, /failed first, passed on a later attempt/i);
+  assert.doesNotMatch(page, /passed after retry/i);
+  // The same attempts claimed as a pass are refused.
+  artifact.payload = { ...artifact.payload, conclusion: 'success', finalStatus: 'passed' };
+  assert.throws(() => mergeCloudE2EResults(input), /malformed performance policy result playback-start/);
   assert.doesNotMatch(page, /two through five|2 through 5/i);
   assert.match(page, /"attempt":1[\s\S]*"classification":"hard-fail"[\s\S]*"actualValue":2050/);
   assert.match(page, /"attempt":2[\s\S]*"classification":"grace-used"[\s\S]*"actualValue":1950/);
@@ -922,7 +944,7 @@ mergerTest('public merger output drops raw reporter internals and validates as a
   assert.equal(retainedHistory.length, 31);
   assert.equal(retainedHistory.every((entry) => entry.attempts[0].attempt === 1), true);
   assert.deepEqual(validateCloudTestReport(report), []);
-  assert.equal(report.verificationEvidence.children.length, 90);
+  assert.equal(report.verificationEvidence.children.length, functionalLanes.length + 34);
   assert.equal(report.verificationEvidence.children.every((child) => (
     child.kind === 'functional' || child.kind === 'performance'
   )), true);
@@ -939,12 +961,12 @@ mergerTest('authenticated inventory retains structured E2E results for 14 days a
   const report = mergeCloudE2EResults(sampleInput());
   const inventory = report.authenticatedInventory;
 
-  assert.equal(inventory.structuredReports.length, 90);
+  assert.equal(inventory.structuredReports.length, functionalLanes.length + 34);
   assert.equal(inventory.debugArtifacts.length, 2);
   assert.equal(inventory.structuredReports.every((entry) => entry.retentionDays === 14), true);
   assert.equal(inventory.debugArtifacts.every((entry) => entry.retentionDays === 7), true);
   assert.equal(new Set([
     ...inventory.structuredReports.map((entry) => entry.name),
     ...inventory.debugArtifacts.map((entry) => entry.name),
-  ]).size, 92);
+  ]).size, functionalLanes.length + 34 + 2);
 });

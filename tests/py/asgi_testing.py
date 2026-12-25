@@ -693,6 +693,25 @@ async def _start_threadpool_workers(count: int) -> None:
     await asyncio.gather(*(anyio.to_thread.run_sync(started.wait) for _ in range(count)))
 
 
+# The loop's default executor, which `asyncio.to_thread` uses, at its full size. A
+# server's loop keeps every thread that executor ever started and never drops an idle
+# one, up to ThreadPoolExecutor's own default size, min(32, CPUs + 4), which asyncio
+# uses. A fresh executor instead starts a thread on the loop for each early call and
+# waits for the operating system to run it (run 51309807004: 381 ms in Thread.start
+# on a busy runner), which no running server's request waits for.
+def _default_executor_size() -> int:
+    cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    return min(32, cpus + 4)
+
+
+async def _start_default_executor_threads(loop: asyncio.AbstractEventLoop) -> None:
+    size = _default_executor_size()
+    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=size, thread_name_prefix="asyncio"))
+    # Each call blocks its thread until all are running, so every call needs a thread of its own.
+    started = threading.Barrier(size, timeout=30)
+    await asyncio.gather(*(loop.run_in_executor(None, started.wait) for _ in range(size)))
+
+
 class _ServerLoop:
     """One event loop on its own thread, which every request of a test runs on,
     as a server keeps one loop for all its requests.
@@ -720,6 +739,7 @@ class _ServerLoop:
             self._stop = asyncio.Event()
             self._loop = loop
             await _start_threadpool_workers(_WARM_THREADPOOL_WORKERS)
+            await _start_default_executor_threads(loop)
             self._ready.set()
             await self._stop.wait()
 

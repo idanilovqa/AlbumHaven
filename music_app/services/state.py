@@ -39,7 +39,10 @@ from music_app.services.exception_overrides import load_exception_overrides
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_hydration import hydrate_library_state_from_disk
 from music_app.services.library_indexing import ScanCancelled, scan_library_file_cache
-from music_app.services.library_scan_job import ROOT_CHANGE_SCAN_MODE, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields
+from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY
+from music_app.services.library_scan_job import (
+    ROOT_CHANGE_SCAN_MODE, SCAN_OPTION_FIELDS, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields,
+)
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 from music_app.services import ignored_repair_intents, problematic_index
 from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
@@ -245,6 +248,10 @@ def queue_watcher_cover_refresh_for_track_paths_for_state(
 ) -> None:
     normalized_paths = {str(path) for path in track_paths if str(path)}
     if not normalized_paths:
+        return
+    worker_covers = library_state.get(COVERS_RUN_IN_WORKER_KEY)
+    if worker_covers is not None:  # worker mode: the lookup runs on the worker's library state
+        worker_covers.watcher(normalized_paths, affected_album_keys)
         return
 
     with _CACHE_LOCK:
@@ -1051,23 +1058,38 @@ def recover_runtime_library_persistence_on_startup(app) -> None:
         reconcile_unfinished_tag_edit_intents_on_startup,
     )
 
-    reconcile_unfinished_tag_edit_intents_on_startup(app)
+    # Each step says how long it took, on this thread, in numbers only: a slow start-up recovery was silent
+    # for 30 s with nothing to say which step it was in.
+    started = time.perf_counter()
+    summary = reconcile_unfinished_tag_edit_intents_on_startup(app)
+    started = _log_recovery_step(app, "tag-edit-intents", started, intents=sum((summary or {}).values()))
     _migrate_startup_album_exclusions(app)
+    started = _log_recovery_step(app, "album-exclusions", started)
+    seen = {"candidates": 0}
     try:
-        repair_lost_text_credits_on_startup(app)
+        repair_lost_text_credits_on_startup(app, seen)
     except Exception:
         # The next start, or the next read or scan of those files, repairs them; warm-up continues.
         app.logger.exception("Repairing stored credits with lost characters failed.")
+    _log_recovery_step(app, "lost-text-credits", started, **seen)
 
 
-def repair_lost_text_credits_on_startup(app) -> int:
+def _log_recovery_step(app, step: str, started: float, **count: int) -> float:
+    """Logs a start-up recovery step's own duration and its one count; returns the next step's start."""
+    now = time.perf_counter()
+    counted = "".join(f" {name}={int(value)}" for name, value in count.items())
+    app.logger.info("Startup recovery step=%s elapsed_ms=%d%s", step, round((now - started) * 1000), counted)
+    return now
+
+
+def repair_lost_text_credits_on_startup(app, seen: dict[str, int] | None = None) -> int:
     """Republish the files whose stored credits lost their characters ("??"), without reading them or scanning.
 
     Reader 7 re-derives such a credit from the stored text (it falls back to the album artist), but an unchanged
     file keeps its older entry until something publishes it, and a quick scan publishes only changed folders. The
     candidates come from a partial index (0350), so a library already repaired costs one empty keyed read; each
     root's repaired files go through the targeted publication, which journals only their albums. Returns the
-    number of files republished.
+    number of files republished; `seen` receives the number of candidates read.
     """
     from music_app.services.metadata import repair_stored_entry_without_read
 
@@ -1079,7 +1101,10 @@ def repair_lost_text_credits_on_startup(app) -> int:
     if not callable(load_candidates) or not callable(publish):
         return 0
     repaired_by_root: dict[str, dict[str, dict[str, object]]] = {}
-    for path, entry in load_candidates().items():
+    candidates = load_candidates()
+    if seen is not None:
+        seen["candidates"] = len(candidates)
+    for path, entry in candidates.items():
         root_id = str(entry.get("library_root_id") or "").strip()
         if root_id and (repaired := repair_stored_entry_without_read(entry)) is not None:
             repaired_by_root.setdefault(root_id, {})[path] = repaired
@@ -2116,11 +2141,15 @@ def start_background_refresh_for_state(
         library_state.update(scan_starting_fields(scan_mode))
         if not library_state.get("scan_started_at"):
             library_state["scan_started_at"] = time.time()
+        # The worker's scan takes what the user asked of this scan from its job; web runs none that would.
+        scan_options = {} if worker_scan is None else {
+            name: True for name in SCAN_OPTION_FIELDS if library_state.pop(name, False)}
     if worker_scan is None:
         _SCAN_EXECUTOR.submit(_refresh_library_worker, library_state, config, logger, force)
         return True
     try:
-        worker_scan.enqueue(force=force, scan_mode=scan_mode)  # the worker's announcements take over the fields
+        # The worker's announcements take over the fields.
+        worker_scan.enqueue(force=force, scan_mode=scan_mode, **scan_options)
     except Exception:
         with _CACHE_LOCK:
             library_state.update({"scan_in_progress": False, "scan_phase": "idle", "scan_mode": "idle",

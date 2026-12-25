@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { joinSplitResults } = require('./ci-waves.cjs');
+
 const FOCUSED_JOB_FAMILIES = [
   'e2e_functional',
   'e2e_phase7_auth',
@@ -19,8 +21,15 @@ const FOCUSED_SKIPPED_JOBS = [
   'e2e_mobile',
 ];
 
-function validateFocusedE2eGate(input) {
+// The split jobs this gate reads run their units in two definitions (tests/ci/ci-waves.json): one result each, joined
+// by their lists. The Python and phone jobs must be skipped here, and so must their copies.
+const SPLIT_FAMILIES = Object.freeze(['e2e_functional', 'e2e_performance_ci', 'test_python', 'e2e_mobile']);
+
+function validateFocusedE2eGate(focusedInput) {
   const errors = [];
+  const input = focusedInput && {
+    ...focusedInput, jobResults: joinSplitResults(focusedInput.jobResults, focusedInput.waveLists, SPLIT_FAMILIES),
+  };
   const selectedFamilies = Array.isArray(input?.selectedFamilies)
     ? [...new Set(input.selectedFamilies.map(String))]
     : [];

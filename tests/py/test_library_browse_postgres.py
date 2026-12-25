@@ -9237,7 +9237,7 @@ def test_postgres_cover_variant_queue_uses_preview_and_full_card_sizes(monkeypat
     _queue_display_cover_variants_for_groups(
         {
             "DATA_DIR": r"C:\AlbumHavenData",
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [
             {
@@ -9282,7 +9282,7 @@ def test_postgres_cover_variant_queue_records_revisioned_policy_previews(monkeyp
             "_GENERATED_PREVIEW_STORAGE_POLICY": PreviewStoragePolicy(
                 PreviewStorageSnapshot(mode="album_folders")
             ),
-            "_GENERATED_PREVIEW_INVENTORY_RECORDER": recorder,
+            "_GENERATED_PREVIEW_INVENTORY_QUEUE": recorder,
         },
         [{"albums": [{"cover_path": str(source), "cover_revision": "a" * 64}]}],
     )
@@ -12399,9 +12399,12 @@ def test_problematic_files_summary_sql_prefilters_a_safe_superset_without_changi
     assert "active_candidate_ids as" in summary_sql
     assert "duplicate_track_ids as" not in summary_sql
     assert "duplicate_candidate_ids as" not in summary_sql
-    assert "select distinct file_year, file_album_identity, source_directory" in summary_sql
-    assert "having count(*) > 1" in summary_sql
-    assert "identity_candidates.file_year = candidate.file_year" in summary_sql
+    # A duplicate is an identity (year and album identity, neither null) in more than one source directory,
+    # counted in one pass per row (window partitions, no join of the rows to their own groups).
+    assert "where file_album_identity is not null and file_year is not null" in summary_sql
+    assert "window identity as (partition by file_year, file_album_identity)" in summary_sql
+    assert "dense_rank() over (identity order by source_directory)" in summary_sql
+    assert "where directories > 1" in summary_sql
     assert "select album_id from duplicate_album_ids" in summary_sql
     assert "candidate_album_ids as" in summary_sql
     assert "active_file_refs as" not in summary_sql
@@ -13331,7 +13334,7 @@ def test_a_search_reads_its_cards_duplicate_results_in_its_own_snapshot(monkeypa
         "statements": 1 + evaluated, "leases": int(evaluated), "connections": 0,
         "evaluations": int(evaluated), "queued": int(marks == "waiting" and scanning),
     }
-    assert reads == [{"album_keys": sorted(album["key"] for album in albums)}] * (1 + evaluated)
+    assert reads == [{"album_keys": sorted(album["key"] for album in albums), "album_ids": []}] * (1 + evaluated)
     assert all(album["has_duplicate_files"] is False for album in albums)
     assert all(bool(album.get("duplicate_state_pending")) is (marks == "waiting" and scanning) for album in albums)
 
@@ -13870,8 +13873,9 @@ def test_problematic_candidate_sql_conservatively_overincludes_only_strong_encod
     assert "position('??'" in candidate_sql
     assert "in ('', 'unknown', 'unknown artist', 'unknown album', 'none', 'null')" in candidate_sql
     assert "library.local_track_files.scan_file_entry_is_object is true" in summary_sql
-    assert "select distinct file_year, file_album_identity, source_directory" in candidate_sql
-    assert "identity_candidates.file_year = candidate.file_year" in candidate_sql
+    assert "where file_album_identity is not null and file_year is not null" in candidate_sql
+    assert "window identity as (partition by file_year, file_album_identity)" in candidate_sql
+    assert "where directories > 1" in candidate_sql
     assert "relational_file_candidate_ids" not in candidate_sql
     assert "duplicate_track_ids" not in candidate_sql
     assert "duplicate_candidate_ids as" not in candidate_sql
@@ -20712,3 +20716,38 @@ def test_loose_tracks_shown_for_some_sources_list_only_those_sources_tracks():
     assert shown(["main_library"]) == ["/m/main.flac"]
     assert shown(["hoard"]) == ["/m/hoard.flac"]
     assert shown([]) == ["/m/main.flac", "/m/hoard.flac"]
+
+
+def test_a_card_whose_album_waits_in_the_relation_journal_asks_again_and_no_other_card_does(monkeypatch):
+    """FTC-TAGS-033 (PR Gates run 51655659793): a save's relations are published by the journal's drain after
+    its response. A view read before that publication showed the old cards and nothing asked again. The cards'
+    one keyed statement now also names which of their albums wait in library.local_relation_dirty_albums (its
+    primary key, by the cards' album ids: an index-only probe per card, two to three buffers each on
+    PostgreSQL 17, one search for all of them on 18), and only those cards say their state is settling."""
+    import music_app.services.library_browse_postgres as browse
+    from music_app.services import problematic_index
+
+    repository = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "journal-lag-test"})
+    reads = []
+
+    class Snapshot:
+        def execute(self, sql, params=None):
+            reads.append((sql, params))
+            return type("Row", (), {"fetchone": lambda _self: {
+                "results": {}, "marks_waiting": False, "journaled_album_ids": [12]}})()
+
+    monkeypatch.setattr(problematic_index, "_available", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_DUPLICATES_READY", {repository._database_url})
+    albums = [
+        {"key": "edited", "album_id": 12, "tracks": []},
+        {"key": "untouched", "album_id": 11, "tracks": []},
+        {"key": "no id", "tracks": []},
+    ]
+
+    repository._attach_duplicate_sources(albums, indexed=True, connection=Snapshot())
+
+    [(statement, params)] = reads  # the journal rides in the cards' one statement
+    assert params == {"album_keys": ["edited", "no id", "untouched"], "album_ids": [11, 12]}
+    assert "library.local_relation_dirty_albums" in statement
+    assert "album_id = any(%(album_ids)s::bigint[])" in statement
+    assert [bool(album.get("duplicate_state_pending")) for album in albums] == [True, False, False]

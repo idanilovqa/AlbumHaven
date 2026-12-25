@@ -826,6 +826,25 @@ class _EditTagsDatabase:
         return Intents
 
 
+def _install_edit_tags_database(monkeypatch, database) -> None:
+    """Every Postgres store an Edit Tags save reaches, from the route to its save task, is `database`."""
+    from music_app.routes import api_wave_a_asgi_routes
+    from music_app.services import log_history, save_tasks
+
+    for owner, name, stand_in in (
+        (api_wave_a_asgi_routes, "PostgresLibraryBrowseRepository", lambda _config: database),
+        (api_wave_a_asgi_routes, "PostgresTagEditIntentRepository", database.intent_repository()),
+        (api_wave_a_asgi_routes, "schedule_cache_updates_save_for_config", database.schedule_cache_updates_save),
+        (api_wave_a_asgi_routes, "validate_structural_tag_edit_for_config", database.validate_structural_tag_edit),
+        (api_wave_a_asgi_routes, "persist_structural_tag_edit_for_config", database.persist_structural_tag_edit),
+        (api_wave_a_asgi_routes, "load_separate_release_keys", lambda _config: database.statement() or set()),
+        (log_history, "LogHistoryPostgresAdapter", lambda _config: SimpleNamespace(append=lambda *_a, **_k: database.statement(written=1))),
+        # The Postgres media-write reservation: an uncontended one is one statement (design 2026-12-08, step 3).
+        (save_tasks, "_media_writes", lambda: _OneStatementReservations(database)),
+    ):
+        monkeypatch.setattr(owner, name, stand_in)
+
+
 # The contract forbids Postgres, so a save that changes a field the fold rule reads fails its fold read as a database
 # failure does: the save still answers, without folds, and the warning carries its traceback, logged off the event
 # loop (run 51058187926 formatted it on the loop, a 256 ms EventLoopStall). A successful fold read is not measured here.
@@ -834,7 +853,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
     library_app, tmp_path, monkeypatch, caplog, edit,
 ):
     from music_app.routes import api_wave_a_asgi_routes
-    from music_app.services import edit_state, ignored_repairs, log_history, save_tasks
+    from music_app.services import edit_state, ignored_repairs
     from music_app.services.library_album_index import library_album_index
     from music_app.services.save_tasks import save_task_result
 
@@ -872,18 +891,7 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         for path in album_paths:
             dict.__getitem__(file_cache, path)["cover_path"] = cover
         database = _EditTagsDatabase({path: dict.__getitem__(file_cache, path) for path in album_paths}, "broadcast::tender buttons", album_paths, counts)
-        for owner, name, stand_in in (
-            (api_wave_a_asgi_routes, "PostgresLibraryBrowseRepository", lambda _config: database),
-            (api_wave_a_asgi_routes, "PostgresTagEditIntentRepository", database.intent_repository()),
-            (api_wave_a_asgi_routes, "schedule_cache_updates_save_for_config", database.schedule_cache_updates_save),
-            (api_wave_a_asgi_routes, "validate_structural_tag_edit_for_config", database.validate_structural_tag_edit),
-            (api_wave_a_asgi_routes, "persist_structural_tag_edit_for_config", database.persist_structural_tag_edit),
-            (api_wave_a_asgi_routes, "load_separate_release_keys", lambda _config: database.statement() or set()),
-            (log_history, "LogHistoryPostgresAdapter", lambda _config: SimpleNamespace(append=lambda *_a, **_k: database.statement(written=1))),
-            # The Postgres media-write reservation: an uncontended one is one statement (design 2026-12-08, step 3).
-            (save_tasks, "_media_writes", lambda: _OneStatementReservations(database)),
-        ):
-            monkeypatch.setattr(owner, name, stand_in)
+        _install_edit_tags_database(monkeypatch, database)
         caplog.clear()
         update = {"exception_type": "Non-album rarity"} if edit == "postgres-exception" else {"album": "Tender Buttons (Demos)"}
         payload = {
@@ -934,6 +942,193 @@ def test_edit_tags_route_contract_reads_only_the_edited_albums_at_production_tra
         return counts
 
     measure_scale_pair(run=run, **in_process_proof("py:routes/api_wave_a_asgi_routes.py#utilities_edit_tags"))
+
+
+class _CorrectionsDatabase(_EditTagsDatabase):
+    """The Edit Tags stand-in for a library with several albums holding pending display corrections, plus the
+    reads only the corrections writer makes: the pending files, and each album's Problematic Files detail."""
+
+    def __init__(self, entries, albums: dict[str, list[str]], counts: OperationCounts):
+        super().__init__(entries, "", [], counts)
+        self.albums = albums
+
+    def build_album_payloads_by_track_paths(self, paths):
+        albums = [{"key": key, "tracks": [{"path": path} for path in album_paths]}
+                  for key, album_paths in self.albums.items() if set(paths) & set(album_paths)]
+        self.statement(read=sum(len(album["tracks"]) for album in albums))
+        return albums
+
+    def pending_correction_albums(self, _config):
+        pending = {key: [{"album_key": key, "library_id": 1, "track_file_id": index, "private_path": paths[0],
+                          "text_corrections": _ARTIST_CORRECTION, "updated_at": "2026-12-22"}]
+                   for index, (key, paths) in enumerate(self.albums.items())}
+        self.statement(read=len(pending))
+        return pending
+
+    def build_problematic_file_detail_payload(self, album_key):
+        from music_app.services.problem_suggestions import build_problem_suggestions
+
+        paths = self.albums[album_key]
+        self.statement(read=len(paths))
+        return {"key": album_key, "name": self.entries[paths[0]]["album"], "album_artist": "Broadcast",
+                "track_paths": paths, "tracks": [{"path": path} for path in paths],
+                "suggested_edits": build_problem_suggestions(paths[0], self.entries[paths[0]])}
+
+    def build_problematic_album_payload_by_track_paths(self, paths):
+        self.statement(read=len(paths))
+        return None
+
+    def alias_to_canonical_for_names(self, names):
+        self.statement(read=0)
+        return {}
+
+    def build_problem_suggestion_entries_by_paths(self, paths):
+        found = {path: dict(self.entries[path]) for path in paths if path in self.entries}
+        self.statement(read=len(found))
+        return found
+
+
+_MISDECODED_ARTIST = "\u00c3\u00a9milie Simon"
+_ARTIST_CORRECTION = {"artist": {"original": _MISDECODED_ARTIST, "corrected": "\u00e9milie Simon", "kind": "decoded"}}
+_SILENT_MP3: list[bytes] = []
+
+
+def _write_tagged_mp3(path: Path, *, title: str, artist: str) -> None:
+    from mutagen.id3 import ID3, TIT2, TPE1, TPE2
+
+    if not _SILENT_MP3:
+        import subprocess
+
+        import imageio_ffmpeg
+
+        made = subprocess.run(
+            [imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+             "sine=frequency=440:duration=0.05:sample_rate=44100", "-codec:a", "libmp3lame", "-q:a", "9", "-f", "mp3", "-"],
+            capture_output=True, check=True,
+        )
+        _SILENT_MP3.append(made.stdout)
+    path.write_bytes(_SILENT_MP3[0])
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=[title]))
+    tags.add(TPE1(encoding=3, text=[artist]))
+    tags.add(TPE2(encoding=3, text=["Broadcast"]))
+    tags.save(path)
+
+
+def _correction_library(app, root: Path, track_count: int, pending_albums: int):
+    """`pending_albums` 12-track albums, each with one mis-decoded track artist to correct, among `track_count`
+    tracks; every album and cache entry the writer walks is counted."""
+    from music_app.services.library import build_albums_from_file_cache
+    from music_app.services.library_album_index import publish_library_albums
+
+    album_cache, albums = {}, {}
+    for album in range(pending_albums):
+        name = f"Tender Buttons {album:03d}"
+        album_root = root / "Broadcast" / name
+        album_root.mkdir(parents=True)
+        album_paths = []
+        for number in range(1, 13):
+            path = album_root / f"{number:02d}.mp3"
+            # The first track's artist credit is mis-decoded: the display correction the writer writes, which
+            # the save verifies against the file's own tags.
+            artist = _MISDECODED_ARTIST if number == 1 else "Broadcast"
+            if number == 1:
+                _write_tagged_mp3(path, title=f"Song {number}", artist=artist)
+            else:
+                path.write_bytes(b"track")
+            album_cache[str(path)] = {
+                "path": str(path), "title": f"Song {number}", "album": name, "album_artist": "Broadcast",
+                "artist": artist, "track_number": number, "year": 2005,
+                "mtime": path.stat().st_mtime, "size": path.stat().st_size,
+            }
+            album_paths.append(str(path))
+        albums[f"broadcast::{name.lower()}"] = album_paths
+    unrelated_cache, unrelated_albums = {}, []
+    for album_index in range(max(0, track_count - 12 * pending_albums) // 4):
+        tracks = []
+        for number in range(1, 5):
+            path = f"/library/Artist {album_index:05d}/Album/{number:02d}.mp3"
+            unrelated_cache[path] = {"path": path, "title": f"Track {number}", "album": "Album", "album_artist": f"Artist {album_index:05d}"}
+            tracks.append(SimpleNamespace(path=path))
+        unrelated_albums.append(SimpleNamespace(
+            key=f"artist {album_index:05d}::album", name="Album", album_artist=f"Artist {album_index:05d}", year=None, tracks=tracks,
+        ))
+    counts = OperationCounts()
+    published = _CountingAlbums(sorted(
+        [*build_albums_from_file_cache(album_cache), *unrelated_albums], key=lambda album: album.album_artist.lower(),
+    ))
+    file_cache = _CountingFileCache({**unrelated_cache, **album_cache})
+    state = app.state.library_state
+    state.update({"file_cache": file_cache, "relation_views": {}, "separate_release_keys": set()})
+    publish_library_albums(state, published)
+    published.counts = file_cache.counts = counts
+    database = _CorrectionsDatabase({path: dict.__getitem__(file_cache, path) for path in album_cache}, albums, counts)
+    return database, counts
+
+
+def _measure_corrections_writer(library_app, tmp_path, monkeypatch, track_count: int, pending_albums: int) -> OperationCounts:
+    import asyncio
+
+    from music_app.routes import api_wave_a_asgi_routes, library_data_corrections_asgi as corrections
+    from music_app.services import edit_state, ignored_repairs, library_browse_postgres
+
+    monkeypatch.setattr(ignored_repairs, "load_ignored_repair_keys", lambda _config: set())
+    monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
+    monkeypatch.setattr(api_wave_a_asgi_routes, "_apply_repairs_worker", lambda path, repairs: (path, True, sorted(repairs)))
+    database, counts = _correction_library(library_app, tmp_path / f"corrections-{track_count}-{pending_albums}", track_count, pending_albums)
+    # The real builder even when an earlier size of the same test counted it: each size counts its own calls.
+    real_builder = getattr(edit_state.build_albums_from_file_cache, "__wrapped__", edit_state.build_albums_from_file_cache)
+
+    def counted_builder(*args, **kwargs):
+        counts.builder_calls += 1
+        return real_builder(*args, **kwargs)
+
+    counted_builder.__wrapped__ = real_builder
+    monkeypatch.setattr(edit_state, "build_albums_from_file_cache", counted_builder)
+    _install_edit_tags_database(monkeypatch, database)
+    monkeypatch.setattr(library_browse_postgres, "PostgresLibraryBrowseRepository", lambda _config: database)
+    monkeypatch.setattr(corrections, "pending_correction_albums", database.pending_correction_albums)
+    monkeypatch.setattr(corrections, "library_writes_tags", lambda _config: database.statement() or True)
+    writer = corrections.LibraryDataCorrectionsWriter(library_app)
+    with count_filesystem_and_media(monkeypatch, counts):
+        written = asyncio.run(writer.write_pending())
+    assert written == pending_albums
+    assert sorted(database.persisted_paths, key=sorted) == sorted(({paths[0]} for paths in database.albums.values()), key=sorted)
+    return counts
+
+
+CORRECTIONS_WRITER = "py:routes/library_data_corrections_asgi.py#LibraryDataCorrectionsWriter._run"
+
+
+def test_corrections_writer_contract_writes_one_pending_album_alike_at_production_track_count(
+    library_app, tmp_path, monkeypatch,
+):
+    """One pass writes one pending album with the same work at 20 and 160,000 tracks: every counter equal.
+
+    Measured 2026-12-22 (stand-in repository calls, not SQL): 18 at either size, 2 for the pass (whether the
+    library writes tags, the pending rows) and 16 for the album (its detail, then a suggestion save).
+    """
+    measured = []
+
+    def run(track_count):
+        counts = _measure_corrections_writer(library_app, tmp_path, monkeypatch, track_count, 1)
+        measured.append(counts)
+        return counts
+
+    measure_scale_pair(run=run, **_registered(CORRECTIONS_WRITER))
+    small, large = (
+        {name: value for name, value in vars(counts).items() if name != "by_thread"} for counts in measured
+    )
+    assert small == large, "a pending correction's work grew with the library"
+
+
+@pytest.mark.parametrize("pending_albums", [1, 4, 16])
+def test_corrections_writer_contract_grows_only_with_the_pending_albums(
+    library_app, tmp_path, monkeypatch, pending_albums,
+):
+    counts = _measure_corrections_writer(library_app, tmp_path, monkeypatch, 2000, pending_albums)
+    assert counts.sql_statements == 2 + 16 * pending_albums
+    assert counts.membership_rows == 0
 
 
 class _Rows:

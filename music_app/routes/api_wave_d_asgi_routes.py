@@ -4027,4 +4027,8 @@ async def utilities_fetch_covers_unsuccessful(request: Request) -> JSONResponse:
 
 @router.post("/utilities/cancel-cover-scan")
 async def utilities_cancel_cover_scan(request: Request) -> JSONResponse:
-    return JSONResponse({"ok": True, **cancel_cover_refresh_status(get_state=lambda: _library_state(request), cache_lock=state_service._CACHE_LOCK)})
+    # Off the event loop: the lock may be held, and in worker mode the cancel is queued for the worker.
+    status = await run_in_threadpool(
+        cancel_cover_refresh_status, get_state=lambda: _library_state(request), cache_lock=state_service._CACHE_LOCK,
+    )
+    return JSONResponse({"ok": True, **status})

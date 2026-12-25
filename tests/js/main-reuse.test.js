@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { readPrGates } = require('../../scripts/ci/workflow-source.cjs');
+const { copies, originalOf } = require('../../scripts/ci/ci-waves.cjs');
 const {
   decideReuse, inputFromEnv, safeDecide, selectionArtifactName, verifyReuse,
 } = require('../../scripts/ci/main-reuse.cjs');
@@ -15,15 +17,28 @@ const SELECTED = ['test_js', 'test_python', 'test_android', 'e2e_functional', 'e
 function selection(overrides = {}) {
   return {
     pipeline_mode: 'full', skip_tests: 'false', change_class: 'full', selected_jobs_json: JSON.stringify(SELECTED),
-    functional_jobs_json: JSON.stringify(FUNCTIONAL.map((name) => ({ name }))), performance_shards_json: JSON.stringify(SHARDS),
+    functional_case_count: '425',
+    performance_selection_json: JSON.stringify({ 'scan-library': ['scan-cold'], 'gallery-artwork-diversity': ['gallery-artwork-diversity'] }),
     ...overrides,
   };
+}
+
+// The run's plan (scripts/ci/plan-ci.cjs): main takes over the pull request run's plan, so both are equal.
+function plan(
+  units = { 'scan-library': ['performance:scan-cold'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] },
+  functional = Object.fromEntries(FUNCTIONAL.map((name) => [name, [`functional:c|p|${name}.spec.js|FTC-1 one`]])),
+) {
+  return { schemaVersion: 1, runId: '100', jobs: [
+    ...Object.entries(units).map(([shard, list]) => ({ id: `performance:${shard}`, suite: 'performance', shard, units: list })),
+    ...Object.entries(functional).map(([name, list]) => ({ id: `functional:${name}`, suite: 'functional', name, units: list })),
+  ] };
 }
 
 function input(overrides = {}) {
   return {
     forced: '', repository: REPO, tree: TREE, now: NOW, selection: selection(), selectedJobs: SELECTED,
     functionalLegs: FUNCTIONAL, performanceShards: SHARDS, changedPaths: ['music_app/app.py'],
+    plan: { ...plan(), inheritedFrom: '100' }, reusedPlan: plan(),
     base: 'f'.repeat(40), contains: async () => true, ...overrides,
   };
 }
@@ -60,6 +75,24 @@ test('a green merge-candidate run of the same tree and selection is reused whole
   assert.deepEqual(reuse.functionalLegs, FUNCTIONAL);
   assert.equal(reuse.runId, 100);
   assert.match(reason, /reuses run 100 attempt 1/);
+});
+
+test('the plan taken over on main leads to full reuse of the performance legs', async () => {
+  const { reuse } = await decideReuse(api(), input());
+  assert.ok(reuse.jobs.includes('e2e_performance_ci'));
+  assert.deepEqual(reuse.performanceLegs, SHARDS);
+});
+
+test('a performance leg runs again when the two plans give it other units, or a plan is missing', async () => {
+  const moved = plan({ 'scan-library': ['performance:scan-cold', 'performance:scan-page'], 'gallery-artwork-diversity': ['performance:gallery-artwork-diversity'] });
+  const changed = await decideReuse(api(), input({ plan: moved }));
+  assert.ok(!changed.reuse.jobs.includes('e2e_performance_ci'));
+  assert.deepEqual(changed.reuse.performanceLegs, ['gallery-artwork-diversity']);
+  for (const missing of [{ plan: null }, { reusedPlan: null }]) {
+    const { reuse } = await decideReuse(api(), input(missing));
+    assert.deepEqual(reuse.performanceLegs, [], JSON.stringify(missing));
+    assert.ok(!reuse.jobs.includes('e2e_performance_ci'));
+  }
 });
 
 test('another tree, an old run, a fork, a push or a dispatch run is never reused', async () => {
@@ -132,9 +165,23 @@ test('a push that changes a main-only cache input runs the job that saves that c
   assert.ok(!lock.reuse.jobs.includes('test_js'));
   const gradle = await decideReuse(api(), input({ changedPaths: ['apps/android-shell/app/build.gradle.kts'] }));
   assert.ok(!gradle.reuse.jobs.includes('test_android'));
-  const artwork = await decideReuse(api(), input({ changedPaths: ['requirements.txt'] }));
-  assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library']);
-  assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'));
+  const { ARTWORK_DIVERSITY_CACHE_FILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.deepEqual(ARTWORK_DIVERSITY_CACHE_FILES, ['scripts/ci/prepare-artwork-diversity-fixture.ps1', 'requirements-runtime.txt']);
+  for (const file of ARTWORK_DIVERSITY_CACHE_FILES) {
+    const artwork = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(artwork.reuse.performanceLegs, ['scan-library'], file);
+    assert.ok(!artwork.reuse.jobs.includes('e2e_performance_ci'), file);
+  }
+});
+
+test('a requirements file the artwork-diversity generator never reads leaves its cached fixture and its leg alone', async () => {
+  const untouched = (await decideReuse(api(), input())).reuse;
+  // requirements.txt adds only the test runner to the runtime file; the performance job installs the runtime file.
+  for (const file of ['requirements.txt', 'requirements-coverage.txt', 'requirements-mutation.txt', 'requirements-new-tool.txt', 'docs/requirements-runtime.txt']) {
+    const { reuse } = await decideReuse(api(), input({ changedPaths: [file] }));
+    assert.deepEqual(reuse.performanceLegs, untouched.performanceLegs, file);
+    assert.deepEqual(reuse.jobs, untouched.jobs, file);
+  }
 });
 
 test('the gate re-reads the run and refuses a claim it no longer proves', async () => {
@@ -152,11 +199,11 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   const fs = require('node:fs');
   const path = require('node:path');
   const { REUSABLE_JOBS } = require('../../scripts/ci/main-reuse.cjs');
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   // Without a reuse decision the matrices are scope's classification, unchanged.
   assert.match(workflow, /reused_jobs_json: \$\{\{ steps\.reuse\.outputs\.reused_jobs_json \|\| '\[\]' \}\}/);
-  assert.match(workflow, /functional_jobs_run_json: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.classify\.outputs\.functional_jobs_json \}\}/);
-  assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.classify\.outputs\.performance_shards_json \}\}/);
+  assert.match(workflow, /functional_jobs_run_json: \$\{\{ steps\.reuse\.outputs\.functional_jobs_run_json \|\| steps\.plan\.outputs\.functional_jobs_json \|\| '\[\]' \}\}/);
+  assert.match(workflow, /performance_shards_run_json: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| steps\.plan\.outputs\.performance_shards_json \|\| '\[\]' \}\}/);
   assert.match(workflow, /- name: Decide main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
   assert.match(workflow, /- name: Verify main-run reuse\r?\n\s+if: \$\{\{ github\.event_name == 'push' && needs\.review_scope\.outputs\.reuse_json != 'null' \}\}/);
   // Both decide and verify check main's previous tip against the run's head, in a checkout that holds main's history.
@@ -166,10 +213,11 @@ test('the workflow runs reuse only on main pushes and every reusable job honours
   }
   assert.match(workflow, /- name: Checkout pull request history\r?\n[\s\S]*?fetch-depth: 0\r?\n/);
   assert.match(workflow, /- name: Checkout trusted pull request\r?\n[\s\S]*?fetch-depth: \$\{\{ github\.event_name == 'push' && '0' \|\| '1' \}\}\r?\n/);
-  for (const job of [...Object.keys(REUSABLE_JOBS), 'e2e_functional', 'e2e_performance_ci']) {
+  // A copy (tests/ci/ci-waves.json) is skipped when its original is reused.
+  for (const job of [...Object.keys(REUSABLE_JOBS), 'e2e_functional', 'e2e_performance_ci', ...copies()]) {
     const block = workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith(`  ${job}:`));
     assert.ok(block, job);
-    assert.match(block.split(/\r?\n/).find((line) => line.startsWith('    if: ')), new RegExp(`!contains\\(fromJSON\\(needs\\.review_scope\\.outputs\\.reused_jobs_json \\|\\| '\\[\\]'\\), '${job}'\\) \\}\\}$`), job);
+    assert.match(block.split(/\r?\n/).find((line) => line.startsWith('    if: ')), new RegExp(`!contains\\(fromJSON\\(needs\\.review_scope\\.outputs\\.reused_jobs_json \\|\\| '\\[\\]'\\), '${originalOf(job)}'\\) \\}\\}$`), job);
   }
   // The image job keeps the main-scoped image cache current, so it is never reused.
   assert.doesNotMatch(workflow.split(/\r?\n(?=  [a-z_0-9]+:\r?\n)/).find((part) => part.startsWith('  e2e_performance_library_image:')), /reused_jobs_json/);
@@ -182,7 +230,7 @@ test('a draft labelled ci:merge-candidate runs the intermediate tier, so main ne
   assert.equal((await decideReuse(api({ artifacts: { 100: [draft] } }), input())).reuse, null);
   const fs = require('node:fs');
   const path = require('node:path');
-  const workflow = fs.readFileSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'pr-gates.yml'), 'utf8');
+  const workflow = readPrGates();
   assert.match(workflow, /- name: Name the recorded pipeline selection\r?\n\s+if: \$\{\{ github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && steps\.classify\.outputs\.pipeline_mode == 'full' \}\}/);
 });
 
@@ -251,4 +299,93 @@ test("main's previous tip must be inside the run's head, and a missing or zero b
   const unknown = await safeDecide(api({ runs }), input({ tree, base: '1'.repeat(40), contains }));
   assert.equal(unknown.reuse, null);
   assert.match(unknown.reason, /main runs everything/);
+});
+
+test('a functional job is reused only when both plans give it the same cases', async () => {
+  const changed = plan(undefined, { 'functional-job-1': ['functional:c|p|functional-job-1.spec.js|FTC-1 one'], 'functional-job-2': ['functional:c|p|other.spec.js|FTC-2 two'] });
+  const { reuse } = await decideReuse(api(), input({ plan: { ...changed, inheritedFrom: '100' } }));
+  assert.deepEqual(reuse.functionalLegs, ['functional-job-1']);
+  assert.equal(reuse.jobs.includes('e2e_functional'), false);
+  const unplanned = await decideReuse(api(), input({ reusedPlan: null }));
+  assert.deepEqual(unplanned.reuse.functionalLegs, [], 'without both plans no functional job is reused');
+});
+
+// A split job (tests/ci/ci-waves.json) ran its legs in two definitions: main reuses it by its legs' names, whichever
+// definition ran each, and a copy skipped for an empty list (its placeholder leg, however GitHub names it) counts for nothing.
+test('a split job is reused by its legs, and the skipped copy of an empty list does not count', () => {
+  const { provenSelection } = require('../../scripts/ci/main-reuse.cjs');
+  const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
+  const legs = unitsOf('test_android_instrumentation').map(({ title }) => `Android Instrumentation (${title})`);
+  const executions = (conclusions = {}) => [
+    ...legs.map((name) => ({ name, status: 'completed', conclusion: conclusions[name] || 'success', run_attempt: 1 })),
+    ...['Android Instrumentation ()', 'Android Instrumentation (${{ matrix.leg.title }})'].map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+  ];
+  const options = { selectedJobs: ['test_android_instrumentation'], functionalLegs: [], performanceShards: [] };
+  assert.deepEqual(provenSelection(run(), executions(), options).reuse.jobs, ['test_android_instrumentation']);
+  assert.equal(provenSelection(run(), executions({ [legs[2]]: 'failure' }), options).reuse, null);
+});
+
+// The copies of 0.12.211: a Python shard, phone shard or Android unit leg moved to wave two keeps its name, so main
+// reuses the job by those names whichever definition ran it; the empty copy's skipped placeholder counts for nothing.
+test('the Python, phone and Android unit jobs are reused by their units\' names, not by an empty copy\'s placeholder', () => {
+  const { provenSelection } = require('../../scripts/ci/main-reuse.cjs');
+  const { unitsOf } = require('../../scripts/ci/ci-waves.cjs');
+  const cases = {
+    test_python: {
+      names: unitsOf('test_python').map((shard) => `Python Tests: ${shard}/8`),
+      placeholders: ['Python Tests: none/8', 'Python Tests: ${{ matrix.shard }}/8'],
+    },
+    e2e_mobile: {
+      names: ['1', '2', '3'].map((shard) => `E2E: Phone Layout and Feedback: shard ${shard}`),
+      placeholders: ['E2E: Phone Layout and Feedback: shard none', 'E2E: Phone Layout and Feedback: shard ${{ matrix.shard }}'],
+    },
+    test_android: {
+      names: unitsOf('test_android').map(({ title }) => `Android ${title}`),
+      placeholders: ['Android ', 'Android ${{ matrix.leg.title }}'],
+    },
+  };
+  for (const [job, { names, placeholders }] of Object.entries(cases)) {
+    const executions = (conclusions = {}) => [
+      ...names.map((name) => ({ name, status: 'completed', conclusion: conclusions[name] || 'success', run_attempt: 1 })),
+      ...placeholders.map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+    ];
+    const options = { selectedJobs: [job], functionalLegs: [], performanceShards: [] };
+    assert.deepEqual(provenSelection(run(), executions(), options).reuse?.jobs, [job], job);
+    assert.equal(provenSelection(run(), executions({ [names.at(-1)]: 'failure' }), options).reuse, null, job);
+  }
+  // A functional job moved to wave two keeps its leg; the copy's placeholder is no leg of the plan.
+  const legs = ['functional-job-1', 'functional-job-2'];
+  const executions = [
+    ...legs.map((leg) => ({ name: `E2E: ${leg}`, status: 'completed', conclusion: 'success', run_attempt: 1 })),
+    ...['E2E: ', 'E2E: ${{ matrix.job.name }}'].map((name) => ({ name, status: 'completed', conclusion: 'skipped', run_attempt: 1 })),
+  ];
+  const plan = { jobs: legs.map((name) => ({ id: `functional:${name}`, suite: 'functional', name, units: [`functional:${name}-case`] })) };
+  const functional = provenSelection(run(), executions, { selectedJobs: ['e2e_functional'], functionalLegs: legs, performanceShards: [], plan, reusedPlan: plan });
+  assert.deepEqual(functional.reuse?.functionalLegs, legs);
+});
+
+// GitHub answers a read with a 5xx now and then (main's run of 0.12.211 lost its whole reuse to one HTTP 502 on the
+// reused run's job list). The same read is asked again before the run gives up and runs everything.
+test('a read GitHub answers with a 5xx is asked again; any other refusal, or a third 5xx, ends it', async () => {
+  const { githubApi } = require('../../scripts/ci/main-reuse.cjs');
+  const answers = (statuses) => {
+    const calls = [];
+    const waits = [];
+    const fetchFn = async (url) => {
+      const status = statuses[calls.length] ?? 200;
+      calls.push(url);
+      return { ok: status === 200, status, json: async () => ({ jobs: [{ name: 'a' }] }) };
+    };
+    return { calls, waits, api: githubApi({ repository: 'o/r', fetchFn, wait: async (ms) => { waits.push(ms); } }) };
+  };
+  const twice = answers([502, 503]);
+  assert.deepEqual(await twice.api.listJobs(7), [{ name: 'a' }]);
+  assert.equal(twice.calls.length, 3);
+  assert.deepEqual(twice.waits, [2000, 4000]);
+  const always = answers([502, 502, 502]);
+  await assert.rejects(always.api.listJobs(7), /GitHub API \/actions\/runs\/7\/jobs: HTTP 502/);
+  assert.equal(always.calls.length, 3);
+  const refused = answers([404]);
+  await assert.rejects(refused.api.listJobs(7), /HTTP 404/);
+  assert.equal(refused.calls.length, 1);
 });

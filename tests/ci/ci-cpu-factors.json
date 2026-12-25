@@ -1,0 +1,13 @@
+{
+  "reference": "AMD EPYC 7763 64-Core Processor",
+  "measured": "2026-12-22",
+  "measuredFrom": "pr-gates runs 51232546184, 51240326961, 51244957368: 381 functional units that passed on two or more CPU models (1275 observations), fitted as log seconds = unit + model",
+  "note": "A factor is a model's seconds for the same work against the reference's. The times store divides each measured time by its machine's factor. A model not listed counts as 1 and the run's summary names it.",
+  "models": [
+    { "model": "AMD EPYC 7763 64-Core Processor", "factor": 1, "observations": 411 },
+    { "model": "INTEL(R) XEON(R) PLATINUM 8573C", "factor": 0.967, "observations": 125 },
+    { "model": "Intel(R) Xeon(R) 6973P-C", "factor": 0.859, "observations": 16 },
+    { "model": "AMD EPYC 9V74 80-Core Processor", "factor": 0.848, "observations": 436 },
+    { "model": "AMD EPYC 9V45 96-Core Processor", "factor": 0.748, "observations": 155 }
+  ]
+}

@@ -100,7 +100,10 @@ CHANGE_LOG_CTES = """
     change_log_by_id as (
       select albums.id as album_id, array_agg(distinct key order by key) as album_keys
       from unnest(%(change_log_keys)s::text[]) key
-      join library.local_albums albums on albums.library_id = %(change_log_library_id)s and albums.album_key = key
+      -- By the unique album key: a join read every album of the library once the keys were many.
+      cross join lateral (
+        select id from library.local_albums
+        where library_id = %(change_log_library_id)s and album_key = key limit 1) albums
       group by albums.id),
     change_log_rows as (
       select id as album_id,

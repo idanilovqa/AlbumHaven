@@ -173,20 +173,21 @@ export function readVisibleGalleryCoverReadiness(selectors) {
     };
     let isReady = false;
     let reason = '';
+    let details = {};
     if (coverImage instanceof HTMLImageElement) {
-      Object.assign(entry, {
+      details = {
         complete: Boolean(coverImage.complete),
         naturalWidth: Number(coverImage.naturalWidth || 0),
         currentSrc: String(coverImage.currentSrc || ''),
         productionSrc: String(coverImage.getAttribute('data-production-cover-src') || '').trim(),
         loading: String(coverImage.getAttribute('loading') || ''),
-      });
+      };
       isReady = coverImage.complete && coverImage.naturalWidth > 0;
       reason = isReady ? 'decoded image' : 'image pending decode';
       if (isReady && selectors.requireLocalImage) {
         try {
-          const url = new URL(entry.productionSrc, window.location.href);
-          isReady = Boolean(entry.productionSrc)
+          const url = new URL(details.productionSrc, window.location.href);
+          isReady = Boolean(details.productionSrc)
             && url.origin === window.location.origin
             && url.pathname.startsWith('/cover/');
           reason = isReady ? 'decoded local image' : 'decoded image lacks local cover authority';
@@ -202,18 +203,18 @@ export function readVisibleGalleryCoverReadiness(selectors) {
         && style.visibility !== 'hidden'
         && style.visibility !== 'collapse'
         && Number(style.opacity || 1) > 0;
-      Object.assign(entry, {
+      details = {
         deferred,
         display: style.display,
         visibility: style.visibility,
         opacity: style.opacity,
-      });
+      };
       const nativeEmpty = selectors.allowEmptyArtwork
         && placeholder.getAttribute('data-album-artbox-state') === 'empty';
       isReady = (selectors.allowPlaceholder || nativeEmpty) && !deferred && visiblyStyled;
       reason = isReady ? 'final visible placeholder' : 'placeholder is not an allowed final state';
     }
-    (isReady ? ready : unready).push({ ...entry, reason });
+    (isReady ? ready : unready).push({ ...entry, ...details, reason });
   }
 
   const schedulerSource = globalThis.__ALBUM_HAVEN_GALLERY_COVER_SCHEDULER__ || {};
@@ -2197,6 +2198,20 @@ export class GalleryActions {
     if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 1) return;
     await this.galleryPage.galleryScroll.hover(options);
     await this.galleryPage.page.mouse.wheel(0, deltaY);
+  }
+
+  // Wheels to the end of the loaded gallery as the page has it after each wheel. A height read once is short
+  // while the albums are still being laid out: a wheel by it stopped mid-list (FTC-IAR-W12, 2026-12-24).
+  async scrollGalleryToLoadedEnd(options = {}) {
+    let scrollState = await this.readGalleryScrollState();
+    while (scrollState.scrollTop < scrollState.maxScrollTop - 2) {
+      await this.scrollGalleryBy(scrollState.maxScrollTop - scrollState.scrollTop);
+      await this.galleryPage.waitForGalleryScrollMovement(scrollState.scrollTop, 1, {
+        timeout: options.timeout || 30000,
+      });
+      scrollState = await this.readGalleryScrollState();
+    }
+    return scrollState;
   }
 
   // The gallery's scroll position alone, also while a page of more albums failed to load.

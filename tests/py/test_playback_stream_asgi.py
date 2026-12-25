@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from contextlib import AsyncExitStack
 from dataclasses import replace
 import json
@@ -13,12 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.routes import playback_stream_asgi
+from music_app.services import playback_encoded
 from music_app.services.playback_encoded import EncodedStream
 from music_app.services.playback_pcm import PcmChunk, PcmStreamMetadata
 from tests.py.asgi_testing import create_test_asgi_app
 from tests.py.asgi_testing import decode_json
 from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_websocket_testing import websocket_session
+from tests.py.selector_loop_testing import child_threads_left
 
 
 class DecoderDouble(EncodedStream):
@@ -65,6 +68,36 @@ class DecoderFactoryDouble:
         decoder = DecoderDouble(command)
         self.instances.append(decoder)
         return decoder
+
+
+# The fake track the tests play and probe: bytes no decoder reads as audio.
+FAKE_TRACK = b"decoder-boundary-fixture"
+
+
+def _failed_ffmpeg_probe():
+    raise RuntimeError("ffmpeg did not report an audio sample rate")
+
+
+# Each ffmpeg probe the route and the encoded opener make, and what it gives for the fake track: the rate and
+# audio probes fail (sampleRate 0, decoder_failed); the codec read answers "", as it does on a failed probe.
+_FAKE_TRACK_PROBES = (
+    (playback_stream_asgi, "read_native_sample_rate", _failed_ffmpeg_probe),
+    (playback_stream_asgi, "read_native_codec", lambda: ""),
+    (playback_encoded, "read_native_audio", _failed_ffmpeg_probe),
+)
+
+
+def _without_ffmpeg_for_the_fake_track(real, answer):
+    """`real`, but the fake track gets `answer()` without an ffmpeg start: a process start under load could
+    miss the 2 s receive guard. Real files still go to ffmpeg (test_selector_loop_media_processes,
+    test_playback_timing)."""
+
+    def probe(path, *args, **kwargs):
+        if Path(path).stat().st_size == len(FAKE_TRACK) and Path(path).read_bytes() == FAKE_TRACK:
+            return answer()
+        return real(path, *args, **kwargs)
+
+    return probe
 
 
 @pytest.fixture
@@ -132,18 +165,28 @@ def playback_app(tmp_path, monkeypatch, request):
         "music_app.services.postgres_connections.prewarm_connection_pool",
         lambda _database_url, **_kwargs: None,
     )
+    for module, name, answer in _FAKE_TRACK_PROBES:
+        monkeypatch.setattr(module, name, _without_ffmpeg_for_the_fake_track(getattr(module, name), answer))
     app = create_test_asgi_app(tmp_path, monkeypatch)
     app.state.config["ALBUM_HAVEN_APP_DATABASE_URL"] = (
         "postgresql://album_haven_app@localhost/app"
     )
-    return app
+    before = set(threading.enumerate())
+    yield app
+    # A player socket starts a warm encoder, a real ffmpeg waiting for input, which only the registry's
+    # shutdown stops; this app runs no lifespan, so without this each socket's encoder outlived its test.
+    # The shutdown kills an encoder started on the test's own, closed loop without waiting for it.
+    asyncio.run(app.state.playback_pcm_registry.shutdown())
+    alive = child_threads_left(before, 10)
+    if alive:
+        pytest.fail(f"the playback test app's child process threads outlived its shutdown: {alive}")
 
 
 @pytest.fixture
 def media_path(playback_app) -> Path:
     path = Path(playback_app.state.config["MUSIC_DIR"]) / "Artist" / "Album" / "track.wav"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"decoder-boundary-fixture")
+    path.write_bytes(FAKE_TRACK)
     return path.resolve()
 
 
@@ -1803,7 +1846,7 @@ def test_cue_segment_uses_the_rate_the_player_can_accept(
     playback_app, media_path, decoder_factory, monkeypatch, native, requested, quality, expected,
 ):
     source = media_path.with_suffix(".flac")
-    source.write_bytes(b"decoder-boundary-fixture")
+    source.write_bytes(FAKE_TRACK)
 
     class SegmentReferenceService:
         def __init__(self, _config):
@@ -2482,7 +2525,7 @@ def test_pcm_socket_answers_a_switch_without_waiting_for_the_open_it_closes(
     monkeypatch,
 ):
     stale_path = media_path.with_name("stale.wav")
-    stale_path.write_bytes(b"decoder-boundary-fixture")
+    stale_path.write_bytes(FAKE_TRACK)
     release = _hold_opens_of(decoder_factory, monkeypatch, stale_path.name)
 
     async def scenario() -> None:
@@ -2531,7 +2574,7 @@ def test_pcm_socket_bounds_the_opens_it_runs_beside_its_control_loop(
     import threading
 
     held_path = media_path.with_name("held.wav")
-    held_path.write_bytes(b"decoder-boundary-fixture")
+    held_path.write_bytes(FAKE_TRACK)
     release = threading.Event()
     resolve = playback_stream_asgi._resolve_socket_media_path
 
@@ -2581,7 +2624,7 @@ def test_pcm_socket_feeds_the_playing_song_while_another_open_is_pending(
     monkeypatch,
 ):
     pending_path = media_path.with_name("pending.wav")
-    pending_path.write_bytes(b"decoder-boundary-fixture")
+    pending_path.write_bytes(FAKE_TRACK)
     release = _hold_opens_of(decoder_factory, monkeypatch, pending_path.name)
 
     async def scenario() -> None:
@@ -2641,7 +2684,7 @@ def test_pcm_socket_refresh_only_probe_still_refuses_media_outside_the_library(
     tmp_path,
 ):
     outside = tmp_path / "outside.wav"
-    outside.write_bytes(b"decoder-boundary-fixture")
+    outside.write_bytes(FAKE_TRACK)
 
     async def scenario() -> None:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -4277,6 +4320,36 @@ def test_no_heartbeat_unless_asked_or_outside_its_bounds(playback_app, media_pat
         assert asyncio.run(scenario(path)) == "probe-result", path
 
 
+def test_a_probe_or_open_of_the_fake_track_starts_no_process_and_fails_as_ffmpeg_would(
+    playback_app, media_path, monkeypatch,
+):
+    # The fake track is no audio: its probe answers sampleRate 0, as ffmpeg's failed probe does, but no test's
+    # answer may wait for a real ffmpeg start behind the 2 s receive guard (a loaded machine missed it).
+    import subprocess
+
+    started: list[tuple[str, ...]] = []
+    real_popen = subprocess.Popen
+
+    class CountingPopen(real_popen):
+        def __init__(self, args, *rest, **kwargs):
+            started.append(tuple(str(arg) for arg in args))
+            super().__init__(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", CountingPopen)
+
+    async def scenario() -> tuple[dict, dict]:
+        async with websocket_session(playback_app, "/playback/pcm") as socket:
+            await socket.send_json({"type": "probe", "requestId": 1, "path": str(media_path)})
+            probed = await socket.receive_json()
+            await socket.send_json(open_command(media_path))
+            return probed, await socket.receive_json()
+
+    probed, opened = asyncio.run(scenario())
+    assert (probed["type"], probed["sampleRate"]) == ("probe-result", 0)
+    assert (opened["type"], opened["code"]) == ("error", "decoder_failed")
+    assert [args for args in started if str(media_path) in args] == []
+
+
 def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decoder_factory):
     async def scenario() -> int:
         async with websocket_session(playback_app, "/playback/pcm") as socket:
@@ -4286,34 +4359,14 @@ def test_a_seek_table_request_must_be_a_boolean(playback_app, media_path, decode
     assert asyncio.run(scenario()) == 4400
 
 
-def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
-    playback_app,
-    media_path,
-):
-    from music_app.services.waveform_peaks import WaveformPeaks
-
-    class RegistryDouble:
-        def __init__(self) -> None:
-            self.calls: list[tuple[Path, int, bool]] = []
-
-        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
-            self.calls.append((path, bins, current))
-            await asyncio.sleep(0)
-            on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.0,) * bins, sample_count=bins))
-            await asyncio.sleep(0.05)
-            on_progress(WaveformPeaks(left=(0.5,) * bins, right=(0.0,) * bins, sample_count=bins))
-            await asyncio.sleep(0.05)
-            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
-
-    registry = RegistryDouble()
-    playback_app.state.waveform_peaks_registry = registry
+def _playing_song_waveform_while_connected(playback_app, media_path):
+    """The playing song's progressive waveform request from a browser that stays connected while it streams."""
     messages: list[dict[str, object]] = []
     requested = False
 
     async def receive() -> dict[str, object]:
         nonlocal requested
         if requested:
-            # The browser stays connected while the waveform streams.
             await asyncio.Event().wait()
         requested = True
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -4343,13 +4396,39 @@ def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
             send,
         )
     )
-
     start = next(message for message in messages if message["type"] == "http.response.start")
     headers = {key.decode("latin1"): value.decode("latin1") for key, value in start["headers"]}
     body = b"".join(
         message.get("body", b"") for message in messages if message["type"] == "http.response.body"
     )
-    assert start["status"] == 200
+    return start["status"], headers, body
+
+
+def test_waveform_route_streams_the_playing_song_waveform_as_it_builds(
+    playback_app,
+    media_path,
+):
+    from music_app.services.waveform_peaks import WaveformPeaks
+
+    class RegistryDouble:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, int, bool]] = []
+
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            self.calls.append((path, bins, current))
+            await asyncio.sleep(0)
+            on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            on_progress(WaveformPeaks(left=(0.5,) * bins, right=(0.0,) * bins, sample_count=bins))
+            await asyncio.sleep(0.05)
+            return WaveformPeaks(left=(0.75,) * bins, right=(0.5,) * bins, sample_count=bins)
+
+    registry = RegistryDouble()
+    playback_app.state.waveform_peaks_registry = registry
+
+    status, headers, body = _playing_song_waveform_while_connected(playback_app, media_path)
+
+    assert status == 200
     assert headers["content-type"] == "application/x-ndjson"
     lines = [json.loads(line) for line in body.decode("utf-8").splitlines()]
     assert [line["complete"] for line in lines] == [False, False, True]
@@ -4663,3 +4742,121 @@ def test_a_waveform_request_finds_ffmpeg_off_the_event_loop(playback_app, media_
         playback_app, "GET", "/playback/waveform", query={"path": str(media_path)}, stays_connected=True)
 
     assert status == (429 if finder == "build" else 200), body
+
+
+def _unavailable_waveform_registry(progress_first=False):
+    from music_app.services.waveform_peaks import WaveformPeaks, WaveformUnavailableError
+
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False, on_progress=None, client=None):
+            if progress_first:
+                await asyncio.sleep(0)
+                on_progress(WaveformPeaks(left=(0.25,) * bins, right=(0.25,) * bins, sample_count=bins))
+                await asyncio.sleep(0.05)
+            raise WaveformUnavailableError()
+
+    return RegistryDouble()
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_waveform_route_answers_a_song_whose_decoder_output_passed_its_bound_as_no_waveform(
+    playback_app, media_path, caplog, playing,
+):
+    """Playback-media, 2026-12-24: the build's RuntimeError left the route unhandled (500 and a traceback). The
+    player treats any answer that is not OK, 429 or 503 as "no peaks" and asks no more: the answer is now a
+    plain 422, with one warning that names the track by its reference and never by its file."""
+    from tests.py.asgi_testing import name_track_file
+
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry()
+    reference = name_track_file(playback_app, media_path)
+    query = {"track": reference, "bins": "720"}
+    if playing:
+        query.update({"priority": "current", "progressive": "1"})
+
+    with caplog.at_level("WARNING"):
+        status, headers, body = run_asgi_request(playback_app, "GET", "/playback/waveform", query=query)
+
+    assert status == 422
+    assert headers["content-type"] == "application/json"
+    assert decode_json(body) == {"error": "Waveform unavailable"}
+    warnings = [record.getMessage() for record in caplog.records if "aveform unavailable" in record.getMessage()]
+    assert len(warnings) == 1
+    assert reference in warnings[0]
+    assert media_path.name not in warnings[0] and str(media_path.parent) not in warnings[0]
+
+
+def test_waveform_route_names_no_file_when_the_request_named_the_song_by_its_path(playback_app, media_path, caplog):
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry()
+
+    with caplog.at_level("WARNING"):
+        status, _headers, body = run_asgi_request(
+            playback_app, "GET", "/playback/waveform", query={"path": str(media_path)},
+        )
+
+    assert status == 422 and decode_json(body) == {"error": "Waveform unavailable"}
+    warnings = [record.getMessage() for record in caplog.records if "aveform unavailable" in record.getMessage()]
+    assert len(warnings) == 1
+    assert media_path.name not in warnings[0] and str(media_path.parent) not in warnings[0]
+
+
+def test_waveform_stream_ends_a_build_whose_decoder_output_passed_its_bound_with_a_line_without_peaks(
+    playback_app, media_path, caplog,
+):
+    """The stream had begun, so its status is sent: it ends with a line holding neither peaks nor `error`, which
+    the player reads as "no peaks" and does not ask again (`error` means busy and is asked again)."""
+    playback_app.state.waveform_peaks_registry = _unavailable_waveform_registry(progress_first=True)
+
+    with caplog.at_level("WARNING"):
+        status, headers, body = _playing_song_waveform_while_connected(playback_app, media_path)
+
+    assert status == 200
+    assert headers["content-type"] == "application/x-ndjson"
+    lines = [json.loads(line) for line in body.decode("utf-8").splitlines()]
+    assert lines[-1] == {"unavailable": True}
+    assert all(line["complete"] is False for line in lines[:-1]) and lines[:-1]
+    assert len([record for record in caplog.records if "aveform unavailable" in record.getMessage()]) == 1
+
+
+def test_waveform_route_still_fails_on_any_other_build_error(playback_app, media_path):
+    class RegistryDouble:
+        async def run(self, path, *, bins, current=False):
+            raise RuntimeError("ffmpeg exited with code 1")
+
+    playback_app.state.waveform_peaks_registry = RegistryDouble()
+
+    with pytest.raises(RuntimeError, match="ffmpeg exited with code 1"):
+        run_asgi_request(playback_app, "GET", "/playback/waveform", query={"path": str(media_path)})
+
+
+@pytest.mark.parametrize("close_error, reported", [
+    ("disconnect", False),
+    ("runtime", True),
+])
+def test_closing_a_socket_the_client_already_dropped_is_not_a_cleanup_failure(playback_app, close_error, reported):
+    """Playback-media, 2026-12-24: rejecting a stream on a socket the client had dropped raised
+    `_PlaybackCleanupError ... WebSocketDisconnect` from the close itself. There is nothing left to close;
+    any other failure of the close is still reported."""
+    class DroppedWebSocketDouble:
+        query_params: dict[str, str] = {}
+
+        def __init__(self) -> None:
+            self.app = playback_app
+            configure_authenticated_request_double(self)
+
+        async def close(self, *, code: int) -> None:
+            if close_error == "disconnect":
+                raise playback_stream_asgi.WebSocketDisconnect(code=1006)
+            raise RuntimeError("Unexpected ASGI message")
+
+    async def scenario() -> None:
+        registry = playback_stream_asgi.PlaybackPcmRegistry()
+        connection = await registry.acquire_connection(DroppedWebSocketDouble())
+        assert connection is not None
+        if reported:
+            with pytest.raises(playback_stream_asgi._PlaybackCleanupError, match="RuntimeError"):
+                await connection.reject(1008)
+        else:
+            await connection.reject(1008)
+        assert connection._finalized is True
+
+    asyncio.run(scenario())

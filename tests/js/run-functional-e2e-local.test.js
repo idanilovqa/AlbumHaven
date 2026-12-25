@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const runnerPath = path.join(repoRoot, 'scripts', 'run-functional-e2e-local.ps1');
-const shardContractPath = path.join(repoRoot, 'tests', 'ci', 'functional-shards.json');
 const packagePath = path.join(repoRoot, 'package.json');
 const guidePath = path.join(repoRoot, 'docs', 'local-functional-e2e.md');
 const windowsPowerShell = path.join(
@@ -116,9 +116,9 @@ function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-test('local functional runner lists every approved shard and exact case without provisioning', () => {
+test('local functional runner lists every lane of its plan and every exact case without provisioning', () => {
   assert.equal(fs.existsSync(runnerPath), true, 'Missing scripts/run-functional-e2e-local.ps1');
-  const contract = readJson(shardContractPath);
+  const { readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
   const result = spawnSync(
     powerShellExecutable,
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', runnerPath, '-List'],
@@ -127,13 +127,9 @@ test('local functional runner lists every approved shard and exact case without 
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.doesNotMatch(result.stdout, /Provisioning|PostgreSQL|Copying fixture/i);
-  for (const shard of contract.shards) {
-    assert.match(result.stdout, new RegExp(`^${shard.name}$`, 'm'));
-    for (const invocation of shard.invocations) {
-      for (const ownedCase of invocation.cases) {
-        assert.match(result.stdout, new RegExp(`^  ${ownedCase.case.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
-      }
-    }
+  assert.match(result.stdout, /^functional-1$/m);
+  for (const ownedCase of readRegistry().cases) {
+    assert.match(result.stdout, new RegExp(`^  ${ownedCase.case.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
   }
 });
 
@@ -190,14 +186,17 @@ test('local functional runner does not promote bootstrap stderr notices to termi
   assert.match(bootstrapFunction, /if\s*\(\$bootstrapExitCode\s*-ne\s*0\)/i);
 });
 
-test('local functional runner preserves fixtures and stops all shards after process cleanup failure', () => {
+test('local functional runner preserves fixtures and stops all lanes after process cleanup failure', () => {
   const source = fs.readFileSync(runnerPath, 'utf8');
   const loopStart = source.indexOf('$overallFailed = $false');
   assert.ok(loopStart >= 0);
   const result = spawnSync(powerShellExecutable, [
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
 $ErrorActionPreference = 'Stop'
-$selectedShards = @(@{ name = 'first' }, @{ name = 'second' })
+$selectedLanes = @(@{ name = 'first' }, @{ name = 'second' })
+$selectedCases = @()
+$runRoot = $planFile = 'unused'
+$planned = @{ sha256 = 'unused' }
 $environmentKeys = @()
 $expectedRelease = 'test-release'
 $fixtureProfile = 'functional-core'
@@ -232,6 +231,73 @@ ${source.slice(loopStart)}
   assert.equal((result.stdout.match(/SHARD_EXECUTED/g) || []).length, 1);
   assert.equal((result.stdout.match(/BOOTSTRAP:Provision/g) || []).length, 1);
   assert.doesNotMatch(result.stdout, /BOOTSTRAP:Teardown|FIXTURE_DELETED/);
+});
+
+test('local functional runner hands each lane a blob root its validator accepts and proves passed and failed lanes from their blobs', () => {
+  const source = fs.readFileSync(runnerPath, 'utf8');
+  const loopStart = source.indexOf('$environmentKeys = @(');
+  assert.ok(loopStart >= 0);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'functional-local-blobs-'));
+  // Playwright's part of a lane: the real validator's check of the roots it is handed, then one blob; lane "second" fails.
+  const shard = path.join(root, 'shard.cjs');
+  fs.writeFileSync(shard, `
+const fs = require('node:fs');
+const path = require('node:path');
+const { assertRunnerTempChild } = require(${JSON.stringify(path.join(repoRoot, 'scripts', 'ci', 'validate-functional-shards.cjs'))});
+const blobRoot = assertRunnerTempChild(process.env.ALBUM_HAVEN_FUNCTIONAL_BLOB_ROOT, process.env.RUNNER_TEMP, 'functional blob root');
+fs.mkdirSync(blobRoot, { recursive: true });
+fs.writeFileSync(path.join(blobRoot, 'wave-1.zip'), 'blob');
+process.exitCode = process.argv.includes('--run-shard=second') ? 1 : 0;
+`);
+  let result;
+  try {
+    result = spawnSync(powerShellExecutable, [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `
+$ErrorActionPreference = 'Stop'
+$selectedLanes = @(@{ name = 'first' }, @{ name = 'second' })
+$selectedCases = @()
+$runRoot = '${root}'
+$repositoryRoot = '${repoRoot}'
+$planFile = 'unused'
+$planned = @{ sha256 = 'unused' }
+$expectedRelease = 'test-release'
+$fixtureProfile = 'functional-core'
+$profileRoot = $manifestPath = $configuredPgpass = $postgresAdminPassword = 'unused'
+$python = 'Invoke-TestPython'
+$node = 'Invoke-TestNode'
+$loader = $validator = 'unused'
+function Assert-OwnedTempRoot { param($Root) return $Root }
+function Get-FreePortBase { return 5200 }
+function Copy-FixtureProfile {}
+function Import-EnvironmentFile {}
+function Invoke-PostgresBootstrap {}
+function Invoke-TestPython { $global:LASTEXITCODE = 0 }
+function Invoke-TestNode {
+  if ($args -contains 'local-verify') {
+    $blobs = $args[[array]::IndexOf($args, '--blobs') + 1]
+    # Each lane folder and blob by name: a full path's prefix or separator differs between hosts.
+    Get-ChildItem -LiteralPath $blobs -Directory | ForEach-Object {
+      $lane = $_.Name
+      Get-ChildItem -LiteralPath $_.FullName -File | ForEach-Object { "VERIFY:$lane/$($_.Name)" }
+    }
+    $global:LASTEXITCODE = 0
+  } else {
+    & '${process.execPath}' '${shard}' @($args | Select-Object -Skip 1)
+  }
+}
+${source.slice(loopStart)}
+`,
+    ], { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  } finally {
+    for (const [, retained] of (result?.stdout || '').matchAll(/Failure artifacts retained at: (.+)/g)) {
+      fs.rmSync(retained.trim(), { recursive: true, force: true });
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.doesNotMatch(result.stdout + result.stderr, /must be a non-root child of RUNNER_TEMP/);
+  assert.deepEqual(result.stdout.match(/VERIFY:.+/g), ['VERIFY:first/wave-1.zip', 'VERIFY:second/wave-1.zip']);
+  assert.equal((result.stdout.match(/Failure artifacts retained at:/g) || []).length, 1);
 });
 
 test('bootstrap shell prefers installed PowerShell 7 and preserves the legacy fallback', () => {
@@ -283,7 +349,9 @@ test('npm aliases and local guide expose only the supported runner', () => {
   assert.equal(fs.existsSync(guidePath), true, 'Missing docs/local-functional-e2e.md');
   const guide = fs.readFileSync(guidePath, 'utf8');
   assert.match(guide, /npm run test:e2e:functional:local:list/);
-  assert.match(guide, /npm run test:e2e:functional:local -- -Shard functional-1/);
+  assert.match(guide, /npm run test:e2e:functional:local -- -Suite metadata-mutations/);
+  assert.match(guide, /npm run test:e2e:functional:local -- -Plan [^\n]*-Lane functional-/);
+  assert.doesNotMatch(guide, /-Shard functional-\d/, 'the guide names no shard of the old fixed assignment');
   assert.match(guide, /npm run test:e2e:functional:local -- -Case "FTC-MOBILE-WEB-007/);
   assert.match(guide, /npm run test:e2e:functional:local -- -All/);
   assert.match(guide, /localhost/);
@@ -383,56 +451,46 @@ try {
 });
 
 
-test('focused batch selection resolves exact same-shard titles and rejects ambiguous or conflicting requests', () => {
-  const source = fs.readFileSync(runnerPath, 'utf8');
-  const helpers = source.slice(source.indexOf('function Get-OwnedCases'), source.indexOf('if ($List)'))
-    + source.slice(source.indexOf('function Resolve-FunctionalSelection'), source.indexOf('$selection = Resolve-FunctionalSelection'));
-  const script = `
-$ErrorActionPreference = 'Stop'
-${helpers}
-$contract = [pscustomobject]@{ shards = @(
-  [pscustomobject]@{ name = 'gallery'; invocations = @([pscustomobject]@{ cases = @(
-    [pscustomobject]@{ case = 'FTC-A exact alpha' }, [pscustomobject]@{ case = 'FTC-B exact beta' }
-  ) }) },
-  [pscustomobject]@{ name = 'playback'; invocations = @([pscustomobject]@{ cases = @(
-    [pscustomobject]@{ case = 'FTC-C exact gamma' }
-  ) }) }
-) }
-$requests = @(
-  @{ Cases = @('FTC-A exact alpha', 'FTC-B exact beta'); CasesSpecified = $true },
-  @{ Case = 'FTC-A exact alpha'; CaseSpecified = $true },
-  @{ Cases = @('FTC-A exact alpha'); CasesSpecified = $true; Shard = 'gallery' },
-  @{ Cases = @('FTC-A exact alpha', 'FTC-C exact gamma'); CasesSpecified = $true },
-  @{ Cases = @('FTC-A exact alpha'); CasesSpecified = $true; Shard = 'playback' },
-  @{ Cases = @('FTC-A'); CasesSpecified = $true },
-  @{ Cases = @('FTC-A exact alpha', 'FTC-A exact alpha'); CasesSpecified = $true },
-  @{ Cases = @(''); CasesSpecified = $true },
-  @{ Cases = @(); CasesSpecified = $true },
-  @{ Case = ''; CaseSpecified = $true },
-  @{ Case = 'FTC-A exact alpha'; CaseSpecified = $true; Cases = @('FTC-B exact beta'); CasesSpecified = $true },
-  @{ Cases = @('FTC-A exact alpha'); CasesSpecified = $true; All = $true },
-  @{ Case = 'FTC-A exact alpha'; CaseSpecified = $true; All = $true },
-  @{ All = $true }
-)
-$results = foreach ($request in $requests) {
-  try {
-    $result = Resolve-FunctionalSelection -Contract $contract @request
-    [pscustomobject]@{ ok = $true; cases = @($result.Cases); shards = @($result.Shards | ForEach-Object { $_.name }) }
-  } catch { [pscustomobject]@{ ok = $false; error = $_.Exception.Message } }
-}
-ConvertTo-Json -InputObject @($results) -Depth 6 -Compress
-`;
-  const result = spawnSync(powerShellExecutable, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  const results = JSON.parse(result.stdout.trim());
-  assert.deepEqual(results[0], { ok: true, cases: ['FTC-A exact alpha', 'FTC-B exact beta'], shards: ['gallery'] });
-  assert.deepEqual(results[1], { ok: true, cases: ['FTC-A exact alpha'], shards: ['gallery'] });
-  assert.equal(results[2].ok, true);
-  assert.equal(results.length, 14);
-  for (let index = 3; index <= 12; index += 1) {
-    assert.equal(results[index].ok, false, `request ${index} must reject before setup`);
+test('focused selection plans exact titles, refuses ambiguous, empty, conflicting or old -Shard requests before setup', () => {
+  const { readRegistry } = require('../../scripts/ci/plan-functional-suite.cjs');
+  const cases = readRegistry().cases;
+  const [alpha, beta] = cases.filter((ownedCase) => ownedCase.suite === 'metadata-mutations');
+  const gamma = cases.find((ownedCase) => ownedCase.suite === 'cover-providers');
+  // Through -Command, so -Cases binds an array: -File passes each argument as one string, and titles hold commas.
+  const quote = (value) => (Array.isArray(value) ? `@(${value.map(quote).join(', ')})` : String(value).startsWith('-') && !String(value).includes(' ')
+    ? String(value) : `'${String(value).replace(/'/gu, "''")}'`);
+  const run = (...args) => spawnSync(powerShellExecutable,
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `& ${quote(runnerPath)} -List ${args.map(quote).join(' ')}; exit $LASTEXITCODE`],
+    { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+  const listed = (result) => result.stdout.split(/\r?\n/u).filter((line) => line.startsWith('  ')).map((line) => line.slice(2));
+  // Exact titles, also from different suites, are planned into lanes of their own; nothing else runs.
+  for (const titles of [[alpha.case, beta.case], [alpha.case, gamma.case]]) {
+    const result = run('-Cases', titles);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.deepEqual(listed(result).sort(), [...titles].sort());
   }
-  assert.deepEqual(results[13], { ok: true, cases: [], shards: ['gallery', 'playback'] });
+  assert.deepEqual(listed(run('-Case', alpha.case)), [alpha.case]);
+  assert.equal(listed(run('-All')).length, cases.length);
+  // Refused before any setup, each with its reason.
+  for (const [args, reason] of [
+    [['-Shard', 'functional-1'], /-Shard functional-1 names a shard of the old fixed assignment, which no longer exists: use -Suite <suite>, -Cases <exact titles> or -Plan <plan file> \[-Lane <lane>\] instead\./],
+    [['-Cases', alpha.case.split(' ')[0]], /Functional case must match one exact approved title/],
+    [['-Cases', [alpha.case, alpha.case]], /Duplicate functional case/],
+    [['-Case', ''], /requires at least one nonempty exact approved title/],
+    [['-Case', alpha.case, '-Cases', beta.case], /mutually exclusive/],
+    [['-All', '-Case', alpha.case], /mutually exclusive/],
+    [['-Suite', 'no-such-suite'], /Unknown functional suite: no-such-suite/],
+  ]) {
+    const result = run(...args);
+    assert.notEqual(result.status, 0, args.join(' '));
+    // pwsh on Linux colours its error view and wraps the message at the console width, each continuation line
+    // after a '| '; Windows PowerShell writes it plainly.
+    const output = `${result.stdout}${result.stderr}`.replace(/\u001b\[[0-9;]*m/gu, '').replace(/\r?\n\s*\| /gu, ' ');
+    assert.match(output.replace(/\s+/gu, ' '), reason, args.join(' '));
+    assert.doesNotMatch(result.stdout, /Provisioning|Preparing/i);
+  }
+  const source = fs.readFileSync(runnerPath, 'utf8');
   assert.match(source, /foreach \(\$selectedCase in \$selectedCases\)\s*\{\s*\$validatorArguments \+= "--run-case=\$selectedCase"/);
+  assert.match(source, /"--run-shard=\$\(\$selectedLane\.name\)", "--plan=\$planFile", "--plan-sha256=\$\(\$planned\.sha256\)"/);
+  assert.match(source, /'local-verify', '--plan', \$planFile/);
 });

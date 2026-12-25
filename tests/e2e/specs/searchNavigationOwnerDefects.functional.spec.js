@@ -252,6 +252,10 @@ test('FTC-UTIL-PROBLEMS-050 a Problematic Files search with no match says Nothin
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+    // The first page is listed while its Artist page is still being read, and until that answers the list truly
+    // says "Loading more results…" under its last row. The search starts from a list at rest, so every frame
+    // recorded below belongs to the search.
+    await utilityProblematicFilesActions.waitForListAtRest();
   });
 
   await stepLogger.step('BUGFIX-13: "attt" ends on Nothing found, never on Loading more results, and sends nothing more', async () => {

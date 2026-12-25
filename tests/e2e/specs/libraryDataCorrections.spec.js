@@ -123,7 +123,8 @@ test(
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('log-history');
       await utilityLogHistoryActions.waitForReady();
-      await expect.poll(() => utilityLogHistoryActions.readVisibleHistoryText(),
+      // The save records History when it completes, which can be just after the files changed and the page opened.
+      await expect.poll(() => utilityLogHistoryActions.readHistoryTextTakingNewActivity(),
         { message: 'History lists the corrected album', timeout: 60000 }).toContain(ownedFixture.album);
       await settingsModalAppBarActions.closeSettings();
     });

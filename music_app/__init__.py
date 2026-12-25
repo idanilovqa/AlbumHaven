@@ -140,6 +140,8 @@ def _start_library_warmup(
             runtime.logger.exception("Freezing start-up objects failed.")
 
     def warm_library_state() -> None:
+        # This thread starts before "ready" is logged: its own start shows how long each of its phases took.
+        _startup_timing(runtime.logger, "warmup-started")
         try:
             if postgres_authoritative:
                 if recover_persistence is not None:
@@ -518,6 +520,7 @@ def create_asgi_app():
         PostgresGeneratedPreviewStorageRepository,
         is_generated_preview_storage_postgres_available,
     )
+    from music_app.services.preview_inventory_recorder import PreviewInventoryRecorder
     from music_app.services.auth_welcome_worker import start_welcome_retry_worker
     from music_app.services.library_watch_host import MANUAL_RECOVERY_CALLBACK_KEY, LibraryWatchHost
     from music_app.services.runtime_shutdown import request_runtime_shutdown
@@ -541,7 +544,7 @@ def create_asgi_app():
         start_background_refresh_for_state,
     )
     from music_app.services.musicbrainz_artist_attention_backfill import MusicBrainzArtistAttentionBackfill
-    from music_app.services.musicbrainz_artist_sync import MusicBrainzArtistSync
+    from music_app.services.musicbrainz_artist_sync import ArtistSyncWake, MusicBrainzArtistSync
     from music_app.services.musicbrainz_enrichment import MusicBrainzEnrichmentScheduler
     from music_app.services.musicbrainz_enrichment_api import (
         build_musicbrainz_enrichment_api_service,
@@ -589,28 +592,40 @@ def create_asgi_app():
         preview_storage_state = None
         if preview_storage_repository is not None:
             try:
-                preview_storage_state = preview_storage_repository.load()
+                preview_storage_state = preview_storage_repository.load_state()
             except Exception:
                 runtime.logger.exception(
                     "Generated preview storage state was unavailable at startup."
                 )
         preview_inventory_recorder = None
+        preview_inventory_queue = None
         if preview_storage_repository is not None:
+            def write_preview_inventory(source_path, preview_path) -> None:
+                move_pending = record_generated_preview(
+                    preview_storage_repository, source_path, preview_path
+                )
+                relocation_worker = _app.state.generated_preview_relocation
+                # The worker has nothing to do for a recording unless a move is requested or running.
+                if move_pending and relocation_worker is not None:
+                    relocation_worker.wake()
+
             def preview_inventory_recorder(source_path, preview_path) -> None:
                 try:
-                    record_generated_preview(
-                        preview_storage_repository, source_path, preview_path
-                    )
-                    relocation_worker = _app.state.generated_preview_relocation
-                    if relocation_worker is not None:
-                        relocation_worker.wake()
+                    write_preview_inventory(source_path, preview_path)
                 except Exception:
                     runtime.logger.exception(
                         "Generated preview inventory record failed for %s.",
                         preview_path,
                     )
 
-        _app.state.generated_preview_inventory_recorder = preview_inventory_recorder
+            preview_inventory_queue = PreviewInventoryRecorder(
+                write_preview_inventory, logger=runtime.logger
+            )
+
+        # /cover and the gallery's own generation queue the row, so no cover waits for it. A storage move's
+        # search and the idle backfill write it directly: the move stages those rows right afterwards.
+        _app.state.generated_preview_inventory_recorder = preview_inventory_queue
+        runtime.config["_GENERATED_PREVIEW_INVENTORY_QUEUE"] = preview_inventory_queue
         runtime.config["_GENERATED_PREVIEW_INVENTORY_RECORDER"] = (
             preview_inventory_recorder
         )
@@ -656,6 +671,7 @@ def create_asgi_app():
                 discover_inventory=(
                     _app.state.cover_preview_backfill.inventory_existing_previews
                 ),
+                flush_recordings=preview_inventory_queue.flush,
             )
             update_preview_storage_policy(preview_storage_state or {})
             _app.state.generated_preview_relocation.start()
@@ -676,6 +692,10 @@ def create_asgi_app():
 
             # Slice 4: the worker runs library scans; web queues them and shows the fields the worker announces.
             runtime.library_state[SCAN_RUNS_IN_WORKER_KEY] = WorkerScanControl(runtime.config, runtime.logger)
+            from music_app.services.worker_library import COVERS_RUN_IN_WORKER_KEY, WorkerCoverControl
+
+            # Slice 4 part 2: cover runs work on the worker's library state; web queues their start and stop.
+            runtime.library_state[COVERS_RUN_IN_WORKER_KEY] = WorkerCoverControl(runtime.config)
         # Case 64: the Loose Tracks store's start-up owner (a build only when start-up preparation needs it).
         from music_app.services.loose_track_store import LooseTrackStoreOwner
 
@@ -794,6 +814,11 @@ def create_asgi_app():
                     if getattr(runtime, "relation_startup_retry", None) is not None else None,
                 ),
                 (
+                    "preview inventory recorder",
+                    lambda: asyncio.to_thread(preview_inventory_queue.stop)
+                    if preview_inventory_queue is not None else None,
+                ),
+                (
                     "generated preview relocation",
                     _app.state.generated_preview_relocation.stop
                     if _app.state.generated_preview_relocation is not None
@@ -903,15 +928,19 @@ def create_asgi_app():
             start_musicbrainz_enrichment_worker(_app)
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
                 # Counts the artists older than the attention rows once (migration 0369), then stops.
-                _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
-                    runtime.config, logger=runtime.logger,
-                )
-                _app.state.musicbrainz_attention_backfill.start()
-                # The owner's MusicBrainz sync runs here in batches, never inside its request.
-                _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
-                    MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
-                )
-                _app.state.musicbrainz_artist_sync.start()
+                # Worker mode: the worker hosts both (music_app.worker.kinds); web only wakes the sync.
+                if web_hosts_background:
+                    _app.state.musicbrainz_attention_backfill = MusicBrainzArtistAttentionBackfill(
+                        runtime.config, logger=runtime.logger,
+                    )
+                    _app.state.musicbrainz_attention_backfill.start()
+                    # The owner's MusicBrainz sync runs here in batches, never inside its request.
+                    _app.state.musicbrainz_artist_sync = MusicBrainzArtistSync(
+                        MusicBrainzEnrichmentPostgresRepository(runtime.config), logger=runtime.logger,
+                    )
+                    _app.state.musicbrainz_artist_sync.start()
+                else:
+                    _app.state.musicbrainz_artist_sync_wake = ArtistSyncWake(runtime.config)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None
@@ -973,10 +1002,11 @@ def create_asgi_app():
         # cover replace/delete owner check reads matching albums by key.
         from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner
 
-        _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
-            runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
-        )
-        _app.state.cover_source_identity.start()
+        if web_hosts_background:  # worker mode: the worker's covers lane hosts it and announces its progress
+            _app.state.cover_source_identity = OrderedCoverSourceIdentityOwner(
+                runtime.config, progress=runtime.library_state.update, logger=runtime.logger,
+            )
+            _app.state.cover_source_identity.start()
 
         _app.state.reconcile_library_root_changes = watch_host.reconcile_root_changes
         _app.state.library_watch_service = runtime.library_watch_service
@@ -1002,7 +1032,7 @@ def create_asgi_app():
                 INVENTORY_REVISION_ANNOUNCEMENT,
                 apply_inventory_revision_announcement,
             )
-            from music_app.services import library_scan_job, problematic_index
+            from music_app.services import library_scan_job, ordered_cover_sources, problematic_index, worker_library
             from music_app.services.library_watch_worker import web_watch_announcements
             from music_app.services.state import _CACHE_LOCK as state_cache_lock
             from music_app.worker import ROLES, build_runner
@@ -1017,6 +1047,8 @@ def create_asgi_app():
                                                      runtime.logger),
                 **web_watch_announcements(after_targeted_reconciliation_commit, watch_host.invalidate_cover_paths,
                                           runtime.library_state),
+                **ordered_cover_sources.web_announcements(runtime.library_state),
+                **worker_library.web_announcements(runtime.library_state, state_cache_lock),
             }
             try:
                 runner = build_runner(runtime.config, mode="inprocess" if web_hosts_background else "web",

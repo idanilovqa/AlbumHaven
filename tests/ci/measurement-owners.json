@@ -1,0 +1,95 @@
+{
+  "comment": "The owners the measurement workflows report on (P9-TESTARCH-005, P9-AUD-PYTEST-001): one application file per language and the test files that own its behaviour. Mutation Testing mutates each source and runs only its tests; Test Coverage lists, for each Python source line, the tests that run it. Keep the set small: every source added lengthens a manual mutation run. A Python selection must need no database: `withoutFixtures` leaves out every test that needs a named fixture and `withoutTests` one test by node id, and the run stops if either matches nothing. `note` is printed in the owner's report.",
+  "owners": [
+    {
+      "id": "edit-tags",
+      "name": "Edit Tags",
+      "python": {
+        "source": "music_app/services/edit_state.py",
+        "tests": [
+          "tests/py/test_edit_state.py"
+        ]
+      },
+      "javascript": {
+        "source": "music_app/static/js/runtime/pending-tag-edits.js",
+        "tests": [
+          "tests/js/runtime/pending-tag-edits.test.js"
+        ]
+      }
+    },
+    {
+      "id": "playback-engine",
+      "name": "Playback engine",
+      "python": {
+        "source": "music_app/services/playback_timing.py",
+        "tests": [
+          "tests/py/test_playback_timing.py"
+        ]
+      },
+      "javascript": {
+        "source": "music_app/static/js/runtime/playback-engine.js",
+        "tests": [
+          "tests/js/runtime/playback-engine.test.js"
+        ]
+      }
+    },
+    {
+      "id": "gallery-projection",
+      "name": "Gallery projection",
+      "python": {
+        "source": "music_app/services/relation_projection_builder.py",
+        "tests": [
+          "tests/py/test_relation_projection_builder.py"
+        ]
+      },
+      "javascript": {
+        "source": "music_app/static/js/runtime/pending-projection-fetch.js",
+        "tests": [
+          "tests/js/runtime/root-gallery-pagination.test.js",
+          "tests/js/runtime/reconnect-line-ownership.test.js"
+        ],
+        "note": "No test file is dedicated to this source. These two test files load it while testing gallery paging and the reconnect line, so the score says how much of it those tests happen to check, not how well the source is tested."
+      }
+    },
+    {
+      "id": "search",
+      "name": "Search",
+      "python": {
+        "source": "music_app/services/view_search.py",
+        "tests": [
+          "tests/py/test_view_search.py",
+          "tests/py/test_view_search_path_tokens.py"
+        ]
+      },
+      "javascript": {
+        "source": "music_app/static/js/runtime/search-input.js",
+        "tests": [
+          "tests/js/runtime/search-input-clear.test.js"
+        ],
+        "note": "No test file is dedicated to this source. This test file covers only clearing the search input, so the score says how much of the source that one behaviour reaches, not how well the source is tested."
+      }
+    },
+    {
+      "id": "problematic-files",
+      "name": "Problematic Files",
+      "python": {
+        "source": "music_app/services/problematic_albums.py",
+        "tests": [
+          "tests/py/test_problematic_albums.py"
+        ],
+        "withoutFixtures": [
+          "watcher_repair_inventory"
+        ],
+        "withoutTests": [
+          "tests/py/test_problematic_albums.py::test_live_problematic_index_reads_pages_and_search_without_the_whole_library_pass"
+        ]
+      },
+      "javascript": {
+        "source": "music_app/static/js/runtime/problematic-album-helpers.js",
+        "tests": [
+          "tests/js/runtime/problematic-album-helpers.test.js"
+        ]
+      }
+    }
+  ]
+}

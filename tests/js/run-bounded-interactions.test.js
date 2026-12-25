@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  buildCommands, evidenceErrors, nodeReportErrors, pytestReportErrors, runCommands,
+  buildCommands, evidenceErrors, keepReports, nodeReportErrors, pytestReportErrors, runCommands,
 } = require('../../scripts/run-bounded-interactions.cjs');
 
 const registry = {
@@ -119,6 +119,8 @@ test('every selected contract entry must be measured under its own id by its own
     { id: 'py:services/helper.py#helper', test: 'test_helper' },
     // Measured, but by another test than the entry's own.
     { id: 'js:a.js#drag', test: 'some other test' },
+    // Measured by the entry's own test against a registry of its own: counts for a reader, never the entry's proof.
+    { id: 'py:routes/a.py#proxy', test: 'test_helper', focused: true },
   ].map(line => JSON.stringify(line)).join('\n'));
   assert.deepEqual(evidenceErrors(entries, file), [
     'py:routes/a.py#proxy: its test "test_helper" did not measure py:routes/a.py#proxy',
@@ -127,6 +129,34 @@ test('every selected contract entry must be measured under its own id by its own
   assert.deepEqual(evidenceErrors(entries.slice(0, 1), path.join(dir, 'missing.jsonl')), [
     'py:routes/a.py#route: its test "test_route" did not measure py:routes/a.py#route',
   ]);
+});
+
+test('a contract is proven only by a line that carries its measured counts at both cardinalities', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-evidence-counts-'));
+  const file = path.join(dir, 'evidence.jsonl');
+  const entry = {
+    id: 'py:routes/a.py#route', testIdentity: 'test_route',
+    cardinalities: { small: 20, production: 14000 }, budgets: { sql_statements: 4, scanned_rows: 900 },
+  };
+  const errorsFor = (line) => {
+    fs.writeFileSync(file, `${JSON.stringify({ id: entry.id, test: entry.testIdentity, ...line })}\n`);
+    return evidenceErrors([entry], file);
+  };
+  const full = { 20: { sql_statements: 3, scanned_rows: 40 }, 14000: { sql_statements: 3, scanned_rows: 610 } };
+  assert.deepEqual(errorsFor({ counts: full }), []);
+  assert.deepEqual(errorsFor({}), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of sql_statements at 20',
+  ]);
+  assert.deepEqual(errorsFor({ counts: { ...full, 14000: { sql_statements: 3 } } }), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of scanned_rows at 14000',
+  ]);
+  assert.deepEqual(errorsFor({ counts: { ...full, 20: { sql_statements: '3', scanned_rows: 40 } } }), [
+    'py:routes/a.py#route: its test "test_route" recorded no count of sql_statements at 20',
+  ]);
+  // A second, complete line of the same test proves it.
+  fs.appendFileSync(file, `${JSON.stringify({ id: entry.id, test: entry.testIdentity, counts: full })}\n`);
+  assert.deepEqual(evidenceErrors([entry], file), []);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('a check-only stage fails the run without spawning anything', () => {
@@ -190,4 +220,32 @@ test('node-evidence runs nothing and holds the complete suite\'s own reports to 
     ['drag-twin: its test "test drag-twin" did not run in the file its command names']);
   const missing = check(null, measured);
   assert.deepEqual(missing.errors, [`no Node suite report in ${missing.dir}`]);
+});
+
+test('the hosted gate keeps the stages\' JUnit files, so its tests\' times can be read from its artifact', () => {
+  const reports = fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-runner-reports-'));
+  const kept = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bounded-runner-kept-')), 'regression-gates', 'bounded-interactions');
+  // The report names are the ones the stages write.
+  const [nodeReport, pytestReport] = buildCommands({ registry, python: 'py', reportDir: reports })
+    .flatMap(([, commandArgs]) => commandArgs).map(String)
+    .flatMap(argument => argument.match(/bounded-interactions-(?:node|pytest)\.xml$/) ? [path.basename(argument.replace(/^.*=/, ''))] : []);
+  assert.deepEqual([nodeReport, pytestReport], ['bounded-interactions-node.xml', 'bounded-interactions-pytest.xml']);
+  fs.writeFileSync(path.join(reports, nodeReport), '<testsuites name="node"/>');
+  fs.writeFileSync(path.join(reports, pytestReport), '<testsuites name="pytest"/>');
+  fs.writeFileSync(path.join(reports, 'bounded-interaction-evidence.jsonl'), '{}');
+  keepReports(reports, kept);
+  assert.deepEqual(fs.readdirSync(kept).sort(), [nodeReport, pytestReport], 'the two JUnit files, and nothing else');
+  assert.equal(fs.readFileSync(path.join(kept, pytestReport), 'utf8'), '<testsuites name="pytest"/>');
+  // A stage that did not run left no report: nothing to keep, and no failure of its own.
+  fs.rmSync(path.join(reports, pytestReport));
+  keepReports(reports, path.join(kept, 'again'));
+  assert.deepEqual(fs.readdirSync(path.join(kept, 'again')), [nodeReport]);
+  keepReports(reports, null);
+  for (const directory of [reports, path.dirname(path.dirname(kept))]) fs.rmSync(directory, { recursive: true, force: true });
+
+  // The gate names a folder its results artifact already uploads.
+  const gate = fs.readFileSync(path.join(__dirname, '../../scripts/run-regression-gate.ps1'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(gate, /\$env:BOUNDED_INTERACTION_REPORTS = Join-Path \$repositoryRoot 'test-results\\regression-gates\\bounded-interactions'\n    Invoke-Checked \{ & npm run test:bounded-interactions \}/);
+  const workflow = fs.readFileSync(path.join(__dirname, '../../.github/workflows/heavy-gates.yml'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(workflow, /- name: Upload gate results\n(?: .*\n)*? {12}test-results\/regression-gates\n/);
 });

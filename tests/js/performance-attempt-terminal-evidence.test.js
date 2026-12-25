@@ -83,17 +83,21 @@ test('fixture helper emits no terminal timing evidence before functional and non
 
 test('fixture helper retains the selected CI contract and exact timing classifications', async () => {
   const { buildPerformanceAttemptTerminalEvidence } = await loadHelper();
+  // Each budget is the checked-in "ci" one, observed at its exact boundaries: the target, the ceiling, one over.
+  const sidebar = resolveTimingBudget('all-artists.startupPreviewSidebarMs', 'ci');
+  const selection = resolveTimingBudget('artist-family.treeNealSelectionMs', 'ci');
+  const selected = resolveTimingBudget('all-artists-local-managed-chrome.selectedArtistSelectionMs', 'ci');
   const evidence = buildPerformanceAttemptTerminalEvidence(completeAttempt({
     results: [
       timingResult({
         metricId: 'all-artists.startupPreviewSidebarMs',
         key: 'startupPreviewSidebarMs',
-        actual: 800,
+        actual: sidebar.targetMaximum,
       }),
       timingResult({
         metricId: 'artist-family.treeNealSelectionMs',
         key: 'treeNealSelectionMs',
-        actual: 200,
+        actual: selection.hardCeiling,
       }),
       timingResult(),
     ],
@@ -120,28 +124,28 @@ test('fixture helper retains the selected CI contract and exact timing classific
       {
         metricId: 'all-artists.startupPreviewSidebarMs',
         contractName: 'ci',
-        actual: 800,
-        targetMaximum: 800,
-        graceMs: 400,
-        hardCeiling: 1200,
+        actual: sidebar.targetMaximum,
+        targetMaximum: sidebar.targetMaximum,
+        graceMs: sidebar.graceMs,
+        hardCeiling: sidebar.hardCeiling,
         performanceStatus: 'target-met',
       },
       {
         metricId: 'artist-family.treeNealSelectionMs',
         contractName: 'ci',
-        actual: 200,
-        targetMaximum: 100,
-        graceMs: 200,
-        hardCeiling: 300,
+        actual: selection.hardCeiling,
+        targetMaximum: selection.targetMaximum,
+        graceMs: selection.graceMs,
+        hardCeiling: selection.hardCeiling,
         performanceStatus: 'grace-used',
       },
       {
         metricId: 'all-artists-local-managed-chrome.selectedArtistSelectionMs',
         contractName: 'ci',
-        actual: 301,
-        targetMaximum: 100,
-        graceMs: 200,
-        hardCeiling: 300,
+        actual: selected.hardCeiling + 1,
+        targetMaximum: selected.targetMaximum,
+        graceMs: selected.graceMs,
+        hardCeiling: selected.hardCeiling,
         performanceStatus: 'hard-fail',
       },
     ],

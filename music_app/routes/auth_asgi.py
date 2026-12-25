@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
+from music_app.routes.page_rendering import render_page
 from music_app.services.app_copy import app_copy_enabled
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
@@ -86,7 +87,7 @@ def _wants_json(request: Request) -> bool:
     return accept.split(";", 1)[0].strip().casefold() == "application/json"
 
 
-def _render_login(
+async def _render_login(
     request: Request,
     token: str,
     *,
@@ -99,7 +100,8 @@ def _render_login(
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
     runtime_asset_version = _runtime_asset_version()
     request.app.state.runtime_asset_version = runtime_asset_version
-    return templates.TemplateResponse(
+    return await render_page(
+        templates,
         request,
         "login.html",
         {
@@ -114,14 +116,15 @@ def _render_login(
     )
 
 
-def _render_recovery(
+async def _render_recovery(
     request: Request,
     *,
     token: str | None,
     sent: bool,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    response = templates.TemplateResponse(
+    response = await render_page(
+        templates,
         request,
         "password-recovery.html",
         {
@@ -134,7 +137,7 @@ def _render_recovery(
     return response
 
 
-def _render_reset(
+async def _render_reset(
     request: Request,
     *,
     csrf_token: str | None,
@@ -144,7 +147,8 @@ def _render_reset(
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
     password_minlength, password_maxlength = _password_form_constraints(request)
-    response = templates.TemplateResponse(
+    response = await render_page(
+        templates,
         request,
         "password-reset.html",
         {
@@ -161,7 +165,7 @@ def _render_reset(
     return response
 
 
-def _render_invitation(
+async def _render_invitation(
     request: Request,
     *,
     valid: bool = False,
@@ -173,7 +177,8 @@ def _render_invitation(
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
     password_minlength, password_maxlength = _password_form_constraints(request)
-    response = templates.TemplateResponse(
+    response = await render_page(
+        templates,
         request,
         "account-invitation.html",
         {
@@ -379,7 +384,7 @@ async def _login_page(
         response = (
             JSONResponse({"csrf_token": issued.raw_token, **({"expired": True} if expired else {})})
             if _wants_json(request)
-            else _render_login(
+            else await _render_login(
                 request,
                 issued.raw_token,
                 failed=failed,
@@ -541,7 +546,7 @@ async def get_forgot_password(request: Request) -> Response:
             return _generic_bad_request()
         preauth, _ = await _services_off_loop(request)
         issued = await run_in_threadpool(preauth.issue_forgot_token)
-        response = _render_recovery(
+        response = await _render_recovery(
             request,
             token=issued.raw_token,
             sent=False,
@@ -610,7 +615,7 @@ async def post_forgot_password(
     delivery = getattr(result, "delivery", None)
     if delivery is not None:
         background_tasks.add_task(_deliver_password_reset, request.app, delivery)
-    response = _render_recovery(request, token=None, sent=True)
+    response = await _render_recovery(request, token=None, sent=True)
     response.background = background_tasks
     response.delete_cookie(
         _FORGOT_PREAUTH_COOKIE,
@@ -756,7 +761,7 @@ async def get_reset_password(request: Request) -> Response:
         csrf_token = issue_reset_csrf(raw_transaction, config)
     except Exception:
         return _generic_reset_unavailable()
-    return _no_store(_render_reset(request, csrf_token=csrf_token))
+    return _no_store(await _render_reset(request, csrf_token=csrf_token))
 
 
 @router.post("/reset-password", response_class=HTMLResponse)
@@ -799,7 +804,7 @@ async def post_reset_password(request: Request) -> Response:
     except PasswordPolicyError as exc:
         # Screening that could not finish judged nothing: the same password may be submitted again.
         unavailable = isinstance(exc, PasswordScreeningUnavailable)
-        response = _render_reset(
+        response = await _render_reset(
             request,
             csrf_token=payload["csrf_token"],
             password_invalid=not unavailable,
@@ -812,7 +817,7 @@ async def post_reset_password(request: Request) -> Response:
     if outcome is not ResetCompletionOutcome.SUCCESS:
         response = _generic_reset_invalid()
     else:
-        response = _render_reset(request, csrf_token=None, completed=True)
+        response = await _render_reset(request, csrf_token=None, completed=True)
     response.delete_cookie(
         _RESET_TRANSACTION_COOKIE,
         path="/",
@@ -948,7 +953,7 @@ async def accept_invitation_get(request: Request) -> Response:
         )
     except Exception:
         return _generic_invitation_unavailable()
-    return _render_invitation(
+    return await _render_invitation(
         request,
         valid=valid,
         csrf_token=csrf_token,
@@ -991,7 +996,7 @@ async def accept_invitation_post(request: Request) -> Response:
     except PasswordPolicyError as exc:
         # Screening that could not finish judged nothing: the same password may be submitted again.
         unavailable = isinstance(exc, PasswordScreeningUnavailable)
-        return _render_invitation(
+        return await _render_invitation(
             request,
             valid=True,
             csrf_token=payload["csrf_token"],
@@ -1002,7 +1007,7 @@ async def accept_invitation_post(request: Request) -> Response:
     except Exception:
         return _generic_invitation_unavailable()
     response = (
-        _render_invitation(request, completed=True)
+        await _render_invitation(request, completed=True)
         if outcome is InvitationCompletionOutcome.SUCCESS
         else _generic_invitation_invalid()
     )

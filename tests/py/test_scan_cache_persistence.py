@@ -198,6 +198,8 @@ class FakeConnection:
             self.pipeline_execute_counts[-1] += 1
         if sql == scoped._CONTEXT:
             return FakeCursor([self.relation_context] if self._bootstrap_ready else [])
+        if "as known_tracks" in sql:  # a library the planner knows: no save here is a bulk one
+            return FakeCursor([{"known_tracks": 1_000_000.0, "allowed": True}])
         if "select context.normalized_builder_version=" in sql:
             context = self.relation_context
             metadata = context["metadata"]
@@ -3529,7 +3531,7 @@ def test_scan_publication_relies_on_row_local_identity_constraint_without_full_l
     )
 
     assert "_upsert_local_album_sql()" in source
-    assert "_upsert_local_tracks_and_retire_vacated_albums(connection, track_rows)" in source
+    assert "_upsert_local_tracks_and_retire_vacated_albums(connection, track_rows, statistics.refresh)" in source
     assert "_upsert_local_track_file_sql()" in source
     assert "_execute_semantic_local_album_reconciliation(connection)" not in source
 

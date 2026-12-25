@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const ciWaves = require('../../scripts/ci/ci-waves.cjs');
+const { jobSource: readJob, readPrGates } = require('../../scripts/ci/workflow-source.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const workflowPath = path.join(repoRoot, '.github', 'workflows', 'pr-gates.yml');
@@ -10,7 +12,7 @@ const performanceTimesPath = path.join(repoRoot, 'tests', 'ci', 'performance-tim
 const validatorPath = path.join(repoRoot, 'scripts', 'ci', 'validate-performance-matrix.cjs');
 const shardRunnerPath = path.join(repoRoot, 'scripts', 'ci', 'run-performance-shard.ps1');
 const testDataMatrixPath = path.join(repoRoot, 'tests', 'ci', 'test-data-matrix.json');
-const workflow = fs.readFileSync(workflowPath, 'utf8');
+const workflow = readPrGates();
 const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
 const performanceTimes = JSON.parse(fs.readFileSync(performanceTimesPath, 'utf8'));
 const testDataMatrix = JSON.parse(fs.readFileSync(testDataMatrixPath, 'utf8'));
@@ -21,16 +23,14 @@ const { EXPECTED } = require('../../scripts/ci/write-foundation-version-manifest
 const FIXTURE_RELEASE = 'fixtures-v1.0.30';
 const FIXTURE_MANIFEST_SHA256 = '0CBF9D17930C0347B40415A5B367DEBD93EC5CA7D8439CFAB7060A7E0BB13752';
 const ARTWORK_GENERATOR_COMMIT = '38aa02ef034c6235362950946fdf15a4a9a65dc4';
+// One row per fixture profile; the CI planner (scripts/ci/plan-ci.cjs) makes each run's jobs from them.
 const EXPECTED_SHARDS = [
-  { shard: 'synthetic-production-library-3', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'artist-tree-scroll-navigation' },
-  { shard: 'synthetic-production-library-2', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-post-edit,search-all-artists,artist-family,notification-history,search-during-scan' },
-  { shard: 'synthetic-production-library-1', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,cover-lookup,search-browse,edit-tags-split-merge,loose-tracks-open' },
-  { shard: 'synthetic-production-library-4', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'edit-tags-api-consecutive,cold-start' },
-  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
-  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
   { shard: 'synthetic-large-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4173', targets: 'idle-memory,all-artists,app-open-all-artists,root-album-browse,paired-search-calibration,utility-rules,album-title-search,track-title-search,gallery-source-switch' },
+  { shard: 'synthetic-production-library', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4373', targets: 'selected-artist,edit-tags-post-edit,cover-lookup,search-browse,search-all-artists,artist-family,artist-tree-scroll-navigation,notification-history,edit-tags-split-merge,edit-tags-api-consecutive,cold-start,loose-tracks-open,search-during-scan' },
   { shard: 'utility-problematic-files', fixtureProfile: 'utility-problematic-files', fixtureMode: 'preloaded-release', harness: 'managed-app', basePort: '4253', targets: 'utility-problematic-files,problematic-files-focused' },
   { shard: 'playback-media', fixtureProfile: 'playback-media', fixtureMode: 'generated-isolated', harness: 'managed-app', basePort: '4213', targets: 'playback-start,gapless-playback' },
+  { shard: 'scan-library', fixtureProfile: 'scan-library', fixtureMode: 'generated-isolated', harness: 'scan', basePort: '4293', targets: 'scan-cold,scan-cached,scan-add-album,scan-metadata,scan-page,scan-health,scan-error' },
+  { shard: 'gallery-artwork-diversity', fixtureProfile: 'synthetic-large-library', fixtureMode: 'preloaded-derived', harness: 'managed-app', basePort: '4333', targets: 'gallery-artwork-diversity' },
 ];
 
 test('Edit Tags post-edit target uses the production synthetic-large application path', () => {
@@ -52,10 +52,10 @@ test('Edit Tags post-edit target uses the production synthetic-large application
   assert.equal(contractTarget.fixtureProfile, 'synthetic-large-library');
   assert.equal(contractTarget.fixtureMode, 'preloaded-release');
   assert.equal(contractTarget.runnerClass, 'synthetic');
-  assert.deepEqual(performanceTimes['edit-tags-post-edit.tagEditorOpenMs'], {
-    local: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
-    ci: { targetMs: 260, graceMs: 200, hardCeilingMs: 460 },
-  });
+  // The "ci" budget follows the recorded maximum (tests/js/performance-recorded-maxima.test.js): never more than local.
+  const tagEditorOpen = performanceTimes['edit-tags-post-edit.tagEditorOpenMs'];
+  assert.deepEqual(tagEditorOpen.local, { targetMs: 260, graceMs: 200, hardCeilingMs: 460 });
+  assert.ok(tagEditorOpen.ci.targetMs <= 260 && tagEditorOpen.ci.hardCeilingMs <= 460);
 });
 
 test('Cover Lookup and exact title searches are isolated production synthetic-large targets', () => {
@@ -101,20 +101,19 @@ test('Cover Lookup and exact title searches are isolated production synthetic-la
     'track-title-search.albumVisibleMs',
     'track-title-search.matchingTrackVisibleMs',
   ]) {
-    assert.deepEqual(performanceTimes[metricId], {
-      local: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-      ci: { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 },
-    });
+    assert.deepEqual(performanceTimes[metricId].local, { targetMs: 800, graceMs: 400, hardCeilingMs: 1200 });
+    assert.ok(performanceTimes[metricId].ci.targetMs <= 800 && performanceTimes[metricId].ci.hardCeilingMs <= 1200, metricId);
   }
 });
 
+// The job alone, as GitHub runs it (scripts/ci/workflow-source.cjs); its copy for wave three is the same job.
 function performanceJobSource(source = workflow) {
-  const start = source.indexOf('  e2e_performance_ci:');
-  const end = source.indexOf('\n  review_scope:', start);
-  assert.notEqual(start, -1, 'pr-gates.yml must define e2e_performance_ci');
-  assert.notEqual(end, -1, 'e2e_performance_ci must remain independently bounded');
-  return source.slice(start, end);
+  const job = readJob(source, 'e2e_performance_ci');
+  assert.ok(job, 'pr-gates.yml must define e2e_performance_ci');
+  return job;
 }
+// The performance job's and its copy's matrix lines (tests/ci/ci-waves.json): each reads its own list of the plan.
+const [MATRIX, COPY_MATRIX] = ciWaves.definitionsOf('e2e_performance_ci').map((definition) => ciWaves.matrixLine(definition, 'shard'));
 
 function stepContaining(job, marker) {
   const blocks = job.split(/\n\s{6}- name:/).slice(1);
@@ -161,7 +160,7 @@ test('performance validator and shard runner exist', () => {
   assert.equal(fs.existsSync(shardRunnerPath), true, 'Missing scripts/ci/run-performance-shard.ps1');
 });
 
-test('workflow has nine selectable fixture-profile runners owning all 34 targets once', () => {
+test('workflow has six fixture profiles owning all 34 targets once, and each job reads its targets from the plan', () => {
   const job = performanceJobSource();
   const rows = validator.parseStaticPerformanceMatrix(workflow);
   assert.deepEqual(rows, EXPECTED_SHARDS);
@@ -169,22 +168,23 @@ test('workflow has nine selectable fixture-profile runners owning all 34 targets
   assert.equal(owned.length, 34);
   assert.equal(new Set(owned).size, 34);
   assert.deepEqual(new Set(owned), new Set(contract.targets.map((target) => target.name)));
-  assert.match(job, /shard:\s*\$\{\{\s*fromJSON\(needs\.review_scope\.outputs\.performance_shards_run_json\)\s*\}\}/);
+  assert.ok(job.includes(`\n${MATRIX}\n`));
+  assert.ok(readJob(workflow, 'e2e_performance_ci_wave3').includes(`\n${COPY_MATRIX}\n`));
   assert.match(job, /resolve-ci-shard\.cjs performance \$\{\{\s*matrix\.shard\s*\}\}/);
-  assert.match(job, /FOCUSED_PERFORMANCE_TARGETS_JSON:\s*\$\{\{\s*needs\.review_scope\.outputs\.focused_performance_targets_json\s*\}\}/);
-  // An intermediate run filters each shard to its impact-selected targets.
-  assert.match(job, /FOCUSED_STAGE:\s*\$\{\{\s*needs\.review_scope\.outputs\.pipeline_mode == 'intermediate' && 'exact' \|\| needs\.review_scope\.outputs\.focused_stage\s*\}\}/);
+  // The plan already holds only the selected targets, an intermediate or focused run's included.
+  assert.match(job, /PERFORMANCE_PLAN_JSON:\s*\$\{\{\s*needs\.review_scope\.outputs\.performance_plan_json\s*\}\}/);
+  assert.doesNotMatch(job, /FOCUSED_PERFORMANCE_TARGETS_JSON|FOCUSED_STAGE/);
   assert.match(job, /fail-fast:\s*false/);
   assert.doesNotMatch(job, /max-parallel:/, 'every performance job takes a runner at once');
   assert.deepEqual(
     rows.map((row) => row.fixtureProfile),
-    ['synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'synthetic-large-library', 'scan-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media'],
+    ['synthetic-large-library', 'synthetic-large-library', 'utility-problematic-files', 'playback-media', 'scan-library', 'synthetic-large-library'],
   );
   assert.equal(
-    rows.filter((row) => row.shard.startsWith('synthetic-production-library-'))
+    rows.filter((row) => row.shard === 'synthetic-production-library')
       .reduce((count, row) => count + row.targets.split(',').length, 0),
     13,
-    'the production-size parts together own every production-calibration target',
+    'the production-size profile owns every production-calibration target',
   );
   assert.doesNotMatch(job, /timeout-minutes:/, 'a multi-target shard must not squeeze later targets into a shared wall-clock budget');
 });
@@ -198,16 +198,16 @@ test('validator accepts selectable shards and rejects routing and case drift', (
   );
   assert.match(validator.validateWorkflowContract(missingResolver, contract, runnerModule, testDataMatrix).join('\n'), /resolve.*checked-in registry/i);
 
-  const unclassifiedMatrix = workflow.replace(
-    '${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
-    '[synthetic-large-library]',
-  );
+  const unclassifiedMatrix = workflow.replace(MATRIX, '        shard: [synthetic-large-library]');
   assert.match(validator.validateWorkflowContract(unclassifiedMatrix, contract, runnerModule, testDataMatrix).join('\n'), /classified checked-in shard names/i);
+  // The copy reading the original's list would run its shards twice; lists made from anything but the run's shards.
+  const copyReadsOriginal = workflow.replace(COPY_MATRIX, MATRIX);
+  assert.match(validator.validateWorkflowContract(copyReadsOriginal, contract, runnerModule, testDataMatrix).join('\n'), /e2e_performance_ci_wave3 must use its list/);
+  const listsFromElsewhere = workflow.replace(/PERFORMANCE_RUN_JSON: \$\{\{ steps\.reuse\.outputs\.performance_shards_run_json \|\| /, 'PERFORMANCE_RUN_JSON: ${{ ');
+  assert.notEqual(listsFromElsewhere, workflow);
+  assert.match(validator.validateWorkflowContract(listsFromElsewhere, contract, runnerModule, testDataMatrix).join('\n'), /lists must be made from the classified checked-in shard names this run runs/);
 
-  const throttled = workflow.replace(
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}',
-    '        shard: ${{ fromJSON(needs.review_scope.outputs.performance_shards_run_json) }}\n      max-parallel: 4',
-  );
+  const throttled = workflow.replace(MATRIX, `${MATRIX}\n      max-parallel: 4`);
   assert.notEqual(throttled, workflow);
   assert.match(validator.validateWorkflowContract(throttled, contract, runnerModule, testDataMatrix).join('\n'), /throttled by max-parallel/);
 
@@ -303,7 +303,7 @@ test('each shard fetches an immutable profile or cover seed before pull-request 
   assert.doesNotMatch(trustedCheckout, /\n\s+if:/);
   assert.doesNotMatch(fixtureFetch, /\n\s+if:/);
   assert.doesNotMatch(trustedCheckout, /secrets\./);
-  assert.match(fixtureFetch, /-Profile\s+\$\{\{\s*matrix\.shard\s*==\s*'utility-problematic-files'\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/);
+  assert.match(fixtureFetch, /-Profile\s+\$\{\{\s*startsWith\(matrix\.shard,\s*'utility-problematic-files'\)\s*&&\s*'utility-problematic-files'\s*\|\|\s*'synthetic-large-library'\s*\}\}/);
   assert.ok(fixtureFetch.includes(`'${FIXTURE_RELEASE}-production-calibration' || '${FIXTURE_RELEASE}'`));
   assert.ok(fixtureFetch.includes(`|| '${FIXTURE_MANIFEST_SHA256}'`));
   assert.ok(job.indexOf('Fetch immutable performance fixture') < job.indexOf('Install Node dependencies'));
@@ -326,12 +326,12 @@ test('artwork-diversity CI pins a sibling generator checkout and passes it only 
   assert.match(pullRequestCheckout, /path:\s*album-haven-app/);
   assert.match(pullRequestCheckout, /persist-credentials:\s*false/);
   assert.match(trustedCheckout, /TRUSTED_ROOT:\s*\$\{\{\s*github\.workspace\s*\}\}\\album-haven-trusted-ci\s/);
-  assert.match(generatorCheckout, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);
+  assert.match(generatorCheckout, /if:\s*(?:\$\{\{\s*)?startsWith\(matrix\.shard,\s*['"]gallery-artwork-diversity['"]\)(?:\s*\}\})?/);
   assert.match(generatorCheckout, new RegExp(`ref:\\s*${ARTWORK_GENERATOR_COMMIT}`));
   assert.match(generatorCheckout, /path:\s*album-haven-test-data/);
   assert.match(generatorCheckout, /token:\s*\$\{\{\s*secrets\.ALBUM_HAVEN_FIXTURES_TOKEN\s*\}\}/);
   assert.match(generatorCheckout, /persist-credentials:\s*false/);
-  assert.match(generatorDependencies, /if:\s*(?:\$\{\{\s*)?matrix\.shard\s*==\s*['"]gallery-artwork-diversity['"](?:\s*\}\})?/);
+  assert.match(generatorDependencies, /if:\s*(?:\$\{\{\s*)?startsWith\(matrix\.shard,\s*['"]gallery-artwork-diversity['"]\)(?:\s*\}\})?/);
   assert.match(generatorDependencies, /python\s+-m\s+pip\s+install\s+-r\s+[^\r\n]*album-haven-test-data\\requirements\.txt/i);
   assert.match(job, /cache-dependency-path:\s*album-haven-app\/package-lock\.json/);
   assert.match(job, /uv pip install --system --compile-bytecode --python "\$\{\{ env\.pythonLocation \}\}" -r requirements-runtime\.txt/);
@@ -464,9 +464,9 @@ test('the production-calibration shards restore the cached library image on a hi
   // A shard's restore key that drifts from the image job's would never hit what that job saved.
   const shardRestore = validator.namedWorkflowStep(lf.slice(lf.indexOf('\n  e2e_performance_ci:')), 'Restore the cached library image');
   assert.ok(broken(shardRestore, shardRestore.replace('-migrations-${{', '-migrations-v2-${{')).some((error) => error.includes("under the image job's key")));
-  const { PERFORMANCE_SHARDS } = require('../../scripts/ci/resolve-ci-shard.cjs');
-  assert.deepEqual(Object.keys(PERFORMANCE_SHARDS).filter((shard) => PERFORMANCE_SHARDS[shard].libraryImage).sort(),
-    EXPECTED_SHARDS.map(({ shard }) => shard).filter((shard) => shard.startsWith('synthetic-production-library-')).sort());
+  const { PERFORMANCE_PROFILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.deepEqual(Object.keys(PERFORMANCE_PROFILES).filter((profile) => PERFORMANCE_PROFILES[profile].libraryImage),
+    ['synthetic-production-library']);
 });
 
 test('an app change still finds the raw library image, which only the image job saves after its own load', () => {
@@ -513,7 +513,9 @@ test('gallery-artwork-diversity caches its derivative on the generator inputs an
   for (const [from, to, message] of [
     // A key without the app's own inputs would restore a derivative of another generator or fixture.
     ['-generator-38aa02ef034c6235362950946fdf15a4a9a65dc4-512-960-', '-generator-512-960-', 'pinned generator inputs'],
-    ["'album-haven-app/requirements*.txt') }}", "'album-haven-app/requirements*.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    ["'album-haven-app/requirements-runtime.txt') }}", "'album-haven-app/requirements-runtime.txt', 'album-haven-app/music_app/**') }}", 'never the app code'],
+    // Any requirements file in the key would make a new 834 MB derivative for a file the generator never reads.
+    ["'album-haven-app/requirements-runtime.txt') }}", "'album-haven-app/requirements*.txt') }}", 'never the app code'],
     // The runner's pinned commit changing without the key would leave the old derivative in place.
     ['GeneratorCommit = "38aa02ef034c6235362950946fdf15a4a9a65dc4"', 'GeneratorCommit = "0000000000000000000000000000000000000000"', 'pinned generator inputs'],
     ['ArtworkDiversityCache = Join-Path', 'Unused = Join-Path', 'as -ArtworkDiversityCache'],
@@ -523,6 +525,24 @@ test('gallery-artwork-diversity caches its derivative on the generator inputs an
   ]) {
     assert.ok(broken(from, to).some((error) => error.includes(message)), `${from} -> ${message}`);
   }
+});
+
+test('a cache over 500 MB is saved by main only: the 834 MB artwork-diversity derivative', () => {
+  const lf = workflow.replace(/\r\n/g, '\n');
+  const shardJob = validator.performanceJobSource(lf);
+  const guard = "github.ref == 'refs/heads/main' && ";
+  assert.ok(shardJob.includes(`if: \${{ always() && ${guard}steps.artwork_diversity_cache.outcome == 'success'`), 'the save step runs on main only');
+  // Any other ref restores main's copy, or generates without saving when its change alters the key.
+  assert.ok(validator.validateArtworkDiversityDerivative(shardJob.split(guard).join(''))
+    .some((error) => error.includes('a cache over 500 MB is saved by main only')));
+  const restore = shardJob.slice(shardJob.indexOf('- name: Restore the cached artwork-diversity derivative'), shardJob.indexOf('- name: Run sequential isolated performance shard'));
+  assert.doesNotMatch(restore, /github\.ref/, 'every ref restores');
+  // The key and the rule that makes main run the leg name the same files.
+  const { ARTWORK_DIVERSITY_CACHE_FILES } = require('../../scripts/ci/resolve-ci-shard.cjs');
+  assert.ok(restore.includes(`hashFiles(${ARTWORK_DIVERSITY_CACHE_FILES.map((file) => `'album-haven-app/${file}'`).join(', ')})`));
+  const owner = require('../../scripts/ci/main-reuse.cjs').CACHE_OWNERS.find((entry) => entry.legs?.e2e_performance_ci?.includes('gallery-artwork-diversity'));
+  for (const file of ARTWORK_DIVERSITY_CACHE_FILES) assert.match(file, owner.paths);
+  assert.doesNotMatch('requirements.txt', owner.paths);
 });
 
 test('the shard runner prepares the library from a raw image instead of loading the fixture', () => {
@@ -538,7 +558,8 @@ test('the shard runner restores a given library image instead of building one an
   const runner = fs.readFileSync(shardRunnerPath, 'utf8');
   assert.match(runner, /if \(\$LibraryImageExport\) \{\s*Build-PerformanceImage\s*Export-PerformanceLibraryImage\s*\} elseif \(\$LibraryImage\) \{\s*Restore-PerformanceLibraryImage\s*\}/);
   assert.match(runner, /'--mode=restore-library-image'/);
-  assert.match(runner, /\$variants = if \(\$targetNames -contains 'cold-start'\) \{ 'deploy,ready' \} else \{ 'ready' \}/);
+  // Its targets' declared fixture states, then 'ready' (run-performance-shard-contract.test.js runs the expression).
+  assert.match(runner, /\$variants = @\(\$fixtureStates\) \+ @\('ready'\)/);
   assert.match(runner, /\$env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY = \[string\]\$restored\.key\s*\r?\n\s*\[void\]\(Invoke-PerformanceImage @\('--mode=verify'/);
   assert.match(runner, /The library image holds only the released synthetic-large-library fixture/);
 });

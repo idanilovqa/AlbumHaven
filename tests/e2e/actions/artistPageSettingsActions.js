@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { trackReferenceForPath } from '../helpers/trackReferences.js';
 
 import {
@@ -202,21 +203,32 @@ export class ArtistPageSettingsActions {
 
   // LOOSE-SEARCH-CLEAR-01: counts the found-row highlight's blinks as the browser runs them, across any redraw of
   // the row (a redrawn row continues the same animation), from now until read. Two blinks are one
-  // animationiteration and one animationend of album-track-table-found.
+  // animationiteration and one animationend of album-track-table-found. The returned read has a stop() that
+  // removes the listeners; call it in a finally.
   async startFoundRowBlinkCount() {
     const { page } = this.artistPageSettings;
     // parity-check: allow-read-only-measurement-evaluate -- listens only; changes nothing on the page
     const counter = await page.evaluateHandle(() => {
       const counts = { iterations: 0, ends: 0 };
-      const listen = (type, key) => document.addEventListener(type, (event) => {
+      const count = (key) => (event) => {
         if (event.animationName === 'album-track-table-found') counts[key] += 1;
-      }, true);
-      listen('animationiteration', 'iterations');
-      listen('animationend', 'ends');
-      return { read: () => ({ ...counts }) };
+      };
+      const onIteration = count('iterations');
+      const onEnd = count('ends');
+      document.addEventListener('animationiteration', onIteration, true);
+      document.addEventListener('animationend', onEnd, true);
+      return {
+        read: () => ({ ...counts }),
+        stop: () => {
+          document.removeEventListener('animationiteration', onIteration, true);
+          document.removeEventListener('animationend', onEnd, true);
+        },
+      };
     });
     // parity-check: allow-read-only-measurement-evaluate -- reads the counts recorded above
-    return () => counter.evaluate((handle) => handle.read());
+    const read = () => counter.evaluate((handle) => handle.read());
+    read.stop = () => stopPageRecorder(counter);
+    return read;
   }
 
   // A disabled option takes no click: a real pointer click on it leaves the page and URL as they were.

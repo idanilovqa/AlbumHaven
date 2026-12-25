@@ -1785,6 +1785,7 @@
     "js/runtime/bootstrap-utility-event-handlers.js": {
       "requires": [
         "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",

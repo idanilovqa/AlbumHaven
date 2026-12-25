@@ -117,7 +117,8 @@ def test_the_database_is_backed_up_once_a_day_and_three_copies_are_kept(profile,
     write_back._back_up(database)
     folder = profile / write_back.BACKUP_FOLDER
     assert len(list(folder.iterdir())) == 1
-    monkeypatch.setattr(write_back, "BACKUP_EVERY", timedelta(0))
+    # Negative: a copy's file time can be a moment ahead of the clock that is compared with it.
+    monkeypatch.setattr(write_back, "BACKUP_EVERY", timedelta(days=-1))
     for day in range(1, 5):
         # Copies are named by the second; the newest is renamed to an older day so the next gets its own name.
         sorted(folder.iterdir())[-1].rename(folder / f"metadb-2000010{day}-000000.sqlite")

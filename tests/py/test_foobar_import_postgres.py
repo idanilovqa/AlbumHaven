@@ -4,7 +4,9 @@ follow the account's own choices, and backward sync writes each listen once. Eac
 library and asserts only on their rows. All songs and plays are made up."""
 from __future__ import annotations
 
+import itertools
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -81,6 +83,19 @@ def accept(foobar) -> None:
     assert foobar_import.change_source(
         foobar.library.config, foobar.library.account_id, imported_at=datetime.now(timezone.utc))
     run(foobar)
+
+
+_SAVES = itertools.count(1)
+
+
+def save_foobar(foobar) -> None:
+    """foobar2000 saves its database. The file's time is moved on by hand: a database held open can keep its
+    old time, and a source whose files look unchanged is not read again."""
+    foobar.profile.main.commit()
+    database = foobar.folder / "metadb.sqlite"
+    # Each save gets a time of its own, in the past so the source still counts as quiet.
+    moved = database.stat().st_mtime - next(_SAVES)
+    os.utime(database, (moved, moved))
 
 
 def shown(foobar) -> dict[int, dict]:
@@ -275,7 +290,7 @@ def test_a_rating_follows_foobar_until_the_account_changes_it_here(foobar):
     for key in (1, 2):
         foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = ?",
                                     (statistics(1, SUMMER, SUMMER, 63), key))
-    foobar.profile.main.commit()
+    save_foobar(foobar)
     run(foobar)
 
     # The song changed here keeps the account's rating; the untouched one follows foobar2000.
@@ -287,7 +302,7 @@ def test_a_rating_follows_foobar_until_the_account_changes_it_here(foobar):
     foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = 1", (statistics(1, SUMMER, SUMMER),))
     foobar.profile.main.execute(f"UPDATE {STATISTICS}_data SET value = ? WHERE key = 2",
                                 (statistics(1, SUMMER, SUMMER, 234),))
-    foobar.profile.main.commit()
+    save_foobar(foobar)
     run(foobar)
     assert (preference(foobar, 0)["rating"], preference(foobar, 1)["rating"]) == (5, None)
     # foobar2000 says nothing about the first song any more, so there is nothing to note on it.

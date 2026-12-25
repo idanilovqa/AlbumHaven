@@ -10,7 +10,7 @@ const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
   library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
   lastfm: { headings: ['Scrobbling', 'Playback statistics', 'Listening history and loved songs'], labels: [] },
-  foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
+  foobar: { headings: ['Foobar2000', 'Setup'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };
 const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.'];

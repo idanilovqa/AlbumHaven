@@ -56,9 +56,16 @@ def _take_stdin() -> int:
     if sys.platform == "win32":
         import ctypes
         import msvcrt
+        from ctypes import wintypes
 
-        std_input_handle = -10
-        ctypes.windll.kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0))
+        std_input_handle = wintypes.DWORD(-10)
+        # Declared types, so a handle of any size arrives whole. A failure here would leave children inheriting
+        # the launcher's pipe, so it stops the start with the Windows error.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetStdHandle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+        kernel32.SetStdHandle.restype = wintypes.BOOL
+        if not kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0)):
+            raise ctypes.WinError(ctypes.get_last_error())
     return private
 
 

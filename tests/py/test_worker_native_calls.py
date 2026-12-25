@@ -1,4 +1,4 @@
-"""The worker lowers its own CPU priority, so presses keep the machine first."""
+"""The worker's own Windows calls: it lowers its CPU priority, and it moves the launcher's pipe off its standard input."""
 from __future__ import annotations
 
 import subprocess
@@ -38,3 +38,32 @@ def test_the_worker_process_really_runs_below_normal_priority():
     assert before == subprocess.NORMAL_PRIORITY_CLASS
     assert after == subprocess.BELOW_NORMAL_PRIORITY_CLASS
     assert "could not lower its priority" not in child.stderr
+
+
+# After the hand-over the Windows standard input handle is the one behind fd 0, and that is NUL (a character
+# device), not the launcher's pipe; the private copy still reads what the launcher writes.
+_TAKE_STDIN = (
+    "import ctypes, msvcrt, os\n"
+    "from ctypes import wintypes\n"
+    "from music_app.worker.__main__ import _take_stdin\n"
+    "pipe = _take_stdin()\n"
+    "kernel = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+    "kernel.GetStdHandle.argtypes = [wintypes.DWORD]\n"
+    "kernel.GetStdHandle.restype = wintypes.HANDLE\n"
+    "kernel.GetFileType.argtypes = [wintypes.HANDLE]\n"
+    "standard_input = kernel.GetStdHandle(wintypes.DWORD(-10))\n"
+    "print(standard_input == msvcrt.get_osfhandle(0), kernel.GetFileType(standard_input), os.read(pipe, 64).decode())\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows standard handles")
+def test_the_worker_points_its_standard_input_handle_at_nul_and_keeps_the_pipe():
+    child = subprocess.run(
+        [sys.executable, "-c", _TAKE_STDIN],
+        cwd=ROOT, input="from the launcher", capture_output=True, text=True, timeout=120,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+    assert child.returncode == 0, child.stderr
+    file_type_char = "2"
+    assert child.stdout.split(maxsplit=2) == ["True", file_type_char, "from the launcher\n"]

@@ -14,9 +14,11 @@ test('FTC-PHONE-FEEDBACK-022 Artist Tree album Back keeps the restored mobile ga
   const before = await app.readVisibleGalleryAnchor();
   expect(before.scrollTop).toBeGreaterThan(0);
 
-  // Every run reports each restore that reaches the gallery while the album page hides it, whether the test passes
-  // or fails, so full CI runs keep hunting the trigger of the old 647-instead-of-700 restore.
-  await app.recordHiddenGalleryRestores();
+  // The case judges what a person sees: the gallery back at the same place, still, with nothing shifted. Whether it
+  // passes or fails, every run also reports each visual phase that changed while the album page hid the gallery and
+  // the app's own record of restores that moved it, so full CI runs keep hunting the trigger of the old
+  // 647-instead-of-700 restore. Both are read by listening: nothing in the page is replaced.
+  const watch = await app.watchHiddenGalleryPhase();
   try {
     await app.openAlbumFromGalleryAnchor(before.albumKey);
     await expect(app.albumPage).toBeVisible();
@@ -36,9 +38,13 @@ test('FTC-PHONE-FEEDBACK-022 Artist Tree album Back keeps the restored mobile ga
     await app.scrollRegion('gallery', -2000);
     await expect.poll(() => app.readGalleryLeadingEdge()).toEqual({ scrollTop: 0, artist: 'Northlight', offsetTop: 0 });
   } finally {
-    for (const record of await app.readHiddenGalleryRestores()) {
+    for (const record of await app.readHiddenGalleryPhase(watch)) {
       testInfo.annotations.push({ type: 'hidden-gallery-restore', description: JSON.stringify(record) });
       console.log(`[hidden-gallery-restore] ${JSON.stringify(record)}`);
+    }
+    for (const record of await app.readGalleryAnchorRestores()) {
+      testInfo.annotations.push({ type: 'gallery-anchor-restore', description: JSON.stringify(record) });
+      console.log(`[gallery-anchor-restore] ${JSON.stringify(record)}`);
     }
   }
 });

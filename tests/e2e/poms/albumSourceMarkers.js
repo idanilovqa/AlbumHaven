@@ -80,6 +80,7 @@ export class AlbumSourceMarkers extends BasePage {
   }
 
   async startFrames(marker) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the marker's rendered state on each frame; reads only
     const handle = await marker.evaluateHandle(recordMarkerFrames);
     return {
       async finish() {

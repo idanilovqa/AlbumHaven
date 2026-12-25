@@ -466,12 +466,17 @@ test(
           },
         };
         await adminServer.startRetryObservation();
-        await adminServer.retry.click();
-        await expect(adminServer.counts).toContainText('cleaned up 1 cache folders', { timeout: 60_000 });
-        await expect(adminServer.status).toBeHidden();
-        await expect(adminServer.mode('custom')).toBeChecked();
-        await expect(adminServer.modeOption('custom')).toHaveText('Special path');
-        const retryFrames = await adminServer.finishRetryObservation();
+        let retryFrames;
+        try {
+          await adminServer.retry.click();
+          await expect(adminServer.counts).toContainText('cleaned up 1 cache folders', { timeout: 60_000 });
+          await expect(adminServer.status).toBeHidden();
+          await expect(adminServer.mode('custom')).toBeChecked();
+          await expect(adminServer.modeOption('custom')).toHaveText('Special path');
+          retryFrames = await adminServer.finishRetryObservation();
+        } finally {
+          await adminServer.stopRetryObservation();
+        }
         const clickedAt = retryFrames.findIndex((frame) => frame.startsWith('busy|'));
         expect(clickedAt, JSON.stringify(retryFrames)).toBeGreaterThan(-1);
         expect(retryFrames[clickedAt], 'the note goes as the button turns busy').toMatch(/^busy\|no-note\|/);

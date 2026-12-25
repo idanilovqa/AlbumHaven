@@ -896,7 +896,14 @@ function handleSidebarArtistSelectionClick(event) {
   // optimistic path does: a reload before the response keeps the choice.
   Promise.resolve(fetchAndRender(buildApiUrl(nextView, {
     omitSidebar: true,
-  }), true, { pushViewNow: nextView })).then(resumeCoverLoads, () => {
+  }), true, {
+    pushViewNow: nextView,
+    // The page this click left, put back without a message when the chosen artist's answer cannot be shown and is
+    // not asked again, or when a tag save takes the view while it loads.
+    restoreShownPage: () => restoreSidebarArtistSelectionPage(previousPage, shownView, { silent: true }),
+    // Asked once more after a dropped answer, the artist can still fail to load: the same way back, with the message.
+    navigationFailed: () => restoreSidebarArtistSelectionPage(previousPage, shownView),
+  })).then(resumeCoverLoads, () => {
     resumeCoverLoads(true);
     restoreSidebarArtistSelectionPage(previousPage, shownView);
   });
@@ -908,9 +915,10 @@ function handleSidebarArtistSelectionClick(event) {
 
 // An artist that could not be loaded (owner 2026-11-21: the server restarted under load) leaves nothing half-applied:
 // the tree, heading, gallery and address go back to the page it left, and the owner is told.
-function restoreSidebarArtistSelectionPage(previousPage, shownView) {
+function restoreSidebarArtistSelectionPage(previousPage, shownView, { silent = false } = {}) {
   // A newer navigation owns the page now.
   if (state.view !== shownView) return;
+  if (typeof clearPendingSidebarSelection === 'function') clearPendingSidebarSelection();
   // The request named the chosen artist in the address when it started; the page shown is the one it left.
   if (typeof replaceBrowserViewState === 'function') replaceBrowserViewState(previousPage.view);
   state.gallery.mainState = previousPage.mainState;
@@ -919,7 +927,7 @@ function restoreSidebarArtistSelectionPage(previousPage, shownView) {
   if (previousPage.view !== shownView) applyViewPayload(previousPage.view, { trackSidebarReveal: false });
   renderView({ preserveScroll: true });
   renderSidebar();
-  if (typeof showToast === 'function') {
+  if (!silent && typeof showToast === 'function') {
     showToast('This artist could not be loaded. Try again.', 'error', 4800, {
       errorKey: 'sidebar-artist-selection-failed',
     });

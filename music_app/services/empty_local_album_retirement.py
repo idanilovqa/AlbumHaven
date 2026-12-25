@@ -177,6 +177,9 @@ def retire_vacated_local_albums(
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
+
+    One statement when no album was emptied; for an emptied one two, and one more for each kind of state it holds,
+    with one for its ratings to be logged: six at most (an album rating, a disc rating and an artist identity).
     """
     successors: dict[int, set[int | None]] = {}
     for album_id, successor_id in moves:

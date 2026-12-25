@@ -72696,8 +72696,17 @@ function handleSidebarArtistSelectionClick(event) {
 // An artist that could not be loaded (owner 2026-11-21: the server restarted under load) leaves nothing half-applied:
 // the tree, heading, gallery and address go back to the page it left, and the owner is told.
 function restoreSidebarArtistSelectionPage(previousPage, shownView, { silent = false } = {}) {
-  // A newer navigation owns the page now.
-  if (state.view !== shownView) return;
+  if (state.view !== shownView) {
+    // After a failed load, a newer navigation owns the page now. A silent restore runs only while this click is
+    // still the latest navigation, so the page was drawn again by an edit shown during the load: that page, with
+    // the edit, stays, and the tree and the address name it. The page captured at the click is from before the edit.
+    if (silent) {
+      if (typeof clearPendingSidebarSelection === 'function') clearPendingSidebarSelection();
+      if (typeof replaceBrowserViewState === 'function') replaceBrowserViewState(state.view);
+      renderSidebar();
+    }
+    return;
+  }
   if (typeof clearPendingSidebarSelection === 'function') clearPendingSidebarSelection();
   // The request named the chosen artist in the address when it started; the page shown is the one it left.
   if (typeof replaceBrowserViewState === 'function') replaceBrowserViewState(previousPage.view);

@@ -390,6 +390,79 @@ test('a click aborted by a newer click is not asked again once the newer one is 
   });
 });
 
+// A CUE-sheet edit is shown without taking the view: the page is drawn again from the edited albums while the
+// click's request is still out, and its answer is then dropped over the edit still being saved.
+function showEditWhileLoading(gallery, editedGroups) {
+  const { context } = gallery;
+  context.hasPendingTagEditViewMutations = () => true;
+  moveRevision(context, 'tagEditOptimisticMutationRevision');
+  context.mergeViewPayload(editedGroups ? { artist_groups: editedGroups } : {}, { trackSidebarReveal: false });
+}
+
+test('from All Artists, a clicked artist dropped over an edit shown during the load keeps the edited page', async () => {
+  const gallery = openGallery(ALL_ARTISTS);
+  gallery.clickArtist('Broadcast');
+  showEditWhileLoading(gallery, albumsOf('Neal Morse', 'Neal Morse-album-edited'));
+  gallery.pendingRequests[0].resolveWith(answerFor('Broadcast', 'Broadcast-before-change'));
+  await gallery.settle();
+
+  assert.deepEqual(gallery.artistRequests(), ['Broadcast']);
+  // The page on screen, with the edit, is the whole page: the tree and the address name it, not the click.
+  assert.deepEqual(gallery.seen(), { ...ALL_ARTISTS_SHOWN, galleryAlbums: ['Neal Morse-album-edited'] });
+  assert.equal(gallery.calls.showToast.length, 0);
+});
+
+test('from an artist with a family, a clicked artist dropped over an edit shown during the load never brings back the page from before the edit', async () => {
+  const gallery = openGallery(FAMILY_ARTIST);
+  gallery.clickArtist('Broadcast');
+  showEditWhileLoading(gallery);
+  gallery.pendingRequests[0].resolveWith(answerFor('Broadcast', 'Broadcast-before-change'));
+  await gallery.settle();
+
+  const seen = gallery.seen();
+  assert.deepEqual(gallery.artistRequests(), ['Broadcast']);
+  // The family as the click captured it is from before the edit: it is not shown again.
+  assert.equal(seen.galleryAlbums.includes('Neal Morse-album'), false);
+  assert.deepEqual(
+    { treeRow: seen.treeRow, address: seen.address, loading: seen.loading, refreshesHeld: seen.refreshesHeld },
+    { treeRow: seen.galleryArtist, address: seen.galleryArtist, loading: false, refreshesHeld: false },
+  );
+});
+
+test('asking once more sends one view request and keeps the click\'s hold on cover loads until the repeat ends', async () => {
+  const gallery = openGallery(ALL_ARTISTS);
+  const covers = { held: [], released: [] };
+  const waits = [];
+  gallery.context.virtualGrid = {
+    suspendSelectedArtistCoverLoadsForUserAction() { covers.held.push(covers.held.length + 1); return covers.held.length; },
+    resumeSelectedArtistCoverLoadsAfterUserAction(token) { covers.released.push(token); },
+  };
+  gallery.context.scheduleBrowserTimeout = (callback) => { waits.push(callback); };
+  // The click's own wait looks again after a short time while a request is out; each look is run here once.
+  const lookAgain = () => waits.splice(0).forEach(callback => callback());
+
+  gallery.clickArtist('Broadcast');
+  moveRevision(gallery.context, 'albumCoverMutationRevision');
+  gallery.pendingRequests[0].resolveWith(answerFor('Broadcast', 'Broadcast-before-change'));
+  await gallery.settle();
+
+  // The repeat is out: the gallery the person left is not told to load its covers meanwhile.
+  assert.deepEqual(gallery.artistRequests(), ['Broadcast', 'Broadcast']);
+  assert.deepEqual(covers, { held: [1], released: [] });
+  lookAgain();
+  assert.deepEqual(covers.released, [], 'still held while the repeat loads');
+
+  gallery.pendingRequests[1].resolveWith(answerFor('Broadcast'));
+  await gallery.settle();
+  lookAgain();
+
+  // One hold, released once, after the clicked gallery is on the page: each card is asked for by that gallery only.
+  assert.deepEqual(covers, { held: [1], released: [1] });
+  assert.deepEqual(gallery.seen(), BROADCAST_SHOWN);
+  assert.equal(gallery.pendingRequests.length, 2);
+  assert.ok(gallery.calls.fetchRequests.every(request => String(request.url).startsWith('/view-data')));
+});
+
 test('the tag save takes the view as something that is not a navigation, and only it does', () => {
   const claims = name => [...fs.readFileSync(path.join(runtimeDir, name), 'utf8')
     .matchAll(/claimLocalViewStateNavigation\(([^)]*)\);/g)].map(match => match[1]);

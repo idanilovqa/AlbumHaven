@@ -66,6 +66,14 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
     return $output
 }
 
+function Get-Sha256([string]$Path) {
+    # Not Get-FileHash: Windows PowerShell started from PowerShell 7 can inherit a module path on which it is not found.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { return -join ($algorithm.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
+    finally { $stream.Dispose(); $algorithm.Dispose() }
+}
+
 function New-TrimmedArchive([string]$Destination) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
@@ -74,7 +82,7 @@ function New-TrimmedArchive([string]$Destination) {
         $curl = @(Get-Command curl -CommandType Application)[0].Source
         $watch = [Diagnostics.Stopwatch]::StartNew()
         Invoke-Native $curl @('--fail', '--silent', '--show-error', '--location', '--output', $vendor, $pins.url) | Out-Null
-        $hash = (Get-FileHash -LiteralPath $vendor -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-Sha256 $vendor
         if ($hash -cne $pins.sha256) { throw "The download from $($pins.url) has SHA-256 $hash, not the pinned $($pins.sha256)." }
         $downloadSeconds = Get-ElapsedSeconds $watch
         $watch.Restart()

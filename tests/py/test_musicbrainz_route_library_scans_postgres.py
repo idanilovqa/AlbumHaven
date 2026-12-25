@@ -646,6 +646,7 @@ def _split_every_artist(library) -> None:
 def test_an_undo_sent_without_its_rows_file_name_works_the_name_out_and_removes_the_sheet(library):
     """A page loaded before the file name was sent names the album alone: the sheet still goes, and its row is
     recorded undone under the file's name, worked out from the album's files."""
+    library.grow(SMALL)
     _written_cue(library)
     assert library.json("POST", "/api/musicbrainz/corrections/written-cue/undo",
                         json_body={"album_key": library.one_file_key}) == {"undone": True}

@@ -90,11 +90,11 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
     song_rows = (
         "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
         " track_number, current_value, proposed_value, kind, mode)"
-        " select stored.library_id, stored.album_key, 'title', 1, n, %(current)s || n, %(proposed)s || n, %(kind)s,"
-        "        %(mode)s"
-        " from library.local_album_musicbrainz_corrections stored cross join generate_series(%(first)s, %(last)s) n"
+        " select stored.library_id, stored.album_key, 'title', 1, n, %(current)s::text || n, %(proposed)s::text || n,"
+        "        %(kind)s::text, %(mode)s::text"
+        " from library.local_album_musicbrainz_corrections stored cross join generate_series(%(first)s::int, %(last)s::int) n"
         " where stored.album_key like 's4-correction::%%'"
-        "   and substr(stored.album_key, 16)::int between %(from)s and %(to)s"
+        "   and substr(stored.album_key, 16)::int between %(from)s::int and %(to)s::int"
         "   and not exists (select 1 from library.local_album_musicbrainz_correction_rows held"
         "                   where held.library_id = stored.library_id and held.album_key = stored.album_key"
         "                     and held.field = 'title' and held.track_number = n)")

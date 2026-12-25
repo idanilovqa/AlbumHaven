@@ -301,6 +301,38 @@ test('background refresh replays an automatic search without narrowing it to the
   assert.equal(requestedViews[1].selected_artist, 'ДДТ');
 });
 
+// FTC-MBID-001 (MBD1-04): only the artist lookup poll redrew the open panel, so fresh data any other refresh
+// brought stayed unseen in it.
+test('every applied background refresh redraws the open artist panel after its layout settles', async () => {
+  const { context } = createContext();
+  const openArtistInfo = { key: 'artist:Selected Voice' };
+  const lifecycle = [];
+  let frame = null;
+  let applied = true;
+  context.captureOpenGalleryArtistInfo = () => { lifecycle.push('capture'); return openArtistInfo; };
+  context.fetchAndRender = async () => { lifecycle.push('reload'); return applied; };
+  context.scheduleBrowserAnimationFrame = (callback) => { lifecycle.push('schedule'); frame = callback; return 1; };
+  context.restoreOpenGalleryArtistInfo = (captured) => { assert.equal(captured, openArtistInfo); lifecycle.push('restore'); };
+
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule']);
+  frame();
+  assert.deepEqual(lifecycle, ['capture', 'reload', 'schedule', 'restore']);
+
+  // Opened while the refresh ran, it still shows the view before it.
+  context.captureOpenGalleryArtistInfo = () => null;
+  context.refreshOpenGalleryArtistInfo = () => { lifecycle.push('redraw'); };
+  lifecycle.length = 0;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  frame();
+  assert.deepEqual(lifecycle, ['reload', 'schedule', 'redraw']);
+
+  lifecycle.length = 0;
+  applied = false;
+  await context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true });
+  assert.deepEqual(lifecycle, ['reload'], 'a refresh that was not applied leaves the panel alone');
+});
+
 // FTC-TAGS-043: a refresh that does not preserve scroll swaps the gallery for the library loader until its
 // payload arrives; a pending tag edit settling in the background refreshes in place, so the gallery stays shown.
 test('an in-place background refresh keeps the gallery shown while it loads; a plain one shows the loader', async () => {
@@ -8532,6 +8564,52 @@ test('BI an unchanged status poll does no presentation or library work at produc
     growth: { metric: 'responseBytes', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
+});
+
+test('BI an applied refresh redraws the open artist panel with one frame and one pass over the loaded artists', async () => {
+  const redraw = async (artistCount) => {
+    const { context, counter } = timedGallery(artistCount, () => { counter.count('requests'); return jsonResponse({}); });
+    const button = path.join(path.dirname(helperPath), '..', 'button-component.js');
+    context.ButtonComponent = require(button);
+    for (const name of ['markup-format-helpers.js', 'gallery-main-state.js', 'gallery-main-interactions.js', 'gallery-main-components.js']) {
+      const sourcePath = path.join(path.dirname(helperPath), name);
+      vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
+    }
+    const artist = viewportArtist(artistCount - 1);
+    let markup = '';
+    const overlay = {
+      setAttribute() {}, contains: () => false, querySelector: () => null, querySelectorAll: () => [],
+      set innerHTML(html) { counter.count('domMutations'); markup = html; },
+    };
+    context.document.querySelector = (selector) => (selector === '[data-artist-info-overlay]' ? overlay : null);
+    context.testPanel = { key: `artist:${artist}`, anchor: { dataset: { artist }, isConnected: true }, surface: overlay };
+    vm.runInContext(`galleryMainSurfaceController = createAnchoredSurfaceController();
+      galleryMainSurfaceController.activate(testPanel);`, context);
+    let frame = null;
+    context.scheduleBrowserAnimationFrame = (callback) => { counter.count('animationFrames'); frame = callback; return 1; };
+    context.state.view.artist_groups[artistCount - 1].artist_musicbrainz = { country: 'FI', genres: ['art rock'] };
+
+    const counts = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.match(markup, /Finland/);
+    assert.match(markup, /art rock/);
+    const repeated = await counter.measure(() => {
+      context.redrawArtistInfoAfterRefresh(context.captureOpenGalleryArtistInfo());
+      frame();
+    });
+    assert.ok(repeated.itemsVisited <= 1, 'the same view is not walked again');
+    return counts;
+  };
+  await measureScalePair({
+    id: 'js:runtime/gallery-refresh-and-status.js#redrawArtistInfoAfterRefresh',
+    small: 50,
+    large: 500,
+    run: redraw,
+    budgets: { itemsVisited: 502, animationFrames: 1, domMutations: 1, requests: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 450 },
+  });
 });
 
 // Startup hydration waits for a busy foreground view by retrying its follow-up.

@@ -6792,6 +6792,7 @@ function buildGalleryArtistSummaryHtml(albumCount, artistMusicBrainz = null) {
   return `<span class="gallery-bar__summary-count">${escapeHtml(galleryMainPlural(albumCount, 'album'))}</span><span class="gallery-bar__artist-genres">${topGenre ? `<span class="gallery-bar__artist-genre">${topGenre}</span>` : ''}</span>`;
 }
 
+const GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS = 5000;
 const GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS = 30000;
 const GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS = 300000;
 // RFC 3229: with its held revision the poll asks for only the artists whose status changed (226).
@@ -6845,10 +6846,13 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
     return Promise.resolve(false);
   }
   if (galleryArtistMusicBrainzStatus.promise) return galleryArtistMusicBrainzStatus.promise;
-  // Poll quickly only while a first lookup is pending; otherwise back off.
-  const interval = galleryArtistMusicBrainzStatus.pending
-    ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
-    : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
+  // Poll quickly only while a lookup is pending, fastest for the artist whose gallery is open; otherwise back off.
+  const selectedPending = galleryArtistMusicBrainzStatus.pending
+    && getGalleryArtistMusicBrainzStatus({ artist: state.view?.selected_artist }).state === 'pending';
+  const interval = selectedPending ? GALLERY_ARTIST_MUSICBRAINZ_SELECTED_REFRESH_MS
+    : galleryArtistMusicBrainzStatus.pending
+      ? GALLERY_ARTIST_MUSICBRAINZ_REFRESH_MS
+      : GALLERY_ARTIST_MUSICBRAINZ_IDLE_REFRESH_MS;
   if (!force && Date.now() - galleryArtistMusicBrainzStatus.loadedAt < interval) {
     return Promise.resolve(false);
   }
@@ -6895,26 +6899,7 @@ function refreshGalleryArtistMusicBrainzStatus({ force = false } = {}) {
       const shown = typeof getGalleryMainGroups === 'function' ? getGalleryMainGroups() : [];
       if (changed.size && typeof refreshCurrentViewAfterBackgroundCompletion === 'function'
           && shown.some((group) => changed.has(galleryArtistMusicBrainzStatusKey(group?.artist)))) {
-        const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function'
-          ? captureOpenGalleryArtistInfo()
-          : null;
-        void refreshCurrentViewAfterBackgroundCompletion()
-          .then((applied) => {
-            if (!applied) return;
-            const restoreArtistInfo = () => {
-              if (openArtistInfo && typeof restoreOpenGalleryArtistInfo === 'function') {
-                restoreOpenGalleryArtistInfo(openArtistInfo);
-              } else if (typeof refreshOpenGalleryArtistInfo === 'function') {
-                refreshOpenGalleryArtistInfo();
-              }
-            };
-            if (typeof scheduleBrowserAnimationFrame === 'function') {
-              scheduleBrowserAnimationFrame(restoreArtistInfo);
-            } else {
-              restoreArtistInfo();
-            }
-          })
-          .catch(() => {});
+        void refreshCurrentViewAfterBackgroundCompletion().catch(() => {});
       }
       return true;
     })
@@ -30971,6 +30956,15 @@ function pageOwnsViewRequestInFlight() {
     && !state.ui.pendingViewRequest && !hasPendingSidebarNavigation();
 }
 
+// An open artist information panel shows the view it was opened over: every applied background refresh redraws it,
+// also one opened while the refresh ran, once the refresh's own layout movement has settled.
+function redrawArtistInfoAfterRefresh(openArtistInfo) {
+  scheduleBrowserAnimationFrame(() => {
+    if (openArtistInfo) restoreOpenGalleryArtistInfo(openArtistInfo);
+    else if (typeof refreshOpenGalleryArtistInfo === 'function') refreshOpenGalleryArtistInfo();
+  });
+}
+
 // replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
 // copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
 // A request the user started is never replaced.
@@ -30989,13 +30983,17 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       return false;
     }
     const originatingRevision = readViewStateRevision();
+    const openArtistInfo = typeof captureOpenGalleryArtistInfo === 'function' ? captureOpenGalleryArtistInfo() : null;
     const refreshApplied = await fetchAndRender(buildApiUrl(viewForSearchRefresh(state.view), { rootFullPayload: true }), false, {
       preserveGalleryOptionsMenu: true,
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
     });
-    if (refreshApplied) return true;
+    if (refreshApplied) {
+      redrawArtistInfoAfterRefresh(openArtistInfo);
+      return true;
+    }
     if (
       readViewStateRevision() === originatingRevision
       || state.busy
@@ -43288,6 +43286,21 @@ const PROBLEMATIC_LOAD_FAILED_TEXT = 'Unable to load problematic albums.';
 
 let problematicFilesVirtualList = null;
 
+function isProblematicDetailShown(pane, key, html) {
+  const shown = renderedProblematicDetails.get(pane);
+  return Boolean(shown) && shown.key === key && shown.html === html && shown.node === pane.firstElementChild;
+}
+
+// Shows an entry's detail. A render that would rebuild the same detail (a later page or Artist page arriving)
+// leaves it in place: replacing it restarted its cover, looked like the entry loading a second time, and took the
+// table out from under a click. Another entry is always rebuilt, even when its detail reads the same, so no open
+// copy carries over to it.
+function showProblematicDetail(pane, key, html) {
+  if (isProblematicDetailShown(pane, key, html)) return;
+  pane.innerHTML = html;
+  renderedProblematicDetails.set(pane, { key, html, node: pane.firstElementChild });
+}
+
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;
@@ -43542,25 +43555,25 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const selectedEntityKind = selectedAlbum?.entity_kind;
   const entryKind = { entity_kind: selectedEntityKind };
   if (selectedEntityKind === 'artist') {
-    els.detail.innerHTML = buildMusicBrainzArtistProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzArtistProblemDetail(selectedAlbum));
     if (!selectedAlbum.musicbrainz_detail && !selectedAlbum.musicbrainz_detail_failed) {
       void loadMusicBrainzArtistProblemDetail(selectedAlbum);
     }
     return;
   }
   if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
-    els.detail.innerHTML = buildMusicBrainzAlbumProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
     return;
   }
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
-    els.detail.innerHTML = buildMusicBrainzCorrectionProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzCorrectionProblemDetail(selectedAlbum));
     if (!selectedAlbum.musicbrainz_correction?.corrections && !selectedAlbum.musicbrainz_correction_failed) {
       void loadMusicBrainzCorrectionDetail(selectedAlbum);
     }
     return;
   }
   if (selectedEntityKind === 'cue_sheet') {
-    els.detail.innerHTML = buildCueSheetProblemDetail(selectedAlbum);
+    showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
@@ -43576,12 +43589,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   initializeRepairSelections(selectedAlbum);
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
-  const shownDetail = renderedProblematicDetails.get(els.detail);
-  // A render that would rebuild the same detail (a later page or Artist page arriving) leaves it in place:
-  // replacing it restarted its cover and looked like the album loading a second time. Another album is
-  // always rebuilt, even when its detail reads the same, so no open copy carries over to it.
-  if (!shownDetail || shownDetail.key !== selectedAlbum.key || shownDetail.html !== detailHtml
-      || shownDetail.node !== els.detail.firstElementChild) {
+  if (!isProblematicDetailShown(els.detail, selectedAlbum.key, detailHtml)) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
     const priorReviewForAlbum = priorReview
@@ -43602,10 +43610,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     const retainReview = priorReviewForAlbum && priorReview.payload === selectedAlbum.duplicate_copy_review;
     const focusedReviewElement = retainReview && priorReview.element.contains(activeElement)
       ? activeElement : null;
-    els.detail.innerHTML = detailHtml;
-    renderedProblematicDetails.set(els.detail, {
-      key: selectedAlbum.key, html: detailHtml, node: els.detail.firstElementChild,
-    });
+    showProblematicDetail(els.detail, selectedAlbum.key, detailHtml);
     let reviewElement = els.detail.querySelector?.('.duplicate-copy-review');
     if (retainReview && reviewElement) {
       reviewElement.replaceWith(priorReview.element);

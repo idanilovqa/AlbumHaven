@@ -1314,8 +1314,7 @@ def _release_by_track_titles(album, evidence, artist_mbid, credit, names, mirror
         release = found.get("release") or {}
         media = release.get("media") or []
         trial = _release_evidence(album, {**release, "discs": media}, "tracks")
-        remote = {**trial["remote"], "tracks": [{"title": track.get("title"), "length": track.get("length")}
-                                                for medium in media for track in medium.get("tracks") or []]}
+        remote = {**trial["remote"], "tracks": [track for medium in media for track in medium.get("tracks") or []]}
         signals = release_signals(album, remote)
         if credit_name and not _CONTAINED_NAME_SIGNALS <= signals:
             continue

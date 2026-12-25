@@ -102,7 +102,7 @@ class _Library:
                 found, self.pending = self.pending, 0
                 return _Result([{"id": n + 1, "album_id": n + 1} for n in range(found)])
             return _Result([])
-        if "musicbrainz_correction_group_counts" in sql:
+        if "musicbrainz_correction_group_counts" in sql and "page_key" not in sql:
             # Every kind the Edits Queue groups by holds rows, so it opens with a first page of each.
             return _Result([{"section": section, "kind": f"kind-{number}", "albums": self.albums, "rows": self.albums}
                             for section in ("applied", "write") for number in range(KINDS)])
@@ -110,6 +110,7 @@ class _Library:
         return _Result([{
             "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
+            "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
             "changed_at": None, "kept": True, "before_through": False,

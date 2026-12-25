@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from music_app.services import foreground_requests
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -58,7 +59,9 @@ _WRITES_AUTOMATIC_SQL = """(%(may_write)s and coalesce((
       from library.library_root_settings settings
       where settings.library_id = (select library_id from active_library)), false))"""
 _WRITE_GROUP_SQL = f"case when {_WRITES_AUTOMATIC_SQL} then '{WRITE_GROUP}' else '{WRITE_CHOSEN_GROUP}' end"
-REFRESH_BATCH_MARKS = 200
+# Marks a refresh works through at a time. A batch holds the corrections lock, which an approval or Undo waits for,
+# and a comparison of a real album takes about 20 ms.
+REFRESH_BATCH_MARKS = 10
 # A change is approved or undone. 0198 still allows "skipped", the old way to clear a
 # waiting change; such a decision reads as undone.
 DECISIONS = frozenset({"undone", "approved"})
@@ -80,8 +83,11 @@ DECISIONS = frozenset({"undone", "approved"})
 # MusicBrainz is kept or proposed, a suite keeps its name and index, a track another artist recorded takes that
 # artist, and an artist's other name on its release is no rename (0455; 0456 marks every compared album once); 12, an
 # album's title, year and album artist are corrected together by the match's stored certainty, and a title keeps its
-# own wording where the source's would end inside its bracket (0489 marks every compared album once).
-COMPARE_RULES_VERSION = 12
+# own wording where the source's would end inside its bracket (0489 marks every compared album once); 13, a title
+# keeps its version words and part number (release_versions.py) and takes only the capitals its language writes
+# (title_capitals.py), no tag loses an accent, and a known release group's original year applies (0493 marks the
+# albums with such a row).
+COMPARE_RULES_VERSION = 13
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key.
 _CLEARED_SQL = """exists (
@@ -661,8 +667,7 @@ _NEEDS_CORRECTION_SQL = f"""(stored.review_count > 0 or stored.review_whole or e
         and ({_STATE_SQL}) = 'undone'))"""
 # Problematic Files reads only these, for the albums it lists or one page of them, and the stored
 # total: no comparison runs when it opens, and the library is never counted or sorted.
-_SUMMARIES_SQL = _active_library_cte() + f"""
-    , {_KEYS_CTE}
+_KEYED_SUMMARIES_SQL = f"""
     select stored.album_key, albums.title as album_title, artists.name as artist_name,
            albums.release_year as year, albums.cover_path, stored.release_mbid::text as release_mbid,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole
@@ -678,24 +683,38 @@ _SUMMARIES_SQL = _active_library_cte() + f"""
     left join lateral (
       select name from library.local_artists where id = albums.artist_id offset 0
     ) artists on true
-    where {_NEEDS_CORRECTION_SQL};
+    where {_NEEDS_CORRECTION_SQL}
 """
-# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
-# without that cursor names its place by the offset alone, which the index is walked to.
-_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
-    select groups.album_key, groups.sort_title
-    from library.local_album_musicbrainz_correction_groups groups
-    where groups.library_id = (select library_id from active_library)
-      and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
-      and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
-    order by groups.sort_title, groups.album_key
-    offset %(offset)s limit %(limit)s;
+_SUMMARIES_SQL = _active_library_cte() + f"""
+    , {_KEYS_CTE} {_KEYED_SUMMARIES_SQL};
 """
-_SUMMARY_COUNT_SQL = _active_library_cte() + f"""
+_SUMMARY_TOTAL_SQL = f"""
     select coalesce(sum(counts.album_count), 0)::integer as total
     from library.musicbrainz_correction_group_counts counts
     join active_library on active_library.library_id = counts.library_id
-    where counts.section = '{NEEDED_SECTION}';
+    where counts.section = '{NEEDED_SECTION}'
+"""
+_SUMMARY_COUNT_SQL = _active_library_cte() + _SUMMARY_TOTAL_SQL + ";"
+# A page is read from the page index after the previous page's last album: no summary read, no sort. A client
+# without that cursor names its place by the offset alone, which the index is walked to. The page's summaries
+# and the total come in the same statement; an empty page still brings the total, on one row without an album.
+_SUMMARY_PAGE_SQL = _active_library_cte() + f"""
+    , keys as materialized (
+      select groups.library_id, groups.album_key, groups.sort_title
+      from library.local_album_musicbrainz_correction_groups groups
+      where groups.library_id = (select library_id from active_library)
+        and groups.section = '{NEEDED_SECTION}' and groups.grouping = '{NEEDED_GROUP}'
+        and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
+      order by groups.sort_title, groups.album_key
+      offset %(offset)s limit %(limit)s
+    ), summaries as materialized ({_KEYED_SUMMARIES_SQL}
+    ), counted as ({_SUMMARY_TOTAL_SQL}
+    )
+    select counted.total, keys.album_key as page_key, keys.sort_title as page_title, summaries.*
+    from counted
+    left join keys on true
+    left join summaries on summaries.album_key = keys.album_key
+    order by keys.sort_title, keys.album_key;
 """
 
 # The matcher's notification: a refresh raises it when an album of its batch newly has a change waiting for
@@ -1526,6 +1545,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
         return {**compare_album({"proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                                if proposal.get("field") == "year"], "exceptions": exceptions,
                                  "approved": approved, "artist_name": row.get("artist_name"),
+                                 "group_known": row.get("state") == "release_group",
                                  "artist_rename": rename and {**rename, "tracks": _json(row.get("tracks")) or []}}),
                 "remote_update_reasons": []}
     if row.get("discogs_release_id") is not None:
@@ -1533,6 +1553,7 @@ def compare_stored_album(row: Mapping[str, object], exceptions: Mapping[tuple, s
                                  "artists": _json(row.get("discogs_artists"))})
         # A release group's original year still holds (the matcher's own year proposal).
         local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
+                 "group_known": row.get("state") == "release_group",
                  "proposals": [proposal for proposal in _json(row.get("proposals")) or []
                                if proposal.get("field") == "year"]}
     else:
@@ -1644,21 +1665,21 @@ class MusicBrainzCorrectionsPostgresRepository:
         """The stored albums needing a correction (those of ``album_keys``, or a page in title
         order, after ``after``, the previous page's ``last``, else at ``offset``), with their counts, and how many
         albums need one in all."""
-        last = {}
         with self._connect(self._database_url) as connection:
             if album_keys is None:
                 after_title, after_key = after or ("", "")
-                page = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
+                rows = [_row_mapping(row) for row in connection.execute(_SUMMARY_PAGE_SQL, {
                     "offset": 0 if after else max(0, int(offset)), "after_title": after_title, "after_key": after_key,
                     "limit": None if limit is None else max(1, int(limit))}).fetchall()]
-                keys = [str(row["album_key"]) for row in page]
-                last = {"last": (str(page[-1]["sort_title"]), keys[-1])} if page else {}
-            else:
-                keys = sorted({str(key) for key in album_keys})
+                places = [(row.pop("total"), row.pop("page_title"), row.pop("page_key")) for row in rows]
+                total, last_title, last_key = places[-1]
+                return {"items": [row for row in rows if row["album_key"] is not None], "total": int(total),
+                        **({"last": (str(last_title), str(last_key))} if last_key is not None else {})}
+            keys = sorted({str(key) for key in album_keys})
             found = {row["album_key"]: row for row in map(_row_mapping, connection.execute(
                 _SUMMARIES_SQL, {"album_keys": keys}).fetchall())} if keys else {}
             total = int(_row_mapping(connection.execute(_SUMMARY_COUNT_SQL).fetchone()).get("total") or 0)
-        return {"items": [found[key] for key in keys if key in found], "total": total, **last}
+        return {"items": [found[key] for key in keys if key in found], "total": total}
 
     def matcher_notice(self) -> dict[str, object] | None:
         """The notification for changes waiting for approval: when it was raised and how many albums need a
@@ -1949,6 +1970,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         try:
             with self._connect(self._database_url) as connection:
                 while True:
+                    # Between batches, the corrections lock released: a request in flight goes first.
+                    foreground_requests.step_aside()
                     # Read in a transaction of its own, so each batch below commits by itself.
                     with _transaction(connection):
                         marks = [_row_mapping(row) for row in connection.execute(

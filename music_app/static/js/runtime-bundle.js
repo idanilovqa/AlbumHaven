@@ -76846,7 +76846,15 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
 // The server was unreachable and this address was never kept: the kept page standing in for it
 // shows this address's view, named and saying why it cannot load, until the server answers.
-if (window.AlbumHavenAppCopy?.viewMissing) applyUnreachableView(window.location.href);
+// Read from the copy marker the worker wrote into this document when app-copy.js did not run: that
+// script is a request of its own, and without it the whole kept library showed under this address.
+function standsInForViewNeverKept() {
+  if (window.AlbumHavenAppCopy) return Boolean(window.AlbumHavenAppCopy.viewMissing);
+  const marker = document.querySelector?.('meta[name="album-haven-app-copy"]');
+  return marker?.getAttribute('content') === 'cache' && marker.getAttribute('data-view-missing') === '1';
+}
+const viewNeverKept = standsInForViewNeverKept();
+if (viewNeverKept) applyUnreachableView(window.location.href);
 if (typeof appBootstrap?.releasePayloadViewState === 'function') {
   appBootstrap.releasePayloadViewState();
 }
@@ -77141,7 +77149,7 @@ window.AlbumHavenAppCopy?.onServerAnswer(async () => {
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker
 // answers from what it kept, and the message stays when nothing was kept.
-if (window.AlbumHavenAppCopy?.viewMissing) {
+if (viewNeverKept) {
   void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
 }
 

@@ -2053,7 +2053,7 @@
   background: var(--appearance-panel-background, var(--panel));
 }
 /* Content after the bar scrolls into view (keyboard focus, find) below it, never under it. */
-.utility-detected-actions--sticky ~ * * { scroll-margin-top: 72px; }
+.edits-queue-tables * { scroll-margin-top: 72px; }
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: var(--utility-detail-cover-size) minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }

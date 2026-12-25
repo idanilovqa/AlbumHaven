@@ -891,7 +891,7 @@
      a pill taller than the length never makes the line taller; nor does its width widen a column it spans. */
   .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) { grid-template-rows: auto 1fr auto; }
   .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) > .album-meta-row { align-self: start; }
-  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) :is(.track-count, .album-length, .gallery-card__status-group, .gallery-card__status-group > *) { align-self: end; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info:has(> .chip-row > .gallery-card__genre) :is(.track-count, .album-length, .gallery-card__status-group, .rating-row) { align-self: end; }
   .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { align-self: end; align-items: flex-end; height: 0; contain: inline-size; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }

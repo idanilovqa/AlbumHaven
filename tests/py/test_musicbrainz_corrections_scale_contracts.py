@@ -114,7 +114,7 @@ class _Library:
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
             "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
             "changed_at": None, "kept": True, "before_through": False,
-            "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1",
+            "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None,
         }])
 
 

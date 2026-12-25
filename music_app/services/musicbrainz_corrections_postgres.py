@@ -1107,7 +1107,8 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
       from keys
       cross join lateral (
         select id, library_id, album_key, artist_id, title, release_year, cover_path, corrected_title,
-               corrected_album_artist, corrected_release_year, corrected_edition, metadata
+               corrected_album_artist, corrected_release_year,
+               coalesce(corrected_edition, metadata ->> 'edition') as shown_edition
         from library.local_albums where library_id = keys.library_id and album_key = keys.album_key offset 0
       ) albums
       left join lateral (
@@ -1136,7 +1137,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
            coalesce(local.corrected_release_year, local.release_year) as folder_year,
            coalesce(local.corrected_album_artist, local.artist_name) as folder_artist,
            coalesce(local.corrected_title, local.title) as folder_album,
-           coalesce(local.corrected_edition, local.metadata ->> 'edition') as folder_edition,
+           local.shown_edition as folder_edition,
            json_agg(json_build_object('field', listed.field, 'disc_number', listed.disc_number,
                                       'track_number', listed.track_number, 'current_value', listed.current_value,
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
@@ -1171,7 +1172,7 @@ _KIND_PAGE_SQL = _LISTED_SQL + f"""
     where listed.section = %(section)s and listed.grouping = any(%(kinds)s::text[]) and not listed.cleared
     group by listed.grouping, listed.album_key, local.id, local.title, local.artist_name, local.release_year,
              local.cover_path, local.source, local.release_mbid, local.discogs_release_id, local.corrected_release_year,
-             local.corrected_album_artist, local.corrected_title, local.corrected_edition, local.metadata;
+             local.corrected_album_artist, local.corrected_title, local.shown_edition;
 """
 
 # An album in one file, as its CUE sheet and its split need it (musicbrainz_one_file_steps): its file (or the file its

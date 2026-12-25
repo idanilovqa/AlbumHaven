@@ -13219,7 +13219,10 @@ def _artist_musicbrainz_projection_joins_sql(
               and identity_album.library_id = {library_id}
               and identity_album.artist_id = {artist_id}
               -- Not a bonus album whose songs a bonus-only join put on its main album (album_bonus_joins).
-              and exists (select 1 from library.local_tracks held where held.album_id = identity_album.id)
+              and not exists (
+                select 1 from library.album_bonus_joins joins
+                where joins.library_id = identity_album.library_id and joins.bonus_album_key = identity_album.album_key
+                  and joins.state = 'joined' and joins.applied_at is not null)
             group by 1, 2, 3
           ) grouped
         ) artist_identities on true

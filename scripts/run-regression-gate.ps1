@@ -162,7 +162,11 @@ if ($ListFixtureProfiles) {
 if ($Part -eq 'lane') {
     $fileSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Plan).Hash.ToLowerInvariant()
     if ($fileSha256 -cne $PlanSha256.ToLowerInvariant()) {
-        throw "The plan $Plan is not the run's plan: its SHA-256 is $fileSha256, the run's is $PlanSha256."
+        $refusal = "The plan $Plan is not the run's plan: its SHA-256 is $fileSha256, the run's is $PlanSha256."
+        # Whole, on one plain line, before the shell's error view: that view wraps a long message or shortens it to
+        # this script's source line by the console's width, and the job log must show both hashes.
+        [Console]::Error.WriteLine($refusal)
+        throw $refusal
     }
 }
 

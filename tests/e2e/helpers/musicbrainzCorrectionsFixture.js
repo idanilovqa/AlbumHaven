@@ -12,8 +12,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 // MusicBrainz Delivery 2, S4, at large-library scale (about 14,500 albums with corrections, 3,900 of them
 // waiting for review, and 91,000 stored correction rows, as measured on a full library under compare rules
-// version 12). Synthetic only: listed fixture albums and synthetic albums get release decisions, certain for all
-// but about 1 in 38, then the application's own refresh compares them and stores each album's counts and groups.
+// version 12). Synthetic only: listed fixture albums and synthetic albums get release decisions (held back for
+// the listed albums and about 1 in 38 synthetic ones, certain for the rest), then the application's own refresh compares them and stores each album's counts and groups.
 // Idempotent for a reused prepared fixture.
 const SEED = String.raw`
 import json, sys, uuid
@@ -65,7 +65,10 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
     rows = [{"album_key": row["album_key"], "release": str(uuid.uuid5(namespace, row["album_key"])),
              "release_group": str(uuid.uuid5(namespace, "group::" + row["album_key"])),
              "title": row["title"] if number(row["album_key"]) > held_end else f"{row['title']} (Remastered)",
-             "tier": "cautious" if applied_end < number(row["album_key"]) <= held_end else None} for row in albums]
+             # A listed fixture album (number 0) is held back too: its title waits for review, so a Problematic
+             # Files album carries the corrections label.
+             "tier": "cautious" if number(row["album_key"]) == 0 or applied_end < number(row["album_key"]) <= held_end
+             else None} for row in albums]
     connection.execute(
         "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
         " select rows.release_group, 'Fixture', now()"
@@ -86,10 +89,6 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
 repository = MusicBrainzCorrectionsPostgresRepository(
     {"ALBUM_HAVEN_APP_DATABASE_URL": database_url},
     connect=lambda url: psycopg.connect(url, row_factory=dict_row))
-# The tables just filled are analysed before each bulk step that reads them: planned as still empty, a statement
-# over every album rescans a whole table once per album.
-with psycopg.connect(database_url, autocommit=True) as connection:
-    connection.execute("analyze")
 # The application's own compare, 500 albums a call: left to its marks it takes ten albums a transaction, 1,450
 # of them. The marks of the albums compared here are then spent.
 with psycopg.connect(database_url, row_factory=dict_row) as connection:

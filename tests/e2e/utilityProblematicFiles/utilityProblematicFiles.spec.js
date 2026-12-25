@@ -818,6 +818,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
     ));
     expect(seeded.albums, 'about 3,900 albums wait for review').toBeGreaterThanOrEqual(WAITING_SYNTHETIC_ALBUMS);
     expect(seeded.albums).toBeLessThanOrEqual(WAITING_SYNTHETIC_ALBUMS + LISTED_FIXTURE_ALBUMS);
+    expect(seeded.fixtureAlbums, 'listed fixture albums wait for review too').toBeGreaterThan(0);
     expect(seeded.correctedAlbums, 'about 14,500 albums hold corrections').toBeGreaterThan(14000);
     expect(seeded.appliedAlbums, 'about 11,000 albums have applied rows').toBeGreaterThan(11000);
     expect(seeded.rows, 'about 91,000 stored rows, as in a full library').toBeGreaterThan(88000);

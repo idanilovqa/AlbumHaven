@@ -25,6 +25,7 @@ from music_app.services.album_local_cover_integrity import (
 from music_app.services.album_local_membership import physical_album_folder, physical_album_folder_sql, physical_album_root
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
 from music_app.services.file_lock_keys import local_path_key
+from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
@@ -368,6 +369,7 @@ class ScanCacheAdapter(Protocol):
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
+        cancellation: Any = NO_CANCELLATION,
     ) -> dict[str, object] | None:
         ...
 
@@ -3579,6 +3581,7 @@ class PostgresScanCacheAdapter:
         cover_inventory_checked_at: dict[str, float] | None = None,
         completes_root_change: bool = False,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
+        cancellation: Any = NO_CANCELLATION,
     ) -> dict[str, object] | None:
         """Publish the snapshot; with publish_paths, only the albums those files belong to.
 
@@ -3591,7 +3594,10 @@ class PostgresScanCacheAdapter:
         repaired_cover_entries: dict[str, dict[str, object]] = {}
         deferred_missing_job = None
         newer_cover_selections: dict[str, dict[str, object]] = {}
-        with self._connect_to_database() as connection:
+        # A cancelled scan's publication is never committed (the commit guard). `cancellation` makes that end the
+        # work early: asked between the steps below, and its request ends the statement running on this connection.
+        with self._connect_to_database() as connection, cancellation.bound(connection):
+            cancellation.check()
             prepared_cover_mutation_revision = expected_cover_mutation_revision
             prepared_inventory_mutation_revision = expected_inventory_mutation_revision
             if (
@@ -3659,8 +3665,10 @@ class PostgresScanCacheAdapter:
             )
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+            cancellation.check()
             connection.execute(_inventory_publication_advisory_lock_sql())
             connection.execute(relation_projection_advisory_lock_sql())
+            cancellation.check()
             _ensure_bootstrap_context(connection)
             if _load_cover_mutation_revision(connection) != prepared_cover_mutation_revision:
                 # Covers were saved while this scan ran (the cover lookup runs during
@@ -3728,6 +3736,7 @@ class PostgresScanCacheAdapter:
             # holds SHARE UPDATE EXCLUSIVE on them until this save commits: reads and row writes pass; see
             # BulkSaveStatistics for what would wait.
             statistics = BulkSaveStatistics(connection, len(track_rows), whole_snapshot=publish_paths is None)
+            cancellation.check()
             for part in statistics.parts(artist_rows):
                 _execute_pipeline_batches(connection, _upsert_local_artist_sql(), part)
             _execute_semantic_local_album_key_adoptions(
@@ -3751,6 +3760,7 @@ class PostgresScanCacheAdapter:
                 track_file_rows=track_file_rows,
             )
             _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
+            cancellation.check()
             for part in statistics.parts(album_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_sql(), part)
             track_paths_by_album: dict[str, list[str]] = {}
@@ -3781,7 +3791,9 @@ class PostgresScanCacheAdapter:
                     _synchronize_targeted_local_album_featured_artists_sql(),
                     {**featured_sync_params, "affected_album_keys": sorted({row["album_key"] for row in album_rows})},
                 )
+            cancellation.check()
             _upsert_local_tracks_and_retire_vacated_albums(connection, track_rows, statistics.refresh)
+            cancellation.check()
             _execute_set_based_batches(
                 connection,
                 _upsert_local_track_file_sql(),
@@ -3813,6 +3825,7 @@ class PostgresScanCacheAdapter:
                     ).fetchall()
                     if (payload := _row_mapping(row)).get("private_path")
                 })
+            cancellation.check()
             if publish_paths is None:  # a cache update never marks files stale
                 unreachable_root_ids = list((unreachable_scope or {}).get("root_ids") or [])
                 missing_candidates = connection.execute(
@@ -3842,16 +3855,19 @@ class PostgresScanCacheAdapter:
                     remove_untouched_deleted(
                         connection, (int(_row_mapping(row)["id"]) for row in missing_candidates),
                     )
+            cancellation.check()
             connection.execute(_retire_placeholder_albums_sql(), {"album_ids": None})
             relation_source_rows = list(
                 connection.execute(load_relation_source_rows_sql()).fetchall()
             )
             source_fingerprint = relation_source_fingerprint(relation_source_rows)
+            cancellation.check()
             if rebuild_relation_projection:
                 relation_views = build_relation_views_from_postgres_rows(
                     self._config,
                     relation_source_rows,
                 )
+                cancellation.check()
                 if not relation_projection_structure_complete(relation_views):
                     raise RuntimeError(
                         "Relation projection builder returned an incomplete projection."
@@ -3918,6 +3934,7 @@ class PostgresScanCacheAdapter:
                 resolved_relations_last_built
             )
             snapshot_payload[RELATION_PROJECTION_METADATA_KEY] = projection_metadata
+            cancellation.check()
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.scoped_relation_projection import replace_scoped_relation_projection
                 replace_scoped_relation_projection(
@@ -3932,6 +3949,7 @@ class PostgresScanCacheAdapter:
             )
             if completes_root_change:
                 connection.execute(_clear_pending_root_change_sql(), {"root_identity": str(root_identity)})
+            cancellation.check()
             if projection_metadata.get('status') == 'ready':
                 from music_app.services.gallery_projection_postgres import finish_full_relation_publication
                 finish_full_relation_publication(connection, self._config, deserialize_relation_views(relation_views_payload))
@@ -3951,6 +3969,9 @@ class PostgresScanCacheAdapter:
 
             _seed_missing_tag_ratings(connection, self._config, albums)
             prepare_publication_commit()
+            # From here a cancel request sends nothing: the commit guard alone decides, under the scan's own lock.
+            cancellation.check()
+            cancellation.unbind()
             if publication_commit_guard is not None:
                 publication_commit_guard(connection.commit)
         if deferred_missing_job is not None:

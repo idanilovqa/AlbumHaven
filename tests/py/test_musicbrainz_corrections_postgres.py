@@ -1373,8 +1373,8 @@ def test_an_extra_track_s_move_reads_as_extra_in_the_album_s_order_row(monkeypat
             if row["kind"] == "track_order"} == {1: False, 2: True}
 
 def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypatch):
-    # The original year depends on the release group alone; every other field needs the release. It waits for
-    # approval, as every field of an album that is not certainly its release does, and is shown meanwhile.
+    # The original year depends on the release group alone; every other field needs the release. It applies
+    # by itself: the group is known, whichever of its releases the album is.
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)
     assert _rows(repository, "rel-else") == []
@@ -1385,7 +1385,7 @@ def test_a_release_group_match_gets_its_original_year_and_nothing_else(monkeypat
 
     repository.refresh(observed_at=NOW)
 
-    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "review", "pending")]
+    assert _rows(repository, "rel-else") == [("year", "1994", "1977", "original_year", "auto", "applied")]
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select corrected_release_year from library.local_albums"
                                   " where album_key = 'rel-else'").fetchone()["corrected_release_year"] == 1977
@@ -1516,7 +1516,7 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
         # Rules 3 withheld nothing: a wrapper-only title was proposed whatever the release group held.
         old_rules.setattr(kinds, "_withheld", lambda *_args: False)
         repository.refresh(observed_at=NOW)
-    assert ("year", "1969", "1983", "original_year", "review", "pending") in _rows(repository, "rel-else")
+    assert ("year", "1969", "1983", "original_year", "auto", "applied") in _rows(repository, "rel-else")
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute(
             "insert into library.local_album_musicbrainz_correction_decisions (library_id, album_key, field, disc_number,"

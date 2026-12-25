@@ -964,8 +964,7 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
   const placeAt = async (past) => {
     await page.evaluate((rows) => {
       const list = document.querySelector('#edits-queue-punctuation .compact-data-table-body');
-      let scroller = list.parentElement;
-      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      const scroller = document.querySelector('#utility-problematic-detail');
       const pinned = document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom;
       scroller.scrollTop += list.getBoundingClientRect().top + rows * 37 - pinned;
     }, past);
@@ -991,8 +990,7 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
   await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
   await page.evaluate(() => {
     const list = document.querySelector('#edits-queue-case .compact-data-table-body');
-    let scroller = list.parentElement;
-    while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    const scroller = document.querySelector('#utility-problematic-detail');
     scroller.scrollTop += list.getBoundingClientRect().bottom - 18 - document.querySelector('.edits-queue-controls').getBoundingClientRect().bottom;
   });
   await settled();
@@ -1012,6 +1010,27 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
   expect(await rowStrayed(page, row, () => heading.click()), 'and opened again').toBeLessThanOrEqual(1);
   expect(Math.abs((await heading.boundingBox()).y - headingTop), 'its heading still keeps its place').toBeLessThanOrEqual(1);
   expect(await waiting(), 'nothing more was asked while past').toBe(0);
+
+  // The long kind ends on screen, the next kind's heading below it: a heading clicked while a page arrives stays
+  // where it was clicked, as do the long kind's rows. The page's rows show from the next scroll on.
+  await placeAt(-6);
+  await expect.poll(waiting, 'its end back in view, it reads on').toBe(1);
+  row = await firstRowInView();
+  expect(row.id, 'the long kind still has rows in view').toContain('"case ');
+  const next = page.locator('[data-edits-queue-kind-group="punctuation"] > summary');
+  await expect(next).toBeInViewport();
+  const nextTop = (await next.boundingBox()).y;
+  const caseHeight = () => page.locator('#edits-queue-case').evaluate((table) => table.getBoundingClientRect().height);
+  const height = await caseHeight();
+  for (const step of ['closed', 'opened']) {
+    expect(await rowStrayed(page, row, async () => { await next.click(); if (step === 'closed') await nextPageArrives(); }),
+      `the next kind ${step}: the rows above it`).toBeLessThanOrEqual(1);
+    expect(Math.abs((await next.boundingBox()).y - nextTop), `the next kind ${step}: its heading`).toBeLessThanOrEqual(1);
+  }
+  expect(await caseHeight(), 'the arrived rows wait').toBe(height);
+  expect(await waiting(), 'and no further page is asked meanwhile').toBe(0);
+  await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop += 40; });
+  await expect.poll(caseHeight, 'the next scroll lists them').toBeGreaterThan(height + 1000);
 });
 
 // Grouped and Flat are peer options: whichever is selected is solid green, as the main action button. An On/Off

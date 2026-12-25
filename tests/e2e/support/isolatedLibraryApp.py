@@ -44,6 +44,9 @@ def _shutdown_timing(step: str) -> None:
     print(f"[isolated-app-shutdown] {json.dumps({'step': step, 'ms': elapsed_ms})}", file=sys.stderr, flush=True)
 
 ROOT = Path(__file__).resolve().parents[3]
+# This process's exit code when its background worker did not exit by itself within its stop time and was
+# killed (scripts/run-playwright.cjs reads it after a clean stop).
+WORKER_KILLED_EXIT_CODE = 87
 PROVIDER_FIXTURE_POLL_SECONDS = 0.05
 FIXTURE_PATH = ROOT / "tests" / "e2e" / "fixtures" / "idleMemoryBudget.json"
 APPROVED_COVER_METADATA_PATH = ROOT / "tests" / "e2e" / "fixtures" / "approvedCoverFixtures.json"
@@ -6354,6 +6357,7 @@ def main() -> None:
     original_failure: BaseException | None = None
     cleanup_failure: Exception | None = None
     worker_supervisor = None
+    worker_killed = False
     database_preparation_started = False
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url)
     try:
@@ -6509,6 +6513,7 @@ def main() -> None:
                 # One line in every run's log: whether the worker exited by itself (0) or had to be killed.
                 worker_stop = {'exit': worker_exit, 'exitedByItself': worker_exit == 0}
                 print(f"[isolated-app-worker-stop] {json.dumps(worker_stop)}", file=sys.stderr, flush=True)
+                worker_killed = worker_exit != 0
                 if worker_exit != 0:
                     # The worker's own log names why; the temp root is removed below.
                     log_tail = worker_log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
@@ -6547,6 +6552,9 @@ def main() -> None:
         _shutdown_timing("lock-released")
         if original_failure is None and cleanup_failure is not None:
             raise cleanup_failure
+        if original_failure is None and worker_killed:
+            # The runner fails the run on this code: a worker that does not stop by itself is a defect.
+            sys.exit(WORKER_KILLED_EXIT_CODE)
 
 
 if __name__ == "__main__":

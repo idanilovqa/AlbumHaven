@@ -1,8 +1,12 @@
 # Changelog
 
-## 0.12.219 - 2026-12-24
+## 0.12.219 - 2026-12-25
 
-- No change to the app. Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the existing search-during-scan case now also records how long a simple request takes during the scan.
+- Stopping or cancelling a scan: a scan that is already saving its result stops between the steps of that save and has its running database statement cancelled, instead of holding the stop until the whole save has finished. A cancelled save writes nothing.
+- No other change while the app runs its background work in the server, which is the default. The next three changes apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: after a full rescan the library watcher is re-armed by the worker that runs it, and "Library watcher needs attention" clears only once that watcher runs again. Before, the message cleared while the worker's watcher was told nothing. Where no watcher is configured, the scan clears the message itself, as before.
+- Background worker: a change too large for one message from the worker to the server (a scan or cover update naming very many albums or paths) is sent in parts and applied whole. Before, such a message was refused and the server did not hear of the change.
+- Tests: a new measured case checks that the server still answers quickly while a full rescan runs in the background worker process, and the run fails if that worker does not stop by itself when the test app stops. The existing search-during-scan case now also records how long a simple request takes during the scan. A scan-job test no longer depends on another test having set up the log level first.
 
 ## 0.12.218 - 2026-12-25
 

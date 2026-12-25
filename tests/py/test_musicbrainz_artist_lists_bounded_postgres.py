@@ -165,7 +165,6 @@ def _counted_app(runtime_url, counts, *, owner_account_id=7):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.musicbrainz_enrichment_api import MusicBrainzEnrichmentApiService
     from music_app.services.musicbrainz_enrichment_postgres import MusicBrainzEnrichmentPostgresRepository
-    from music_app.services.musicbrainz_release_identity_postgres import MusicBrainzReleaseIdentityPostgresRepository
 
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}
 
@@ -178,7 +177,6 @@ def _counted_app(runtime_url, counts, *, owner_account_id=7):
     app.state.musicbrainz_enrichment_api_service = MusicBrainzEnrichmentApiService(
         repository, _VerifiedClient(),
         gallery_artist_names=PostgresLibraryBrowseRepository(config, connect=connect).canonical_gallery_artist_names,
-        albums=MusicBrainzReleaseIdentityPostgresRepository(config, connect=connect),
     )
     return app, repository
 
@@ -447,7 +445,9 @@ def _queued_artist_keys(setup_url):
                where jobs.state = 'queued'""").fetchall()}
 
 
-def test_live_a_manual_assignment_queues_its_own_artists_album_comparison_once(library):
+@pytest.mark.parametrize("found", ["queued", "leased", "retry_wait"])
+def test_live_a_manual_assignment_queues_its_own_artists_album_comparison_once(library, found):
+    """A second assignment starts the first one's comparison again, waiting or at work, and adds none."""
     from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND
 
     _library_id, whole = library.seed(SMALL)
@@ -455,11 +455,17 @@ def test_live_a_manual_assignment_queues_its_own_artists_album_comparison_once(l
                                     owner_account_id=library.state.owner_account_id)
 
     _assign(app, _repository, whole)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        leased = found == "leased"
+        connection.execute(
+            """update ops.metadata_enrichment_jobs set state = %s, lease_owner = %s, next_attempt_at = now() + interval '1 day',
+                      lease_expires_at = case when %s then now() + interval '10 minutes' end where job_kind = %s""",
+            (found, "worker-1" if leased else None, leased, JOB_KIND))
     _assign(app, _repository, whole)
 
     with isolatedPostgres._connect(library.setup_url) as connection:
-        waiting = connection.execute(
-            """select local_artist_id, reason, state from ops.metadata_enrichment_jobs
-               where job_kind = %s and state in ('queued', 'leased', 'retry_wait')""", (JOB_KIND,)).fetchall()
-    assert [tuple(row.values()) for row in map(dict, waiting)] == [
-        (_problem_artist(whole), "artist_identity_changed", "queued")]
+        jobs = connection.execute(
+            """select local_artist_id, reason, state, lease_owner, next_attempt_at <= now() as due
+               from ops.metadata_enrichment_jobs where job_kind = %s""", (JOB_KIND,)).fetchall()
+    assert [tuple(dict(row).values()) for row in jobs] == [
+        (_problem_artist(whole), "artist_identity_changed", "queued", None, True)]

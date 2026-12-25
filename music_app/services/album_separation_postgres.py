@@ -559,6 +559,16 @@ on conflict (library_id, album_key, folder) do update
 """
 
 
+def edit_tags_move_keeps_nothing(result: Mapping[str, object], moved_paths: Iterable[str]) -> bool:
+    """Whether a save's move can neither add nor clear a keep-together decision, from its own statement's row
+    (``result``): the tracks went to an album made for them, every file of theirs is one of ``moved_paths``, those
+    lie in one folder, and the album they left has no decision. False when the row does not say."""
+    paths = [str(path) for path in moved_paths]
+    return (result.get("inserted_destination_album") is True and result.get("source_kept_together") is False
+            and result.get("moved_track_file_count") == len(paths)
+            and len({path.replace("\\", "/").rpartition("/")[0] for path in paths}) == 1)
+
+
 def record_edit_tags_keep_together(connection, *, source_album_id: int, destination_album_id: int,
                                    account_id: int | None) -> None:
     """An Edit Tags save moved tracks from one album to another: the destination's folders, when it now holds

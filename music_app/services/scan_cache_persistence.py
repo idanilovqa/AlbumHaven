@@ -47,7 +47,10 @@ from music_app.services.cache import (
     serialize_file_entry,
     serialize_relation_views,
 )
-from music_app.services.album_separation_postgres import record_edit_tags_keep_together
+from music_app.services.album_separation_postgres import (
+    edit_tags_move_keeps_nothing,
+    record_edit_tags_keep_together,
+)
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
 from music_app.services.library import (
     _is_various_artist,
@@ -3312,11 +3315,12 @@ class PostgresScanCacheAdapter:
                 destination_album_key = str(canonical["canonical_album_key"])
                 if rebind is not None:  # a multi-group save rebinds after its last group
                     rebind.update(destination_album_id=destination_album_id, destination_album_key=destination_album_key)
-            with persistence_stage("album_keep_together"):
-                # Tracks the user put on another album: folders now on one album stay one album.
-                record_edit_tags_keep_together(
-                    connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
-                    account_id=_edit_save_actor.get())
+            if merged_albums or not edit_tags_move_keeps_nothing(result, normalized_paths):
+                with persistence_stage("album_keep_together"):
+                    # Tracks the user put on another album: folders now on one album stay one album.
+                    record_edit_tags_keep_together(
+                        connection, source_album_id=source_album_id, destination_album_id=destination_album_id,
+                        account_id=_edit_save_actor.get())
             with persistence_stage("album_credit_refresh"):
                 # Moved tracks change who the albums they leave and join credit: an artist whose
                 # last track left is no longer credited, and neither album inherits the other's.
@@ -9402,7 +9406,7 @@ def _persist_structural_album_tag_edit_sql(
           from selected_track_files
         ),
         source_album_track_files as materialized (
-          select library.local_track_files.id as track_file_id
+          select library.local_track_files.id as track_file_id, library.local_tracks.id as track_id
           from bootstrap_context
           join selection_scope
             on selection_scope.input_path_count = selection_scope.resolved_path_count
@@ -9963,6 +9967,13 @@ def _persist_structural_album_tag_edit_sql(
           (select album_key from validated_source_album) as source_album_key,
           (select id from destination_album) as destination_album_id,
           exists (select 1 from inserted_destination_album) as inserted_destination_album,
+          -- What tells whether a move can touch a keep-together record (edit_tags_move_keeps_nothing).
+          (select count(*) from source_album_track_files
+           where track_id in (select track_id from selected_track_files)) as moved_track_file_count,
+          exists (select 1 from library.album_keep_together kept
+                  where (kept.library_id, kept.album_key) = (
+                    select library_id, split_part(album_key, '::part::', 1) from validated_source_album)
+                 ) as source_kept_together,
           (select count(*) from destination_album) as album_rows_updated,
           (select count(*) from updated_tracks) as track_rows_updated,
           (select count(*) from updated_track_files) as track_file_rows_updated,

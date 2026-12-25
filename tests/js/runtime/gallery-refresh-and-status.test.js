@@ -3923,7 +3923,8 @@ test('busy pollStatus is never delayed by foreground cover activity', async () =
   await statusPromise;
 });
 
-test('busy pollStatus samples quickly while the status context menu is visible', async () => {
+// An open menu keeps its rows until it closes, so a faster read would have no reader.
+test('busy pollStatus keeps the busy pace while the status context menu is visible', async () => {
   const { context, pendingRequests } = createContext();
   const scheduled = [];
   const originalGetElementById = context.document.getElementById.bind(context.document);
@@ -3948,7 +3949,7 @@ test('busy pollStatus samples quickly while the status context menu is visible',
   });
   await statusPromise;
 
-  assert.equal(scheduled.at(-1).delayMs, 100);
+  assert.equal(scheduled.at(-1).delayMs, 1000);
 });
 
 test('pollStatus does not refresh the populated root browse when cover work finishes', async () => {

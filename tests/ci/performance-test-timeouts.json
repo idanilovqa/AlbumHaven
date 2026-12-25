@@ -37,6 +37,7 @@
     "series-tree-navigation": { "unmeasured": true, "timeoutMs": 240000, "samples": 0 },
     "paired-search-calibration": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 6700, "samples": 56 },
     "playback-start": { "timeoutMs": 120000, "previousTimeoutMs": 240000, "observedMaxMs": 34600, "samples": 28 },
+    "presses-during-scan-worker": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 30000, "samples": 28 },
     "problematic-files-focused": { "timeoutMs": 210000, "previousTimeoutMs": 900000, "observedMaxMs": 96000, "samples": 84 },
     "root-album-browse": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 3700, "samples": 28 },
     "scan-add-album": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 12600, "samples": 28 },

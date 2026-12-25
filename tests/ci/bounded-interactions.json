@@ -1642,6 +1642,21 @@
       "rollback": "Test-only contract; each frame already appends one 48-row batch. Reverting returns this entry to static proof, which the self-rescheduling batch frame does not pass."
     },
     {
+      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
+      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#keepAlbumTrackTableRowRevealed",
       "action": "Hold the found loose track in view while it flashes: one row revealed again when the list's height changes; released by the user's wheel, touch, press or key, or by its timer",
       "entrypoints": [
@@ -1661,21 +1676,6 @@
         "BI-09"
       ],
       "workClass": "delta",
-      "proof": "static"
-    },
-    {
-      "id": "js:runtime/album-track-table.js#flashAlbumTrackTableFoundRow",
-      "action": "scheduleBrowserTimeout timers installed by flashAlbumTrackTableFoundRow",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-track-table.js#flashAlbumTrackTableFoundRow:timer:scheduleBrowserTimeout"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-track-table.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -7125,6 +7125,7 @@
       "action": "Opening or collapsing an Edits Queue kind: an opened kind not yet read reads its first page, once; a changed New folder saves that one row",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:change",
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:click",
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#renderUtilityEditsQueue:event:toggle"
       ],
       "owners": [
@@ -22158,6 +22159,69 @@
         "BI-14"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#run_recover_job",
+      "action": "Re-arm the watching worker's watcher after a full rescan, then clear the watcher problems that scan resolved",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#run_recover_job:worker:job:job library.watch.recover"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 64,
+        "production": 2000
+      },
+      "budgets": {
+        "returned_rows": 2,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_worker_watch_recovery_postgres.py::test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "testIdentity": "test_live_the_recovery_costs_the_same_however_large_the_library_is",
+      "rollback": "The recovery reads the configured roots and re-arms one watcher; work per library track would make sql_statements grow with the library and fail this contract. Reverting the job kind removes the entry."
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watcher_configured",
+      "action": "Run watcher watcher_configured",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watcher_configured:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/library_watch_worker.py#watching_here",
+      "action": "Answer whether this process holds the running library watcher (one in-memory read, asked before each claim)",
+      "entrypoints": [
+        "py:music_app/services/library_watch_worker.py#watching_here:watcher:name"
+      ],
+      "owners": [
+        "music_app/services/library_watch_worker.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
       "proof": "static"
     },
     {

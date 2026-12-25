@@ -77,6 +77,7 @@ function syncMobilePageShell() {
   if (active) {
     const pageTitle = document.getElementById('mobile-page-title');
     pageTitle.textContent = active.title;
+    pageTitle.classList.toggle('has-edition', Boolean(active.titleEdition));
     if (active.titleEdition) pageTitle.innerHTML = albumTitleWithEditionHtml(active.title, active.titleEdition);
     const summary = document.getElementById('mobile-page-summary');
     summary.textContent = active.subtitle;

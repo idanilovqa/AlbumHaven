@@ -6772,9 +6772,51 @@ function toggleMetadataPillPopover(button) {
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
 }
 
+function openMetadataPillList(root) {
+  return root.querySelector?.('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement || null;
+}
+
+// Replaces a header's markup. A list the user opened goes on in the new header while its genres are the same, with
+// its focus and scroll; with other genres it closes.
+function replaceHtmlKeepingOpenMetadataPillList(root, html) {
+  const open = openMetadataPillList(root);
+  const popover = open?.lastElementChild;
+  const scrollTop = popover?.scrollTop;
+  const focused = open?.contains(document.activeElement) ? document.activeElement : null;
+  root.innerHTML = html;
+  if (!open) return;
+  const redrawn = root.querySelector('[data-metadata-pill-list]');
+  if (redrawn?.dataset.metadataPillValues !== open.dataset.metadataPillValues) {
+    closeMetadataPillPopover(open);
+    return;
+  }
+  redrawn.replaceWith(open);
+  popover.scrollTop = scrollTop;
+  focused?.focus({ preventScroll: true });
+}
+
+// A header as written, in two pieces: before and after its genre list, which changes in place as it is fitted and
+// opened. Its own state then never reads as an edit of the header, and checking reads the header once.
+function htmlAroundMetadataPillList(root) {
+  const html = root.innerHTML;
+  const list = root.querySelector?.('[data-metadata-pill-list]');
+  if (!list) return [html];
+  const own = list.outerHTML;
+  const at = html.indexOf(own);
+  return [html.slice(0, at), html.slice(at + own.length)];
+}
+
+function isHtmlAroundMetadataPillList(root, [before, after]) {
+  const html = root.innerHTML;
+  const list = root.querySelector?.('[data-metadata-pill-list]');
+  if (!list || after === undefined) return !list && after === undefined && html === before;
+  return html.length === before.length + list.outerHTML.length + after.length
+    && html.startsWith(before) && html.endsWith(after);
+}
+
 // Escape closes an open "…" list and returns focus to its "…"; true when one was open.
 function closeOpenMetadataPillPopover() {
-  const list = document.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover')?.parentElement;
+  const list = openMetadataPillList(document);
   if (!list) return false;
   closeMetadataPillPopover(list);
   list.querySelector(':scope > [data-metadata-pill-more]')?.focus({ preventScroll: true });
@@ -64120,6 +64162,7 @@ function renderTrackModalRelease(album) {
   );
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
+  let writtenHeaderHtml = '';
   if (!coverOnly && els.header) {
     const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
     // The summary render and the hydrated details usually build the same header;
@@ -64128,9 +64171,9 @@ function renderTrackModalRelease(album) {
     // the header in place (closing clears the title), so the live DOM must
     // still be exactly what this render wrote.
     const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
+    if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
+      replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml);
+      writtenHeaderHtml = headerHtml;
       els = getTrackModalElements();
     }
   }
@@ -64141,6 +64184,12 @@ function renderTrackModalRelease(album) {
   if (!coverOnly && els.editTags) {
     els.editTags.dataset.album = '';
     els.editTags.dataset.albumKey = resolvedAlbumKey;
+  }
+  // Recorded with the keys just set on its buttons, which are part of what this render wrote.
+  if (writtenHeaderHtml) {
+    renderedTrackModalHeaderHtml.set(els.header, {
+      built: writtenHeaderHtml, around: htmlAroundMetadataPillList(els.header),
+    });
   }
   if (!coverOnly && els.missingWarning) {
     const rescanResult = getMissingAlbumRescanResult(resolvedAlbumKey);

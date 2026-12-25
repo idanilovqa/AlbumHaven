@@ -119,6 +119,8 @@ test('every selected contract entry must be measured under its own id by its own
     { id: 'py:services/helper.py#helper', test: 'test_helper' },
     // Measured, but by another test than the entry's own.
     { id: 'js:a.js#drag', test: 'some other test' },
+    // Measured by the entry's own test against a registry of its own: counts for a reader, never the entry's proof.
+    { id: 'py:routes/a.py#proxy', test: 'test_helper', focused: true },
   ].map(line => JSON.stringify(line)).join('\n'));
   assert.deepEqual(evidenceErrors(entries, file), [
     'py:routes/a.py#proxy: its test "test_helper" did not measure py:routes/a.py#proxy',

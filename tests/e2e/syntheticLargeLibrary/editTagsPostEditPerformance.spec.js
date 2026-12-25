@@ -689,7 +689,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       await navigationPanelActions.selectSidebarArtistByName(treeArtist);
       await navigationPanelActions.waitForSidebarSelection(treeArtist, { timeout: 60000 });
       metrics.treeHighlightMs = performance.now() - treeSelectedAt;
-      await galleryActions.waitForSelectedArtistGallery(treeArtist, { timeout: 60000 });
+      await galleryActions.waitForSelectedArtistGallery(treeArtist, { requireShownGallery: true, timeout: 60000 });
       metrics.treeGalleryReadyMs = performance.now() - treeSelectedAt;
       await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60000 });
       metrics.treeCoverReadyMs = performance.now() - treeSelectedAt;

@@ -156,12 +156,8 @@ test('a clock that ends on the selected artist\'s gallery asks for the shown gal
   const endsAClock = /waitForSelectedArtistGallery\(([^;]*)\);\s*\n\s*[\w.]+Ms\s*=\s*(?:performance|Date)\.now\(\)/gu;
   const weak = (source) => [...source.matchAll(endsAClock)].filter((match) => !/require(?:Shown|Exclusive)(?:Gallery|View): true/u.test(match[1]));
   assert.equal(weak('await a.waitForSelectedArtistGallery(name, { timeout: 60000 });\n  galleryMs = performance.now() - startedAt;').length, 1, 'the rule sees the weak end');
-  // Not decided yet, and named so it cannot grow: the Edit Tags tree click is made while a search is active, where
-  // the app may show the artist's gallery within the click itself. Its 13 recorded values lie 2 to 6 ms after the
-  // highlight; whether that is the gallery or the same early pass is read from a run before this site changes.
-  const undecided = { 'editTagsPostEditPerformance.spec.js': ['metrics.treeGalleryReadyMs'] };
   for (const file of fs.readdirSync(directory).filter((name) => name.endsWith('.js'))) {
     const found = weak(fs.readFileSync(path.join(directory, file), 'utf8')).map((match) => match[0].replace(/\r/gu, ''));
-    assert.deepEqual(found.map((text) => /\n\s*([\w.]+Ms)\s*=/u.exec(text)[1]), undecided[file] || [], file);
+    assert.deepEqual(found, [], file);
   }
 });

@@ -574,8 +574,8 @@ export class GlobalPlayerActions {
     });
   }
 
-  async waitForDecodedCover(options = {}) {
-    return this.globalPlayer.waitForDecodedCover(options);
+  async waitForLoadedCover(options = {}) {
+    return this.globalPlayer.waitForLoadedCover(options);
   }
 
   async openCurrentAlbumFromCover() {

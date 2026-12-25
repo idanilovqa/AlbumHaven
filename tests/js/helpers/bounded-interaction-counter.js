@@ -84,13 +84,15 @@ function registryMismatches(id, { small, large, budgets, growth, requestPasses }
 // measured which id, so the runner can prove each entry's test measured it,
 // and what it measured: { "<cardinality>": { "<operation>": count } } for the
 // budgeted operations, so the counts can be read without running the test.
-function recordMeasuredId(id, { small, large, budgets, growth }, results) {
+// A measurement against a registry of its own is marked `focused`: its counts
+// are kept, and the runner never takes the line as an entry's proof.
+function recordMeasuredId(id, { small, large, budgets, growth }, results, focused) {
   const file = process.env[EVIDENCE_ENV];
   if (!file) return;
   const operations = [...new Set([...Object.keys(budgets || {}), ...(growth ? [growth.metric] : [])])];
   const counts = Object.fromEntries([[small, results.small], [large, results.large]]
     .map(([cardinality, measured]) => [cardinality, Object.fromEntries(operations.map(operation => [operation, measured[operation]]))]));
-  fs.appendFileSync(file, `${JSON.stringify({ id, test: currentTestName(), counts })}\n`);
+  fs.appendFileSync(file, `${JSON.stringify({ id, test: currentTestName(), counts, ...(focused ? { focused: true } : {}) })}\n`);
 }
 
 // Runs one interaction at a small and a production cardinality, then enforces
@@ -123,7 +125,7 @@ async function measureScalePair({ id = 'interaction', small, large, run, budgets
     }
   }
   if (violations.length) throw new Error(violations.join('\n'));
-  if (!registry) recordMeasuredId(id, { small, large, budgets, growth }, results);
+  recordMeasuredId(id, { small, large, budgets, growth }, results, Boolean(registry));
   return results;
 }
 

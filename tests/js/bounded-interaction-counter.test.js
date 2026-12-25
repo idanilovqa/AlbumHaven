@@ -324,6 +324,9 @@ test('under the gate a checked-in measurement records the test that measured it'
       id: contract.id,
       test: 'probe measures its contract',
       counts: { [contract.cardinalities.small]: zero, [contract.cardinalities.production]: zero },
+    }, {
+      // Measured against a registry of its own: its counts are kept, under a mark the gate skips.
+      id: 'self', test: 'probe measures a self-registered contract', counts: { 1: { requests: 0 }, 2: { requests: 0 } }, focused: true,
     }]);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

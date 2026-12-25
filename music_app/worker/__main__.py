@@ -21,11 +21,18 @@ def _lower_priority(logger: logging.Logger) -> None:
     try:
         if sys.platform == "win32":
             import ctypes
+            from ctypes import wintypes
 
             below_normal = 0x00004000
-            kernel32 = ctypes.windll.kernel32
+            # Declared types: undeclared, the process pseudo-handle is passed as a 32-bit int and refused.
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+            kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel32.SetPriorityClass.restype = wintypes.BOOL
             if not kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), below_normal):
-                logger.warning("Background worker could not lower its priority.")
+                logger.warning(
+                    "Background worker could not lower its priority (Windows error %s).", ctypes.get_last_error(),
+                )
         else:
             import os
 
@@ -47,12 +54,30 @@ def _take_stdin() -> int:
     finally:
         os.close(null)
     if sys.platform == "win32":
-        import ctypes
         import msvcrt
 
-        std_input_handle = -10
-        ctypes.windll.kernel32.SetStdHandle(std_input_handle, msvcrt.get_osfhandle(0))
+        _set_standard_input_handle(msvcrt.get_osfhandle(0))
     return private
+
+
+def _set_standard_input_handle(handle: int, kernel32=None) -> bool:
+    """Points the Windows standard input handle at `handle`. A failure is logged and the start goes on."""
+    import ctypes
+    from ctypes import wintypes
+
+    if kernel32 is None:
+        # Declared types, so a handle of any size arrives whole.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetStdHandle.argtypes = (wintypes.DWORD, wintypes.HANDLE)
+        kernel32.SetStdHandle.restype = wintypes.BOOL
+    std_input_handle = wintypes.DWORD(-10)
+    if kernel32.SetStdHandle(std_input_handle, handle):
+        return True
+    logging.getLogger("music_app.worker").error(
+        "Background worker could not move its standard input (Windows error %s): children it starts may inherit "
+        "the launcher's pipe, and stopping the worker may then need the launcher's kill.", ctypes.get_last_error(),
+    )
+    return False
 
 
 def _stop_when_stdin_closes(request_stop: Callable[[str], None]) -> threading.Thread:

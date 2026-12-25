@@ -330,6 +330,7 @@ export class GalleryRegressions {
     });
   }
   async startArtistJumpPlacementObservation(artist) {
+    // parity-check: allow-read-only-measurement-evaluate -- records on each frame whether the target artist's section is rendered, named in the gallery bar, aligned and uncut; reads only
     const handle = await this.page.evaluateHandle(observeArtistPlacement, {
       targetArtist: artist, headingSelector: this.artistHeadingSelector, observe: true,
     });

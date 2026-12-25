@@ -5508,8 +5508,13 @@ def test_asgi_album_opinion_and_resource_reserved_read_routes_preserve_payloads(
           "active_scan_preview_state": {"scan_generation": 1, "publication_state": {}, "browse_snapshot": {
               "albums": [{"key": "preview"}], "file_cache": {}, "separate_release_keys": set(),
           }}}, {"ready": True, "catalog_album_count": 1000}, 1),
+        # Worker mode: web holds no library copy at any time, so the stored count is the only one.
+        ({"_scan_runs_in_worker": object(), "scan_generation": 3, "scan_outcome": "cancelled"},
+         {"ready": True, "catalog_album_count": 1000}, 1000),
+        ({"_scan_runs_in_worker": object(), "scan_in_progress": True}, {"ready": True, "catalog_album_count": 1000}, 1000),
     ],
-    ids=["deferred-postgres", "empty-catalog", "unavailable-identity", "completed-empty", "hydrated-publication", "active-scan", "active-preview"],
+    ids=["deferred-postgres", "empty-catalog", "unavailable-identity", "completed-empty", "hydrated-publication", "active-scan", "active-preview",
+         "worker-mode-after-a-cancelled-scan", "worker-mode-during-a-scan"],
 )
 def test_asgi_status_deferred_postgres_uses_existing_scoped_catalog_total(
     app, asgi_app, monkeypatch, state_patch, identity, expected_total,

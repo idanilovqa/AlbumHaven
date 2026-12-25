@@ -43,6 +43,7 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
 from music_app.services.album_identity_lineage_postgres import (
     AlbumIdentityLineageRepository,
 )
+from music_app.services.library_album_index import holds_no_library_copy
 from music_app.services.library_indexing import resolve_scan_stage_elapsed_seconds
 from music_app.services.library_browse_postgres import (
     GalleryProjectionPending, InvalidArtistTreeWindow, PostgresLibraryBrowseRepository,
@@ -692,12 +693,15 @@ async def status(request: Request) -> JSONResponse:
         request,
     )
     identity = payload["database_identity"]
-    if (
-        not payload["scan_in_progress"]
-        and not library_state.get("scan_generation")
-        and not library_state.get("albums")
-        and not library_state.get("file_cache")
-        and identity.get("ready")
+    if identity.get("ready") and (
+        # Worker mode: web never holds the inventory, so the stored count is the only one.
+        holds_no_library_copy(library_state)
+        or (
+            not payload["scan_in_progress"]
+            and not library_state.get("scan_generation")
+            and not library_state.get("albums")
+            and not library_state.get("file_cache")
+        )
     ):
         # Deferred startup has no runtime inventory; reuse the scoped durable count.
         payload["album_total"] = identity.get("catalog_album_count", payload["album_total"])

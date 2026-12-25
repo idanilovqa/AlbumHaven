@@ -3414,9 +3414,11 @@ test('FTC-OPS-003C proves the enabled cover cancel action is rendered only while
   assert.deepEqual(observedPaths, ['/status', '/status']);
 
   const actions = read('tests/e2e/actions/appBarActions.js');
+  // An open menu keeps its rows until it closes: the row is read from the menu as it stands, and a
+  // menu opened before the cover run began is reopened instead of waited on.
   assert.match(
     actions,
-    /expectActiveCoverScanAction[\s\S]*waitForPageCondition[\s\S]*coverActionButtonSelector[\s\S]*Cancel Album Cover Scan[\s\S]*cancel-cover-scan/,
+    /expectActiveCoverScanAction[\s\S]*coverActionButton[\s\S]*reopenStatusMenu[\s\S]*Cancel Album Cover Scan[\s\S]*cancel-cover-scan/,
   );
   assert.doesNotMatch(
     actions.match(/async expectActiveCoverScanAction[\s\S]*?\n  }/)?.[0] || '',

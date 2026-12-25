@@ -18,6 +18,16 @@ function storedRecords(phone) {
   return Object.values(JSON.parse(phone.localStorage.getItem(FALLBACK_KEY) || '{}'));
 }
 
+/**
+ * The device's records once it holds one: a save the page starts without awaiting it (`void`) lands some turns of
+ * the event loop later, however long each turn takes. Counted in turns, never in time; a save that never lands
+ * returns the empty list, and the assertion on it fails.
+ */
+async function recordsOnceStored(phone, turns = 200) {
+  for (let turn = 0; turn < turns && !storedRecords(phone).length; turn += 1) await new Promise(setImmediate);
+  return storedRecords(phone);
+}
+
 function answer(status, data = {}) {
   return { ok: status >= 200 && status < 300, status, headers: { get: () => null }, json: async () => data };
 }
@@ -180,8 +190,8 @@ test('a leaving page keeps its last checkpoint even when its handoff carries no 
   context.flushListenSessionOnUnload('pagehide', { currentTime: 70, duration: 200 });
 
   assert.deepEqual(staged, [null], 'without the claim the handoff stages no listen');
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(storedRecords(phone)[0].payload.completion_reason, 'pagehide');
+  const [kept] = await recordsOnceStored(phone);
+  assert.equal(kept?.payload.completion_reason, 'pagehide');
 });
 
 test('a newer checkpoint replaces an older one, never the reverse, and a late answer keeps the newer one', async () => {

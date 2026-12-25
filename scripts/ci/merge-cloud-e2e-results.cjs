@@ -87,6 +87,13 @@ function fingerprintId(fingerprint) {
   return crypto.createHash('sha256').update(JSON.stringify(FINGERPRINT_FIELDS.map((field) => fingerprint[field]))).digest('hex');
 }
 
+// The attempt that failed a target: its first attempt that did not pass. A passed run has none.
+function decidingAttempt(run) {
+  return run?.finalStatus === 'failed'
+    ? run.attempts.find((attempt) => attempt.status !== 'passed')?.attempt ?? null
+    : null;
+}
+
 function sanitizeAttempt(attempt) {
   if (!attempt || !Number.isSafeInteger(attempt.attempt) || attempt.attempt < 1 || attempt.attempt > 3
     || !['passed', 'failed', 'timedOut', 'interrupted'].includes(attempt.status)
@@ -161,7 +168,8 @@ function mergePerformanceHistory(entries, options = {}) {
       partition.runs = partition.runs.slice(0, maxRuns);
       partition.trend = partition.runs.map((run) => {
         const inferredPrimary = run.attempts.find((attempt) => attempt.status === 'passed') || run.attempts[0];
-        const selectedAttempt = run.primaryAttempt ?? inferredPrimary.attempt;
+        // A failed run's point is the attempt that decided it, not a later attempt that passed.
+        const selectedAttempt = decidingAttempt(run) ?? run.primaryAttempt ?? inferredPrimary.attempt;
         const primary = run.attempts.find((attempt) => attempt.attempt === selectedAttempt);
         if (!primary) throw new Error('malformed performance primary attempt');
         return {
@@ -221,8 +229,9 @@ function renderPublicPerformanceHistory(target, series, options = {}) {
         const label = classification === 'uncalibrated' ? 'Uncalibrated' : classification;
         const latestRun = partition.runs[0] || {};
         const latestAttempts = latestRun.attempts || [];
-        const recoveredLabel = latestRun.finalStatus === 'passed' && latestRun.recoveryUsed
-          ? '<p><strong>Passed after retry</strong></p>' : '';
+        const recoveredLabel = latestRun.recoveryUsed && latestAttempts[0]?.status !== 'passed'
+          && latestAttempts.some((attempt) => attempt.status === 'passed')
+          ? '<p><strong>Failed first, passed on a later attempt</strong></p>' : '';
         const attemptRows = latestAttempts.map((attempt) => '<tr><td>' + attempt.attempt + '</td><td>'
           + escapeHtml(attempt.status) + '</td><td>' + escapeHtml(attempt.classification) + '</td><td>'
           + escapeHtml(formatter(attempt.actualValue)) + '</td><td>'
@@ -431,7 +440,8 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
     || !(primaryAttempt === null || (Number.isSafeInteger(primaryAttempt)
       && primaryAttempt >= 1 && primaryAttempt <= attemptCount))
     || primaryAttempt !== inferredPrimaryAttempt
-    || (finalStatus === 'passed') !== (primaryAttempt !== null)
+    // Passed means every attempt passed: an attempt after a failure is diagnosis and excuses nothing.
+    || (finalStatus === 'passed') !== payload.attempts.every((attempt) => attempt.status === 'passed')
     || recoveryUsed !== (attemptCount > 1)) {
     throw new Error(`malformed performance policy result ${row.target}`);
   }
@@ -465,7 +475,7 @@ function normalizePerformance(row, artifact, run, previousEntries, now) {
   const history = series[0].history;
   const currentRun = history.partitions.find((partition) => partition.runs.some((entry) => entry.runId === String(run.runId)))
     ?.runs.find((entry) => entry.runId === String(run.runId));
-  const displayAttempt = primaryAttempt ?? 1;
+  const displayAttempt = decidingAttempt(currentRun) ?? primaryAttempt ?? 1;
   const primary = currentRun?.attempts.find((attempt) => attempt.attempt === displayAttempt);
   if (!primary) throw new Error(`malformed performance primary attempt ${row.target}`);
   return {

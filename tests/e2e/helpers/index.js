@@ -13,6 +13,7 @@ export {
   formatTimingBudgetOutcome,
   performanceTimingBudget,
   selectedPerformanceContractName,
+  slowestTimingOutcome,
 } from './timingBudget.js';
 export {
   controlLastfmProvider,
@@ -55,6 +56,7 @@ export {
   sampleMemoryPoint,
   samplePeakMemory,
   summarizePeakMemory,
+  watchImageRequests,
 } from './performanceHelpers.js';
 export {
   observeProductionAppLiveness,

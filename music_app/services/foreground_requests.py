@@ -9,7 +9,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Condition, get_ident
-from time import monotonic, perf_counter, sleep
+from time import monotonic, perf_counter, process_time, sleep, thread_time
 
 import anyio.to_thread
 from starlette.routing import Match
@@ -32,8 +32,12 @@ _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps"
 # The steps in order; each logged duration runs from the step before that was reached. The two cover steps say
 # whether a slow /cover waited for its source file or for its preview (run 51244957368: one waited for neither
 # a commit nor a lock, and nothing said where).
+# The status steps say which of /status's reads a slow one waited in (a /status took 3.2 s on 16 ms of processor
+# time, between its background-status warning and its watcher-health read, and nothing said where).
 _STEPS = (
     "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
+    "status_background_read", "status_background_warning_logged", "status_catch_up_read",
+    "status_watcher_health_read", "status_history_revision_read",
     "handler_finished",
 )
 
@@ -72,9 +76,17 @@ def _log_slow_request(scope, steps: dict, status: int) -> None:
             durations[step] = round((steps[step] - previous) * 1000)
             previous = steps[step]
     durations["response_started"] = round((responded - previous) * 1000)
+    # Processor time between arrival and here, against total_ms of wall time (FTC-PLAYBACK-TAKEOVER-006, run
+    # 51597427765: 18 s on a loaded machine, and nothing said who had the processor). `process` is every thread of
+    # the server, this request's threadpool handler and every other request and worker included, so it can exceed
+    # total_ms; far below it, the server waited or was kept off the processor. `event_loop_thread` is the loop's
+    # own thread: near total_ms, code on the loop held up every request. The handler's own thread is not measured.
+    process_started, loop_started = steps["cpu_at_arrival"]
+    cpu = {"process": round((process_time() - process_started) * 1000),
+           "event_loop_thread": round((thread_time() - loop_started) * 1000)}
     # The thread pool's part is counts only.
-    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s threadpool_at_arrival=%s", request_route(scope),
-                    status, round(total * 1000), durations, steps["threadpool_at_arrival"])
+    _LOGGER.warning("Slow request %s status=%s total_ms=%s steps_ms=%s cpu_ms=%s threadpool_at_arrival=%s",
+                    request_route(scope), status, round(total * 1000), durations, cpu, steps["threadpool_at_arrival"])
 
 
 def _threadpool_counts() -> dict[str, int]:
@@ -205,7 +217,9 @@ class ForegroundRequestMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        steps = {"arrived": perf_counter(), "scope": scope, "threadpool_at_arrival": _threadpool_counts()}
+        # The response start is sent on this same thread, the event loop's, so its thread clock is read there again.
+        steps = {"arrived": perf_counter(), "scope": scope, "threadpool_at_arrival": _threadpool_counts(),
+                 "cpu_at_arrival": (process_time(), thread_time())}
         _started()
         counted = True
         handling = _handling_request.set(True)

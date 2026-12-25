@@ -114,9 +114,13 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
         "welcome-mail": ("integrations", True),
         "library-watch": ("watch", False),
         "lastfm-retry": ("integrations", False),
+        "musicbrainz-attention-backfill": ("maintenance", False),
+        "musicbrainz-artist-sync": ("integrations", False),
+        "cover-source-identity": ("covers", False),
     }
     assert {name: kind.lane for name, kind in registry.kinds.items()
-            if name.startswith(("lastfm.", "library.folder"))} == {
+            if name.startswith(("lastfm.", "library.folder", "musicbrainz."))} == {
+        "musicbrainz.artist_sync.wake": "integrations",
         "lastfm.submit": "integrations",
         "lastfm.check": "integrations",
         "library.folder-file-counts": "scan",
@@ -131,7 +135,7 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     from music_app import create_asgi_app
     from music_app.services import (
         auth_welcome_worker, cover_provider_cache, exception_overrides, lastfm_retry, library_roots,
-        library_watch_host, loose_track_store, runtime_shutdown, scan_cache_persistence, state,
+        library_watch_host, loose_track_store, ordered_cover_sources, runtime_shutdown, scan_cache_persistence, state,
     )
     from music_app.services.library_reconciliation import LibraryWatchService
 
@@ -166,6 +170,8 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     monkeypatch.setattr(cover_provider_cache.CoverProviderCachePruner, "start", lambda self: started.append("prune"))
     monkeypatch.setattr(loose_track_store.LooseTrackStoreOwner, "start", lambda self: started.append("loose"))
     monkeypatch.setattr(auth_welcome_worker, "start_welcome_retry_worker", lambda app: started.append("welcome"))
+    monkeypatch.setattr(ordered_cover_sources.OrderedCoverSourceIdentityOwner, "start",
+                        lambda self: started.append("cover-identity"))
     app = create_asgi_app()
 
     async def exercise_lifespan() -> None:
@@ -175,4 +181,54 @@ def test_the_web_lifespan_starts_the_moved_owners_only_while_it_hosts_background
     asyncio.run(exercise_lifespan())
     # The watcher and its supervisor are the worker's "library-watch" service in worker mode.
     assert watch_starts == [starts_here]
-    assert sorted(started) == (["lastfm", "loose", "problem-catch-up", "prune", "watcher", "welcome"] if starts_here else [])
+    assert sorted(started) == (
+        ["cover-identity", "lastfm", "loose", "problem-catch-up", "prune", "watcher", "welcome"] if starts_here else [])
+
+
+def test_web_wakes_the_workers_artist_sync_with_one_queued_row_and_the_worker_runs_it(monkeypatch):
+    import music_app.worker as worker
+    from music_app.services import musicbrainz_artist_sync as artist_sync
+
+    queued = []
+    monkeypatch.setattr(worker, "enqueue", lambda config, kind, **options: queued.append((kind, options)) or 1)
+    artist_sync.ArtistSyncWake({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}).queue_wake()
+    assert queued == [("musicbrainz.artist_sync.wake", {"dedupe_key": "all", "max_attempts": 1})]
+
+    class Repository:
+        def __init__(self, _config): pass
+
+    monkeypatch.setattr("music_app.services.musicbrainz_enrichment_postgres.MusicBrainzEnrichmentPostgresRepository",
+                        Repository)
+    monkeypatch.setattr(artist_sync, "_HOSTED", None)
+    artist_sync.run_wake_job(None)  # no hosted sync in this process: nothing to wake, nothing raised
+    hosted = artist_sync.hosted_artist_sync(type("Runner", (), {"config": {}, "logger": None})())
+    assert not hosted._wake.is_set()
+    artist_sync.run_wake_job(None)
+    assert hosted._wake.is_set()
+
+
+def test_the_cover_identity_pass_shows_in_webs_library_status_when_the_worker_runs_it(monkeypatch):
+    from music_app.services import ordered_cover_sources as sources
+    from music_app.services import postgres_connections
+    import music_app.worker as worker
+
+    announced = []
+
+    class Connection:
+        def __enter__(self): return self
+        def __exit__(self, *_exc): return False
+        def commit(self): pass
+
+    monkeypatch.setattr(postgres_connections, "leased_connection", lambda *_args, **_kwargs: Connection())
+    monkeypatch.setattr(worker, "announce_to_web", lambda _connection, kind, **fields: announced.append((kind, fields)))
+    owner = sources.hosted_identity_owner(type("Runner", (), {
+        "config": {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"}, "logger": None})())
+
+    owner._progress(sources.progress_fields(3, 10))
+
+    web_state = {"unrelated": 1}
+    handlers = sources.web_announcements(web_state)
+    for kind, fields in announced:
+        handlers[kind]({**fields, "fields": {**fields["fields"], "file_cache": {"x": 1}}})
+    assert web_state == {"unrelated": 1, "cover_identity_in_progress": True, "cover_identity_checked": 3,
+                         "cover_identity_total": 10}, "only the status fields are copied"

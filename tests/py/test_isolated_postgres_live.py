@@ -2852,7 +2852,8 @@ def test_live_quick_scan_with_no_change_writes_no_album_and_marks_nothing(watche
     assert scan_cache.get("relation_projection"), "the stored relation metadata is kept"
 
 
-def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(watcher_repair_inventory):
+def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batches(
+        watcher_repair_inventory, record_property):
     # Measured 2026-12-01: one replay of a 14,671-album journal ran over 2 h as a single transaction, holding the
     # inventory lock every save waits for; its gallery membership read compared every candidate album with every
     # eligible track. Each batch is now its own transaction of at most REPLAY_BATCH_ALBUMS albums by key.
@@ -2860,16 +2861,17 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
 
     from music_app.services import scoped_relation_projection as scoped
     from music_app.services.relation_projection_postgres import (
+        _connect as relations_connect,
         build_relation_views_from_postgres_rows,
         inventory_publication_advisory_lock_sql,
         load_relation_source_rows_sql,
     )
 
-    albums = 15_000
+    albums, artists = 15_000, 1_500
     fixture = watcher_repair_inventory
 
     def album_entry(index):
-        artist = f"Artist {index % 1500:04d}"
+        artist = f"Artist {index % artists:04d}"
         return {**fixture.entry(f"{artist}/Album {index:05d}/01.flac", artist=artist, album=f"Album {index:05d}"),
                 "album_artist": artist}
 
@@ -2898,21 +2900,152 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
             lock_waits.append(lock_wait_ends[-1] - started)
             time.sleep(0.2)
 
+    # (table, "autovacuum" or "autoanalyze", when it ended), for the report of every run; the view keeps only
+    # each table's latest, so it is read while the replay runs.
+    maintenance_seen, noting_failed = set(), []
+
+    def the_servers_maintenance_is_noted():  # on a connection of its own, every two seconds and once at the end
+        try:
+            with isolatedPostgres._connect(fixture.setup_url) as connection:
+                connection.autocommit = True
+                last = False
+                while not last:
+                    last = not replaying.is_set()
+                    for row in connection.execute(
+                            """select relname, extract(epoch from last_autovacuum) as autovacuum,
+                                      extract(epoch from last_autoanalyze) as autoanalyze
+                               from pg_stat_user_tables where schemaname = 'library'""").fetchall():
+                        maintenance_seen.update((row["relname"], kind, float(row[kind]))
+                                                for kind in ("autovacuum", "autoanalyze") if row[kind] is not None)
+                    if not last:
+                        time.sleep(2)
+        except Exception as error:  # raised by the test below: a thread's own error would only be a warning
+            noting_failed.append(error)
+
+    # Per batch: the rows its transaction read by table, and the blocks of the library's tables and indexes read
+    # while it ran (the server's count, so a vacuum's are in it) by relation.
+    batch_reads = []
+
+    def blocks_read(connection):
+        connection.execute("select pg_stat_force_next_flush()")
+        connection.commit.__wrapped__()  # the statistics of this connection reach the view as it goes idle
+        read = {row["relation"]: int(row["blocks"]) for row in connection.execute(
+            """select relname as relation, heap_blks_read + heap_blks_hit as blocks
+               from pg_statio_user_tables where schemaname = 'library'
+               union all
+               select indexrelname, idx_blks_read + idx_blks_hit
+               from pg_statio_user_indexes where schemaname = 'library'""").fetchall()}
+        connection.commit.__wrapped__()
+        return read
+
+    def the_replay_counts_its_reads(database_url):
+        connection = relations_connect(database_url)
+        commit, before = connection.commit, {}
+
+        def counted_commit():
+            rows = {row["relname"]: int(row["rows"]) for row in connection.execute(
+                """select relname, coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as rows
+                   from pg_stat_xact_user_tables where schemaname = 'library'
+                     and coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) > 0""").fetchall()}
+            commit()
+            after = blocks_read(connection)
+            batch_reads.append((rows, {relation: blocks - before.get(relation, 0) for relation, blocks in after.items()
+                                       if blocks > before.get(relation, 0)}))
+            before.clear()
+            before.update(after)
+
+        counted_commit.__wrapped__ = commit
+        connection.commit = counted_commit
+        before.update(blocks_read(connection))
+        return connection
+
     saves = Thread(target=a_save_takes_the_inventory_lock, daemon=True)
+    noted = Thread(target=the_servers_maintenance_is_noted, daemon=True)
     saves.start()
+    noted.start()
     started = time.monotonic()
     wall_offset = time.time() - started  # maps monotonic times to Postgres timestamps for the stall diagnostic
     try:
         result = scoped.ensure_pending_relation_projection_ready(
-            fixture.config, keyed_only=True, progress=lambda update: batches.append((time.monotonic(), update)))
+            fixture.config, keyed_only=True, connect=the_replay_counts_its_reads,
+            progress=lambda update: batches.append((time.monotonic(), update)))
     finally:
         replaying.clear()
         saves.join(30)
+        noted.join(30)
     elapsed = time.monotonic() - started
+    assert not noted.is_alive(), "the read of the server's maintenance times did not end"
+    if noting_failed:
+        raise noting_failed[0]
     # One update as each batch commits; the last batch's says the replay completed.
     durations = [later - earlier for (earlier, _), (later, _) in zip([(started, None), *batches], batches)]
+    # Every run reports how close it sat to the limit, a passing one too.
+    ends = [wall_offset + at for at, _ in batches]
+    record_property("replay_seconds", f"{elapsed:.1f}")
+    record_property("replay_batch_seconds", str([round(each, 2) for each in durations]))
+    if durations:
+        longest = max(range(len(durations)), key=durations.__getitem__)
+        record_property("replay_longest_batch", f"batch {longest + 1} of {len(durations)}: {durations[longest]:.2f} s")
+    record_property("replay_batch_maintenance", str({
+        number: tables for number, (began, ended) in enumerate(zip([wall_offset + started, *ends], ends), start=1)
+        if (tables := sorted(f"{kind} {table}" for table, kind, at in maintenance_seen if began <= at <= ended))}))
+    batch_reads = batch_reads[:len(batches)]  # the connection's closing commit is no batch
+    batch_blocks = [sum(blocks.values()) for _, blocks in batch_reads]
+    record_property("replay_batch_rows_read", str([sum(rows.values()) for rows, _ in batch_reads]))
+    record_property("replay_batch_blocks_read", str(batch_blocks))
+    most = max(range(len(batch_blocks)), key=batch_blocks.__getitem__)
+    for name, number in (("first", 0), ("most_blocks", most), ("last_but_one", max(len(batch_reads) - 2, 0))):
+        for what, read in zip(("rows_by_table", "blocks_by_relation"), batch_reads[number]):
+            record_property(f"replay_{what}_{name}_batch", f"batch {number + 1}: " + str(
+                sorted(read.items(), key=lambda item: -item[1])[:8]))
+    # A publication looks names and connection keys up in the GIN indexes of the tables it rewrites, a lookup
+    # per value. With a pending list each lookup reads everything written since the last vacuum (migration 0491).
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        value_indexes = {row["relname"] for row in connection.execute(
+            """select index.relname from pg_index
+               join pg_class index on index.oid = pg_index.indexrelid and 'fastupdate=off' = any(index.reloptions)
+               join pg_am on pg_am.oid = index.relam and pg_am.amname = 'gin'
+               where pg_index.indrelid = any(array[
+                 'library.local_relation_album_facts', 'library.local_relation_projection_entries',
+                 'library.local_relation_compatibility_entries']::regclass[])""").fetchall()}
+    value_index_blocks = [sum(read for relation, read in blocks.items() if relation in value_indexes)
+                          for _, blocks in batch_reads]
+    record_property("replay_batch_value_index_blocks_read", str(value_index_blocks))
 
     assert result["replayed"]["albums"] >= albums
+    assert len(value_indexes) == 8
+    # These are the eight indexes migration 0491 alters. With pending lists a batch read up to 9.1 times the
+    # first batch's blocks of the tables' GIN indexes before a vacuum emptied them (3,000 albums, twelve
+    # batches); without, 2.0 times of these eight (23,306 to 46,022), as the indexes fill from empty. The
+    # multiple is provisional: it becomes 1.5 times the largest ratio this test records on the hosted runner at
+    # 15,000 albums, and never more than 3.
+    assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
+    # A batch is 250 albums of 250 artists, by key. The albums go round the artists, so by batch n each artist
+    # has ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
+    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples of
+    # the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    #
+    # The gallery entries have one accepted read beyond the keyed ones. library.patch_gallery_membership reads
+    # its affected artists' entries on a cached generic plan; chosen while the table was nearly empty, that
+    # plan walks every entry of the scope once and filters by artist, until autoanalyze reaches the table and
+    # the plan is made again by key. So a batch may read each header's whole scope once: 2.2 ms for a scope of
+    # 3,000 entries. Do not rewrite that read as a lookup per artist (a lateral in any form): on the same
+    # stale statistics each lookup walks the whole scope, 250 times the buffers (465,000 against 1,860).
+    table_rows = {table: [rows.get(table, 0) for rows, _ in batch_reads] for table in (
+        "gallery_membership_entries", "local_relation_projection_entries", "local_relation_compatibility_entries")}
+    for table, read in table_rows.items():
+        record_property(f"replay_batch_rows_read_{table}", str(read))
+    albums_an_artist = [-(-number * scoped.REPLAY_BATCH_ALBUMS // artists) for number in range(1, len(batch_reads) + 1)]
+    gallery, *relation_entries = table_rows.values()
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        headers = connection.execute(
+            "select count(*) as headers from library.gallery_membership_headers").fetchone()["headers"]
+    replayed = [update["step"] for _, update in batches]  # albums published by the end of each batch: a scope's entries
+    record_property("replay_gallery_headers", str(headers))
+    assert all(rows <= headers * scope_entries + 3 * gallery[0] * most
+               for rows, scope_entries, most in zip(gallery, replayed, albums_an_artist)), (headers, gallery)
+    for read in relation_entries:
+        assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {

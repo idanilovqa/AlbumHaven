@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.12.217 - 2026-12-24
+
+- Artist view after a tag save: a card whose album's relations are still waiting to be published is marked as settling, so the view asks again and shows the saved result instead of keeping the old cards.
+- Stopping the server: the start-up catch-up of library changes checks for the stop between drives, batches of folders, roots and files, so a stop no longer waits up to 10 s for it. A stopped pass saves nothing and the next start reads the same changes again.
+- Server log: start-up recovery logs each step's own time and the warm-up logs its start; the line for a slow status request names the step it waited in.
+- CI: a performance target that breaks its hard ceiling fails on its first attempt, and a later passing attempt is reported as diagnosis only. The bounded-interaction gate keeps its stages' JUnit files and rejects an `offset 0` subquery joined as a set (BI-21). The Android emulator and its system image are installed and proved before an emulator starts. Recorded performance maxima include two more full runs.
+- Heavy gates: a gate with a functional stage runs its lanes side by side, one job per lane, each gate has its own verdict job, and the dispatch helper counts runner slots in jobs.
+- Tests: fixes for tests that could fail on timing alone: the listen outbox checkpoint, the cover-cache seed for albums sharing a cover query, the held MusicBrainz response, saved-loop repeat, the phone rating read, the status page opened from the Library menu, and the wheel to the gallery's loaded end. A silent worker command and a slow Admin open now name what happened.
+
+## 0.12.216 - 2026-12-24
+
+- No change while the app runs its background work in the server, which is the default. The changes below apply only with the background worker switched on (`ALBUM_HAVEN_BACKGROUND_MODE=worker`).
+- Background worker: a scan's Full Rescan and cover-retry options travel with its job. Cover runs (Fetch Covers, the automatic batch after a scan or a library change, and Cancel) work in the worker on its own copy of the library; the server shows their progress and reloads covers from the worker's announcements. The server keeps no in-memory copy of the library; the status album count comes from the stored count.
+- Background worker: the MusicBrainz attention backfill, the MusicBrainz artist sync and the cover source identity pass run in the worker.
+
+## 0.12.215 - 2026-12-24
+
+- Problematic Files: when a later page of the list fails to load, the list says "Unable to load problematic albums." under its last row instead of "Loading more results…", and shows the usual toast once. It asks again when you scroll at the end of the list or read the list again, never by itself.
+- Loose Tracks: a row the browser has not drawn yet takes the height it has once drawn, so the library-wide list no longer starts about a third too tall and shrinks as it is scrolled.
+- Library changes: publishing relations looks names and connection keys up without reading everything written since the last vacuum (migration 0491 turns the pending lists of eight relation indexes off), and replaced relation entries are deleted by key. A long catch-up's batches no longer slow down as it goes.
+- Edit Tags: a save that moves a track to another album finds the artist's album of that title by key (migration 0490 adds the index), a blank-Album save reads its album's tracks through the album index alone, and a keyed missing-albums read looks each named album up by its key.
+- Server log: the line for a request answered later than 1 s also says how much processor time the server and its event loop had in that time.
+- Tests: every application module is imported once before the first Python test; a crashed Chrome names its crashing thread's frames in the component and phone suites too, and its evidence names an error by its code or class, never by its message; attached logs keep query parameter names and drop their values; FTC-UTIL-PROBLEMS-001 watches the Rules row from before Yes; the whole-scope rewrite is measured with its own header as the only header row; the journal replay test records what each batch reads.
+
+## 0.12.213 - 2026-12-24
+
+- Edit Tags: a save finds its tracks, folder files, artists and relation rows by key and updates them by id, so its work no longer depends on how recently the database refreshed its statistics. An edit that changes the artist stores the split artist and its credits as a complete build does, also when the Album tag is blank. An edit of a track that has no current file row is refused and names the track.
+- First scan and large rescans: a whole-library save of more than 500 tracks, and more than four times the tracks the database knows of, refreshes the statistics of its tables as it goes, at most seven times (migration 0486). Its reads stay a fixed number of rows per album instead of growing with the square of the albums. Any other save is unchanged.
+- Search: submitting an exact artist name that is outside the loaded part of the artist tree reads the tree around that name once and selects the artist without waiting for the search answer. Two artists of that name select nothing, as before.
+- Loose Tracks: after a search is cleared, the found track stays whole inside the list while the rows above it settle to their real height. It could end above the list's top edge.
+- Background worker: stopping it wakes its job listener at once instead of waiting out up to a second of its read, so every stop and restart of the app is that much shorter.
+- Tests: the side bar player tests never pause their clock in the past; the album-close measure waits, outside its timing, until no picture is loading and the Close button is steady, and prints where a slow close's time went; the seek test prints one line per seek and a breakdown for a slow one; the tag-edit size contracts read their statement breakdown through the statistics function and fail under their own name when that read fails; the without-statistics tests' seed saves without the bulk save's statistics refresh; the preview move's read contract vacuums its table before it measures.
+
 ## 0.12.212 - 2026-12-24
 
 - No change to the app. This release changes the pull-request pipeline and tests only.

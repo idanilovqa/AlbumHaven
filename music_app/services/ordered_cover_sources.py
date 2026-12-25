@@ -229,3 +229,32 @@ class OrderedCoverSourceIdentityOwner:
             return
         self._stop.set()
         self._thread.join(timeout)
+
+
+# Worker mode: the pass runs in the worker (covers lane) and its Library status line is announced to web.
+PROGRESS_ANNOUNCEMENT = "cover_identity_progress"
+_PROGRESS_FIELDS = tuple(progress_fields())
+
+
+def hosted_identity_owner(runner) -> OrderedCoverSourceIdentityOwner:
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, announce_to_web, database_url
+
+    def announce(fields: dict[str, object]) -> None:
+        try:
+            with leased_connection(database_url(runner.config), workload=DATABASE_WORKLOAD) as connection:
+                announce_to_web(connection, PROGRESS_ANNOUNCEMENT, fields=fields)
+                connection.commit()
+        except Exception:
+            runner.logger.warning("The cover source identity progress could not be announced to web.", exc_info=True)
+
+    return OrderedCoverSourceIdentityOwner(runner.config, progress=announce, logger=runner.logger)
+
+
+def web_announcements(library_state: dict[str, object]) -> dict[str, Callable[[Mapping[str, object]], None]]:
+    def progress(message: Mapping[str, object]) -> None:
+        fields = message.get("fields")
+        if isinstance(fields, Mapping):
+            library_state.update({name: fields[name] for name in _PROGRESS_FIELDS if name in fields})
+
+    return {PROGRESS_ANNOUNCEMENT: progress}

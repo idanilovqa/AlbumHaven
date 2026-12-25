@@ -333,3 +333,67 @@ _CATCH_UP_BUDGETS = {
     "sql_statements": 2, "builder_calls": 1, "filesystem_enumerations": 3, "stat_calls": 0,
     "open_calls": 0, "media_parses": 0, "path_resolves": 50_004,
 }
+
+
+def _stopping_after(harness, reconciliations):
+    """True once the harness has seen this many reconciliations: the supervisor's stop arriving mid-pass."""
+    return lambda: sum(1 for call in harness.calls if call[0] == "reconcile") >= reconciliations
+
+
+def test_a_stop_between_two_batches_ends_the_pass_and_the_next_pass_reads_the_same_changes_again(tmp_path, volume):
+    """A stopped pass is a crashed pass: the folders it reconciled stay reconciled (reading a folder again
+    changes nothing), its checkpoint stays where it was, and the next start reads the same journal span."""
+    from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
+
+    saved_at = JournalCursor(7, 100)
+    harness = Harness(tmp_path, FakeJournal(), checkpoints={volume: saved_at})
+    albums = [harness.folder("Artist", f"{index:04d} - Album") for index in range(250)]
+    harness.journal.changed = _changed(*albums)
+    harness.catch_up._stopping = _stopping_after(harness, 1)
+
+    with pytest.raises(LibraryCatchUpStopped):
+        harness.catch_up.run(include_journal_less_roots=True)
+
+    assert [len(call[2]) for call in harness.calls] == [100]
+    assert harness.saved == {}
+
+    harness.calls.clear()
+    harness.journal.asked_since = None
+    harness.catch_up._stopping = lambda: False
+    harness.catch_up.run(include_journal_less_roots=True)
+
+    assert harness.journal.asked_since == saved_at
+    assert [len(call[2]) for call in harness.calls] == [100, 100, 50]
+    assert frozenset().union(*(call[2] for call in harness.calls)) == frozenset(albums)
+    assert harness.saved == {volume: NOW}
+
+
+def test_a_stop_before_the_whole_root_reconciliation_starts_none_and_saves_no_checkpoint(tmp_path):
+    from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
+
+    harness = Harness(tmp_path, FakeJournal(open_error="access_denied"))
+    harness.catch_up._stopping = lambda: True
+
+    with pytest.raises(LibraryCatchUpStopped):
+        harness.catch_up.run(include_journal_less_roots=True)
+
+    assert harness.calls == [] and harness.saved == {}
+
+
+def test_a_stop_does_not_ask_for_a_folder_check_the_next_pass_will_ask_for_itself(tmp_path, volume):
+    from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
+
+    harness = Harness(tmp_path, FakeJournal(error="journal_reset"), checkpoints={volume: JournalCursor(7, 100)})
+    stop_at = iter([False, True])
+    harness.catch_up._stopping = lambda: next(stop_at, True)
+
+    with pytest.raises(LibraryCatchUpStopped):
+        harness.catch_up.run(include_journal_less_roots=False)
+
+    assert harness.calls == [] and harness.saved == {}
+
+    harness.catch_up._stopping = lambda: False
+    harness.catch_up.run(include_journal_less_roots=False)
+
+    assert harness.calls == [("folder_check", frozenset({"main"}))]
+    assert harness.saved == {volume: NOW}

@@ -22,17 +22,12 @@ const FOCUSED_E2E_LABEL = 'ci:focused-e2e';
 const FORCE_FULL_REVIEW_LABEL = 'ci:full-review';
 const FOCUSED_RELATED_LABEL = 'ci:focused-related';
 const FOCUSED_REQUEST_PATTERN = /<!--\s*album-haven-focused-e2e:({[\s\S]*?})\s*-->/gi;
-const SUPPORTED_FOCUSED_AREAS = Object.freeze([
-  'gallery-search',
-  'album-details',
-  'cover-providers',
-  'tag-edit',
-  'problematic-files',
-  'utility-rules',
-  'playback',
-  'loops',
-  'responsive-visual',
-]);
+// The areas a marker may name are the areas the functional registry's cases carry (tests/ci/functional-shards.json):
+// a fixed list here left out every area added after it, and kept one no case has.
+function supportedFocusedAreas() {
+  const { functionalCaseAreas } = require('./validate-functional-shards.cjs');
+  return [...new Set(require('./plan-functional-suite.cjs').readRegistry().cases.flatMap(functionalCaseAreas))];
+}
 // Functional labels name suites (ci:e2e:<suite>); the run plans the selected cases of the registry
 // (tests/ci/functional-shards.json `cases`) into jobs (scripts/ci/plan-ci.cjs), and each runs only those.
 const FUNCTIONAL_SUITE_LABELS = Object.freeze(Object.keys(require('./validate-functional-shards.cjs').FUNCTIONAL_SUITES));
@@ -192,6 +187,14 @@ function normalizeLabels(labels) {
   return [...new Set(labels.map((label) => String(label || '').trim()).filter(Boolean))];
 }
 
+// The named case ids the functional registry owns. A marker may also name cases of other runners (Phase 7,
+// performance) for the focused label's own flow; the intermediate tier runs no job for those.
+function functionalCaseIds(caseIds) {
+  if (!caseIds.length) return [];
+  const titles = require('./plan-functional-suite.cjs').readRegistry().cases.map((ownedCase) => String(ownedCase.case));
+  return caseIds.filter((caseId) => titles.some((title) => title === caseId || title.startsWith(`${caseId} `)));
+}
+
 function parseFocusedE2eRequest(body) {
   const matches = [...String(body || '').matchAll(FOCUSED_REQUEST_PATTERN)];
   if (!matches.length) return {
@@ -214,8 +217,9 @@ function parseFocusedE2eRequest(body) {
     (Array.isArray(parsed.performanceTargets) ? parsed.performanceTargets : [])
       .map((value) => String(value || '').trim()).filter(Boolean),
   )];
-  const unsupported = areas.find((area) => !SUPPORTED_FOCUSED_AREAS.includes(area));
-  if (unsupported) throw new Error(`Unsupported focused E2E area: ${unsupported}`);
+  const supportedAreas = areas.length ? supportedFocusedAreas() : [];
+  const unsupported = areas.find((area) => !supportedAreas.includes(area));
+  if (unsupported) throw new Error(`Unsupported focused E2E area: ${unsupported}. The registry's areas are: ${supportedAreas.join(', ')}`);
   const invalidCase = exactCases.find((caseId) => !/^FTC-[A-Z0-9-]+$/.test(caseId));
   if (invalidCase) throw new Error(`Focused E2E case must be an exact FTC ID: ${invalidCase}`);
   const unsupportedPerformanceTarget = performanceTargets.find(
@@ -394,6 +398,7 @@ function runCli(env = process.env) {
   }) === 'intermediate') {
     Object.assign(pipeline, {
       pipelineMode: 'intermediate', focusedStage: 'related', focusedAreas: focusedRequest.areas,
+      focusedExactCases: functionalCaseIds(focusedRequest.exactCases),
     });
   }
   const testsRun = ['full', 'intermediate'].includes(pipeline.pipelineMode);
@@ -439,7 +444,7 @@ function runCli(env = process.env) {
     changeClass, runAndroid, ciJobs: ciJobs || [], impactPerformance: impactTargets.length > 0,
   }) : [];
   const selectedJobs = pipeline.pipelineMode === 'intermediate'
-    ? selectIntermediateJobs(classJobs, { impactTargets, areas: pipeline.focusedAreas })
+    ? selectIntermediateJobs(classJobs, { impactTargets, areas: pipeline.focusedAreas, cases: pipeline.focusedExactCases })
     : classJobs;
   if (pipeline.pipelineMode === 'intermediate') pipeline.focusedPerformanceTargets = impactTargets;
   const runs = (job) => selectedJobs.includes(job);
@@ -457,12 +462,14 @@ function runCli(env = process.env) {
   const registry = readRegistry();
   let focusedSelection = { selectedCases: [] };
   if ((pipeline.pipelineMode === 'focused-e2e' || runs('e2e_functional'))
-    && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length)) {
+    && (pipeline.focusedAreas.length || pipeline.focusedFunctionalSuites.length || pipeline.focusedExactCases.length)) {
     const { selectFunctionalCases } = require('./validate-functional-shards.cjs');
     focusedSelection = selectFunctionalCases(registry,
       pipeline.focusedStage === 'exact'
         ? { exactCases: pipeline.focusedExactCases, suites: pipeline.focusedFunctionalSuites }
-        : { areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
+        // The intermediate tier runs the marker's cases and its areas together; a promoted "related" stage its areas.
+        : { exactCases: pipeline.pipelineMode === 'intermediate' ? pipeline.focusedExactCases : [],
+          areas: pipeline.focusedAreas, suites: pipeline.focusedFunctionalSuites });
   }
   // The selected registry cases, for the plan (plan-ci.cjs --functional-cases): a full run all of them, an
   // intermediate or focused run the named areas', suites' or cases'. A file, not an output: the plan step of this

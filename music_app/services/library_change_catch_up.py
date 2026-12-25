@@ -24,6 +24,7 @@ from time import monotonic
 from music_app.services.app_logging import log_app_message
 from music_app.services.catch_up_progress import CatchUpProgress
 from music_app.services.foreground_requests import counting_steps_aside
+from music_app.services.library_watch_supervisor import LibraryCatchUpStopped
 from music_app.services.ntfs_change_journal import (
     ChangeJournalUnavailable,
     JournalCursor,
@@ -69,6 +70,8 @@ class LibraryChangeCatchUp:
         open_journal: Callable[[str], VolumeChangeJournal] = VolumeChangeJournal,
         platform: str = sys.platform,
         progress: Callable[..., CatchUpProgress] = CatchUpProgress,
+        # The supervisor's stop. Asked before each unit of work: a drive's journal, a batch of folders, the whole roots.
+        stopping: Callable[[], bool] = lambda: False,
     ) -> None:
         self._roots_provider = roots_provider
         self._load_checkpoints = load_checkpoints
@@ -81,6 +84,7 @@ class LibraryChangeCatchUp:
         self._open_journal = open_journal
         self._platform = platform
         self._progress = progress
+        self._stopping = stopping
 
     def run(self, *, include_journal_less_roots: bool) -> CatchUpReport:
         if self._platform != "win32":
@@ -90,6 +94,10 @@ class LibraryChangeCatchUp:
             self._logger, stepped_aside=stepped_aside,
         ) as progress:
             return self._run(progress, include_journal_less_roots=include_journal_less_roots)
+
+    def _end_if_stopping(self) -> None:
+        if self._stopping():
+            raise LibraryCatchUpStopped()
 
     def _run(self, progress: CatchUpProgress, *, include_journal_less_roots: bool) -> CatchUpReport:
         report = CatchUpReport()
@@ -116,6 +124,7 @@ class LibraryChangeCatchUp:
             pending_saves[volume] = cursor
 
         for volume, volume_roots in sorted(roots_by_volume.items()):
+            self._end_if_stopping()
             if not volume:
                 report.journal_less.update({root_id: "no_volume" for root_id, _ in volume_roots})
                 continue
@@ -163,15 +172,20 @@ class LibraryChangeCatchUp:
                 )
                 for start in range(0, len(albums), _FOLDERS_PER_RECONCILIATION):
                     batch = frozenset(albums[start:start + _FOLDERS_PER_RECONCILIATION])
+                    self._end_if_stopping()
                     self._reconcile(root_id, batch, batch)
                     report.reconciled_folders += len(batch)
                 loose = frozenset(
                     path for kind, files in root_plans if kind == "files" for path in files
                 )
                 if loose:
+                    self._end_if_stopping()
                     self._reconcile(root_id, loose, frozenset())
                     report.reconciled_folders += sum(1 for kind, _ in root_plans if kind == "files")
             pending_saves[volume] = changed.cursor
+        # Past this check the pass only requests the folder check, reconciles the whole roots (which ask for the
+        # stop themselves) and saves its checkpoints: a stop before it leaves all of that to the next start.
+        self._end_if_stopping()
         folder_check_started = None
         if check_root_ids:
             progress.phase("folder check")

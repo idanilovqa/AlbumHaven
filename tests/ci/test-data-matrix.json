@@ -118813,6 +118813,81 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/looseTracksFoundTrackAnchor.spec.js",
+    "case": "a cleared search leaves the found loose track whole inside the list, every time",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cleared-search-leaves-the-found-loose-track-whole-inside-the-list-every-time"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksFoundTrackAnchor.spec.js",
+    "case": "the user scrolling away from the found track is not brought back when the list is laid out later",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-user-scrolling-away-from-the-found-track-is-not-brought-back-when-the-list-is-laid-out-later"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksFoundTrackAnchor.spec.js",
+    "case": "rows above the found track drawn after its reveal leave it whole inside the list",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "rows-above-the-found-track-drawn-after-its-reveal-leave-it-whole-inside-the-list"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksRowEstimate.spec.js",
+    "case": "a Loose Tracks row not drawn yet is as tall as it is once drawn, at desktop width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-not-drawn-yet-is-as-tall-as-it-is-once-drawn-at-desktop-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/looseTracksRowEstimate.spec.js",
+    "case": "a Loose Tracks row not drawn yet is as tall as it is once drawn, at phone width",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-loose-tracks-row-not-drawn-yet-is-as-tall-as-it-is-once-drawn-at-phone-width"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/smallAlertOverlay.spec.js",
     "case": "Cover Look Up LOCAL heading: a 1-line SmallAlert overlays the page and opens straight to its final size",
     "profile": null,

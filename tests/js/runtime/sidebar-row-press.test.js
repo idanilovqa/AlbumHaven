@@ -35,23 +35,32 @@ class TreeElement {
     this.clientHeight = 720;
     this.ownerDocument = page.document;
   }
-  set innerHTML(value) { this.writes.push(value); }
+  set innerHTML(value) {
+    this.page.count('renderCommits');
+    this.page.count('domMutations');
+    this.page.count('markupBytes', value.length);
+    this.writes.push(value);
+  }
   get innerHTML() { return this.writes.at(-1) ?? ''; }
-  addEventListener(type, listener) { this.page.listeners.push({ on: 'list', type, listener }); }
+  addEventListener(type, listener) {
+    this.page.count('listeners');
+    this.page.listeners.push({ on: 'list', type, listener });
+  }
   closest() { return null; }
   contains() { return false; }
-  querySelector() { return null; }
-  querySelectorAll() { return []; }
+  querySelector() { this.page.count('domQueries'); return null; }
+  querySelectorAll() { this.page.count('domQueries'); return []; }
   getBoundingClientRect() { return { top: 0, bottom: 720, width: 240, height: 720 }; }
 }
 
-function openPage({ withSidebarOwner = false, sidebar = artists(SHOWN) } = {}) {
-  const page = { listeners: [], timers: [], frames: [] };
+// `counter` (tests/js/helpers/bounded-interaction-counter.js) counts the page work, for the bounded contract.
+function openPage({ withSidebarOwner = false, sidebar = artists(SHOWN), counter = null } = {}) {
+  const page = { listeners: [], timers: [], frames: [], count: (field, amount) => counter?.count(field, amount) };
   page.window = {
     location: { href: 'http://localhost:5000/', origin: 'http://localhost:5000' },
     setTimeout(callback, delay) { page.timers.push({ callback, delay }); return page.timers.length; },
-    requestAnimationFrame(callback) { page.frames.push(callback); return page.frames.length; },
-    addEventListener(type, listener) { page.listeners.push({ on: 'window', type, listener }); },
+    requestAnimationFrame(callback) { page.count('animationFrames'); page.frames.push(callback); return page.frames.length; },
+    addEventListener(type, listener) { page.count('listeners'); page.listeners.push({ on: 'window', type, listener }); },
   };
   page.document = {
     defaultView: page.window,
@@ -60,8 +69,11 @@ function openPage({ withSidebarOwner = false, sidebar = artists(SHOWN) } = {}) {
       if (id === 'sidebar-list') return page.list;
       return id === 'navigation-tree-item-template' ? { textContent: template } : null;
     },
-    querySelector() { return null; },
-    addEventListener(type, listener, capture) { page.listeners.push({ on: 'document', type, listener, capture }); },
+    querySelector() { page.count('domQueries'); return null; },
+    addEventListener(type, listener, capture) {
+      page.count('listeners');
+      page.listeners.push({ on: 'document', type, listener, capture });
+    },
   };
   page.list = new TreeElement(page);
   const context = {
@@ -204,4 +216,50 @@ test('the side bar render with no row pressed draws a new tree in the same step'
   context.__renderSidebar();
   assert.deepEqual(rowsIn(page.list.innerHTML), ARRIVED);
   assert.equal(page.timers.length, 0);
+});
+
+// The rebuild a press held, drawn by the timer its end schedules: one render of the tree's window, whatever the
+// size of the library.
+async function heldRebuildAtPressEnd(cardinality) {
+  const { countedCollection, createInteractionCounter } = require('../helpers/bounded-interaction-counter.js');
+  const counter = createInteractionCounter();
+  const names = count => Array.from({ length: count }, (_, index) => `Artist ${String(index).padStart(5, '0')}`);
+  const page = openPage({ withSidebarOwner: true, sidebar: artists(names(cardinality)), counter });
+  const { context } = page;
+  // The signature is written to the list on every rebuild, so its bytes count.
+  page.list.dataset = new Proxy({}, {
+    set(target, property, value) {
+      if (property === 'sidebarStructureSignature') counter.count('markupBytes', String(value).length);
+      target[property] = value;
+      return true;
+    },
+  });
+  const flushFrames = () => { while (page.frames.length) page.frames.shift()(); };
+  context.__renderSidebar();
+  flushFrames();
+  page.pressRow();
+  context.__state.view.artists_sidebar = countedCollection(artists(names(cardinality + 1)), counter);
+  context.__renderSidebar();
+  assert.equal(page.list.writes.length, 1, 'the rebuild is held under the press');
+  page.fire('document', 'pointerup');
+  assert.equal(page.timers.length, 1);
+  const work = await counter.measure(() => {
+    page.runTimers();
+    flushFrames();
+  });
+  assert.equal(page.list.writes.length, 2, 'the held rebuild is drawn');
+  assert.equal(rowsIn(page.list.innerHTML).length, Math.min(cardinality + 1, 160), 'only the window is mounted');
+  return work;
+}
+
+test('bounded interaction: a rebuild held under a pressed row renders only the tree window at 14,000 artists', async () => {
+  const { measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  await measureScalePair({
+    id: 'js:runtime/render-markup-helpers.js#endSidebarRowPress',
+    small: 400,
+    large: 14000,
+    run: heldRebuildAtPressEnd,
+    budgets: { itemsVisited: 160, renderCommits: 1, domMutations: 1, markupBytes: 66500, domQueries: 2, animationFrames: 1, listeners: 0 },
+    growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+  });
 });

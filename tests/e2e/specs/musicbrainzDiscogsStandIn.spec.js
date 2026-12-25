@@ -81,7 +81,8 @@ test('FTC-MBID-008 a Discogs release\'s changes apply or wait in the Edits Queue
   await galleryActions.waitForGalleryReady();
   await settingsModalAppBarActions.openSettings();
   await utilityTabBarActions.openTab('edits-queue');
-  await stepLogger.step('A change in case alone is applied automatically', async () => {
+  // One row a kind: Discogs's own lower-case title for another track proposes nothing.
+  await stepLogger.step('Capitals the tag lacks are applied automatically, and Discogs\'s lower case never is', async () => {
     const rows = (await utilityEditsQueueActions.readKindRows('case', { timeout: 120000 }))
       .filter((text) => text.includes(album));
     expect(rows).toHaveLength(1);

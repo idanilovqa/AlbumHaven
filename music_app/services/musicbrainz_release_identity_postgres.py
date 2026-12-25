@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from music_app.services.musicbrainz_enrichment_postgres import (
+    ALBUM_COMPARISON_JOB_KIND,
     PLACEHOLDER_ARTIST_NAMES,
     _active_library_cte,
     _aware_utc,
@@ -43,7 +44,7 @@ from music_app.services.musicbrainz_release_identity import (
 from music_app.services.musicbrainz_track_order import track_order_proposals
 from music_app.services.tracklist_sections import local_disc_number, section_retry_at, untagged_disc
 
-JOB_KIND = "musicbrainz_album_releases"
+JOB_KIND = ALBUM_COMPARISON_JOB_KIND
 _DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
 _STALE_AFTER = "30 days"
 

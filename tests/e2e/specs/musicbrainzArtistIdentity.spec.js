@@ -21,6 +21,11 @@ const OUTAGE = 'Provider Outage Artist';
 const CONFLICT_ASSIGN = 'Control Signal Partner';
 // Its own artist, so the Problematic Files case never shares rows with the Gallery cases.
 const UNCONFIRMED = 'Album Rating Contract';
+// Every album the seed gives it, in name order.
+const UNCONFIRMED_ALBUMS = [
+  'Rating Absent', 'Rating Cleared Authority', 'Rating Import Candidate', 'Rating Malformed',
+  'Rating Numeric Authority', 'Rating Out Of Range', 'Rating Zero',
+];
 const MBID = {
   leadUk: '0e2e0001-0000-4000-8000-000000000003',
   leadSweden: '0e2e0001-0000-4000-8000-000000000004',
@@ -485,22 +490,27 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       });
     });
 
-    await stepLogger.step('MBD1-39: a manually resolved Unconfirmed row stays absent after the re-check projection reloads', async () => {
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
-      await settingsModalAppBarActions.openSettings();
-      await utilityTabBarActions.openTab('problematic-files');
-      await utilityProblematicFilesActions.waitForReady();
-      await utilityProblematicFilesActions.search(UNCONFIRMED);
-      // Its albums carry no other problem (a file rating tag that differs is none), so the answered search finds
-      // nothing at all: neither the artist row nor an album of its.
-      await utilityProblematicFilesActions.waitForNoSearchResults(UNCONFIRMED);
-      expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({
-          title: UNCONFIRMED,
-          issues: 'Artist · MBID: Unconfirmed match',
-        })]),
-      );
+    await stepLogger.step('MBD1-39: a resolved Unconfirmed artist stays gone and its albums are listed as unknown to MusicBrainz', async () => {
+      // The assignment has its albums compared in the background. MusicBrainz has no release for any of them, so
+      // each is listed under its own label (C2). An open list keeps its answer: it is opened again until the
+      // comparison shows.
+      await expect(async () => {
+        await galleryActions.goto('/?surface=albums');
+        await galleryActions.waitForGalleryReady();
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('problematic-files');
+        await utilityProblematicFilesActions.waitForReady();
+        await utilityProblematicFilesActions.search(UNCONFIRMED);
+        await utilityProblematicFilesActions.waitForSearchResults(UNCONFIRMED, { timeout: 5000 });
+        const titles = (await utilityProblematicFilesActions.readVisibleListItems()).map((item) => item.title);
+        expect(titles.sort()).toEqual(UNCONFIRMED_ALBUMS);
+      }).toPass({ timeout: 60000 });
+      const listed = await utilityProblematicFilesActions.readVisibleListItems();
+      expect(listed.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
+      for (const item of listed) {
+        expect(item.meta.startsWith(UNCONFIRMED)).toBe(true);
+        await utilityProblematicFilesActions.expectMusicBrainzHasNoInfo(item);
+      }
       await settingsModalAppBarActions.closeSettings();
     });
 
@@ -570,8 +580,8 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
       const band = `${UNDECIDED} (Sweden)`;
       await navigationPanelActions.selectSidebarArtistByName(band);
       await navigationPanelActions.waitForSidebarSelection(band);
-      // The band's own gallery is headed by the name, its qualifier dimmed beside.
-      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
+      // Found by its title: the plain name's gallery no longer holds it.
+      await galleryActions.clickAlbumDetailsByAlbumName(UNDECIDED_ALBUM);
       await trackModalActions.waitForInteractiveSummary();
       const { title } = await trackModalActions.readSummary();
       expect(title).toContain(band);

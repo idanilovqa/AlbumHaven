@@ -15,6 +15,8 @@ from music_app.services.postgres_connections import pooled_connection
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
 _JOB_KIND = "musicbrainz_artist_enrichment"
+# The comparison of one artist's albums with MusicBrainz releases (musicbrainz_release_identity_postgres).
+ALBUM_COMPARISON_JOB_KIND = "musicbrainz_album_releases"
 _OWNER_SYNC_REASON = "library_menu_sync"
 # The album-evidence matcher. Automatic rows decided by an older version are
 # re-checked by the next backfill (migration 0174). Version 3 adds box-set discs,
@@ -787,6 +789,7 @@ class MusicBrainzEnrichmentPostgresRepository:
                     connection.execute(_sync_problem_sql(), _problem_params(
                         local_artist_id=params["local_artist_id"], observed_at=params["observed_at"],
                     ))
+                    connection.execute(_COMPARE_ASSIGNED_ALBUMS_SQL, params)
         return bool(result.get("assigned"))
 
     def list_album_credit_matches(self, *, limit: int = 100, after_artist_id: int = 0) -> list[dict[str, object]]:
@@ -3013,8 +3016,24 @@ def _manual_job_completion_sql() -> str:
         where jobs.library_id = authorized_artist.library_id
           and jobs.local_artist_id = authorized_artist.local_artist_id
           and jobs.target_kind = 'artist'
+          and jobs.job_kind <> '""" + ALBUM_COMPARISON_JOB_KIND + """'
           and jobs.state in ('queued', 'leased', 'retry_wait');
     """
+
+
+# The assigned artist's albums are compared again at once, as after an automatic match. One row by its key: a
+# comparison already waiting is due now, and one at work starts again, its worker's lease gone, since it compares
+# under the match before this one. An artist with no album to compare leaves a job that finds nothing to do.
+_COMPARE_ASSIGNED_ALBUMS_SQL = _active_library_cte() + """
+    insert into ops.metadata_enrichment_jobs (
+      library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at, created_at, updated_at)
+    select library_id, %(local_artist_id)s, 'artist', '""" + ALBUM_COMPARISON_JOB_KIND + """',
+           'artist_identity_changed', 'queued', %(observed_at)s, %(observed_at)s, %(observed_at)s
+    from active_library
+    on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+    do update set reason = excluded.reason, state = 'queued', lease_owner = null, lease_expires_at = null,
+                  next_attempt_at = excluded.next_attempt_at, updated_at = excluded.updated_at;
+"""
 
 
 def _manual_record_sql() -> str:

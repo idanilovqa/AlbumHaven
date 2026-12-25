@@ -77160,6 +77160,82 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "an unchanged header with genres keeps Close and an open genre list when the details answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-unchanged-header-keeps-elements",
+      "genre-list-stays-open-through-redraw"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "the rebuilt header whose year changed keeps the open genre list, its place and its focus",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-list-stays-open-through-redraw"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "the rebuilt header after the loading header keeps the open genre list, its place and its focus",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-list-stays-open-through-redraw"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "the rebuilt header of a Hoard album keeps the open genre list, its place and its focus",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-list-stays-open-through-redraw"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
+    "case": "details with other genres draw the list again, closed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "changed-genres-redraw-list-closed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/metadataPillList.spec.js",
     "case": "a card shows whole compact genre pills on its tracks line, at most four, then \"…\", keeping its height",
     "profile": null,

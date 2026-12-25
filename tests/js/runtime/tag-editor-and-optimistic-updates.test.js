@@ -517,15 +517,18 @@ test('re-rendering an unchanged album keeps its header (and Close) in place', ()
   });
   let html = '';
   let writes = 0;
+  let reads = 0;
   Object.defineProperty(elements.header, 'innerHTML', {
     configurable: true,
-    get: () => html,
+    get: () => { reads += 1; return html; },
     set: (value) => { writes += 1; html = value; },
   });
 
   context.renderTrackModalRelease(album);
+  assert.equal(reads, 1, 'a written header is read once, to record it');
   context.renderTrackModalRelease({ ...album, tracks: [] });
   assert.equal(writes, 1);
+  assert.equal(reads, 2, 'an unchanged header is read once, to compare it');
 
   context.renderTrackModalRelease({ ...album, year: 2002 });
   assert.equal(writes, 2, 'a changed header still re-renders');

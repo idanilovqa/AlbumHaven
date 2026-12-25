@@ -28,9 +28,19 @@ export class GenrePills {
   }
 
   // The pills a list shows on its line, the "…" pill's state, and the names its popover holds when open.
+  // Playwright finds the list and measures it in two calls. Album Details can redraw its header between them, and a
+  // replaced list measures as empty, so the list is found again only then: a drawn list with no pill reads as empty.
   async readList(scope) {
+    let read;
+    do read = await this.readConnectedList(scope); while (!read);
+    return read;
+  }
+
+  // The list as drawn, or null when it was replaced before it was measured.
+  async readConnectedList(scope) {
     // parity-check: allow-read-only-measurement-evaluate -- read the drawn pills of one genre list
     return this.list(scope).evaluate((list) => {
+      if (!list.isConnected) return null;
       const shown = (element) => !element.hidden && element.getBoundingClientRect().width > 0;
       const pills = [...list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more])')].filter(shown);
       const more = list.querySelector(':scope > [data-metadata-pill-more]');

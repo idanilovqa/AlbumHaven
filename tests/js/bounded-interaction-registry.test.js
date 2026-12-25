@@ -347,7 +347,7 @@ test('both guard commands refuse a source file passed as the list', () => {
   }
 });
 
-const SQL_LIMIT = 'SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it.';
+const SQL_LIMIT = 'SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it; nor is a JavaScript callback stored for later.';
 
 test('each changed path says which contracts it selected, or why it selected none', () => {
   const entry = (id, proof, owner) => ({ id, proof, owners: [owner], entrypoints: [`js:${owner}#${id}`] });
@@ -386,4 +386,14 @@ test('a file whose SQL text another module runs selects the contracts that reach
     SQL_LIMIT,
     '',
   ].join('\n'));
+});
+
+test('contracts that reach a changed file without being selected are named, so a green run is not read as covering them', () => {
+  const entry = (id, proof = 'contract') => ({ id, proof, owners: [`${id}.py`], entrypoints: [`py:${id}.py#run`] });
+  const reg = { interactions: [entry('save'), entry('combine'), entry('page'), entry('watch', 'static')] };
+  const reached = ['save', 'combine', 'watch'].reduce((all, id) => ({ ...all, [`py:${id}.py#run`]: [`${id}.py`, 'shared.py'] }), {});
+  const discovery = { hazards: [{ path: 'shared.py', entrypoint: 'py:save.py#run' }], reached };
+  assert.deepEqual(interactionsForPaths(reg, ['shared.py'], discovery), ['save'], 'reach alone selects nothing');
+  assert.match(describeSelection(reg, ['shared.py'], discovery), /^NOT RUN: 1 more contract reaches a changed file .*: combine$/m);
+  assert.doesNotMatch(describeSelection(reg, ['shared.py', 'combine.py'], discovery), /NOT RUN/);
 });

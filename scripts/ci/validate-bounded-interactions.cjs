@@ -91,6 +91,7 @@ async function discoverRepository({ root = REPO_ROOT, registry, jsOverrides = {}
     entrypoints: [...js.entrypoints, ...py.entrypoints],
     hazards: [...js.hazards, ...py.hazards],
     sqlText: py.sqlText,
+    reached: { ...js.reached, ...py.reached },
   };
 }
 
@@ -395,6 +396,7 @@ function readChangedPaths(file, root = REPO_ROOT) {
 
 // What a run with these paths proves: per path the contracts it selected, or why it selected none.
 function describeSelection(registry, changedPaths, discovery) {
+  const selected = interactionsForPaths(registry, changedPaths, discovery);
   const lines = changedPaths.map((changed) => {
     const contracts = interactionsForPaths(registry, [changed], discovery);
     const ids = entriesForPaths(registry, [changed], discovery).map(entry => entry.id);
@@ -402,9 +404,15 @@ function describeSelection(registry, changedPaths, discovery) {
     const runners = discovery.sqlText?.[normalizePath(changed)]?.runners || [];
     return `${changed}: ${contracts.join(', ') || reason}${runners.length ? `; its SQL text is run by ${runners.join(', ')}` : ''}`;
   });
-  lines.push('SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it.');
-  const selected = interactionsForPaths(registry, changedPaths, discovery).length;
-  return [`changed paths read: ${changedPaths.length}; contracts selected: ${selected}`, ...lines, ''].join('\n');
+  const changedSet = new Set(changedPaths.map(normalizePath));
+  const left = (registry.interactions || []).filter(entry => entry.proof === 'contract' && !selected.includes(entry.id)
+    && entry.entrypoints.some(key => discovery.reached?.[key]?.some(file => changedSet.has(file)))).map(entry => entry.id);
+  if (left.length) {
+    lines.push(`NOT RUN: ${left.length} more ${left.length === 1 ? 'contract reaches' : 'contracts reach'} a changed file `
+      + `without a measured operation in it or its SQL text, so this run does not cover ${left.length === 1 ? 'it' : 'them'}: ${left.join(', ')}`);
+  }
+  lines.push('SQL text kept in a class attribute, or returned by a method, is not followed to the modules that run it; nor is a JavaScript callback stored for later.');
+  return [`changed paths read: ${changedPaths.length}; contracts selected: ${selected.length}`, ...lines, ''].join('\n');
 }
 
 async function main(argv = process.argv.slice(2)) {

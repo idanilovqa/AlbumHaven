@@ -1796,3 +1796,54 @@ def refresh_pages(connection):
         "music_app/services/folders.py": used,
         "music_app/services/pattern.py": used,
     }
+
+
+def test_a_callback_handed_to_a_constructor_reaches_what_it_runs(tmp_path: Path):
+    """A route builds a service from callbacks and never calls the module that runs the statement by name."""
+    _write(tmp_path, "music_app/services/link_text.py", "LINK_CTES = 'links as (select id from library.links)'\n")
+    _write(tmp_path, "music_app/services/publication.py", """
+from music_app.services.link_text import LINK_CTES
+def write_links(connection):
+    connection.execute("with " + LINK_CTES + " select 1")
+""")
+    _write(tmp_path, "music_app/services/inventory.py", """
+from music_app.services.publication import write_links
+def persist_moved(connection):
+    write_links(connection)
+""")
+    _write(tmp_path, "music_app/services/combine.py", """
+from music_app.services.inventory import persist_moved
+class CombineService:
+    def __init__(self, *, publish):
+        self._publish = publish
+    def combine(self):
+        return self._publish(moves=())
+def combine_service(connection):
+    return CombineService(publish=lambda **values: persist_moved(connection, **values))
+""")
+    _write(tmp_path, "music_app/services/later.py", "def rebuild():\n    pass\n")
+    _write(tmp_path, "music_app/routes/albums.py", """
+import threading
+from music_app.services.combine import combine_service
+from music_app.services import later
+@router.post('/combine')
+def combine(connection):
+    hooks = {"after": persist_later}
+    threading.Thread(target=later.rebuild).start()
+    return combine_service(connection).combine(), hooks
+def persist_later():
+    pass
+@router.get('/plain')
+def plain():
+    return []
+""")
+
+    found = discovery.analyze_python_repository(tmp_path)
+    combine = "py:music_app/routes/albums.py#combine:route:POST /combine"
+    assert found["sqlText"]["music_app/services/link_text.py"]["entrypoints"] == [combine]
+    # What it may reach is wider than what selects it; work handed to a thread is an entrypoint of its own.
+    assert found["reached"][combine] == [
+        "music_app/routes/albums.py", "music_app/services/combine.py", "music_app/services/inventory.py",
+        "music_app/services/link_text.py", "music_app/services/publication.py",
+    ]
+    assert found["reached"]["py:music_app/routes/albums.py#plain:route:GET /plain"] == ["music_app/routes/albums.py"]

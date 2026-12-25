@@ -155,7 +155,7 @@ test('IAR-003: a copy confirms its account with the server and then brings the v
 test('IAR-005: unreachable, the copy is read-only with its notice until the server answers', async () => {
   let online = false;
   const { client, env, notice, timers, listeners, settle } = setup({
-    marker: 'cache',
+    marker: 'cache', writesWaitForAccount: true,
     answer: async () => {
       if (!online) throw new TypeError('Failed to fetch');
       return { ok: true, status: 200, type: 'basic', json: async () => ({ account: 'acct-a' }) };
@@ -410,7 +410,7 @@ test('bounded interaction: an unreachable copy retries one account check per tic
     async setup(failedRetries) {
       const session = { counter: createInteractionCounter(), probes: [], reconciled: 0 };
       Object.assign(session, setup({
-        marker: 'cache',
+        marker: 'cache', writesWaitForAccount: true,
         answer: async (url) => { session.counter.count('requests'); session.probes.push(url); throw new TypeError('Failed to fetch'); },
       }));
       session.client.onServerAnswer(() => { session.reconciled += 1; });

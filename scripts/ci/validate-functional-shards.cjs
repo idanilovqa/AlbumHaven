@@ -1265,7 +1265,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
         // attachments inside this invocation's blob report. Evidence written on a developer's machine can hold
         // that machine's folder paths: never paste or upload it into a pull request or an issue.
         ...(outcome.reportPresent ? {
-          evidence: `${invocationName}.zip (report.jsonl) in artifact functional-blob-${shardName}-<run attempt>`,
+          evidence: rerunEvidence({ invocation: invocationName, shard: shardName, job: options.job, attempt: options.runAttempt }),
         } : {}),
       })}\n`);
       if (!failedCases.length) continue;
@@ -1424,6 +1424,20 @@ function selectFunctionalCases(contract, { exactCases = [], areas = [], suites =
   return { shards, selectedCases };
 }
 
+// Where a failed first attempt's attachments are: blobs are uploaded a lane, and a job runs two lanes under a name
+// of its own, so the line names the lane's artifact and the job a reader is looking at.
+function rerunEvidence({ invocation, shard, job, attempt }) {
+  return `${invocation}.zip (report.jsonl) in artifact functional-blob-${shard}-${attempt || '<run attempt>'}`
+    + (job ? `, a lane of job ${job}` : '');
+}
+
+// The job of the run's plan that runs a lane (shardsForRun has checked the plan's hash).
+function planJobOf(argv, lane) {
+  const plan = argv.find((argument) => String(argument).startsWith('--plan='))?.slice('--plan='.length);
+  return JSON.parse(fs.readFileSync(plan, 'utf8')).jobs
+    .find((job) => job.suite === 'functional' && job.lanes.some((candidate) => candidate.name === lane))?.name;
+}
+
 // The lanes a --run-shard runs from: those of the run's plan (--plan, checked against --plan-sha256). There is no
 // other list of lanes.
 function shardsForRun(argv) {
@@ -1487,6 +1501,8 @@ function main(argv = process.argv.slice(2)) {
     const result = runFunctionalShard(runContract, shardArgument.slice('--run-shard='.length), {
       repoRoot,
       focusedCases,
+      job: planJobOf(argv, shardArgument.slice('--run-shard='.length)),
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     });
     if (result.signal) {
       process.kill(process.pid, result.signal);
@@ -1529,6 +1545,8 @@ module.exports = {
   registryOrderErrors,
   shardsForRun,
   validateFunctionalShardContract,
+  planJobOf,
+  rerunEvidence,
 };
 
 if (require.main === module) {

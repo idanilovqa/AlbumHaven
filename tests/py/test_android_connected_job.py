@@ -110,3 +110,97 @@ def test_the_legs_run_by_annotation_never_by_a_class_list():
                 assert f".annotation=org.albumhaven.shell.{run['annotation']}" in command
     shell = next(job for job in config["jobs"] if job["id"] == "api36-shell-update")["runs"][0]
     assert guard.gradle(config, shell)[3:6] == ["--continue", "connectedStableDebugAndroidTest", "connectedSandboxDebugAndroidTest"]
+
+
+class _Logcat:
+    """A stand-in for the `adb logcat` process: its lines, then end of stream once terminated."""
+
+    def __init__(self, lines):
+        import io
+        self.stdout = io.BytesIO(b"".join(lines))
+        self.terminated = False
+
+    def terminate(self):
+        self.terminated = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+COLLECTOR_LINES = [
+    b"    41.100000  900  910 I example: Background concurrent copying GC freed 21MB AllocSpace bytes, paused 2.155ms total 222.523ms\n",
+    b"    41.200000  900  900 D example: drew a frame\n",
+    b"    41.300000  900  911 I example: WaitForGcToComplete blocked Alloc on Background for 32.412ms\n",
+    b"    41.400000  203  203 I lowmemorykiller: Kill 'org.example' (900), uid 10100, oom_score_adj 900\n",
+    b"    41.500000  900  900 E AndroidRuntime: java.lang.OutOfMemoryError: Failed to allocate\n",
+]
+
+
+def _capture(tmp_path, *, probe_status=0, lines=COLLECTOR_LINES, limit=None):
+    started = []
+
+    def popen(command, **options):
+        started.append(command)
+        return _Logcat(lines)
+
+    capture = guard.LogcatCapture(tmp_path, popen=popen, call=lambda command, **options: probe_status,
+                                  **({"limit": limit} if limit is not None else {}))
+    capture.start()
+    capture.stop()
+    return capture, started
+
+
+def test_a_leg_keeps_its_logcat_and_the_collector_lines_beside_it(tmp_path):
+    capture, started = _capture(tmp_path)
+    assert started == [["adb", "logcat", "-v", "threadtime", "-v", "monotonic", "-v", "usec"]]
+    assert capture.process.terminated
+    full = (tmp_path / "device-logcat.txt").read_bytes().splitlines(keepends=True)
+    assert full[0] == b"# adb logcat -v threadtime -v monotonic -v usec (stamps: seconds since boot)\n"
+    assert full[1:] == COLLECTOR_LINES
+    kept = (tmp_path / "device-logcat-collector.txt").read_bytes().splitlines(keepends=True)
+    assert kept[0] == full[0]
+    assert kept[1:] == [COLLECTOR_LINES[0], COLLECTOR_LINES[2], COLLECTOR_LINES[3], COLLECTOR_LINES[4]]
+
+
+def test_an_image_whose_logcat_refuses_the_monotonic_stamp_is_captured_with_wall_time_and_says_so(tmp_path):
+    capture, started = _capture(tmp_path, probe_status=1)
+    assert started == [["adb", "logcat", "-v", "threadtime"]]
+    assert (tmp_path / "device-logcat.txt").read_bytes().startswith(b"# adb logcat -v threadtime (stamps: device wall time)\n")
+
+
+def test_the_logcat_file_stops_at_its_byte_limit_and_says_what_it_left_out(tmp_path):
+    lines = [b"%4d line of forty bytes in all, padded\n" % index for index in range(100)]
+    assert {len(line) for line in lines} == {40}
+    _capture(tmp_path, lines=lines, limit=400)
+    full = (tmp_path / "device-logcat.txt").read_bytes().splitlines(keepends=True)
+    assert full[1:11] == lines[:10]
+    assert full[11:] == [b"# stopped at the 400 byte limit; 90 later lines (3600 bytes) are not in this file\n"]
+
+
+def test_a_leg_without_adb_runs_its_tests_and_a_failing_run_still_stops_the_capture(tmp_path, monkeypatch):
+    config = {"jobs": [{"id": "leg", "runs": [{"module": "app", "flavors": ["stable"]}]}],
+              "modules": {"app": {"task": "connected{Flavor}DebugAndroidTest", "results": "missing"}}, "annotationPackage": "p"}
+    monkeypatch.setattr(guard, "verify_run", lambda config, run, directories: [])
+    ran = []
+    monkeypatch.setattr(guard.subprocess, "call", lambda command, **options: ran.append(command) or 0)
+
+    def no_adb(command, **options):
+        raise FileNotFoundError("adb")
+
+    monkeypatch.setattr(guard.subprocess, "Popen", no_adb)
+    assert guard.run_job(config, "leg", tmp_path) == 0
+    assert [command[0] for command in ran] == ["adb", "./gradlew"]
+
+    stopped = []
+    monkeypatch.setattr(guard.LogcatCapture, "start", lambda self: None)
+    monkeypatch.setattr(guard.LogcatCapture, "stop", lambda self: stopped.append(True))
+
+    def broken(command, **options):
+        raise RuntimeError("gradle could not start")
+
+    monkeypatch.setattr(guard.subprocess, "call", broken)
+    try:
+        guard.run_job(config, "leg", tmp_path)
+    except RuntimeError:
+        pass
+    assert stopped == [True]

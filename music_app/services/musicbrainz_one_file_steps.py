@@ -52,9 +52,9 @@ _CUT_TIMEOUT_SECONDS = 600
 _RECORD_CUE_SQL = """
     insert into library.musicbrainz_written_cue_sheets
       (library_id, album_key, part, cue_path, audio_path, content, content_sha256, previous_content, inactive_path,
-       tracks, written_at)
+       tracks, library_root_id, written_at)
     values (%(library_id)s, %(album_key)s, %(part)s, %(cue_path)s, %(audio_path)s, %(content)s, %(sha256)s,
-            %(previous)s, %(inactive_path)s, %(tracks)s::jsonb, now())
+            %(previous)s, %(inactive_path)s, %(tracks)s::jsonb, %(library_root_id)s, now())
     returning id
 """
 # The primary key's album answers both; an album's sheets are one per file.
@@ -65,10 +65,10 @@ _WRITTEN_CUE_SQL = """
 # Undo names the album by its key in the active library, and the sheet by its row: the name of the file it plays
 # (its row's change), else (an older page) its part. Of two sheets for files of one name, the row's part's first.
 # The name its rows show is the one the page sent; only a request without it works the name out from the album's
-# other files (two more rows read). With the sheet comes its library root, the innermost active one around its
-# path, so the Undo reads the active library once. Stored roots are the configured ones: saving the root settings
-# activates and deactivates their rows in the same save, and indexing resolves a root id against these rows. A
-# sheet under no active stored root (a root removed since) gets none here, and the configured roots are read.
+# other files (two more rows read). With the sheet comes the library root it was written under (0496), read by
+# its key: one row whatever the number of roots. Only while that root is still active and still holds the sheet:
+# a root removed since stays stored, inactive, and a sheet carried to another root is no longer under it. A sheet
+# with no such root (also one written before 0496) gets none here, and the configured roots are read.
 _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
     select written.id, written.library_id, written.album_key, written.part, written.cue_path, written.audio_path,
            written.content, albums.id as album_id,
@@ -77,11 +77,10 @@ _ACTIVE_WRITTEN_CUE_SQL = _active_library_cte() + f"""
            (select jsonb_build_array(coalesce(nullif(roots.metadata ->> 'root_id', ''), roots.id::text),
                                      roots.root_path)
             from library.library_roots roots
-            where roots.library_id = written.library_id and roots.is_active
+            where roots.id = written.library_root_id and roots.library_id = written.library_id and roots.is_active
               and starts_with(replace(library.local_path_key(written.cue_path), E'\\\\', '/'),
                               rtrim(replace(library.local_path_key(roots.root_path), E'\\\\', '/'), '/') || '/')
-            order by length(roots.root_path) desc
-            limit 1) as root,
+           ) as root,
            written.previous_content as previous, written.inactive_path, written.tracks, albums.title as album_title,
            (select artists.name from library.local_artists artists where artists.id = albums.artist_id) as artist_name
     from library.musicbrainz_written_cue_sheets written
@@ -463,6 +462,7 @@ class OneFileSteps:
                       "cue_path": cue_path, "audio_path": audio,
                       "content": payload, "sha256": digest(payload), "previous": previous,
                       "inactive_path": inactive if previous is not None else None,
+                      "library_root_id": plan.get("library_root_id"),
                       "tracks": json.dumps([{**track, "start": start, "best_guess": guess}
                                             for track, start, guess in zip(tracks, found.starts, found.best_guess)])}
             try:

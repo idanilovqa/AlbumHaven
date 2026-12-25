@@ -658,6 +658,36 @@ def test_an_undo_sent_without_its_rows_file_name_works_the_name_out_and_removes_
     assert [row["current_value"] for row in undone] == [Path(library.one_file).name]
 
 
+def test_an_undo_reads_its_sheets_root_by_key_whatever_the_number_of_roots_and_finds_an_unrecorded_one(library):
+    """The sheet keeps the root it was written under (0496): its Undo reads that one root, with two roots stored and
+    with five. A sheet without one (written before 0496) reads no root there and its Undo finds it as before."""
+    from music_app.services import musicbrainz_one_file_steps as steps
+    from tests.py.bounded_interactions import scanned_table_rows
+
+    library.grow(SMALL)
+    _written_cue(library)
+    asked = {"album_key": library.one_file_key, "part": 0, "file": Path(library.one_file).name}
+    read, roots = [], []
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        for more in (0, 3):
+            connection.execute(
+                "insert into library.library_roots (library_id, root_path, root_kind)"
+                " select written.library_id, 'Z:/another root ' || n, 'main'"
+                " from library.musicbrainz_written_cue_sheets written, generate_series(1, %s::int) n"
+                " where written.album_key = %s", (more, library.one_file_key))
+            roots.append(connection.execute("select count(*) as roots from library.library_roots").fetchone()["roots"])
+            plan = next(iter(connection.execute("explain (analyze, format json) " + steps._ACTIVE_WRITTEN_CUE_SQL,
+                                                asked).fetchone().values()))
+            read.append(scanned_table_rows(plan[0]["Plan"]))
+            assert connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, asked).fetchone()["root"] is not None
+        print(f"written sheet read: {read} rows at {roots} roots")
+        assert roots[1] == roots[0] + 3 and read[1] == read[0] <= 6, (read, roots)
+        connection.execute("update library.musicbrainz_written_cue_sheets set library_root_id = null"
+                           " where album_key = %s", (library.one_file_key,))
+        assert connection.execute(steps._ACTIVE_WRITTEN_CUE_SQL, asked).fetchone()["root"] is None
+    _undo_cue(library)
+
+
 def test_artist_labels_read_only_the_artists_a_response_names_at_production_library_size(library):
     """The labels every gallery response carries: the same rows are read whatever else the library holds."""
     from music_app.services.artist_labels import attach_artist_labels

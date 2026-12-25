@@ -519,7 +519,8 @@ class _Database:
 
 def _plan(folder: Path, name="Tidewater Hours.mp3", **extra):
     return {"library_id": 7, "album_key": "marlow kite|tidewater hours", "path": str(folder / name),
-            "duration_seconds": 6.0, "root_path": str(folder), "root_id": "root-1", "album_title": "Tidewater Hours",
+            "duration_seconds": 6.0, "root_path": str(folder), "root_id": "root-1", "library_root_id": 41,
+            "album_title": "Tidewater Hours",
             "album_artist": "Marlow Kite", "year": "2014", "release_mbid": RELEASE, "release_group_mbid": GROUP,
             "tracks": TRACKS, "written": None, **extra}
 
@@ -1986,15 +1987,19 @@ def test_an_undo_takes_the_root_read_with_its_sheet_and_reads_the_configured_roo
     from music_app.services import musicbrainz_one_file_steps as one_file_steps
 
     sql = " ".join(one_file_steps._ACTIVE_WRITTEN_CUE_SQL.split())
-    # The innermost active stored root around the sheet: a removed root stays stored, inactive, and is no root.
-    assert "from library.library_roots roots where roots.library_id = written.library_id and roots.is_active" in sql
-    assert "order by length(roots.root_path) desc limit 1) as root" in sql
+    # The root the sheet was written under, by its key, while it is active and still holds the sheet: a removed
+    # root stays stored, inactive, and is no root.
+    assert ("from library.library_roots roots where roots.id = written.library_root_id"
+            " and roots.library_id = written.library_id and roots.is_active and starts_with(") in sql
+    assert "order by length(roots.root_path)" not in sql
+    assert "tracks, library_root_id, written_at)" in " ".join(one_file_steps._RECORD_CUE_SQL.split())
 
     for stored_root, asked in ((["root-9", str(tmp_path)], 0), (None, 1)):
         (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
         database = _Database()
         steps, reconciled = _steps(database)
         assert steps.write_cue(_plan(tmp_path)) is None
+        assert database.written["library_root_id"] == 41  # the plan's root, kept with the sheet
         lookups = []
         steps._root_of = lambda path: lookups.append(path) or ("root-1", str(tmp_path))
         database.written["root"] = stored_root

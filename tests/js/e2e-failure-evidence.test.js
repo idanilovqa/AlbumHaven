@@ -268,6 +268,7 @@ test('with little of the test\'s time left the first-error capture is skipped, s
   });
   assert.equal(attachments.has('first-error-screenshot.png'), false);
   assert.match(attachments.get('first-error.txt'), /not captured: less than 8000 ms of the test's time was left/);
+  assert.match(attachments.get('step-transcript.txt'), /first-error evidence not captured \(\d+ ms\)/);
 });
 
 const response = (method, status, url) => ({ status: () => status, url: () => url, request: () => ({ method: () => method }) });

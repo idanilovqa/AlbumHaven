@@ -223,8 +223,8 @@ function createStepLogger(testInfo, onFirstFailure = null) {
       if (!failedBefore && onFirstFailure) {
         failedBefore = true;
         const captureStartedAt = Date.now();
-        await onFirstFailure({ label, recordedAt: new Date().toISOString() }).catch(() => {});
-        transcript.push(formatStepLine(level, '[NOTE]', `first-error evidence captured (${Date.now() - captureStartedAt} ms)`));
+        const outcome = await onFirstFailure({ label, recordedAt: new Date().toISOString() });
+        transcript.push(formatStepLine(level, '[NOTE]', `first-error evidence ${outcome} (${Date.now() - captureStartedAt} ms)`));
       }
       throw error;
     }
@@ -987,14 +987,23 @@ export const test = base.extend({
       });
       if (testInfo.timeout && testInfo.timeout - (Date.now() - startedAt) < 8000) {
         note("The pages were not captured: less than 8000 ms of the test's time was left.");
-        return;
+        return 'not captured';
       }
       note('The first-error files show the pages at this moment. The failure-screenshot files were taken after the '
         + 'test ended, after any cleanup of its own.');
       const pages = [[page, ''], ...otherTabs.tabs.map((tab, index) => [tab.page, `tab-${index + 2}-`])]
         .filter(([candidate]) => !candidate.isClosed());
-      const captured = await Promise.all(pages.map(([candidate, prefix]) => firstErrorPage(candidate, prefix)));
-      firstError.push(...captured.flat());
+      try {
+        const captured = await Promise.all(pages.map(([candidate, prefix]) => firstErrorPage(candidate, prefix)));
+        firstError.push(...captured.flat());
+        return 'captured';
+      } catch (error) {
+        // Kept as a file: the step still fails with its own error, never with the capture's.
+        firstError.push({
+          name: 'first-error-capture-error.txt', contentType: 'text/plain', body: `Failed to capture: ${error?.message || error}`,
+        });
+        return 'not captured';
+      }
     };
 
     await use(collector);

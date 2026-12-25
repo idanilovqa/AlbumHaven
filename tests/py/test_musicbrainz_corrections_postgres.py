@@ -154,8 +154,8 @@ def test_another_artists_release_applies_the_album_artist_on_a_certain_match_and
 
 
 def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_change_is_undone(monkeypatch):
-    # Rule: scrobbles and listen history carry the corrected names, written to files or not. A waiting
-    # "artist renamed" change shows at once; once undone, the listen goes back to its tags.
+    # Rule: scrobbles and listen history carry the names the app shows. On a match that is not certain a waiting
+    # "artist renamed" change is not shown; approved it is, written or not, and undone it goes back to the tags.
     from music_app.services.musicbrainz_correction_display import with_corrected_listen_names
 
     setup_url, _repository, _ids, _albums = _seed(monkeypatch)
@@ -192,6 +192,9 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     def named(**track):
         return with_corrected_listen_names(config, {**tagged, **track}, library_id=library_id, connect=connect)
 
+    assert named(path=path) == {**tagged, "path": path}, "a waiting change is not shown on an uncertain match"
+    # The album artist and each of its two tracks' artists.
+    assert service.decide_rows(action="approve", section="review", rows=None, actor_account_id=None) == 3
     shown = {**tagged, "artist": "Robin Example", "album_artist": "Robin Example"}
     assert named(path=path) == {**shown, "path": path}
     assert named(canonical_match={"library_track_id": str(first["id"])}) == {
@@ -200,8 +203,7 @@ def test_a_listen_is_named_as_the_app_shows_its_track_and_by_its_tags_once_the_c
     assert with_corrected_listen_names(config, {**tagged, "path": path}, library_id=library_id + 1,
                                        connect=connect) == {**tagged, "path": path}, "another library's track"
 
-    # The album artist and each of its two tracks' artists.
-    assert service.decide_rows(action="undo", section="review", rows=None, actor_account_id=None) == 3
+    assert decide_album(service, "undo", "rel-cedar", "review") == 3
 
     assert named(path=path) == {**tagged, "path": path}, "an undone change sends the tag it was undone to"
 
@@ -1746,9 +1748,9 @@ def test_a_confirmed_artist_rename_waits_on_each_album_its_decision_lists_decide
         assert [row for row in _rows(repository, key) if row[3] == "artist_rename"] == [], key
 
 
-def test_a_waiting_artist_rename_shows_and_is_listened_to_on_each_track_still_under_the_old_name(monkeypatch):
-    # As the writer renames them: a track whose artist is the old name in any case follows the rename; a guest's
-    # track keeps its own artist. Once the rename is gone, every track goes back to its tags.
+def test_an_approved_artist_rename_shows_and_is_listened_to_on_each_track_still_under_the_old_name(monkeypatch):
+    # Waiting, the rename shows nowhere. Approved, as the writer renames them: a track whose artist is the old name in
+    # any case follows the rename; a guest's track keeps its own artist. Once the rename is gone, every track goes back to its tags.
     setup_url, repository, ids = _corrections(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:
         for key, name in (("amberline-lower", "amberline"), ("guest-singer", "Guest Singer")):
@@ -1770,6 +1772,8 @@ def test_a_waiting_artist_rename_shows_and_is_listened_to_on_each_track_still_un
             " select library_id, 'rel-cedar', id from library.local_artists where id = %s", (ids["amber"],))
     repository.refresh(observed_at=NOW)
     keys = ("rel-cedar-1", "rel-cedar-amberline-lower", "rel-cedar-guest-singer")
+    assert {artist for _title, artist, _number in _shown_on_tracks(setup_url, *keys).values()} == {None}
+    decide_album(MusicBrainzCorrectionService(repository, now=lambda: NOW), "approve", "rel-cedar", "review")
 
     assert {key: artist for key, (_title, artist, _number) in _shown_on_tracks(setup_url, *keys).items()} == {
         "rel-cedar-1": "Amberline Collective", "rel-cedar-amberline-lower": "Amberline Collective",

@@ -726,6 +726,11 @@ function renderUtilityEditsQueue() {
   tables.querySelectorAll?.('[data-edits-queue-kind-group]').forEach((section) => {
     section.addEventListener('toggle', () => toggleEditsQueueKind(section.getAttribute('data-edits-queue-kind-group'), section.open));
   });
+  // Closing a kind never moves its heading, also at the page's end.
+  tables.addEventListener?.('click', (event) => {
+    const heading = event.target.closest?.('[data-edits-queue-kind-group] > summary');
+    if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
+  });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });
   bindEditsQueueMoveLines(tables);

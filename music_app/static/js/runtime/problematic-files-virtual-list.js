@@ -57,6 +57,28 @@
     if (grown) scroller.scrollTop = top + grown;
   }
 
+  // The room below what is on screen that a section closing at the page's end would take away (see keepRoomBelow).
+  let keptRoom = null;
+
+  // Before a section inside `content` closes: the page keeps its height down to what is on screen now, so the
+  // browser has no reason to pull the clicked heading and the rows above it down. As the user scrolls up, the room
+  // left behind goes (trimKeptRoom).
+  function keepRoomBelow(content) {
+    const scroller = scrolledDown(content);
+    if (!scroller) return;
+    const below = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    keptRoom = { content, scroller, top: scroller.scrollTop, height: content.getBoundingClientRect().height - below };
+    content.style.minHeight = `${keptRoom.height}px`;
+  }
+
+  function trimKeptRoom() {
+    if (!keptRoom || keptRoom.scroller.scrollTop >= keptRoom.top) return;
+    keptRoom.height -= keptRoom.top - keptRoom.scroller.scrollTop;
+    keptRoom.top = keptRoom.scroller.scrollTop;
+    keptRoom.content.style.minHeight = `${Math.max(0, keptRoom.height)}px`;
+    if (keptRoom.height <= 0 || !keptRoom.content.isConnected) keptRoom = null;
+  }
+
   function create({
     list,
     renderRow,
@@ -155,6 +177,7 @@
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
     const renderNow = () => {
+      trimKeptRoom();
       if (heldItems && (scrolledSincePass || forcedOffset !== null || !endInView())) {
         items = heldItems;
         heldItems = null;
@@ -245,7 +268,8 @@
       if (typeof onRangeRendered === 'function') onRangeRendered(range.end, items.length);
       const scrolled = scrolledSincePass;
       scrolledSincePass = false;
-      if (!past && !heldItems && items.length && items.length <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
+      const loaded = (heldItems || items).length;
+      if (!past && loaded && loaded <= readAheadExtent({ offset, viewport, stride, overscan })) onNearEnd?.({ scrolled });
     };
 
     // Also the scroll and resize listener and the resize observer's callback; only a scroll passes a scroll event.
@@ -297,6 +321,7 @@
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false } = {}) => {
       if (ahead && endInView()) {
         heldItems = nextItems;
+        schedule();
         return;
       }
       heldItems = null;
@@ -357,5 +382,5 @@
     return { render, reveal, sync, dispose };
   }
 
-  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, readAheadExtent };
+  global.ProblematicFilesVirtualList = { calculateRange, create, keepPlaceBelow, keepRoomBelow, readAheadExtent };
 }(window));

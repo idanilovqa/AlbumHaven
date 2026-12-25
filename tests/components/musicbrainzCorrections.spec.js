@@ -903,22 +903,24 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   expect(await strayed(row, async () => { await summary.click(); await nextPageArrives(); }),
     'the kind below closed as a page arrives').toBeLessThanOrEqual(1);
 
-  // The last kind closing with the list at its end: the list cannot keep its rows in place, as nothing is left
-  // below to scroll into. It stays at its end, so the rows above come down by exactly the height the kind lost.
+  // The last kind closing with the list at its end: nothing is left below to scroll into, and still neither its
+  // heading nor the rows above move. The room it leaves goes as the user scrolls up.
   const last = page.locator('[data-edits-queue-kind-group="spacing"]');
-  const fromEnd = () => scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop);
   const height = () => last.evaluate((node) => node.getBoundingClientRect().height);
   row = await place({ atEnd: true });
+  const roomBelow = () => last.evaluate((node) => node.closest('.edits-queue-tables').getBoundingClientRect().bottom
+    - node.getBoundingClientRect().bottom);
   const open = await height();
+  const room = await roomBelow();
+  const headingTop = (await last.locator('> summary').boundingBox()).y;
   const moved = await strayed(row, () => last.locator('> summary').click());
   await expect(last).not.toHaveAttribute('open', /.*/);
-  const lost = open - await height();
-  expect(lost, 'the last kind closed').toBeGreaterThan(100);
-  expect(Math.abs(await fromEnd()), 'the last kind closed at the list\'s end: the list is still at its end').toBeLessThanOrEqual(1);
-  expect(Math.abs(moved - lost), 'and the rows above came down by the height it lost, no more').toBeLessThanOrEqual(1);
-  const rowTop = await page.evaluate((id) => document.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`)
-    .getBoundingClientRect().top, row.id);
-  expect(Math.abs(rowTop - (row.top + lost)), 'and stay there').toBeLessThanOrEqual(1);
+  expect(open - await height(), 'the last kind closed').toBeGreaterThan(100);
+  expect(moved, 'the last kind closed at the list\'s end: the rows above it').toBeLessThanOrEqual(1);
+  expect(Math.abs((await last.locator('> summary').boundingBox()).y - headingTop), 'and its heading').toBeLessThanOrEqual(1);
+  expect(await roomBelow(), 'the closed kind leaves its room').toBeGreaterThan(room + 100);
+  await scroller.evaluate((node) => { node.scrollTop -= 400; });
+  await expect.poll(roomBelow, 'which goes as the user scrolls up').toBeLessThanOrEqual(room + 1);
 });
 
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
@@ -1028,7 +1030,15 @@ test('R27: a page arriving in a long kind the user scrolled past never moves wha
     expect(Math.abs((await next.boundingBox()).y - nextTop), `the next kind ${step}: its heading`).toBeLessThanOrEqual(1);
   }
   expect(await caseHeight(), 'the arrived rows wait').toBe(height);
-  expect(await waiting(), 'and no further page is asked meanwhile').toBe(0);
+  // With its end on screen it reads ahead what the next screens need, no more.
+  const readSoFar = await rowsRead();
+  for (let page = 0; page < 6 && await waiting(); page += 1) {
+    await nextPageArrives();
+    await settled();
+  }
+  expect(await waiting(), 'the reading ahead ends by itself').toBe(0);
+  expect(await rowsRead() - readSoFar).toBeLessThanOrEqual(200);
+  expect(await caseHeight(), 'and its rows still wait').toBe(height);
   await page.evaluate(() => { document.querySelector('#utility-problematic-detail').scrollTop += 40; });
   await expect.poll(caseHeight, 'the next scroll lists them').toBeGreaterThan(height + 1000);
 });

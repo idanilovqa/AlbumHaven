@@ -264,8 +264,8 @@ def _bin_settings(path: str) -> dict[str, object] | None:
 
 
 def _own_desktop_session() -> bool:
-    """Whether this process runs in the desktop session a person is using: only then is its account's Recycle Bin
-    one the user sees (a service or a task run in the background has a bin nobody opens)."""
+    """Whether this process runs in the desktop session a person is using. Whether the shell keeps a file it recycles
+    from a background session, in the bin its account sees, is not proven, so there the bin is not used."""
     import ctypes
 
     session = ctypes.c_uint32()
@@ -282,8 +282,8 @@ def recycle_bin_keeps(path: str, *, settings=_bin_settings, own_session=_own_des
                       size=os.path.getsize) -> bool:
     """Whether the Recycle Bin provably keeps ``path``. Windows deletes a file for good, reporting success, when it
     is larger than the bin's cap or the bin is set to remove files immediately, so the bin is used only when its
-    settings were read and rule both out, the path fits the shell's call, and the bin is the user's own; in any
-    doubt the file goes to its root's trash folder instead. ``enabled``: the operator's switch."""
+    settings were read and rule both out, the path fits the shell's call, and a person's desktop session runs
+    this; in any doubt the file goes to its root's trash folder instead. ``enabled``: the operator's switch."""
     if not enabled or os.name != "nt" or len(path) >= _SHELL_PATH_LIMIT:
         return False
     try:

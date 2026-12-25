@@ -218,7 +218,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         },
       );
       // Recorded in every run and judged by no budget yet: its ceiling comes from its own recorded runs.
-      allArtistsLocalReport.recordTimingCheckpoint({
+      await allArtistsLocalReport.recordTimingCheckpoint({
         key: 'recorded-measure',
         label: 'Selected artist gallery shown, from the same click',
         timingMs: selectedArtistShownGalleryMs,

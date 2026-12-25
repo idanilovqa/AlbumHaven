@@ -145,7 +145,7 @@ test('a clock that ends on the selected artist\'s gallery asks for the shown gal
       // selectedArtistGalleryMs keeps the end its budget was set for; the shown gallery is a measure of its own,
       // from the same start, written for the recorded maxima and judged by no budget yet.
       /waitForSelectedArtistGallery\(selectedArtistName, \{ timeout: 60000 \}\);\s+selectedArtistGalleryMs = performance\.now\(\) - selectedArtistStartedAt;\s+await galleryActions\.waitForSelectedArtistGallery\(selectedArtistName, \{ requireShownGallery: true, timeout: 60000 \}\);\s+selectedArtistShownGalleryMs = performance\.now\(\) - selectedArtistStartedAt;/u,
-      /key: 'recorded-measure',[\s\S]{0,200}?timingMs: selectedArtistShownGalleryMs,[\s\S]{0,200}?metricId: 'all-artists-local-managed-chrome\.selectedArtistShownGalleryMs'/u,
+      /await allArtistsLocalReport\.recordTimingCheckpoint\(\{\s+key: 'recorded-measure',[\s\S]{0,200}?timingMs: selectedArtistShownGalleryMs,[\s\S]{0,200}?metricId: 'all-artists-local-managed-chrome\.selectedArtistShownGalleryMs'/u,
     ],
     'searchBrowse.spec.js': [/(?:waitForSelectedArtistGallery\(searchQuery, \{\s+requireShownGallery: true,[\s\S]*?){2}/u],
   };

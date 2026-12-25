@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { combinedMeasuredClockProbes, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
 import { acknowledgeSavedNotification, deliverSavedNotificationThroughStatus } from '../helpers/savedNotificationDelivery.js';
 import { withTrackPaths } from '../helpers/trackReferences.js';
 
@@ -45,8 +46,24 @@ export class TagEditorActions {
     this.tagEditor = tagEditor;
   }
 
+  // With `measuredClock` the same three conditions, in the same order, end a measured clock: each is looked at
+  // again once a frame instead of on a locator assertion's 20, 50, 100, 100, 500 ms steps. Returns what the looking cost.
   async waitForOpen(options = {}) {
     const timeout = options.timeout || 30000;
+    if (options.measuredClock) {
+      const waits = [
+        await waitForMeasuredClockEnd(expect, () => this.tagEditor.dialog.isVisible(), { timeout }),
+        await waitForMeasuredClockEnd(expect, () => this.tagEditor.overlay.getAttribute('aria-busy', { timeout }), { timeout, expected: null }),
+      ];
+      if (options.expectedTrackCount !== undefined) {
+        waits.push(await waitForMeasuredClockEnd(
+          expect,
+          () => this.tagEditor.trackButtons.count(),
+          { timeout, expected: Number(options.expectedTrackCount) },
+        ));
+      }
+      return combinedMeasuredClockProbes(...waits);
+    }
     await expect(this.tagEditor.dialog).toBeVisible({ timeout });
     // The editor paints its shell first, busy and still titled for the album it showed last, then renders
     // this album's tracks and form two frames later (scheduleTagEditorRenderAfterPaint).

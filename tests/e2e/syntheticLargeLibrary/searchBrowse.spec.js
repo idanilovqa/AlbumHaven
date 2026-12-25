@@ -144,6 +144,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - searchSubmittedAt);
           coldSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),
@@ -200,6 +201,7 @@ test.describe(`${CASE_ID} synthetic-large direct search browse`, () => {
             .then(() => Date.now() - warmSearchSubmittedAt);
           warmSearchGalleryReadyPromise = Promise.all([
             galleryActions.waitForSelectedArtistGallery(searchQuery, {
+              requireShownGallery: true,
               timeout: 120000,
               queryValue: searchQuery,
             }),

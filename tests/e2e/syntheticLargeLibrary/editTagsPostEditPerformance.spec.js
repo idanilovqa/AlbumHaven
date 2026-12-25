@@ -7,10 +7,14 @@ import {
   authenticatedPagePost,
 } from '../helpers/authenticatedPageRequest.js';
 import {
-  defineTimingBudget,
   expectTimingBudget,
   performanceTimingBudget,
 } from '../helpers/index.js';
+import { MEASURED_CLOCK_PROBE_INTERVALS_MS, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
+import {
+  interactionDisturbance, lastForcedCollectionEndedAtMs, startMainThreadTaskWatch, stopMainThreadTaskWatch,
+} from '../helpers/interactionDisturbance.js';
+import { collectGarbage } from '../helpers/performanceHelpers.js';
 import {
   readGeneratedMp3AlbumTags,
   readGeneratedMp3TagSnapshots,
@@ -52,19 +56,16 @@ const SAVED_MESSAGE = /^Saved changes to \d+ tracks? in “.+”\.$/u;
 const TYPO_SAVED_MESSAGE = `Saved changes to ${TYPO_TRACK_FILENAMES.length} tracks in “${TYPO_ALBUM}”.`;
 const MAX_RETAINED_HEAP_GROWTH_BYTES = 32 * 1024 * 1024;
 const MAX_RETAINED_DOM_NODE_GROWTH = 1_500;
-const CONCURRENT_PROBE_BUDGET = defineTimingBudget({
-  targetMaximum: 800,
-  graceMs: 400,
-});
+// The slowest of the requests sent while the save's POST is in flight.
+const CONCURRENT_PROBE_BUDGET = performanceTimingBudget('edit-tags-post-edit.concurrentProbeMaximumMs');
 // Page clock, from the save response to the visible saved notification. Owner (2026-11-19):
 // "Saved" shows once the server accepts the save, without waiting for the Gallery refetch.
-const RESPONSE_TO_SAVED_BUDGET = defineTimingBudget({
-  targetMaximum: 100,
-  graceMs: 200,
-});
+// The typo-artist save and the repeated saves are two measures with the same limits; the second is the slowest of them.
+const TYPO_RESPONSE_TO_SAVED_BUDGET = performanceTimingBudget('edit-tags-post-edit.typoSaveResponseToSavedMs');
+const RESPONSE_TO_SAVED_BUDGET = performanceTimingBudget('edit-tags-post-edit.saveResponseToSavedMaximumMs');
 // Server-side stages of the typo-artist save (5 files); measured 442 ms and 71 ms.
-const SAVE_COMMIT_BUDGET = defineTimingBudget({ targetMaximum: 600, graceMs: 300 });
-const SAVE_GALLERY_PATCH_BUDGET = defineTimingBudget({ targetMaximum: 200, graceMs: 200 });
+const SAVE_COMMIT_BUDGET = performanceTimingBudget('edit-tags-post-edit.saveCommitMs');
+const SAVE_GALLERY_PATCH_BUDGET = performanceTimingBudget('edit-tags-post-edit.saveGalleryPatchMs');
 const BUDGETS = Object.freeze(Object.fromEntries([
   'tagEditorOpenMs',
   'searchGalleryReadyMs',
@@ -164,9 +165,9 @@ async function observeEditTagPosts(page, operation) {
   }
 }
 
+// The retention samples force a collection between the repeated saves, shortly before the next editor open is timed.
 async function sampleRendererRetention(cdp, phase) {
-  await cdp.send('HeapProfiler.enable');
-  await cdp.send('HeapProfiler.collectGarbage');
+  await collectGarbage(cdp);
   const [heap, dom] = await Promise.all([
     cdp.send('Runtime.getHeapUsage'),
     cdp.send('Memory.getDOMCounters'),
@@ -192,8 +193,28 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
     const saveTimingsMs = [];
     const editOpenTimingsMs = [];
+    const clockProbes = { tagEditorOpenMs: [] };
+    // The search-settled wait's passes inside searchGalleryReadyMs; declared here because the checkpoint after
+    // the measured block writes them.
+    const searchSettlePasses = {};
+    // A diagnosis beside each timed editor open, not a measure: the page's long main-thread tasks and the test's
+    // own cover-body reads inside the open, and how long before it the last forced collection ended.
+    const editOpenDisturbances = [];
+    const editOpenDisturbance = async (openWatch, startedAtMs) => {
+      const endedAtMs = performance.now();
+      return interactionDisturbance({
+        seen: await stopMainThreadTaskWatch(openWatch),
+        startedAtMs,
+        endedAtMs,
+        bodyReads: coverLookupActions.imageBodyReads,
+        collectionEndedAtMs: lastForcedCollectionEndedAtMs(),
+      });
+    };
     const retentionSamples = [];
     const metrics = {};
+    // The outcome of each value judged hard below, noted the moment it is known and written as a row at the end.
+    const judged = {};
+    const responseToSavedTimingsMs = [];
     const galleryRegressions = new GalleryRegressions(page);
     let cdp = null;
     let retentionBaseline = null;
@@ -250,10 +271,18 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
         const typoSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
         expect(typoSummary.trackRows).toBe(TYPO_TRACK_FILENAMES.length);
+        const openWatch = await startMainThreadTaskWatch(page);
         const editOpenStartedAt = performance.now();
-        await trackModalActions.openTagEditor();
-        await tagEditorActions.waitForOpen({ expectedTrackCount: TYPO_TRACK_FILENAMES.length });
-        editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        try {
+          await trackModalActions.openTagEditor();
+          clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({
+            expectedTrackCount: TYPO_TRACK_FILENAMES.length,
+            measuredClock: true,
+          }));
+          editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+        } finally {
+          editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt));
+        }
         await tagEditorActions.selectTracksByFilenames(TYPO_TRACK_FILENAMES);
         await tagEditorActions.setArtist(CORRECTED_ARTIST);
         await tagEditorActions.setAlbumArtist(CORRECTED_ARTIST);
@@ -289,6 +318,8 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
             probes: exactIncidentProbes,
           },
         });
+        judged.concurrentProbeMaximumMs = editTagsPostEditLocalReport.recordMeasuredTiming(
+          CONCURRENT_PROBE_BUDGET, 'concurrentProbeMaximumMs', metrics.exactIncidentProbeMaxMs);
         for (const probe of exactIncidentProbes) {
           expect(
             probe.ok,
@@ -305,12 +336,16 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         // every scope's whole membership copy (706 ms here, minutes on a real library).
         const commitStages = result.payload.postgres_commit_stages_ms;
         expect(commitStages, 'The save task must report its Postgres stages.').toBeTruthy();
+        judged.saveCommitMs = editTagsPostEditLocalReport.recordMeasuredTiming(
+          SAVE_COMMIT_BUDGET, 'saveCommitMs', result.payload.phase_timings_ms?.postgres_commit);
         expectTimingBudget(
           expect,
           result.payload.phase_timings_ms?.postgres_commit,
           SAVE_COMMIT_BUDGET,
           'Edit Tags Postgres commit',
         );
+        judged.saveGalleryPatchMs = editTagsPostEditLocalReport.recordMeasuredTiming(
+          SAVE_GALLERY_PATCH_BUDGET, 'saveGalleryPatchMs', commitStages['relation_publication.gallery_membership']);
         expectTimingBudget(
           expect,
           commitStages['relation_publication.gallery_membership'],
@@ -369,10 +404,12 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         },
       });
         expect(result.postSaveTimeline, 'Save response and saved notification timeline').not.toBeNull();
+        judged.typoSaveResponseToSavedMs = editTagsPostEditLocalReport.recordMeasuredTiming(
+          TYPO_RESPONSE_TO_SAVED_BUDGET, 'typoSaveResponseToSavedMs', result.postSaveTimeline.responseToSavedMs);
         expectTimingBudget(
           expect,
           result.postSaveTimeline.responseToSavedMs,
-          RESPONSE_TO_SAVED_BUDGET,
+          TYPO_RESPONSE_TO_SAVED_BUDGET,
           'Typo-artist save response to saved notification',
         );
         expect({
@@ -457,10 +494,15 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       ].entries()) {
         await stepLogger.step(`Save Edit Tags transition ${index + 1}`, async () => {
           await appBarActions.waitForScanAndCoverRefreshIdle({ includeStartupAndLookups: true });
+          const openWatch = await startMainThreadTaskWatch(page);
           const editOpenStartedAt = performance.now();
-          await trackModalActions.openTagEditor();
-          await tagEditorActions.waitForOpen();
-          editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+          try {
+            await trackModalActions.openTagEditor();
+            clockProbes.tagEditorOpenMs.push(await tagEditorActions.waitForOpen({ measuredClock: true }));
+            editOpenTimingsMs.push(performance.now() - editOpenStartedAt);
+          } finally {
+            editOpenDisturbances.push(await editOpenDisturbance(openWatch, editOpenStartedAt));
+          }
           await tagEditorActions.selectTrackByFilename(TRACK_FILENAME);
           await tagEditorActions.setAlbumName(destinationAlbum);
           const startedAt = performance.now();
@@ -490,6 +532,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
             },
           });
           expect(result.postSaveTimeline, 'Save response and saved notification timeline').not.toBeNull();
+          responseToSavedTimingsMs.push(result.postSaveTimeline.responseToSavedMs);
+          judged.saveResponseToSavedMaximumMs = editTagsPostEditLocalReport.recordMeasuredTiming(
+            RESPONSE_TO_SAVED_BUDGET, 'saveResponseToSavedMaximumMs', Math.max(...responseToSavedTimingsMs));
           expectTimingBudget(
             expect,
             result.postSaveTimeline.responseToSavedMs,
@@ -645,7 +690,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           const response = await responsePromise;
           metrics.searchResponseMs = performance.now() - searchSubmittedAt;
           expect(response.ok(), 'Post-edit artist search response must succeed.').toBe(true);
-          await searchToolbarActions.waitForQuery(ARTIST, { timeout: 60000 });
+          await searchToolbarActions.waitForQuery(ARTIST, { timeout: 60000, passRecord: searchSettlePasses });
           await galleryActions.waitForSelectedArtistGallery(ARTIST, {
             queryValue: ARTIST,
             timeout: 60000,
@@ -673,7 +718,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       await navigationPanelActions.selectSidebarArtistByName(treeArtist);
       await navigationPanelActions.waitForSidebarSelection(treeArtist, { timeout: 60000 });
       metrics.treeHighlightMs = performance.now() - treeSelectedAt;
-      await galleryActions.waitForSelectedArtistGallery(treeArtist, { timeout: 60000 });
+      await galleryActions.waitForSelectedArtistGallery(treeArtist, { requireShownGallery: true, timeout: 60000 });
       metrics.treeGalleryReadyMs = performance.now() - treeSelectedAt;
       await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 60000 });
       metrics.treeCoverReadyMs = performance.now() - treeSelectedAt;
@@ -684,7 +729,11 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       expect(treeAlbum, 'Expected the selected Artist Tree gallery to expose an album.').not.toBe('');
       const albumDetailsStartedAt = performance.now();
       await galleryActions.clickAlbumDetailsByAlbumName(treeAlbum);
-      await expect(trackModalActions.trackModal.dialog).toBeVisible({ timeout: 60000 });
+      clockProbes.albumDetailsShellMs = await waitForMeasuredClockEnd(
+        expect,
+        () => trackModalActions.trackModal.dialog.isVisible(),
+        { timeout: 60000 },
+      );
       metrics.albumDetailsShellMs = performance.now() - albumDetailsStartedAt;
       const trackSummary = await trackModalActions.waitForLoadedSummary({ timeout: 60000 });
       metrics.albumDetailsOpenMs = performance.now() - albumDetailsStartedAt;
@@ -703,9 +752,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
 
         const jumpStartedAt = performance.now();
         await galleryRegressions.scrollToArtistAction.click();
-        await expect.poll(async () => (
+        clockProbes.artistJumpAlignedMs = await waitForMeasuredClockEnd(expect, async () => (
           Object.values(await galleryRegressions.readArtistJumpPlacement(TREE_ARTIST)).every(Boolean)
-        ), { timeout: 60000 }).toBe(true);
+        ), { timeout: 60000 });
         metrics.artistJumpAlignedMs = performance.now() - jumpStartedAt;
       });
 
@@ -758,11 +807,11 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
           .find((key) => key && !initialAlbumKeys.has(key));
         expect(appendedAlbumKey, 'Post-edit root continuation must append a new album.').toBeTruthy();
         // parity-check: allow-read-only-measurement-evaluate -- observe the committed continuation in runtime state.
-        await expect.poll(() => page.evaluate((key) => (
+        clockProbes.rootContinuationCommittedMs = await waitForMeasuredClockEnd(expect, () => page.evaluate((key) => (
           (state.view.artist_groups || []).some((group) => (
             (group.albums || []).some((album) => album.key === key)
           ))
-        ), appendedAlbumKey), { timeout: 3000 }).toBe(true);
+        ), appendedAlbumKey), { timeout: 3000 });
         metrics.rootContinuationCommittedMs = Date.now()
           - continuationResponse.request().timing().startTime;
       });
@@ -779,6 +828,14 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
       }
     }
 
+    // What looking at each measured clock's end cost the page: one look every MEASURED_CLOCK_PROBE_INTERVALS_MS.
+    await editTagsPostEditLocalReport.recordTimingCheckpoint({
+      key: 'measured-clock-probes',
+      label: 'Slowest mean look at the end of a measured clock',
+      timingMs: Math.max(...[clockProbes.tagEditorOpenMs, clockProbes.albumDetailsShellMs, clockProbes.artistJumpAlignedMs, clockProbes.rootContinuationCommittedMs]
+        .flat().filter(Boolean).map((wait) => wait.meanProbeMs)),
+      details: { intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS], clockProbes, waitPasses: { searchGalleryReadyMs: searchSettlePasses }, editOpenDisturbances },
+    });
     for (const [key, label] of [
       ['tagEditorOpenMs', 'Slowest Edit Tags editor open'],
       ['searchGalleryReadyMs', 'Post-edit exact-artist search gallery'],
@@ -839,6 +896,16 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags recovery`, () => {
         key,
         expectTimingBudget(expect.soft, timingMs, BUDGETS[key], label),
       );
+    }
+    for (const [key, label] of [
+      ['concurrentProbeMaximumMs', 'Slowest request sent during the typo-artist save'],
+      ['saveCommitMs', 'Typo-artist save Postgres commit'],
+      ['saveGalleryPatchMs', 'Typo-artist save gallery membership patch'],
+      ['typoSaveResponseToSavedMs', 'Typo-artist save response to saved notification'],
+      ['saveResponseToSavedMaximumMs', 'Slowest repeated save response to saved notification (maximum of the saves)'],
+    ]) {
+      await editTagsPostEditLocalReport.recordTimingCheckpoint({ key, label, timingMs: judged[key].actualMs });
+      editTagsPostEditLocalReport.recordTerminalTimingOutcome(judged[key].metricId, key, judged[key]);
     }
     editTagsPostEditLocalReport.recordTextCheckpoint({
       key: 'post-edit-retained-renderer-state',

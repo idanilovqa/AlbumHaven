@@ -344,10 +344,11 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: searchAutoSelectionMs,
     });
 
+    const searchSettlePasses = {};
     const searchGalleryReadyMs = await stepLogger.step(
       'Wait for the complete Neal Morse family gallery from search submission',
       async () => {
-        await searchToolbarActions.waitForQuery(SEARCH_QUERY, { timeout: 120000 });
+        await searchToolbarActions.waitForQuery(SEARCH_QUERY, { timeout: 120000, passRecord: searchSettlePasses });
         await artistFamilyActions.waitForViewReady(EXPECTED_FAMILY.primary, {
           timeout: 120000,
           queryValue: SEARCH_QUERY,
@@ -382,6 +383,13 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       key: 'search-gallery-ready',
       label: 'Search-loaded Neal Morse family gallery ready',
       timingMs: searchGalleryReadyMs,
+    });
+    // How many passes the search-settled wait made before that clock could end, and how long they took.
+    await artistFamilyLocalReport.recordTimingCheckpoint({
+      key: 'measured-clock-probes',
+      label: 'Passes of the search-settled wait',
+      timingMs: searchSettlePasses.totalMs,
+      details: { waitPasses: { searchGalleryReadyMs: searchSettlePasses } },
     });
 
     await stepLogger.step('Assert the live Neal Morse family payload came from Postgres and exposed non-empty family context', async () => {

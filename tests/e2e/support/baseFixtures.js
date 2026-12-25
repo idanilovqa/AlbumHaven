@@ -950,8 +950,13 @@ export const test = base.extend({
     await use(new AppBarActions(new AppBar(page, testInfo)));
   },
 
-  coverLookupActions: async ({ page }, use, testInfo) => {
-    const actions = new CoverLookupActions(new CoverLookup(page, testInfo));
+  // When the cover-lookup actions read image bodies for displayed-cover evidence. Eager everywhere a case does not
+  // say otherwise: its assertions may ask about a cover the page was served before a reload, and only a body read
+  // as it arrived is certain to be there then.
+  coverImageEvidence: ['eager', { option: true }],
+
+  coverLookupActions: async ({ page, coverImageEvidence }, use, testInfo) => {
+    const actions = new CoverLookupActions(new CoverLookup(page, testInfo), { imageEvidence: coverImageEvidence });
     try {
       await use(actions);
     } finally {

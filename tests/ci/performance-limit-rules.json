@@ -19,6 +19,49 @@
    "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
   }
  },
+ "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
+ "absentMeasures": {
+  "51074597324": {
+   "measures": [
+    "problematic-files-focused.readyMs",
+    "utility-problematic-files-isolated-postgres.coldProblematicApiMs",
+    "utility-problematic-files-isolated-postgres.longestProblemFilterMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedEnterMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedExitMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedReenterMs",
+    "utility-problematic-files-isolated-postgres.problematicReadyMs",
+    "utility-problematic-files-isolated-postgres.searchReadyMs"
+   ],
+   "reason": "A full run whose utility-problematic-files performance job failed; only passing values are recorded."
+  }
+ },
+ "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (the measured-clock-probes checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. runsBefore lists the runs recorded before the change. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
+ "methodChanges": {
+  "all-artists-local-managed-chrome.startupFullSidebarMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the whole tree, it read how long the starting page took to answer (recorded before, in ms: 12 12 13 16 25 26 35 36 42 51 60 103 105). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame that shows the whole tree, and 0 when the tree is already complete as the entry is seen; the start and the end condition are the same."
+  },
+  "all-artists-local-managed-chrome.startupFullAllArtistsCountMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the badge to equal the artist count, it read how long the starting page took to answer (recorded before, in ms: 12 13 14 17 25 27 35 36 43 57 62 104 128). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame where the badge equals the whole tree, and 0 when it already does as the entry is seen; the start and the end condition are the same."
+  },
+  "edit-tags-post-edit.artistJumpAlignedMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on a wait that looked again only 100 and then 250 ms later, so its values were stepped (recorded before, in ms: 143 143 146 147 150 175 189 191 219 420 420 423 453). It now looks once a frame; the start and the end condition are the same."
+  },
+  "edit-tags-post-edit.rootContinuationCommittedMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on a wait that looked again only 100 and then 250 ms later; no recorded value had reached the first step yet (recorded before, in ms: 23 25 26 26 28 29 30 32 35 36 40 41 42). It now looks once a frame; the start and the end condition are the same."
+  },
+  "edit-tags-post-edit.albumDetailsShellMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on a locator assertion that looked again after 20, 50, 100, 100 and 500 ms (recorded before, in ms: 36 40 40 43 44 45 45 50 58 60 62 69 83). It now looks once a frame; the start and the end condition are the same."
+  },
+  "edit-tags-post-edit.tagEditorOpenMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on three locator assertions that each looked again after 20, 50, 100, 100 and 500 ms (recorded before, in ms: 88 106 113 128 130 148 159 164 166 199 203 249 267). It now looks once a frame; the start and the end condition are the same."
+  }
+ },
  "exceptions": {
   "search-all-artists-local-managed-chrome.searchAutoSelectionMs": {
    "reason": "Its limit from before the regression above is 224 ms, under what the measure takes today; it keeps its ceiling until the regression is fixed, and comes down with the fix."
@@ -26,6 +69,36 @@
   "artist-family-local-managed-chrome.nealSecondAlbumCloseMs": {
    "reason": "Two speeds on main (37 to 58 ms and 135 to 154 ms, nothing between) that are not diagnosed; it keeps its ceiling until they are."
   }
+ },
+ "heldFromLowering": {
+  "reason": "The longest browser main-thread task of a measured interaction, held to 200 ms. A long task is 50 ms or more by definition, so most runs record 0 and the rule would make the limit 50 ms: no long task at all, a different kind of limit from the one approved. These are recorded and reported, and keep 200 ms until a limit for this kind is decided from their recorded maxima; the list is by name, so a new long-task measure is not held by its name alone.",
+  "ids": [
+   "loose-tracks-open.libraryWideOpenLongTaskMs",
+   "loose-tracks-open.libraryWideReopenLongTaskMs",
+   "loose-tracks-open.artistOpenLongTaskMs",
+   "loose-tracks-open.artistPhoneOpenLongTaskMs",
+   "search-during-scan.idleSearchLongTaskMs",
+   "search-during-scan.scanSearchLongTaskMs",
+   "search-during-scan.scanArtistSearchLongTaskMs",
+   "notification-history.drawerOpenLongTaskMs",
+   "notification-history.historyScrollLongTaskMs",
+   "notification-history.searchLongTaskMs",
+   "notification-history.treeSelectionLongTaskMs",
+   "notification-history.coverLookupLongTaskMs",
+   "notification-history.galleryCoverLookupLongTaskMs",
+   "notification-history.galleryScrollLongTaskMs",
+   "selected-artist.tagEditorFocusLongTaskMs",
+   "selected-artist.tagEditorTypingLongTaskMs",
+   "selected-artist.tagEditorCancelLongTaskMs",
+   "selected-artist.notificationDrawerOpenLongTaskMs",
+   "selected-artist.notificationDrawerCloseLongTaskMs",
+   "selected-artist.galleryReturnLongTaskMs",
+   "selected-artist.albumDetailsCloseLongTaskMs",
+   "cover-lookup.modalVisibleLongTaskMs",
+   "cover-lookup.candidateSelectionLongTaskMs",
+   "cover-lookup.saveAcceptedLongTaskMs",
+   "cover-lookup.reopenAfterSaveLongTaskMs"
+  ]
  },
  "workList": [
   "search-browse.firstUseSearchAutoSelectionMs, search-browse.repeatedSearchAutoSelectionMs, search-browse.firstUseSearchGalleryReadyMs, search-browse.repeatedSearchGalleryReadyMs, problematic-files-focused.searchReadyMs and problematic-files-focused.cachedReenterMs are written as report rows and keep the budgets of the local contract until they are recorded: record five runs, then lower them by this rule.",

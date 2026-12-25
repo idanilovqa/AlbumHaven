@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test';
+import { noteForcedCollectionEnd, noteMeasuredClock, sinceForcedCollectionEndMs } from './interactionDisturbance.js';
 
 const POSTGRES_LIBRARY_BROWSE_SOURCE_FIELDS = [
   'view_data_source',
@@ -309,6 +310,7 @@ export async function collectGarbage(cdpSession) {
   if (!cdpSession) return;
   await cdpSession.send('HeapProfiler.enable');
   await cdpSession.send('HeapProfiler.collectGarbage');
+  noteForcedCollectionEnd();
 }
 
 async function readMeasureMemory(page) {
@@ -407,12 +409,15 @@ export async function sampleMemoryPoint(page) {
 }
 
 export async function measureActionTime(action, readyCheck = null) {
+  const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   const startedAt = Date.now();
   await action();
   if (readyCheck) {
     await readyCheck();
   }
-  return Date.now() - startedAt;
+  const durationMs = Date.now() - startedAt;
+  noteMeasuredClock({ kind: 'action', collectionEndedBeforeStartMs, durationMs });
+  return durationMs;
 }
 
 /**
@@ -421,6 +426,7 @@ export async function measureActionTime(action, readyCheck = null) {
  * list adds over later frames) still counts against the freeze guard without counting toward the time.
  */
 export async function measureInteractionToPaint(page, action, readyCheck = null, { settle = null } = {}) {
+  const collectionEndedBeforeStartMs = sinceForcedCollectionEndMs();
   // parity-check: allow-read-only-measurement-evaluate -- observe timing without changing application or window state
   const measurement = await page.evaluateHandle(() => {
     const samples = [];
@@ -456,7 +462,7 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
       await settle();
     }
     // parity-check: allow-read-only-measurement-evaluate -- finish timing after two paint opportunities
-    return await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
+    const result = await measurement.evaluate((sample, readyMs) => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const taskEntries = [...sample.samples, ...(sample.observer?.takeRecords() || [])];
         const longTasks = taskEntries.map(entry => entry.duration);
@@ -501,6 +507,10 @@ export async function measureInteractionToPaint(page, action, readyCheck = null,
         });
       }));
     }), durationMs);
+    noteMeasuredClock({
+      kind: 'paint', collectionEndedBeforeStartMs, durationMs: result.durationMs, longTasks: result.longTaskCount, longestTaskMs: result.maxLongTaskMs,
+    });
+    return result;
   } finally {
     try {
       // parity-check: allow-read-only-measurement-evaluate -- release only this measurement's observer

@@ -101,6 +101,10 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [150, 50, 200],
       ci: [150, 50, 200],
     },
+    'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs': {
+      local: [150, 50, 200],
+      ci: [150, 50, 200],
+    },
     'artist-tree-scroll-navigation.jumpAlignedMs': {
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
@@ -233,6 +237,10 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       ci: [240, 108, 348],
     },
     'notification-history.coverLookupModalReadyMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
+    },
+    'notification-history.galleryCoverLookupModalReadyMs': {
       local: [1000, 400, 1400],
       ci: [1000, 400, 1400],
     },

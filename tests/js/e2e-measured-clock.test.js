@@ -222,3 +222,24 @@ export function next() {}`);
   assert.deepEqual([now.timedByTheTestProcess, now.readOnThePage], [false, true]);
   assert.deepEqual(steppedClockEnds(now.body), []);
 });
+
+test('the notification drawer and its pages end their clocks on the frame interval, on the condition they always had', () => {
+  const spec = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'notificationHistoryPerformance.spec.js'), 'utf8').replace(/\r\n/gu, '\n');
+  const drawer = spec.slice(spec.indexOf("'Open the first 50-row history page'"), spec.indexOf("'drawerOpenMs', drawerOpen.durationMs"));
+  const pages = spec.slice(spec.indexOf("'Traverse every cursor page through native wheel input'"), spec.indexOf('paginationTimings.push(durationMs)'));
+  for (const [name, part, condition] of [['drawer', drawer, '.loadedTasks > 0'], ['pages', pages, '.loadedTasks > previousCount']]) {
+    assert.ok(part.length > 0, name);
+    assert.doesNotMatch(part, /expect\.poll/u, name);
+    assert.match(part, /await waitForMeasuredClockEnd\(/u, name);
+    assert.ok(part.includes(condition), `${name}: ${condition}`);
+    assert.match(part, /timeout: MEASURED_WAIT_TIMEOUT_MS/u, name);
+  }
+  // The recorded file finds the new way by the row's own key.
+  assert.match(spec, /clockProbes: \{ drawerOpenMs: [^}]*paginationMaximumMs: /u);
+  const rules = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, '..', 'ci', 'performance-limit-rules.json'), 'utf8'));
+  const times = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, '..', 'ci', 'performance-times.json'), 'utf8'));
+  for (const [id, ceiling] of [['notification-history.drawerOpenMs', 700], ['notification-history.paginationMs', 474]]) {
+    assert.ok(rules.methodChanges[id], id);
+    assert.equal(times[id].ci.hardCeilingMs, ceiling, id);
+  }
+});

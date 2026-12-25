@@ -22,6 +22,7 @@ import {
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 import { collectGarbage } from '../helpers/performanceHelpers.js';
+import { MEASURED_CLOCK_PROBE_INTERVALS_MS, combinedMeasuredClockProbes, waitForMeasuredClockEnd } from '../helpers/measuredClock.js';
 
 const CASE_ID = 'FTC-NOTIFICATIONS-001P';
 const DRAWER_BUDGET = performanceTimingBudget('notification-history.drawerOpenMs');
@@ -135,6 +136,9 @@ test.describe(`${CASE_ID} large notification history`, () => {
 
     const samples = [];
     const paginationTimings = [];
+    // What looking at the two clocks' ends cost: one look every MEASURED_CLOCK_PROBE_INTERVALS_MS.
+    let drawerOpenProbes = null;
+    const paginationProbes = [];
     let cdp = null;
     try {
       cdp = await page.context().newCDPSession(page);
@@ -153,10 +157,11 @@ test.describe(`${CASE_ID} large notification history`, () => {
           () => coverLookupActions.coverLookup.drawerButton.click(),
           async () => {
             await coverLookupActions.coverLookup.waitForDrawerState(true);
-            await expect.poll(
-              async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks,
-              { timeout: MEASURED_WAIT_TIMEOUT_MS },
-            ).toBeGreaterThan(0);
+            drawerOpenProbes = await waitForMeasuredClockEnd(
+              expect,
+              async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks > 0,
+              { timeout: MEASURED_WAIT_TIMEOUT_MS, message: 'the first page of notifications is loaded' },
+            );
           },
         )
       ));
@@ -184,10 +189,11 @@ test.describe(`${CASE_ID} large notification history`, () => {
           const startedAt = performance.now();
           await scrollDrawerToNextPage(page, coverLookupActions.coverLookup, notification);
           await responsePromise;
-          await expect.poll(
-            async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks,
-            { timeout: MEASURED_WAIT_TIMEOUT_MS },
-          ).toBeGreaterThan(previousCount);
+          paginationProbes.push(await waitForMeasuredClockEnd(
+            expect,
+            async () => (await readNotificationState(coverLookupActions.coverLookup)).loadedTasks > previousCount,
+            { timeout: MEASURED_WAIT_TIMEOUT_MS, message: `more than ${previousCount} notifications are loaded` },
+          ));
           const durationMs = performance.now() - startedAt;
           paginationTimings.push(durationMs);
           notificationHistoryLocalReport.recordMeasuredTiming(PAGE_BUDGET, 'paginationMaximumMs', Math.max(...paginationTimings));
@@ -478,6 +484,16 @@ test.describe(`${CASE_ID} large notification history`, () => {
           expectTimingBudget(expect.soft, timingMs, budget, key),
         );
       }
+      const paginationProbe = combinedMeasuredClockProbes(...paginationProbes);
+      await notificationHistoryLocalReport.recordTimingCheckpoint({
+        key: 'measured-clock-probes',
+        label: 'Slowest mean look at the end of a measured clock',
+        timingMs: Math.max(drawerOpenProbes.meanProbeMs, paginationProbe.meanProbeMs),
+        details: {
+          intervalsMs: [...MEASURED_CLOCK_PROBE_INTERVALS_MS],
+          clockProbes: { drawerOpenMs: drawerOpenProbes, paginationMaximumMs: paginationProbe },
+        },
+      });
       for (const [key, label, timingMs] of [
         ['coverLookupShellMs', 'Notification Cover Lookup shell visible', metrics.coverLookupShellMs],
         ['coverLookupContentMs', 'Notification Cover Lookup content ready', metrics.coverLookupContentMs],

@@ -37,6 +37,14 @@
  },
  "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (the measured-clock-probes checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. runsBefore lists the runs recorded before the change. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
  "methodChanges": {
+  "notification-history.drawerOpenMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on a default poll that looked again after 100, 250 and 500 ms (recorded before, in ms: 209 210 218 225 236 268 274 330 392 394 469 536 556). It now looks once a frame; the start and the end condition are the same."
+  },
+  "notification-history.paginationMs": {
+   "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
+   "reason": "Its clock ended on a default poll that looked again after 100, 250 and 500 ms (recorded before, in ms: 177 217 221 222 230 243 251 260 273 274 281 291 316). It now looks once a frame; the start and the end condition are the same."
+  },
   "all-artists-local-managed-chrome.startupFullSidebarMs": {
    "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],
    "reason": "Its clock ran on the test process: it started after the test had seen the start-up entry and made two more page reads, and ended when a wait on the page answered, so in the paged-root start-up, where the entry already requires the whole tree, it read how long the starting page took to answer (recorded before, in ms: 12 12 13 16 25 26 35 36 42 51 60 103 105). It is now the gap on the page's own clock between the frame that shows the start-up entry and the frame that shows the whole tree, and 0 when the tree is already complete as the entry is seen; the start and the end condition are the same."

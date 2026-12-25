@@ -1504,7 +1504,9 @@
    "maximumMs": 495.4
   },
   "notification-history.drawerOpenMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 535.5,
     "51051191244": 330.3,
     "51074597324": 393.9,
@@ -1518,8 +1520,7 @@
     "51547718423": 273.6,
     "51578675529": 224.7,
     "51612935831": 208.8
-   },
-   "maximumMs": 556.4
+   }
   },
   "notification-history.galleryScrollMs": {
    "values": {
@@ -1540,7 +1541,9 @@
    "maximumMs": 221.4
   },
   "notification-history.paginationMs": {
-   "values": {
+   "values": {},
+   "maximumMs": null,
+   "valuesBeforeMethodChange": {
     "51041816670": 243.2,
     "51051191244": 290.6,
     "51074597324": 260.2,
@@ -1554,8 +1557,7 @@
     "51547718423": 274.1,
     "51578675529": 272.8,
     "51612935831": 221.3
-   },
-   "maximumMs": 316
+   }
   },
   "notification-history.searchGalleryReadyMs": {
    "values": {

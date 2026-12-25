@@ -92,6 +92,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         details: {
           phase: 'startup_hydration',
           sidebarCount: startup.fullSidebarCount,
+          completeAtEntry: startup.fullSidebarCompleteAtEntry,
         },
       });
       await allArtistsLocalReport.recordTimingCheckpoint({
@@ -103,6 +104,18 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
           previewVisibleAllArtistsCount: startup.previewVisibleAllArtistsCount,
           fullVisibleAllArtistsCount: startup.fullVisibleAllArtistsCount,
           fullSidebarCount: startup.fullSidebarCount,
+          completeAtEntry: startup.fullCountCompleteAtEntry,
+        },
+      });
+      // Says how this run took the two measures, for the recorded maxima: from the start-up entry to their end on
+      // the page's own clock, and 0 for an end already there when the entry was seen.
+      await allArtistsLocalReport.recordTimingCheckpoint({
+        key: 'measure-method-changed',
+        label: 'Later of the two start-up ends after the start-up entry, on the page\'s clock',
+        timingMs: Math.max(startup.fullSidebarMs, startup.fullCountSynchronizedMs),
+        details: {
+          measures: ['startupFullSidebarMs', 'startupFullAllArtistsCountMs'],
+          change: 'timed on the page\'s clock from the start-up entry; 0 when already complete as the entry was seen',
         },
       });
       expect(

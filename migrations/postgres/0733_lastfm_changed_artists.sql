@@ -11,10 +11,12 @@ create index if not exists lastfm_changed_artists_changed_at
   on integration.lastfm_changed_artists (library_id, changed_at);
 
 -- Once per statement, however many rows it changed: one upsert of the distinct artists whose rows really changed.
+-- Planned at each call (execute): a plan kept from a small library would read the albums or songs whole later.
 -- A song counts under its own artist and, without one, under its album's.
 create or replace function integration.lastfm_note_changed_tracks() returns trigger
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
+  execute $sql$
   insert into integration.lastfm_changed_artists (library_id, artist_id)
   select distinct changed.library_id, noted.artist_id
   from (
@@ -33,6 +35,7 @@ begin
   ) noted
   where noted.artist_id is not null
   on conflict (library_id, artist_id) do update set changed_at = now();
+  $sql$;
   return null;
 end
 $$;
@@ -40,6 +43,7 @@ $$;
 create or replace function integration.lastfm_note_changed_albums() returns trigger
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
+  execute $sql$
   insert into integration.lastfm_changed_artists (library_id, artist_id)
   select distinct changed.library_id, noted.artist_id
   from (
@@ -54,6 +58,7 @@ begin
   ) noted
   where noted.artist_id is not null
   on conflict (library_id, artist_id) do update set changed_at = now();
+  $sql$;
   return null;
 end
 $$;
@@ -61,11 +66,13 @@ $$;
 create or replace function integration.lastfm_note_changed_artists() returns trigger
 language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
 begin
+  execute $sql$
   insert into integration.lastfm_changed_artists (library_id, artist_id)
   select distinct new_rows.library_id, new_rows.id
   from old_rows join new_rows on new_rows.id = old_rows.id
   where old_rows.name is distinct from new_rows.name
   on conflict (library_id, artist_id) do update set changed_at = now();
+  $sql$;
   return null;
 end
 $$;

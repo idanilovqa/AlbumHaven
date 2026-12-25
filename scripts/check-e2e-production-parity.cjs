@@ -484,7 +484,44 @@ const EVALUATE_BEHAVIOR_PATTERN = new RegExp([
   String.raw`\.(?:value|checked|selected|hidden|disabled|textContent|innerHTML|outerHTML|scrollTop|scrollLeft|className)\s*(?:\+\+|--|=(?!=))`,
   String.raw`\b[A-Za-z_$][\w$]*(?:(?:\?\.)?\.[A-Za-z_$][\w$]*|\[[^\]]+\])+\s*(?:\+\+|--|=|\+=|-=|\*=|\/=|%=|&&=|\|\|=|\?\?=|&=|\|=|\^=|<<=|>>=|>>>=)(?!=|>)`,
   String.raw`\.(?:setProperty|removeProperty|play|pause|load|submit|requestSubmit|showModal|close)\s*\(`,
+  // Writes that name no member: through a helper, a descriptor or a prototype.
+  String.raw`\bObject\.(?:assign|setPrototypeOf)\s*\(`,
+  String.raw`\bReflect\.(?:set|setPrototypeOf)\s*\(`,
+  String.raw`\b__proto__\b`,
 ].join('|'), 'i');
+
+// A recorder installed with evaluateHandle keeps a record the later reads pull from, so it writes to that record.
+// Excused, and only for evaluateHandle: a write one level deep (`name.key = `, `name[key] += `) or a reassignment of
+// a local the same call declares from a literal, and the port handlers of a local `new MessageChannel()` (an
+// after-paint tick). Everything else is judged as in evaluate: a write through an alias of a page object
+// (`const d = document; d.title = 'x'`) or two levels into a record (`box.el.hidden = true`) is still a violation.
+// Known limit: a page function stored in a record and then called is judged by what the call's own name says.
+const RECORD_INITIALISER = String.raw`(?:\{|\[|Object\.fromEntries\s*\(|new\s+(?:Map|Set|WeakMap|MessageChannel)\s*\()`;
+const ASSIGNMENT_OPERATOR = String.raw`(?:\+\+|--|(?:\+|-|\*|\/|%|&&|\|\||\?\?|&|\||\^|<<|>>|>>>)?=(?!=|>))`;
+// A detached measuring canvas: its 2d context takes a font only where the canvas is created in that very expression,
+// so it has no name to attach it to the page by.
+const MEASURING_CANVAS_SETUP = /\bObject\.assign\s*\(\s*document\.createElement\(\s*(['"])canvas\1\s*\)\.getContext\(\s*(['"])2d\2\s*\)\s*,/g;
+const withoutMeasuringCanvasSetup = (callSource) => callSource.replace(MEASURING_CANVAS_SETUP, (text) => text.replace(/[^\n]/g, ' '));
+
+function withoutRecorderWrites(callSource) {
+  let judged = callSource;
+  const blank = (text) => text.replace(/[^\n]/g, ' ');
+  const declarations = [...callSource.matchAll(new RegExp(String.raw`\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(${RECORD_INITIALISER})`, 'g'))];
+  for (const [, name, initialiser] of declarations) {
+    const root = escapeRegExp(name);
+    judged = judged.replace(
+      new RegExp(String.raw`(?<![\w$.])${root}(?:\.[A-Za-z_$][\w$]*|\[[^\]\n]+\])?\s*${ASSIGNMENT_OPERATOR}`, 'g'),
+      blank,
+    );
+    if (/MessageChannel/.test(initialiser)) {
+      judged = judged.replace(
+        new RegExp(String.raw`(?<![\w$.])${root}\.port[12]\.(?:onmessage\s*=(?!=|>)|close\s*\(|postMessage\s*\()`, 'g'),
+        blank,
+      );
+    }
+  }
+  return judged;
+}
 
 // The owner's one exception to read-only evaluate (December 3, 2026): after setOffline, only a
 // service worker's own request proves its network is cut (FTC-IAR-W12). Allowed is exactly one
@@ -641,10 +678,12 @@ function scanSource({ filePath, source }) {
       );
     }
 
-    for (const match of text.matchAll(/\.(?:evaluate|evaluateAll|\$eval|\$\$eval)\s*\(/g)) {
+    for (const match of text.matchAll(/\.(?:evaluate|evaluateAll|evaluateHandle|\$eval|\$\$eval)\s*\(/g)) {
       const callSource = matchingCallSource(text, match.index);
       if (isServiceWorkerOutageProbe(text, match.index, callSource)) continue;
-      if (EVALUATE_BEHAVIOR_PATTERN.test(callSource) || evaluateMutatesCallbackParameter(callSource)) {
+      const measured = withoutMeasuringCanvasSetup(callSource);
+      const judged = match[0].startsWith('.evaluateHandle') ? withoutRecorderWrites(measured) : measured;
+      if (EVALUATE_BEHAVIOR_PATTERN.test(judged) || evaluateMutatesCallbackParameter(callSource)) {
         add(
           'behavior-driving-evaluate',
           match,

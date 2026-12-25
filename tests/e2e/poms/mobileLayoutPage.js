@@ -297,6 +297,7 @@ export class MobileLayoutPage {
    * selector and its controls while it loads. Read-only: it only observes the rendered nodes.
    */
   async startSettingsHeaderObservation(durationMs = 2500) {
+    // parity-check: allow-read-only-measurement-evaluate -- records each change of the Settings header (title, top, height) and of the Appearance device selector's look, for the given time; reads only
     this.settingsHeaderObservation = await this.page.evaluateHandle(({ selectors, durationMs }) => {
       const frames = [];
       const looks = [];
@@ -922,6 +923,7 @@ export class MobileLayoutPage {
 
   // Counts gallery DOM changes from now on; read with readGalleryMutationCount and release with dispose().
   async startGalleryMutationCount() {
+// parity-check: allow-read-only-measurement-evaluate -- counts child-list mutation records under the gallery; listens only
     return this.page.evaluateHandle((gallerySelector) => {
       let mutations = 0;
       const observer = new MutationObserver((records) => { mutations += records.length; });

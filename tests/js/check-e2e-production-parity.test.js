@@ -1013,3 +1013,84 @@ contractTest('CLI exits zero for a clean tree and nonzero with the parity report
   assert.match(`${dirty.stdout}\n${dirty.stderr}`, /production-test-seam/);
   assert.match(`${dirty.stdout}\n${dirty.stderr}`, /selector-ownership/);
 });
+
+// A recorder installed with evaluateHandle is held to evaluate's rule. It may write to its own record; the page stays
+// untouched whatever the annotation says.
+contractTest('evaluateHandle needs the read-only annotation, may write its own record, and may not write the page', () => {
+  const ANNOTATION = '// parity-check: allow-read-only-measurement-evaluate -- records frames; reads only';
+  const handle = (body, annotation = ANNOTATION) => scanSnippet('tests/e2e/poms/galleryPage.js', `
+${annotation}
+const handle = await page.evaluateHandle((selectors) => {
+${body}
+}, selectors);
+  `);
+  const recorder = `
+  const record = { frames: [], seen: false, count: 0 };
+  const byName = Object.fromEntries(selectors.names.map((name) => [name, null]));
+  let state = { shown: false };
+  const painted = new MessageChannel();
+  painted.port1.onmessage = () => { record.count += 1; };
+  const observer = new MutationObserver(() => {
+    record.seen = Boolean(document.querySelector(selectors.card));
+    byName[selectors.names[0]] = performance.now();
+    state = { shown: true };
+    painted.port2.postMessage(0);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  record.observer = observer;
+  return { read: () => ({ record, byName, state }), stop: () => { observer.disconnect(); painted.port1.close(); } };`;
+  assert.deepEqual(handle(recorder).violations, []);
+  assertRejected(handle(recorder, ''), ['behavior-driving-evaluate']);
+  for (const [name, body] of Object.entries({
+    'a write to the document': "document.title = 'x';",
+    'a write to an element found by query': "const node = document.querySelector(selectors.card); node.value = 'x';",
+    'a hidden element': 'const node = document.querySelector(selectors.card); node.hidden = true;',
+    'an expando on a queried element': 'const el = document.querySelector(selectors.card); el.foo = 1;',
+    'an alias of the document': "const d = document; d.title = 'x';",
+    'a page object two levels into a record': 'const box = { el: document.body }; box.el.foo = 1;',
+    'a two-step alias': 'const b = document.body; const box = { b }; box.b.hidden = true;',
+    'a window global': 'window.__recorded = 1;',
+    'a scroll position': 'const node = document.querySelector(selectors.card); node.scrollTop = 0;',
+    'a write to the argument from Node': 'selectors.names.push(1);',
+    'closing something that is no channel': 'const target = document.querySelector(selectors.card); target.close();',
+    'a wrapped page function': 'const record = { calls: 0 }; const fetchNow = window.fetch; window.fetch = (...args) => { record.calls += 1; return fetchNow(...args); };',
+    'Object.assign on a page object': 'Object.assign(document.body, { hidden: true });',
+    'Reflect.set': "Reflect.set(document, 'title', 'x');",
+    'a prototype': 'EventTarget.prototype.addEventListener = () => {};',
+    '__proto__': 'const record = {}; record.__proto__ = document;',
+    'Object.setPrototypeOf': 'Object.setPrototypeOf(document.body, null);',
+  })) {
+    assertRejected(handle(body), ['behavior-driving-evaluate'], name);
+  }
+});
+
+contractTest('a detached measuring canvas may take a font; a canvas of the page or one attached may not', () => {
+  const measure = (setup) => scanSnippet('tests/e2e/poms/navigationPanel.js', `
+// parity-check: allow-read-only-measurement-evaluate -- read the label's glyph ink extent
+return label.evaluate((node) => {
+  const style = getComputedStyle(node);
+  ${setup}
+  return context.measureText(node.textContent).width;
+});
+  `);
+  assert.deepEqual(measure("const context = Object.assign(document.createElement('canvas').getContext('2d'), { font: style.font });").violations, []);
+  assertRejected(measure("const context = Object.assign(document.querySelector('canvas').getContext('2d'), { font: style.font });"), ['behavior-driving-evaluate']);
+  assertRejected(measure("const canvas = document.createElement('canvas'); document.body.appendChild(canvas); const context = Object.assign(canvas.getContext('2d'), { font: style.font });"), ['behavior-driving-evaluate']);
+  assertRejected(measure("const canvas = document.createElement('canvas'); const context = Object.assign(canvas.getContext('2d'), { font: style.font });"), ['behavior-driving-evaluate']);
+});
+
+contractTest('an indirect write is a write in evaluate and in a polling callback too', () => {
+  for (const body of [
+    'Object.assign(document.body, { hidden: true })',
+    "Reflect.set(document, 'title', 'x')",
+    'Object.setPrototypeOf(document.body, null)',
+  ]) {
+    assertRejected(scanSnippet('tests/e2e/poms/galleryPage.js', `
+// parity-check: allow-read-only-measurement-evaluate -- annotation must not permit an indirect write
+return page.evaluate(() => { ${body}; return 1; });
+    `), ['behavior-driving-evaluate']);
+    assertRejected(scanSnippet('tests/e2e/poms/galleryPage.js', `
+await page.waitForFunction(() => { ${body}; return true; });
+    `), ['behavior-driving-poll']);
+  }
+});

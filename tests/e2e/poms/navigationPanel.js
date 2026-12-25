@@ -131,6 +131,7 @@ export class NavigationPanel extends BasePage {
 
   // Records the tree list's scroll geometry on every frame while the rail marks a search pending.
   async startArtistRailSearchScrollRecording() {
+// parity-check: allow-read-only-measurement-evaluate -- records the tree list's scroll position and overflow on each frame the rail marks a search pending; reads only
     return this.sidebarList.evaluateHandle((node) => {
       const frames = [];
       let stopped = false;
@@ -205,6 +206,7 @@ export class NavigationPanel extends BasePage {
   // Records, on every animation frame, which artist-tree entries are visible and whether the
   // library loader shows, flagging frames after the search input receives Enter.
   async startSearchTreeFrameRecording(artists) {
+// parity-check: allow-read-only-measurement-evaluate -- records which tracked artists the tree shows on each frame and when Enter was pressed; listens only
     return this.page.evaluateHandle(({ selectors, tracked }) => {
       const frames = [];
       let submitted = false;

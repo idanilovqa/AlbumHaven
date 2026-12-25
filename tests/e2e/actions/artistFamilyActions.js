@@ -80,6 +80,7 @@ export class ArtistFamilyActions {
   // each rendered state. States before the press (hover, scrolling the row into view) are not recorded.
   async startPanelStateObservation() {
     await this.finishPanelStateObservation();
+    // parity-check: allow-read-only-measurement-evaluate -- records the distinct states of the artist-family panel (shown, chip texts) after the first press; listens only
     this.panelStateObservation = await this.artistFamily.page.evaluateHandle((selectors) => {
       const states = [];
       let pressed = false;

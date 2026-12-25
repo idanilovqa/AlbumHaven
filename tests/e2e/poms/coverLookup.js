@@ -1314,6 +1314,7 @@ export class CoverLookup extends BasePage {
    * Read-only: it only observes the rendered nodes.
    */
   async startLookupBeforeChooserObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- records on each frame whether the Cover Lookup modal and the chooser are visible, until the chooser shows; reads only
     this.lookupBeforeChooserObservation = await this.page.evaluateHandle((selectors) => {
       const frames = [];
       const read = () => {

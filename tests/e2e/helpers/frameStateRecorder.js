@@ -11,6 +11,7 @@
  * records what was on screen and never a state the page changed again before painting it.
  */
 export async function startFrameStateRecorder(page, probes, { maxEntries = 4000, afterPaint = false } = {}) {
+  // parity-check: allow-read-only-measurement-evaluate -- records the distinct states of the named probes per frame and mutation; its message channel is its own after-paint tick
   const recorder = await page.evaluateHandle(({ probes, maxEntries, afterPaint }) => {
     const entries = [];
     const startedAt = performance.now();

@@ -327,6 +327,7 @@ export class TrackModal extends BasePage {
 
   // Records, on every frame until the open dialog has loaded, its header layout and whether details were loading.
   async startAlbumDetailsLayoutFrameObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- records the open dialog's header layout and loading state on each frame; reads only
     const handle = await this.page.evaluateHandle((selectors) => {
       const frames = [];
       const read = () => {
@@ -448,6 +449,7 @@ export class TrackModal extends BasePage {
   }
 
   async startVisibleContentObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- records samples of the dialog's visible content; reads only
     const observation = await this.dialog.evaluateHandle((dialog) => {
       const samples = [];
       const inspect = (phase) => {

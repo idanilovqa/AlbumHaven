@@ -1453,6 +1453,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     }
     await this.utilityProblematicFilesTab.activeListItem.scrollIntoViewIfNeeded();
     await this.utilityProblematicFilesTab.waitForSearchProjection(await this.readSearchQuery(), { requireSettledRange: true });
+    // parity-check: allow-read-only-measurement-evaluate -- records one snapshot of the list, its later mutation count and what it showed when the overlay appeared; listens only
     this.mutationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const list = document.querySelector(selectors.listSelector);
       const active = document.querySelector(selectors.activeSelector);
@@ -1520,7 +1521,9 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       };
       const overlayObserver = new MutationObserver(readWhileOverlaid);
       overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
-      return Object.assign(snapshot, { observer, overlayObserver });
+      snapshot.observer = observer;
+      snapshot.overlayObserver = overlayObserver;
+      return snapshot;
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
       activeSelector: this.utilityProblematicFilesTab.activeListItemSelector,
@@ -1571,6 +1574,7 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
   // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a
   // user sees is checked even when no render follows it.
   async startNavigationRenderObservation(options = {}) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the selection, list window, detail text and overlay at each list or detail mutation; reads the selection by the app's getter
     this.navigationObservation = await this.utilityProblematicFilesTab.page.evaluateHandle((selectors) => {
       const records = [];
       const capture = (mutations) => {

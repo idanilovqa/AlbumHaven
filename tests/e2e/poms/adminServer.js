@@ -30,6 +30,7 @@ export class AdminServerPage {
    * the cache cleanup (or 400 distinct frames). Read-only: it only observes the rendered nodes.
    */
   async startRetryObservation() {
+    // parity-check: allow-read-only-measurement-evaluate -- records each change of the Retry button's busy state, whether the status note shows, and the counts text; reads only
     this.retryObservation = await this.page.evaluateHandle((selectors) => {
       const frames = [];
       const read = () => {

@@ -342,6 +342,20 @@ def _assign(app, _repository, whole):
     assert (status, payload) == (200, {"assigned": True}), payload
 
 
+def _assign_first(app, _repository, whole):
+    # Each run assigns another artist, so the measured one queues that artist's first album comparison.
+    problems = [row["local_artist_id"] for row in whole if row["problem_occurrence_id"] is not None]
+    assigned = _ASSIGNED.setdefault(id(whole), [])
+    artist_id = problems[len(assigned)]
+    assigned.append(artist_id)
+    status, payload = _send(app, "PUT", f"/api/musicbrainz/artists/{artist_id}/match",
+                            {"artist_mbid": MBID, "evidence_summary": "Chosen by hand."})
+    assert (status, payload) == (200, {"assigned": True}), payload
+
+
+_ASSIGNED: dict[int, list[int]] = {}
+
+
 def _retry(app, _repository, whole):
     # Each run retries another artist with no queued lookup (the seed queues odd ids), so it inserts a job.
     unqueued = [row["local_artist_id"] for row in whole if not row["job"]]
@@ -393,6 +407,7 @@ def _budgets(interaction_id):
     (PROBLEMATIC_ID, _problematic_first_page),
     (VALIDATE_ID, _validate),
     (ASSIGN_ID, _assign),
+    (ASSIGN_ID, _assign_first),
     (RETRY_ID, _retry),
     (SYNC_ID, _sync_request),
     (SYNC_PROGRESS_ID, _sync_progress),

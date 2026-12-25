@@ -860,6 +860,9 @@
     "integration.lastfm_changed_artists": {
       "kind": "ephemeral"
     },
+    "integration.lastfm_track_fingerprints": {
+      "kind": "ephemeral"
+    },
     "integration.lastfm_artist_links": {
       "account": "account_id"
     },

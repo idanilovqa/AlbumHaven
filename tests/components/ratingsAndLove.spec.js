@@ -459,7 +459,16 @@ for (const width of [1280, 390]) {
     expect(await cards.evaluateAll((all) => all.map((element) => element.getBoundingClientRect().height))).toEqual(before);
     const [count, length] = await Promise.all([card.boundingBox(), cards.nth(0).locator('.album-length').boundingBox()]);
     expect(count.x + count.width <= length.x || count.y + count.height <= length.y + 1).toBe(true);
-    expect(await cards.nth(0).locator('.track-count-group').evaluate((group) => group.scrollWidth - group.clientWidth)).toBeLessThanOrEqual(0);
+    // Shown whole, beside the track count.
+    const shown = () => cards.nth(0).locator('.track-count-group').evaluate((group) => {
+      const [box, number] = [group, group.querySelector('.gallery-listens')].map((element) => element.getBoundingClientRect());
+      return { inside: number.right <= box.right + 0.5 && number.bottom <= box.bottom + 0.5, out: number.top >= box.bottom };
+    });
+    expect(await shown()).toEqual({ inside: true, out: false });
+    await probe.locator('.album-row').evaluate((row) => { row.style.gridTemplateColumns = 'repeat(2, 120px)'; });
+    // Too narrow for both: the number is whole or gone, never cut.
+    const narrow = await shown();
+    expect(narrow.inside).not.toBe(narrow.out);
     expect(asked).toEqual([[['41', '42'], ['Test Artist']]]);
     await page.evaluate(() => setTrackListensShown(false));
     await expect(probe.locator('.gallery-listens').filter({ hasText: 'listens' })).toHaveCount(0);

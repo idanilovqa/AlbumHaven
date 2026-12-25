@@ -19295,6 +19295,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/lastfm_fingerprints.py#run_fingerprint_job",
+      "action": "Work out what songs sound like in the worker: up to 25 due files a run found by the partial index on due_at, one at a time within 10 seconds, each one keyed upsert, resting as long as it worked",
+      "entrypoints": [
+        "py:music_app/services/lastfm_fingerprints.py#run_fingerprint_job:worker:job:job lastfm.fingerprints"
+      ],
+      "owners": [
+        "music_app/services/lastfm_fingerprints.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/lastfm_history_import.py#run_import_job",
       "action": "Import an account's Last.fm history and loved songs in the worker: page by page from its state row, the first run matching every play once (a backfill with progress on the job row), later runs matching only the artists newly played or gained",
       "entrypoints": [

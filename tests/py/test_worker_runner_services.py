@@ -115,6 +115,7 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
         "library-watch": ("watch", False),
         "lastfm-retry": ("integrations", False),
         "lastfm-catalogue": ("maintenance", False),
+        "lastfm-fingerprints": ("maintenance", False),
         "musicbrainz-attention-backfill": ("maintenance", False),
         "musicbrainz-artist-sync": ("integrations", False),
         "cover-source-identity": ("covers", False),
@@ -128,6 +129,7 @@ def test_the_worker_hosts_the_postgres_only_owners_and_the_library_watcher_and_k
         "lastfm.love_send": "integrations",
         "lastfm.catalogue_schedule": "maintenance",
         "lastfm.catalogue_page": "maintenance",
+        "lastfm.fingerprints": "maintenance",
         "library.folder-file-counts": "scan",
     }
 

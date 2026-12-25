@@ -264,6 +264,7 @@ def _match_and_store(connection: Any, account_id: int, songs: Sequence[LocalSong
     """Matches these plays and loves against these songs and stores the answers, the songs' plays and the names
     each artist was found under."""
     matcher = PlayMatcher(songs)
+    store.want_fingerprints(connection, matcher.songs_to_compare())
     heard = [play for _name_id, play in plays]
     matcher.learn_names(heard)
     matches = matcher.match_plays(heard)

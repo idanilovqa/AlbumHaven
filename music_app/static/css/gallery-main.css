@@ -23,7 +23,9 @@
 .gallery-listens { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .gallery-listens:empty { display: none; }
 .family-artist-header { grid-auto-flow: column; }
-.track-count-group { min-width: 0; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 0.72rem; line-height: 1.15; }
+/* One line: listens that do not fit beside the track count wrap out of sight whole, never cut. */
+.track-count-group { display: flex; flex-wrap: wrap; row-gap: 1em; min-width: 0; max-height: 1.35em; overflow: hidden; white-space: nowrap; color: var(--muted); font-size: 0.72rem; line-height: 1.15; }
+.track-count-group > .gallery-listens:not(:empty)::before { margin-inline: 2px; }
 .gallery-listens:not(:empty)::before { content: "\00b7"; margin-inline: 5px; }
 .family-artist-header > .gallery-listens:not(:empty)::before { content: none; }
 .family-artist-header > .gallery-listens:not(:empty)::after { content: "\00b7"; margin-inline-start: 10px; }

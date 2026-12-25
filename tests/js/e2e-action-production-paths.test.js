@@ -6187,6 +6187,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
   const moduleUrl = pathToFileURL(path.join(repoRoot, 'tests/e2e/actions/utilityProblematicFilesActions.js')).href;
   const { UtilityProblematicFilesActions } = await import(moduleUrl);
     let disposed = false;
+    let stopped = false;
     let delegated = null;
     const actions = new UtilityProblematicFilesActions({
       activeListItem: { async count() { return 0; } },
@@ -6196,6 +6197,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
       },
     });
     actions.mutationObservation = {
+      async evaluate(stop) { stop({ stop() { stopped = true; } }); },
       async dispose() { disposed = true; },
     };
 
@@ -6205,6 +6207,7 @@ test('Problematic Files mutation completion ignores matching identities outside 
       detailText: 'Select an entry from the list to see the details.',
     });
     assert.deepEqual(delegated, { expected, options: { timeout: 4321 } });
+    assert.equal(stopped, true, 'the observers are disconnected, not only released');
     assert.equal(disposed, true);
 
   const pom = read('tests/e2e/poms/utilityProblematicFilesTab.js');

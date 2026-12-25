@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { expect } from '@playwright/test';
 import { isProblematicIndexReady } from '../../../scripts/problematic-index-readiness.cjs';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { readActionButtonPresentation, readControlAppearance } from '../helpers/problematicDetailEvidence.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 
@@ -1523,6 +1524,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       overlayObserver.observe(document.querySelector(selectors.detailSelector), { childList: true, subtree: true, attributes: true });
       snapshot.observer = observer;
       snapshot.overlayObserver = overlayObserver;
+      snapshot.stop = () => {
+        observer.disconnect();
+        overlayObserver.disconnect();
+      };
       return snapshot;
     }, {
       listSelector: this.utilityProblematicFilesTab.sidebarListSelector,
@@ -1566,9 +1571,15 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
       activeCount: await tab.activeListItem.count(),
       detailText: ((await tab.detailEmptyState.textContent()) || '').trim(),
     };
-    await this.mutationObservation?.dispose();
-    this.mutationObservation = null;
+    await this.stopMutationContinuityObservation();
     return result;
+  }
+
+  // Ends the observers prepareSelectedMutationContinuity started; call it in a finally.
+  async stopMutationContinuityObservation() {
+    const observation = this.mutationObservation;
+    this.mutationObservation = null;
+    await stopPageRecorder(observation);
   }
 
   // options.includeOpening also records the moment Settings shows (or unhides) its body, so the first frame a

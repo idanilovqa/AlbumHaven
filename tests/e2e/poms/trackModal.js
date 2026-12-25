@@ -1,3 +1,4 @@
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { BasePage } from './basePage.js';
 import { AlbumTrackTable } from './components/albumTrackTable.js';
 import { AppConfirmDialog } from './components/appConfirmDialog.js';
@@ -326,11 +327,14 @@ export class TrackModal extends BasePage {
   }
 
   // Records, on every frame until the open dialog has loaded, its header layout and whether details were loading.
+  // finish() returns the frames; stop() ends the frame loop when the dialog never loaded: call it in a finally.
   async startAlbumDetailsLayoutFrameObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- records the open dialog's header layout and loading state on each frame; reads only
     const handle = await this.page.evaluateHandle((selectors) => {
       const frames = [];
+      let stopped = false;
       const read = () => {
+        if (stopped) return;
         const dialog = document.querySelector(selectors.openDialog);
         const header = dialog?.querySelector(selectors.headerWithinDialog);
         const subtitle = document.querySelector(selectors.subtitle)?.textContent?.trim() || '';
@@ -341,7 +345,7 @@ export class TrackModal extends BasePage {
         if (!(dialog && frames.at(-1)?.endsWith('|loaded')) && frames.length < 50) requestAnimationFrame(read);
       };
       requestAnimationFrame(read);
-      return { frames };
+      return { frames, stop: () => { stopped = true; } };
     }, {
       openDialog: '#track-modal:not([hidden]) .track-modal-dialog',
       headerWithinDialog: ':scope > .track-modal-header > .album-details-header',
@@ -351,9 +355,10 @@ export class TrackModal extends BasePage {
       finish: async () => {
         // parity-check: allow-read-only-measurement-evaluate -- read the recorded header-layout frames
         const frames = await handle.evaluate((observation) => [...observation.frames]);
-        await handle.dispose();
+        await stopPageRecorder(handle);
         return frames;
       },
+      stop: () => stopPageRecorder(handle),
     };
   }
 

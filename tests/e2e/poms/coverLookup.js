@@ -1,3 +1,4 @@
+import { stopPageRecorder } from '../helpers/frameStateRecorder.js';
 import { BasePage } from './basePage.js';
 
 export class CoverLookup extends BasePage {
@@ -1317,22 +1318,30 @@ export class CoverLookup extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- records on each frame whether the Cover Lookup modal and the chooser are visible, until the chooser shows; reads only
     this.lookupBeforeChooserObservation = await this.page.evaluateHandle((selectors) => {
       const frames = [];
+      let stopped = false;
       const read = () => {
+        if (stopped) return;
         const modal = document.querySelector(selectors.modal);
         const chooser = [...document.querySelectorAll(selectors.dialogs)].some((node) => /Choose the current release/.test(node.textContent || '') && node.checkVisibility());
         frames.push({ lookup: Boolean(modal?.checkVisibility?.({ visibilityProperty: true })), chooser });
         if (!chooser) requestAnimationFrame(read);
       };
       requestAnimationFrame(read);
-      return { frames };
+      return { frames, stop: () => { stopped = true; } };
     }, { modal: this.modalSelector, dialogs: '[role="dialog"]' });
+  }
+
+  // Ends the frame loop when the chooser never showed; call it in a finally.
+  async stopLookupBeforeChooserObservation() {
+    const observation = this.lookupBeforeChooserObservation;
+    this.lookupBeforeChooserObservation = null;
+    await stopPageRecorder(observation);
   }
 
   async finishLookupBeforeChooserObservation() {
     // parity-check: allow-read-only-measurement-evaluate -- return the frames the read-only recorder captured
     const frames = await this.lookupBeforeChooserObservation.evaluate((observation) => [...observation.frames]);
-    await this.lookupBeforeChooserObservation.dispose();
-    this.lookupBeforeChooserObservation = null;
+    await this.stopLookupBeforeChooserObservation();
     return frames;
   }
 

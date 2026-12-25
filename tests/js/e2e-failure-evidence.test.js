@@ -17,18 +17,14 @@ const between = (start, end) => {
 
 // The real fixture and the real helpers it calls, run against stand-in pages: no browser.
 function loadTestArtifacts() {
-  const helpers = [
-    between('function createAttachmentCollector', '\nfunction createStepLogger'),
-    between('function didTestFail', '\nconst functionalBrowserWarmupFixtures'),
-  ].join('\n');
-  const declared = vm.runInNewContext(
-    `${helpers}\n({${between('  testArtifacts: ', '\n  stepLogger:')}}).testArtifacts`,
-    { URL, createHash },
-  );
+  const helpers = between('const ANSI = ', '\nconst functionalBrowserWarmupFixtures');
+  const quiet = { log() {}, error() {} };
+  const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, { URL, createHash, console: quiet });
+  const declared = helper(`({${between('  testArtifacts: ', '\n  stepLogger:')}}).testArtifacts`);
   const [fixture, options = {}] = Array.isArray(declared) ? declared : [declared];
-  const helper = (name) => vm.runInNewContext(`${helpers}\n${name}`, { URL, createHash });
   return {
     fixture, options, formatRuntimeLogs: helper('formatRuntimeLogs'),
+    stepLogger: helper(`({${between('  stepLogger: ', '\n});')}}).stepLogger`),
     stateChangePath: helper('stateChangePath'), NAME_PATH_PREFIXES: helper('NAME_PATH_PREFIXES'),
   };
 }
@@ -39,7 +35,9 @@ function standInPage(url) {
   return Object.assign(page, {
     url: () => url,
     isClosed: () => false,
-    screenshot: async () => Buffer.from(`screenshot of ${url}`),
+    view: '',
+    screenshot: async () => Buffer.from(`screenshot of ${url}${page.view}`),
+    locator: () => ({ ariaSnapshot: async () => `- link "Album":\n  - /url: /albums?artist=Private%20Artist${page.view}` }),
   });
 }
 function standInContext() {
@@ -51,8 +49,8 @@ const consoleError = (text) => ({ type: () => 'error', text: () => text, locatio
 const listenerCount = (emitter) => emitter.eventNames().reduce((sum, name) => sum + emitter.listenerCount(name), 0);
 
 // Runs the fixture around [body] the way Playwright does, and returns what the test attached.
-async function runTest({ failed, body = async () => {} }) {
-  const { fixture } = loadTestArtifacts();
+async function runTest({ failed, body = async () => {}, timeout = 0, steps = false }) {
+  const { fixture, stepLogger } = loadTestArtifacts();
   const { context, page } = standInContext();
   const attachments = new Map();
   const testInfo = {
@@ -60,16 +58,26 @@ async function runTest({ failed, body = async () => {} }) {
     expectedStatus: 'passed',
     errors: [],
     project: { use: { baseURL: ORIGIN } },
+    title: 'stand-in test',
+    timeout,
     attach: async (name, { body: content }) => { attachments.set(name, String(content)); },
   };
   let collector = null;
   await fixture({ context, page }, async (provided) => {
     collector = provided;
-    await body({ context, page, collector });
-    if (failed) {
-      testInfo.status = 'failed';
-      testInfo.errors = [{ stack: 'Error: the unreachable view never appeared' }];
-    }
+    // The step logger of a test that asks for one, around the body as Playwright nests it: its teardown runs first.
+    const asked = steps ? stepLogger : (_fixtures, use) => use(null);
+    await asked({ testArtifacts: provided }, async (logger) => {
+      try {
+        await body({ context, page, collector, logger });
+      } catch (error) {
+        if (!failed) throw error;
+      }
+      if (failed) {
+        testInfo.status = 'failed';
+        testInfo.errors = [{ stack: 'Error: the unreachable view never appeared' }];
+      }
+    }, testInfo);
   }, testInfo);
   return { attachments, context, page, collector };
 }
@@ -190,6 +198,77 @@ test('attached logs keep the path and the names of query parameters, never their
   assert.match(attachments.get('tab-2-runtime-log.txt'), /^Tab: http:\/\/localhost:5000\/albums\?artist&q\n/);
   // What a spec reads is untouched: performance specs match failed cover requests by their full address.
   assert.equal(collector.getRuntimeLogs().find((entry) => entry.kind === 'requestfailed').url, TOKEN_URL);
+});
+
+test('the first failed step is photographed before the test\'s own cleanup changes the page', async () => {
+  const boom = new Error('the dialog never opened');
+  let thrown = null;
+  const { attachments } = await runTest({
+    failed: true,
+    steps: true,
+    body: async ({ context, page, logger }) => {
+      const tab = standInPage(`${ORIGIN}/settings`);
+      context.emit('page', tab);
+      try {
+        await logger.step('opens the dialog', () => logger.substep('waits for the dialog', async () => {
+          page.view = ' with the broken dialog';
+          throw boom;
+        }));
+      } catch (error) {
+        thrown = error;
+        throw error;
+      } finally {
+        // The test's own cleanup: by the time the fixture's teardown looks, the failure is off the page.
+        page.view = ' after cleanup';
+        await logger.step('restores settings', async () => { throw new Error('cleanup failed too'); }).catch(() => {});
+      }
+    },
+  });
+  assert.equal(thrown, boom, 'the step rethrows the same error');
+  assert.equal(attachments.get('first-error-screenshot.png'), `screenshot of ${ORIGIN}/ with the broken dialog`);
+  assert.equal(attachments.get('failure-screenshot.png'), `screenshot of ${ORIGIN}/ after cleanup`);
+  assert.equal(attachments.get('tab-2-first-error-screenshot.png'), `screenshot of ${ORIGIN}/settings`);
+  // The page as a reader's text, with the same cut as the logs.
+  assert.equal(attachments.get('first-error-page.txt'), '- link "Album":\n  - /url: /albums?artist with the broken dialog');
+  // The innermost failed step, once: the outer step and the cleanup's failure do not replace it.
+  assert.match(attachments.get('first-error.txt'), /^First failed step: waits for the dialog\nAt: \d{4}-[^\n]+Z\n/);
+  const transcript = attachments.get('step-transcript.txt').split('\n');
+  assert.equal(transcript.filter((line) => /first-error evidence captured \(\d+ ms\)/.test(line)).length, 1);
+});
+
+test('a failed step a test catches and passes leaves nothing, and a capture that fails never replaces the error', async () => {
+  const caught = await runTest({
+    failed: false,
+    steps: true,
+    body: async ({ logger }) => { await logger.step('probes', async () => { throw new Error('expected'); }).catch(() => {}); },
+  });
+  assert.equal(caught.attachments.size, 0);
+  const boom = new Error('the real failure');
+  let thrown = null;
+  const broken = await runTest({
+    failed: true,
+    steps: true,
+    body: async ({ page, logger }) => {
+      page.screenshot = async () => { throw new Error('browser closed'); };
+      page.locator = () => { throw new Error('browser closed'); };
+      await logger.step('fails', async () => { throw boom; }).catch((error) => { thrown = error; throw error; });
+    },
+  });
+  assert.equal(thrown, boom);
+  assert.match(broken.attachments.get('first-error-screenshot-error.txt'), /browser closed/);
+  assert.match(broken.attachments.get('first-error-page-error.txt'), /browser closed/);
+});
+
+test('with little of the test\'s time left the first-error capture is skipped, so the failure stays the test\'s own', async () => {
+  const { attachments } = await runTest({
+    failed: true,
+    steps: true,
+    timeout: 1000,
+    body: async ({ logger }) => { await logger.step('fails late', async () => { throw new Error('late'); }); },
+  });
+  assert.equal(attachments.has('first-error-screenshot.png'), false);
+  assert.match(attachments.get('first-error.txt'), /not captured: less than 8000 ms of the test's time was left/);
+  assert.match(attachments.get('step-transcript.txt'), /first-error evidence not captured \(\d+ ms\)/);
 });
 
 const response = (method, status, url) => ({ status: () => status, url: () => url, request: () => ({ method: () => method }) });

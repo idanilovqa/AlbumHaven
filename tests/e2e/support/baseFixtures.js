@@ -175,7 +175,8 @@ function createAttachmentCollector(testInfo) {
   };
 }
 
-function createStepLogger(testInfo) {
+function createStepLogger(testInfo, onFirstFailure = null) {
+  let failedBefore = false;
   const testHeader = `[TEST] ${testInfo.title}`;
   const transcript = [testHeader];
   const events = [];
@@ -217,6 +218,14 @@ function createStepLogger(testInfo) {
         message,
         recordedAt: new Date().toISOString(),
       });
+      // The first step to fail, innermost first, and only that one: the pages as they are now, before the error
+      // reaches any cleanup of the test's own. The capture never throws; the step fails with its own error.
+      if (!failedBefore && onFirstFailure) {
+        failedBefore = true;
+        const captureStartedAt = Date.now();
+        const outcome = await onFirstFailure({ label, recordedAt: new Date().toISOString() });
+        transcript.push(formatStepLine(level, '[NOTE]', `first-error evidence ${outcome} (${Date.now() - captureStartedAt} ms)`));
+      }
       throw error;
     }
   }
@@ -412,6 +421,29 @@ async function queueFailureScreenshot(collector, page, prefix = '') {
   } catch (error) {
     collector.queueTextAttachment(`${prefix}screenshot-error.txt`, `Failed to capture screenshot: ${error?.message || error}`);
   }
+}
+
+const FIRST_ERROR_CAPTURE_MS = 5000;
+
+// One page at the first failed step: its screenshot and its accessibility tree as text (what the late page snapshot
+// would have shown, had the test not cleaned up first). Each is bounded and a failure of either is a text file.
+async function firstErrorPage(page, prefix = '') {
+  const [screenshot, tree] = await Promise.allSettled([
+    page.screenshot({ fullPage: true, timeout: FIRST_ERROR_CAPTURE_MS }),
+    Promise.resolve().then(() => page.locator('body').ariaSnapshot({ timeout: FIRST_ERROR_CAPTURE_MS })),
+  ]);
+  const failed = (name, result) => ({
+    name: `${prefix}first-error-${name}-error.txt`, contentType: 'text/plain',
+    body: `Failed to capture: ${result.reason?.message || result.reason}`,
+  });
+  return [
+    screenshot.status === 'fulfilled'
+      ? { name: `${prefix}first-error-screenshot.png`, body: screenshot.value, contentType: 'image/png' }
+      : failed('screenshot', screenshot),
+    tree.status === 'fulfilled'
+      ? { name: `${prefix}first-error-page.txt`, body: withoutQueryValues(tree.value), contentType: 'text/plain' }
+      : failed('page', tree),
+  ];
 }
 
 function formatStacktrace(errors) {
@@ -944,6 +976,35 @@ export const test = base.extend({
     const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin);
     const otherTabs = observeOtherTabs(context, page, configuredOrigin);
     collector.getRuntimeLogs = () => runtimeLogObserver.snapshot();
+    // What the step logger captures at the first failed step; attached only if the test then fails. The capture
+    // spends the failing test's own time, so with little of it left there is none: a failure must not turn into
+    // a timeout.
+    const startedAt = Date.now();
+    const firstError = [];
+    collector.captureFirstError = async ({ label, recordedAt }) => {
+      const note = (text) => firstError.push({
+        name: 'first-error.txt', contentType: 'text/plain', body: `First failed step: ${label}\nAt: ${recordedAt}\n${text}`,
+      });
+      if (testInfo.timeout && testInfo.timeout - (Date.now() - startedAt) < 8000) {
+        note("The pages were not captured: less than 8000 ms of the test's time was left.");
+        return 'not captured';
+      }
+      note('The first-error files show the pages at this moment. The failure-screenshot files were taken after the '
+        + 'test ended, after any cleanup of its own.');
+      const pages = [[page, ''], ...otherTabs.tabs.map((tab, index) => [tab.page, `tab-${index + 2}-`])]
+        .filter(([candidate]) => !candidate.isClosed());
+      try {
+        const captured = await Promise.all(pages.map(([candidate, prefix]) => firstErrorPage(candidate, prefix)));
+        firstError.push(...captured.flat());
+        return 'captured';
+      } catch (error) {
+        // Kept as a file: the step still fails with its own error, never with the capture's.
+        firstError.push({
+          name: 'first-error-capture-error.txt', contentType: 'text/plain', body: `Failed to capture: ${error?.message || error}`,
+        });
+        return 'not captured';
+      }
+    };
 
     await use(collector);
 
@@ -959,6 +1020,7 @@ export const test = base.extend({
         collector.queueJsonAttachment('step-events', stepLoggerState.events);
       }
       collector.queueTextAttachment('stacktrace.txt', formatStacktrace(testInfo.errors));
+      for (const attachment of firstError) collector.queueAttachment(attachment);
       collector.queueTextAttachment('runtime-log.txt', formatRuntimeLogs(runtimeLogObserver.snapshot()));
       collector.queueTextAttachment('requests.txt', formatStateChanges(runtimeLogObserver.stateChanges()));
       await queueFailureScreenshot(collector, page);
@@ -985,7 +1047,7 @@ export const test = base.extend({
   }, { auto: true }],
 
   stepLogger: async ({ testArtifacts }, use, testInfo) => {
-    const logger = createStepLogger(testInfo);
+    const logger = createStepLogger(testInfo, (failure) => testArtifacts.captureFirstError(failure));
     await use(logger);
     testArtifacts.setStepLoggerState(logger);
   },

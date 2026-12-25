@@ -129,3 +129,37 @@ test('the Edit Tags post-edit search writes its settle passes beside the frame c
   assert.match(source, /details: \{ intervalsMs: \[\.\.\.MEASURED_CLOCK_PROBE_INTERVALS_MS\], clockProbes, waitPasses: \{ searchGalleryReadyMs: searchSettlePasses \} \}/u);
   assert.doesNotMatch(source, /clockProbes\.searchGalleryReadyMs/u);
 });
+
+// The selected-artist gallery check, run against a stand-in page.
+async function selectedArtistGalleryCheck(pageState, artist, options) {
+  const { GalleryActions } = await import(pathToFileURL(path.join(__dirname, '..', 'e2e', 'actions', 'galleryActions.js')).href);
+  let check;
+  await GalleryActions.prototype.waitForSelectedArtistGallery.call({
+    galleryPage: { artistHeadingSelector: 'heading', waitForPageCondition: async (callback, _options, selectors) => { check = () => callback(selectors); } },
+  }, artist, options);
+  const previous = { document: globalThis.document, location: globalThis.location };
+  globalThis.document = {
+    querySelectorAll: (selector) => (selector === 'heading' ? pageState.headings.map((textContent) => ({ textContent })) : []),
+    querySelector: (selector) => (selector.includes('album-card') ? (pageState.cards ? {} : null)
+      : selector.includes('artist-link.active') ? (pageState.activeRow ? { textContent: pageState.activeRow } : null) : null),
+  };
+  globalThis.location = { search: pageState.search || '' };
+  try {
+    return check();
+  } finally {
+    globalThis.document = previous.document;
+    globalThis.location = previous.location;
+  }
+}
+
+test('a first artist clicked from All Artists is not ready while the All Artists gallery still shows', async () => {
+  // All Artists, a moment after the click: the tree row is selected, the old gallery still shows every artist.
+  const allArtists = { headings: ['Fixture Artist A', 'Fixture Artist B'], cards: true, activeRow: 'Fixture Artist A' };
+  const ownGallery = { headings: ['Fixture Artist A'], cards: true, activeRow: 'Fixture Artist A' };
+  assert.equal(await selectedArtistGalleryCheck(allArtists, 'Fixture Artist A', { timeout: 1 }), true, 'the plain check passes on the old gallery');
+  assert.equal(await selectedArtistGalleryCheck(allArtists, 'Fixture Artist A', { timeout: 1, requireExclusiveView: true }), false);
+  assert.equal(await selectedArtistGalleryCheck(ownGallery, 'Fixture Artist A', { timeout: 1, requireExclusiveView: true }), true);
+
+  const source = require('node:fs').readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'coldStartFirstPage.spec.js'), 'utf8');
+  assert.match(source, /waitForSelectedArtistGallery\(firstArtist, \{ requireExclusiveView: true, timeout: 120000 \}\)/u);
+});

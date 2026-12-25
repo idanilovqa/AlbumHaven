@@ -72,11 +72,15 @@ test('a run says which clocks it took the new way: the measured-clock-probes che
   try {
     write('a', [{ key: 'measured-clock-probes', details: { intervalsMs: [16], clockProbes: { jumpMs: { probes: 4, meanProbeMs: 2 } } } }]);
     write('b', [{ key: 'something-else', details: null }]);
+    // A measure changed in another way than its clock's looks (a stricter end, say) is named by its own checkpoint.
+    write('c', [{ key: 'measure-method-changed', details: { measures: ['searchMs'], change: 'a stricter end' } }]);
     assert.deepEqual(recorded.runResults(directory), [
       { metricId: 'a.jumpMs', actual: 150, newMethod: true },
       { metricId: 'a.searchMs', actual: 150, newMethod: false },
       { metricId: 'b.jumpMs', actual: 150, newMethod: false },
       { metricId: 'b.searchMs', actual: 150, newMethod: false },
+      { metricId: 'c.jumpMs', actual: 150, newMethod: false },
+      { metricId: 'c.searchMs', actual: 150, newMethod: true },
     ]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

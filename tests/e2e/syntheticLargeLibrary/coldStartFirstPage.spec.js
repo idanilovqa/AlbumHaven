@@ -87,7 +87,9 @@ test.describe(`${CASE_ID} synthetic-large cold first start after a deploy`, () =
         const clickedAt = performance.now();
         firstArtist = await navigationPanelActions.selectSidebarArtistAt(0);
         await navigationPanelActions.waitForSidebarSelection(firstArtist, { timeout: 120000 });
-        await galleryActions.waitForSelectedArtistGallery(firstArtist, { timeout: 120000 });
+        // All Artists already holds this artist's heading and cards, so the plain check can pass on the old
+        // gallery. The covers wait after it needs covers in a shown gallery and so still held the clock.
+        await galleryActions.waitForSelectedArtistGallery(firstArtist, { requireExclusiveView: true, timeout: 120000 });
         await galleryActions.waitForVisibleGalleryCoversLoaded({ minimumCount: 1, timeout: 120000 });
         timings.firstArtistOpenMs = performance.now() - clickedAt;
         timings.firstPageReadyMs = performance.now() - startedAt;

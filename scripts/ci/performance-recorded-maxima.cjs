@@ -45,6 +45,7 @@ const RULES_PATH = path.join(ROOT, 'tests', 'ci', 'performance-limit-rules.json'
 const CONTRACT_NAME = 'ci';
 const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...>';
 const METHOD_CHECKPOINT_KEY = 'measured-clock-probes';
+const METHOD_CHANGED_CHECKPOINT_KEY = 'measure-method-changed';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
@@ -64,9 +65,11 @@ function runReportResults(runDirectory) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
         const metrics = readJson(file);
-        // The clocks this report says it ended once a frame: the keys of its measured-clock-probes checkpoint.
-        const newMethodKeys = new Set((metrics.timingCheckpoints || []).filter((checkpoint) => checkpoint.key === METHOD_CHECKPOINT_KEY)
-          .flatMap((checkpoint) => Object.keys(checkpoint.details?.clockProbes || {})));
+        // The measures this report says it took the new way: the clocks it ended once a frame (the keys of its
+        // measured-clock-probes checkpoint) and the measures its measure-method-changed checkpoint names.
+        const newMethodKeys = new Set((metrics.timingCheckpoints || []).flatMap((checkpoint) => (
+          checkpoint.key === METHOD_CHECKPOINT_KEY ? Object.keys(checkpoint.details?.clockProbes || {})
+            : checkpoint.key === METHOD_CHANGED_CHECKPOINT_KEY ? checkpoint.details?.measures || [] : [])));
         for (const result of metrics.rawMetrics?.benchmarkValidation?.results || []) {
           if (result.contractName === CONTRACT_NAME && Number.isFinite(result.actual)) {
             results.push({ ...result, report, newMethod: newMethodKeys.has(result.key) });

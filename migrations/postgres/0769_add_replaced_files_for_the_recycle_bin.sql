@@ -36,11 +36,9 @@ create table if not exists library.replaced_files (
   check ((state = 'not_moved') = (reason is not null)),
   check ((state = 'waiting') = (reported_at is null))
 );
-create unique index if not exists replaced_files_step_idx on library.replaced_files (library_id, step_id);
 -- What the helper asks for: the files waiting, and the ones that were in use, which it tries again at its next start.
 create index if not exists replaced_files_open_idx on library.replaced_files (library_id, step_id)
   where state = 'waiting' or reason = 'in_use';
-create index if not exists replaced_files_album_idx on library.replaced_files (library_id, album_key);
 
 comment on table library.replaced_files is
   'Files the app replaced or took out of the library, and whether the Recycle Bin holds them.';

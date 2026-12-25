@@ -63,6 +63,11 @@ def _state(connection, step=1):
     return row["state"], row["reason"], row["told"], ignored is not None
 
 
+def _report(connection, step, state, reason=None):
+    path = connection.execute("select path from library.replaced_files where step_id = %s", (step,)).fetchone()["path"]
+    return replaced.report(connection, LIBRARY, step, path, state, reason)
+
+
 def _steps(answer):
     return [file["step_id"] for file in answer["files"]]
 
@@ -79,13 +84,13 @@ def test_a_waiting_file_is_given_with_its_exact_identity_and_settled_once_in_the
 
     # While the recorded file is still in its folder nobody can say it is in the bin.
     with pytest.raises(ReportRefused):
-        replaced.report(connection, LIBRARY, 1, "in_bin")
+        _report(connection, 1, "in_bin")
     os.remove(path)
-    assert replaced.report(connection, LIBRARY, 1, "in_bin")["first"] is True
+    assert _report(connection, 1, "in_bin")["first"] is True
     assert _state(connection) == ("in_bin", None, True, False), "its path is read by scans again"
-    assert replaced.report(connection, LIBRARY, 1, "in_bin")["first"] is False, "the same answer again is harmless"
+    assert _report(connection, 1, "in_bin")["first"] is False, "the same answer again is harmless"
     with pytest.raises(ReportRefused):
-        replaced.report(connection, LIBRARY, 1, "not_moved", "refused")
+        _report(connection, 1, "not_moved", "refused")
     assert replaced.waiting(connection, LIBRARY, ROOTS(folder))["files"] == []
 
 
@@ -93,16 +98,16 @@ def test_a_file_the_bin_cannot_take_stays_ignored_and_only_one_in_use_is_tried_a
     connection, folder, _new = songs
     _old(songs, 1)
     _old(songs, 2, "Second.ape")
-    assert replaced.report(connection, LIBRARY, 1, "not_moved", "too_large")["first"] is True
-    assert replaced.report(connection, LIBRARY, 2, "not_moved", "in_use")["first"] is True
+    assert _report(connection, 1, "not_moved", "too_large")["first"] is True
+    assert _report(connection, 2, "not_moved", "in_use")["first"] is True
     assert _state(connection, 1) == ("not_moved", "too_large", True, True)
     assert _state(connection, 2) == ("not_moved", "in_use", True, True)
 
     assert _steps(replaced.waiting(connection, LIBRARY, ROOTS(folder))) == []
     assert _steps(replaced.waiting(connection, LIBRARY, ROOTS(folder), again=True)) == [2]
-    assert replaced.report(connection, LIBRARY, 2, "not_moved", "in_use")["first"] is False, "said once"
+    assert _report(connection, 2, "not_moved", "in_use")["first"] is False, "said once"
     os.remove(folder / "Second.ape")
-    assert replaced.report(connection, LIBRARY, 2, "in_bin")["first"] is False
+    assert _report(connection, 2, "in_bin")["first"] is False
     assert _state(connection, 2) == ("in_bin", None, True, False)
 
 
@@ -148,7 +153,7 @@ def test_pages_follow_the_steps_and_a_second_hand_over_of_a_step_changes_nothing
     assert (_steps(first), first["next_after"]) == ([1, 2], 2)
     last = replaced.waiting(connection, LIBRARY, ROOTS(folder), after=2)
     assert (_steps(last), last["next_after"]) == ([3], None)
-    replaced.report(connection, LIBRARY, 1, "not_moved", "no_room")
+    _report(connection, 1, "not_moved", "no_room")
     _old(songs, 1, "1.ape")
     assert _state(connection, 1)[:2] == ("not_moved", "no_room")
 
@@ -159,5 +164,21 @@ def test_a_report_that_is_no_result_is_refused(songs, state, reason):
     connection, _folder, _new = songs
     _old(songs)
     with pytest.raises(ReportRefused):
-        replaced.report(connection, LIBRARY, 1, state, reason)
+        _report(connection, 1, state, reason)
     assert _state(connection) == ("waiting", None, False, True)
+
+
+def test_the_table_has_its_key_and_one_index_on_the_open_files_and_both_reads_use_them(songs):
+    connection, _folder, _new = songs
+    path = _old(songs)
+    names = [row["indexname"] for row in connection.execute(
+        "select indexname from pg_indexes where schemaname = 'library' and tablename = 'replaced_files'"
+        " order by indexname").fetchall()]
+    assert names == ["replaced_files_open_idx", "replaced_files_pkey"]
+    keyed = {"library_id": LIBRARY, "step_id": 1, "path": str(path)}
+    with connection.transaction():
+        connection.execute("set local enable_seqscan = off")
+        for sql, params, index in ((replaced._OPEN_SQL, {**keyed, "after": 0, "again": True, "limit": 10}, names[0]),
+                                   (replaced._ONE_SQL, keyed, names[1])):
+            plan = "\n".join(str(row["QUERY PLAN"]) for row in connection.execute("explain " + sql, params).fetchall())
+            assert index in plan

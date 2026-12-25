@@ -759,7 +759,8 @@ class FileStepsPostgres:
                 # Still in place and not recorded: never taken out.
                 [move] = step["moves"]
                 with self._connect(self._database_url) as connection:
-                    recorded = replaced_files_postgres.is_recorded(connection, int(step["library_id"]), int(step["id"]))
+                    recorded = replaced_files_postgres.is_recorded(
+                        connection, int(step["library_id"]), int(step["id"]), str(move["source"]))
                 if not recorded and os.path.lexists(str(move["source"])):
                     self.finish(int(step["id"]), "cancelled")
                 else:

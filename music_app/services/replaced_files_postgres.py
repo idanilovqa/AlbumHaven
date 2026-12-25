@@ -54,11 +54,14 @@ _TRACK_FILES_SQL = """
 _ONE_SQL = """
     select library_id, step_id, path, root_id, kind, volume_id, object_id, size_bytes, mtime_ns, track_ids, state,
            reason
-    from library.replaced_files where library_id = %(library_id)s and step_id = %(step_id)s for update
+    from library.replaced_files
+    where library_id = %(library_id)s and path_key = library.local_path_key(%(path)s)
+      and step_id = %(step_id)s for update
 """
 _REPORT_SQL = """
     update library.replaced_files set state = %(state)s, reason = %(reason)s, reported_at = now()
-    where library_id = %(library_id)s and step_id = %(step_id)s
+    where library_id = %(library_id)s and path_key = library.local_path_key(%(path)s)
+      and step_id = %(step_id)s
 """
 
 
@@ -88,11 +91,10 @@ def hand_over(connection: Any, *, library_id: int, album_key: str, kind: str, st
         "state": WAITING if cannot is None else NOT_MOVED, "reason": cannot})
 
 
-def is_recorded(connection: Any, library_id: int, step_id: int) -> bool:
+def is_recorded(connection: Any, library_id: int, step_id: int, path: str) -> bool:
     """Whether the step's old file was handed over."""
-    return connection.execute("select 1 from library.replaced_files where library_id = %(library_id)s"
-                              " and step_id = %(step_id)s",
-                              {"library_id": int(library_id), "step_id": int(step_id)}).fetchone() is not None
+    return connection.execute(_ONE_SQL, {
+        "library_id": int(library_id), "step_id": int(step_id), "path": str(path)}).fetchone() is not None
 
 
 def waiting(connection: Any, library_id: int, roots: Iterable[Mapping[str, object]], *, after: int = 0,
@@ -144,10 +146,11 @@ def _new_files_state(track_ids: Iterable[int], new_files: Mapping[int, list[str]
     return "unseen" if unseen else "there"
 
 
-def report(connection: Any, library_id: int, step_id: int, state: str, reason: str | None = None) -> dict[str, object]:
-    """The helper's answer for one file; the row as it is now, with ``first`` True only when this is the first word on
-    it (its Log History line is written once). ``ReportRefused`` for a file not open, or said to be out of its folder
-    while the recorded file is still there."""
+def report(connection: Any, library_id: int, step_id: int, path: str, state: str,
+           reason: str | None = None) -> dict[str, object]:
+    """The helper's answer for one file, named as ``waiting`` gave it (its step and path); the row as it is now, with
+    ``first`` True only when this is the first word on it (its Log History line is written once). ``ReportRefused`` for
+    a file not open, or said to be out of its folder while the recorded file is still there."""
     from music_app.services import recycle_bin
 
     reasons = {recycle_bin.TOO_LARGE, recycle_bin.NO_ROOM, SWITCHED_OFF, recycle_bin.NO_BIN, IN_USE,
@@ -155,7 +158,8 @@ def report(connection: Any, library_id: int, step_id: int, state: str, reason: s
     if state not in (IN_BIN, NOT_MOVED, KEPT, GONE, UNKNOWN) or (state == NOT_MOVED) != (reason in reasons) \
             or (state != NOT_MOVED and reason is not None):
         raise ReportRefused("not a result")
-    found = connection.execute(_ONE_SQL, {"library_id": int(library_id), "step_id": int(step_id)}).fetchone()
+    found = connection.execute(_ONE_SQL, {
+        "library_id": int(library_id), "step_id": int(step_id), "path": str(path)}).fetchone()
     if found is None:
         raise ReportRefused("no such file")
     row = dict(found)
@@ -174,6 +178,6 @@ def settle(connection: Any, row: Mapping[str, object], state: str, reason: str |
     from music_app.services.library_file_changes import release_originals
 
     keyed = {"library_id": int(row["library_id"]), "step_id": int(row["step_id"])}
-    connection.execute(_REPORT_SQL, {**keyed, "state": state, "reason": reason})
+    connection.execute(_REPORT_SQL, {**keyed, "path": str(row["path"]), "state": state, "reason": reason})
     if state != NOT_MOVED:
         release_originals(connection, keyed["library_id"], keyed["step_id"])

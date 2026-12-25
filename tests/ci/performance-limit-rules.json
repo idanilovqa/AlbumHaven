@@ -19,7 +19,23 @@
    "reason": "A regression period: the step that arrived with the merge of pull request 519 (85 to 149 ms before, 204 to 268 ms since). Its recorded maximum is the one from before."
   }
  },
- "methodChangesReason": "A measure whose way of measuring changed starts a new history: the runs named here are kept in the recorded file beside the measure and count for nothing. It keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
+ "absentMeasuresReason": "A recorded run holds every measure the runs before it held. A run that lacks some is recorded only with the lacking measures named here and why they are absent; a run that selected only part of the performance jobs is not recorded at all.",
+ "absentMeasures": {
+  "51074597324": {
+   "measures": [
+    "problematic-files-focused.readyMs",
+    "utility-problematic-files-isolated-postgres.coldProblematicApiMs",
+    "utility-problematic-files-isolated-postgres.longestProblemFilterMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedEnterMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedExitMs",
+    "utility-problematic-files-isolated-postgres.problematicCachedReenterMs",
+    "utility-problematic-files-isolated-postgres.problematicReadyMs",
+    "utility-problematic-files-isolated-postgres.searchReadyMs"
+   ],
+   "reason": "A full run whose utility-problematic-files performance job failed; only passing values are recorded."
+  }
+ },
+ "methodChangesReason": "A measure whose way of measuring changed starts a new history. A value counts for it only when its own run's report says the clock was taken the new way (the measured-clock-probes checkpoint names it); every other value is kept in the recorded file beside the measure and counts for nothing. runsBefore lists the runs recorded before the change. The measure keeps its ceiling until it has the minimum of runs again, then the rule lowers it.",
  "methodChanges": {
   "edit-tags-post-edit.artistJumpAlignedMs": {
    "runsBefore": ["51041816670", "51051191244", "51074597324", "51135583709", "51228042432", "51250441294", "51261695357", "51309807004", "51451595324", "51516459140", "51547718423", "51578675529", "51612935831"],

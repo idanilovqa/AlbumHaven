@@ -9,7 +9,10 @@
 //   node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...> [--artifacts <dir>]
 // reads each run's performance-result-* artifacts (downloading the ones <dir> does not hold with `gh run download`)
 // and writes the file. A run counts for a measure when the measure passed its budget in it; a run that measured
-// it more than once (two cases, or a retried attempt) counts by its slowest passing value.
+// it more than once (two cases, or a retried attempt) counts by its slowest passing value. Only a full run of main
+// is recorded: a push to main, or a pull request's run whose head is on main (read against origin/main, so fetch
+// first), holding every measure the runs before it held unless the rules name the absence (absentMeasures). The
+// file keeps each run's event, branch, head and measure count (runFacts).
 //   node scripts/ci/performance-recorded-maxima.cjs check
 // prints every ceiling above its limit, widest first, and exits 1 when there is one.
 //   node scripts/ci/performance-recorded-maxima.cjs lower
@@ -39,6 +42,7 @@ const MAXIMA_PATH = path.join(ROOT, 'tests', 'ci', 'performance-recorded-maxima.
 const RULES_PATH = path.join(ROOT, 'tests', 'ci', 'performance-limit-rules.json');
 const CONTRACT_NAME = 'ci';
 const COMMAND = 'node scripts/ci/performance-recorded-maxima.cjs record --runs <id,id,...>';
+const METHOD_CHECKPOINT_KEY = 'measured-clock-probes';
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const round = (value) => Math.round(value * 10) / 10;
@@ -57,8 +61,14 @@ function runReportResults(runDirectory) {
       for (const stamp of fs.readdirSync(runs)) {
         const file = path.join(runs, stamp, 'metrics.json');
         if (!fs.existsSync(file)) continue;
-        for (const result of readJson(file).rawMetrics?.benchmarkValidation?.results || []) {
-          if (result.contractName === CONTRACT_NAME && Number.isFinite(result.actual)) results.push({ ...result, report });
+        const metrics = readJson(file);
+        // The clocks this report says it ended once a frame: the keys of its measured-clock-probes checkpoint.
+        const newMethodKeys = new Set((metrics.timingCheckpoints || []).filter((checkpoint) => checkpoint.key === METHOD_CHECKPOINT_KEY)
+          .flatMap((checkpoint) => Object.keys(checkpoint.details?.clockProbes || {})));
+        for (const result of metrics.rawMetrics?.benchmarkValidation?.results || []) {
+          if (result.contractName === CONTRACT_NAME && Number.isFinite(result.actual)) {
+            results.push({ ...result, report, newMethod: newMethodKeys.has(result.key) });
+          }
         }
       }
     }
@@ -77,9 +87,10 @@ function runByteResults(runDirectory) {
     .map(({ report, key, actual }) => ({ report, key, actual }));
 }
 
-// The results one run's artifacts hold: [{ metricId, actual }] for every passing "ci" time measure.
+// The results one run's artifacts hold: [{ metricId, actual, newMethod }] for every passing "ci" time measure.
 function runResults(runDirectory) {
-  return runRows(runDirectory).filter((row) => row.passed === true).map(({ metricId, actual }) => ({ metricId, actual }));
+  return runRows(runDirectory).filter((row) => row.passed === true)
+    .map(({ metricId, actual, newMethod }) => ({ metricId, actual, newMethod }));
 }
 
 // The summary section: each measure of a run (runRows) whose slowest attempt left TARGET MET, the furthest over its
@@ -116,16 +127,17 @@ function formatLeftTargetMet(rows, maxima) {
 }
 
 // resultsByRun: { runId: [{ metricId, actual }] } in the order the runs were given. A rule's excludedRuns leaves a
-// measure's values from those runs out (a known regression period). A rule's methodChanges names the runs from
-// before a measure was taken another way: their values are kept beside the measure (valuesBeforeMethodChange) and
-// count for nothing, so the measure starts a new history and has no maximum until a later run records one.
+// measure's values from those runs out (a known regression period). A rule's methodChanges names a measure that is
+// now taken another way: a value counts only when its own run says it was taken the new way (newMethod); every
+// other value is kept beside the measure (valuesBeforeMethodChange) and counts for nothing, so the measure starts
+// a new history and has no maximum until such a run records one.
 function maximaFromRuns(resultsByRun, rules) {
   const measures = {};
   const before = {};
   for (const [run, results] of Object.entries(resultsByRun)) {
-    for (const { metricId, actual } of results) {
+    for (const { metricId, actual, newMethod } of results) {
       if (rules.excludedRuns?.[metricId]?.runs.includes(run)) continue;
-      const values = rules.methodChanges?.[metricId]?.runsBefore.includes(run)
+      const values = rules.methodChanges?.[metricId] && !newMethod
         ? (before[metricId] ||= {})
         : (measures[metricId] ||= {});
       values[run] = Math.max(values[run] ?? 0, round(actual));
@@ -326,8 +338,45 @@ function formatLeaveOneOut(maxima, rules) {
   ].join('\n')}`;
 }
 
+// Why a run may not be recorded, or null: the recorded runs are full runs of main.
+function runRefusal(facts) {
+  if (!facts) return 'its event, branch and head are not recorded';
+  if (facts.event === 'push') return facts.headBranch === 'main' ? null : `a push to ${facts.headBranch}, not to main`;
+  if (facts.event === 'pull_request') return facts.onMain ? null : 'a pull request run whose head is not on main';
+  return `a ${facts.event} run`;
+}
+
+// Every reason the recorded file may not stand as it is: a run that may not be recorded, and a run that lacks a
+// measure an earlier run holds (a partial run) where the rules do not name the absence.
+function recordedRunErrors(maxima, rules) {
+  const errors = [];
+  const seen = new Set();
+  for (const run of maxima.runs) {
+    const refusal = runRefusal(maxima.runFacts?.[run]);
+    if (refusal) errors.push(`run ${run} may not be recorded: ${refusal}`);
+    const held = Object.entries(maxima.measures).filter(([metricId, measure]) => run in measure.values
+      || run in (measure.valuesBeforeMethodChange || {}) || rules.excludedRuns?.[metricId]?.runs.includes(run))
+      .map(([metricId]) => metricId);
+    const named = rules.absentMeasures?.[run]?.measures || [];
+    for (const metricId of [...seen].filter((id) => !held.includes(id) && !named.includes(id)).sort()) {
+      errors.push(`run ${run} lacks ${metricId}, which an earlier recorded run holds: a partial run is not recorded `
+        + '(name the absence in absentMeasures with its reason, or leave the run out)');
+    }
+    for (const metricId of held) seen.add(metricId);
+  }
+  return errors;
+}
+
+// One run's event, branch and head as GitHub gives them, and whether that head is on main (origin/main here).
+function readRunFacts(run) {
+  const { event, headBranch, headSha } = JSON.parse(childProcess.execFileSync('gh', ['run', 'view', run, '--json', 'event,headBranch,headSha'], { encoding: 'utf8' }));
+  const onMain = childProcess.spawnSync('git', ['merge-base', '--is-ancestor', headSha, 'origin/main'], { cwd: ROOT }).status === 0;
+  return { event, headBranch, headSha, onMain };
+}
+
 function record({ runs, artifacts }) {
   const rules = readJson(RULES_PATH);
+  const runFacts = {};
   const resultsByRun = {};
   const byteResultsByRun = {};
   for (const run of runs) {
@@ -339,15 +388,19 @@ function record({ runs, artifacts }) {
     resultsByRun[run] = runResults(directory);
     byteResultsByRun[run] = runByteResults(directory);
     if (!resultsByRun[run].length) throw new Error(`run ${run} holds no passing "${CONTRACT_NAME}" time measure`);
+    runFacts[run] = { ...readRunFacts(run), measures: new Set(resultsByRun[run].map((result) => result.metricId)).size };
   }
   const payload = {
     purpose: 'The slowest passing value of every measured "ci" time budget, and the largest of every benchmark byte measure, in the recorded full runs. Generated; do not edit.',
     command: COMMAND,
     contract: CONTRACT_NAME,
     runs,
+    runFacts,
     measures: maximaFromRuns(resultsByRun, rules),
     byteMeasures: byteMaximaFromRuns(byteResultsByRun, rules),
   };
+  const errors = recordedRunErrors(payload, rules);
+  if (errors.length) throw new Error(`nothing written:\n${errors.join('\n')}`);
   fs.writeFileSync(MAXIMA_PATH, `${JSON.stringify(payload, null, 1)}\n`);
   return payload;
 }
@@ -364,11 +417,12 @@ function main(argv) {
   }
   if (command === 'check') {
     const errors = [
+      ...recordedRunErrors(readJson(MAXIMA_PATH), readJson(RULES_PATH)),
       ...ceilingErrors(timesContract.loadPerformanceTimesContract(), readJson(MAXIMA_PATH), readJson(RULES_PATH)),
       ...byteCeilingErrors(readJson(BYTE_CEILINGS_PATH).ceilings, readJson(MAXIMA_PATH), readJson(RULES_PATH)),
     ];
     for (const error of errors) console.error(error);
-    console.log(errors.length ? `${errors.length} ceilings are above their limit` : 'every judged ceiling is within its limit');
+    console.log(errors.length ? `${errors.length} errors: a ceiling above its limit, or a run that may not be recorded` : 'every judged ceiling is within its limit');
     return errors.length ? 1 : 0;
   }
   if (command === 'lower') {
@@ -411,5 +465,5 @@ if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
 module.exports = {
   MAXIMA_PATH, RULES_PATH, allowedCeilingBytes, allowedCeilingMs, byteCeilingErrors, byteMaximaFromRuns, ceilingErrors,
-  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged,
+  formatLeftTargetMet, lowerContractText, loweredBudget, loweredByteCeilings, maximaFromRuns, replayRecorded, formatReplay, leaveOneOut, formatLeaveOneOut, runResults, runRows, unjudged, runRefusal, recordedRunErrors,
 };

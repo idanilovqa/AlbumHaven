@@ -25,7 +25,8 @@ test('a measure taken another way starts a new history: the runs before are kept
     ...RULES,
     methodChanges: { 'a.jumpMs': { runsBefore: ['1', '2'], reason: 'its clock ended on a 100 and 250 ms retry step (143-150, 175-219, 420-453 ms)' } },
   };
-  const results = (jumpMs) => [{ metricId: 'a.jumpMs', actual: jumpMs }, { metricId: 'a.openMs', actual: 100 }];
+  // A value is of the new method only when its own run says so (newMethod, from the run's checkpoint).
+  const results = (jumpMs, newMethod = false) => [{ metricId: 'a.jumpMs', actual: jumpMs, newMethod }, { metricId: 'a.openMs', actual: 100 }];
   const before = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145) }, rules);
   assert.deepEqual(before['a.jumpMs'], { values: {}, maximumMs: null, valuesBeforeMethodChange: { 1: 420.2, 2: 145 } });
   assert.deepEqual(before['a.openMs'], { values: { 1: 100, 2: 100 }, maximumMs: 100 });
@@ -40,13 +41,86 @@ test('a measure taken another way starts a new history: the runs before are kept
   assert.deepEqual(recorded.leaveOneOut({ measures: before }, rules).failures, []);
 
   // One later run is still under the minimum; with two the new values alone make the limit, and the old 420 does not.
-  const one = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160) }, rules);
+  const one = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160, true) }, rules);
   assert.deepEqual(one['a.jumpMs'], { values: { 3: 160 }, maximumMs: 160, valuesBeforeMethodChange: { 1: 420.2, 2: 145 } });
   assert.deepEqual(recorded.ceilingErrors(contract, { measures: one }, rules), []);
-  const two = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160), 4: results(170.5) }, rules);
+  const two = recorded.maximaFromRuns({ 1: results(420.2), 2: results(145), 3: results(160, true), 4: results(170.5, true) }, rules);
   assert.equal(recorded.unjudged('a.jumpMs', two['a.jumpMs'], rules), null);
   assert.deepEqual(recorded.ceilingErrors(contract, { measures: two }, rules), [
     'a.jumpMs: ceiling 2000 ms is above 256 ms (recorded maximum 170.5 ms, margin 1.5, room 50 ms)',
+  ]);
+
+  // A run of the old method recorded after the change (a branch without it) never counts as new, whatever its id.
+  const late = recorded.maximaFromRuns({ 3: results(160, true), 4: results(170.5, true), 5: results(419.9) }, rules);
+  assert.deepEqual(late['a.jumpMs'], { values: { 3: 160, 4: 170.5 }, maximumMs: 170.5, valuesBeforeMethodChange: { 5: 419.9 } });
+});
+
+test('a run says which clocks it took the new way: the measured-clock-probes checkpoint of its own report', () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maxima-method-'));
+  const write = (report, timingCheckpoints) => {
+    const run = path.join(directory, `performance-result-${report}`, 'history', report, 'runs', '2026-01-01T00-00-00-000Z');
+    fs.mkdirSync(run, { recursive: true });
+    fs.writeFileSync(path.join(run, 'metrics.json'), JSON.stringify({
+      timingCheckpoints,
+      rawMetrics: { benchmarkValidation: { results: ['jumpMs', 'searchMs'].map((key) => ({
+        key, metricId: `${report}.${key}`, contractName: 'ci', units: 'ms', actual: 150, passed: true,
+      })) } },
+    }));
+  };
+  try {
+    write('a', [{ key: 'measured-clock-probes', details: { intervalsMs: [16], clockProbes: { jumpMs: { probes: 4, meanProbeMs: 2 } } } }]);
+    write('b', [{ key: 'something-else', details: null }]);
+    assert.deepEqual(recorded.runResults(directory), [
+      { metricId: 'a.jumpMs', actual: 150, newMethod: true },
+      { metricId: 'a.searchMs', actual: 150, newMethod: false },
+      { metricId: 'b.jumpMs', actual: 150, newMethod: false },
+      { metricId: 'b.searchMs', actual: 150, newMethod: false },
+    ]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('only a full run of main is recorded: a push to main, or a pull request run whose head is on main', () => {
+  assert.equal(recorded.runRefusal({ event: 'push', headBranch: 'main', onMain: true }), null);
+  assert.equal(recorded.runRefusal({ event: 'pull_request', headBranch: 'feature', onMain: true }), null);
+  assert.equal(recorded.runRefusal({ event: 'pull_request', headBranch: 'feature', onMain: false }),
+    'a pull request run whose head is not on main');
+  assert.equal(recorded.runRefusal({ event: 'push', headBranch: 'feature', onMain: false }), 'a push to feature, not to main');
+  assert.equal(recorded.runRefusal({ event: 'workflow_dispatch', headBranch: 'main', onMain: true }), 'a workflow_dispatch run');
+  assert.equal(recorded.runRefusal(undefined), 'its event, branch and head are not recorded');
+});
+
+test('a recorded run holds every measure the runs before it held, unless the rules name the absence', () => {
+  const facts = { event: 'push', headBranch: 'main', headSha: 'f'.repeat(40), onMain: true };
+  const measure = (...runs) => ({ values: Object.fromEntries(runs.map((run) => [run, 100])), maximumMs: 100 });
+  const maxima = (measures, runFacts = { 1: { ...facts, measures: 3 }, 2: { ...facts, measures: 3 }, 3: { ...facts, measures: 3 } }) => (
+    { runs: ['1', '2', '3'], runFacts, measures });
+  const whole = { 'a.openMs': measure('1', '2', '3'), 'a.closeMs': measure('1', '2', '3'), 'b.readyMs': measure('2', '3') };
+  // b.readyMs first appears in run 2: run 1 does not lack it.
+  assert.deepEqual(recorded.recordedRunErrors(maxima(whole), {}), []);
+
+  const partial = { ...whole, 'a.closeMs': measure('1', '3'), 'b.readyMs': measure('2') };
+  assert.deepEqual(recorded.recordedRunErrors(maxima(partial), {}), [
+    'run 2 lacks a.closeMs, which an earlier recorded run holds: a partial run is not recorded (name the absence in absentMeasures with its reason, or leave the run out)',
+    'run 3 lacks b.readyMs, which an earlier recorded run holds: a partial run is not recorded (name the absence in absentMeasures with its reason, or leave the run out)',
+  ]);
+  // Named absences, a regression period's excluded value and a value from before a method change are not lacks.
+  assert.deepEqual(recorded.recordedRunErrors(maxima({
+    ...whole,
+    'a.closeMs': measure('1', '3'),
+    'b.readyMs': { values: {}, maximumMs: null, valuesBeforeMethodChange: { 2: 90 } },
+    'a.openMs': measure('1', '2'),
+  }), {
+    absentMeasures: { 2: { measures: ['a.closeMs'], reason: 'its job failed' }, 3: { measures: ['b.readyMs'], reason: 'its job failed' } },
+    excludedRuns: { 'a.openMs': { runs: ['3'], reason: 'a regression period' } },
+  }), []);
+
+  assert.deepEqual(recorded.recordedRunErrors(maxima(whole, { 1: { ...facts, measures: 2 }, 2: { ...facts, event: 'workflow_dispatch', measures: 3 } }), {}), [
+    'run 2 may not be recorded: a workflow_dispatch run',
+    'run 3 may not be recorded: its event, branch and head are not recorded',
   ]);
 });
 
@@ -121,6 +195,11 @@ test('no checked-in "ci" ceiling is above its limit over the recorded maximum', 
     assert.ok(contract[metricId], `${metricId} of the rules file is not a measure of the contract`);
   }
   // A run named as from before a method change is a recorded run, and its values are not in the measure's history.
+  assert.deepEqual(recorded.recordedRunErrors(maxima, rules), []);
+  for (const [run, { measures }] of Object.entries(rules.absentMeasures)) {
+    assert.ok(maxima.runs.includes(run), `${run} of absentMeasures is not a recorded run`);
+    assert.deepEqual(measures.filter((metricId) => !maxima.measures[metricId] || run in maxima.measures[metricId].values), [], run);
+  }
   for (const [metricId, { runsBefore }] of Object.entries(rules.methodChanges)) {
     assert.deepEqual(runsBefore.filter((run) => !maxima.runs.includes(run)), [], metricId);
     assert.deepEqual(runsBefore.filter((run) => run in maxima.measures[metricId].values), [], metricId);

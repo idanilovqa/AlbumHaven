@@ -84411,6 +84411,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/looseTracksNavigationCycles.spec.js",
+    "case": "opening Loose Tracks on a phone restyles whole gallery cards once",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "loose-track-rendering-responsiveness"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
     "case": "mobile classic_bar places Gallery-style source badges for its layout at 320px",
     "profile": null,

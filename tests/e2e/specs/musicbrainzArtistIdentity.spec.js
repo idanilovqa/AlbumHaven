@@ -492,15 +492,15 @@ test('FTC-MBID-003 an Unconfirmed match and its filter are in the first Problema
       await utilityTabBarActions.openTab('problematic-files');
       await utilityProblematicFilesActions.waitForReady();
       await utilityProblematicFilesActions.search(UNCONFIRMED);
-      // Its albums carry no other problem (a file rating tag that differs is none), so the answered search finds
-      // nothing at all: neither the artist row nor an album of its.
-      await utilityProblematicFilesActions.waitForNoSearchResults(UNCONFIRMED);
-      expect(await utilityProblematicFilesActions.readVisibleListItems()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({
-          title: UNCONFIRMED,
-          issues: 'Artist · MBID: Unconfirmed match',
-        })]),
-      );
+      // The artist row is gone. Its albums have no problem of their own (a file rating tag that differs is none)
+      // until the background comparison with MusicBrainz, which has no release for them, reaches them: the
+      // answered search finds nothing, or only albums listed as "MusicBrainz has no info" (C2).
+      const listed = await utilityProblematicFilesActions.readAnsweredSearch(UNCONFIRMED);
+      expect(listed.filter((item) => item.key.startsWith('musicbrainz-artist:'))).toEqual([]);
+      for (const item of listed) {
+        expect(item.meta.startsWith(UNCONFIRMED)).toBe(true);
+        await utilityProblematicFilesActions.expectMusicBrainzHasNoInfo(item);
+      }
       await settingsModalAppBarActions.closeSettings();
     });
 
@@ -570,8 +570,8 @@ test('FTC-MBID-004 artist undecided suggests a third same-named band, and Assign
       const band = `${UNDECIDED} (Sweden)`;
       await navigationPanelActions.selectSidebarArtistByName(band);
       await navigationPanelActions.waitForSidebarSelection(band);
-      // The band's own gallery is headed by the name, its qualifier dimmed beside.
-      await galleryActions.clickAlbumDetailsByArtistAndAlbum(UNDECIDED, UNDECIDED_ALBUM);
+      // Found by its title: the plain name's gallery no longer holds it.
+      await galleryActions.clickAlbumDetailsByAlbumName(UNDECIDED_ALBUM);
       await trackModalActions.waitForInteractiveSummary();
       const { title } = await trackModalActions.readSummary();
       expect(title).toContain(band);

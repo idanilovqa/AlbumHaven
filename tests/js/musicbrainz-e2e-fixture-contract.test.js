@@ -77,6 +77,13 @@ test('renamed fixture albums carry the intended file tag artist', () => {
   );
 });
 
+test('an undecided name carries the key its band label is read by', () => {
+  const fixture = read('tests/e2e/helpers/musicbrainzIdentityFixture.js');
+  const undecidedAlbum = fixture.slice(fixture.indexOf('async undecidedAlbum('), fixture.indexOf('async infoAlbums('));
+
+  assert.match(undecidedAlbum, /update library\.local_artists set artist_key = \$\{literal\(name\.toLowerCase\(\)\)\}/);
+});
+
 test('renamed matched albums seed the MusicBrainz identity used by Album Details', () => {
   const fixture = read('tests/e2e/helpers/musicbrainzIdentityFixture.js');
   const renamedStart = fixture.indexOf('async renamedMatchedArtist');

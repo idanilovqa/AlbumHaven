@@ -154,12 +154,15 @@ async function copyCount(page) {
   return page.evaluate(async () => (await caches.keys()).filter(name => name.startsWith('album-haven-app-copy-v2.1:')).length);
 }
 
-const clientKeptOnDevice = page => page.evaluate(async () => {
-  const kept = await Promise.all((await caches.keys()).map(async name => (await caches.open(name)).keys()));
-  return kept.flat().some(request => new URL(request.url).pathname === '/static/js/app-copy.js');
-});
+// Whether the page kept for `/` has its app-copy.js inside it.
+const clientKeptOnDevice = page => page.evaluate(async () => (
+  /<script type="module">/.test(await (await caches.match(new URL('/', location.origin).href))?.text() || '')
+));
 // Offline for the page and, checked, for the service worker too.
 const goOffline = async (context) => { await (await import('../e2e/helpers/instantReturnHelpers.js')).goOffline(context); };
+
+// Whether, in the Android app, writes wait for the account's confirmation: app-copy.js's own switch.
+const writesWaitForAccount = /const WRITES_WAIT_FOR_ACCOUNT = true;/.test(client);
 
 const editTags = page => page.locator('[data-open-tag-editor]');
 const offlineWords = page => page.locator('#app-copy-offline-notice .app-bar-offline__short .offline-notice__text');
@@ -493,7 +496,7 @@ test.describe('app copy service worker', () => {
       await expect(page.locator('meta[name="album-haven-app-copy"]')).toHaveAttribute('content', 'cache');
       await expect(editTags(page)).toBeVisible();
       await editTags(page).click();
-      expect(await page.evaluate(() => window.edits), 'no write before the account is confirmed').toBeUndefined();
+      expect(await page.evaluate(() => window.edits || 0), 'a write before the account is confirmed').toBe(writesWaitForAccount ? 0 : 1);
       answerAccount();
       await expect.poll(async () => {
         await editTags(page).click();

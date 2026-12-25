@@ -2822,7 +2822,7 @@ const APP_COPY_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', '..', '
 
 // A server whose page loads app-copy.js of build [version]; [script] is that file's text. [reads] counts how
 // often the kept script is read from the cache, [down] cuts the server off.
-function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, body = '', noAnswerMs } = {}) {
+function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, before = '', body = '', noAnswerMs } = {}) {
   const caches = fakeCaches();
   const server = { version: 'v1', script, down: false, silent: false, reads: 0 };
   const harness = setup({
@@ -2834,7 +2834,7 @@ function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, bod
       if (url.pathname.startsWith('/static/')) {
         return new Response(server.script, { headers: { 'Cache-Control': keepScript ? 'public, max-age=31536000, immutable' : 'no-store' } });
       }
-      return page('acct-a', { version: server.version, body: `${clientTag(server.version)}<main>Library ${server.version}</main>${body}` });
+      return page('acct-a', { version: server.version, body: `${before}${clientTag(server.version)}<main>Library ${server.version}</main>${body}` });
     },
   });
   const countReads = () => {
@@ -2854,7 +2854,7 @@ function scriptedServer({ script = APP_COPY_SOURCE, mode, keepScript = true, bod
 const scriptsOf = html => [...html.matchAll(/<script type="module">([\s\S]*?)<\/script>/g)].map(match => match[1]);
 
 for (const mode of ['app', 'web']) {
-  test(`a kept page (${mode}) carries its app-copy.js in the tag's place, deferred, once, read once from the cache`, async () => {
+  test(`a kept page (${mode}) carries its app-copy.js in the tag's place, deferred, once, with nothing more read to show it`, async () => {
     const { handle, server, save, countReads } = scriptedServer({ mode });
     await save();
     countReads();
@@ -2865,11 +2865,8 @@ for (const mode of ['app', 'web']) {
     // An inline module runs in the deferred order, where the tag's `defer` ran it.
     assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
     assert.ok(!html.includes('src="/static/js/app-copy.js'), 'the tag is gone, so the script runs once');
-    assert.equal(server.reads, 1);
     assert.match(html, /<main>Library v1<\/main>/);
-
-    await handle(navigation('/'));
-    assert.equal(server.reads, 1, 'the text is remembered while the worker runs');
+    assert.equal(server.reads, 0, 'the script came with the page');
   });
 }
 
@@ -2913,14 +2910,23 @@ test('each kept page carries the script of its own build, not the newest', async
   assert.deepEqual(scriptsOf(await (await handle(navigation('/?artist=Broadcast'))).text()), ['build("v1");']);
 });
 
-test('the kept page itself still names its script by tag, for a worker that does not hand it over', async () => {
-  const { handle, save, server, caches } = scriptedServer();
-  await save();
-  server.down = true;
+test('a page kept before its script gets it when the script is kept, and one kept after it at once', async () => {
+  const { worker, event, settled, handle, server, caches } = scriptedServer();
+  // Loaded through the worker, as after a deploy: the page is kept first, its script only as the page asks for it.
+  await handle(navigation('/?artist=Broadcast'));
+  await handle(navigation('/?artist=Mono'));
+  const kept = async address => (await caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}${address}`)).text();
+  await worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v1'), event);
+  await settled();
+  for (const address of ['/?artist=Broadcast', '/?artist=Mono']) assert.deepEqual(scriptsOf(await kept(address)), [APP_COPY_SOURCE]);
+
   await handle(navigation('/'));
-  const kept = await (await caches.stores.get(`${CACHE_PREFIX}acct-a`).match(`${ORIGIN}/`)).text();
-  assert.ok(kept.includes(clientTag('v1')));
-  assert.deepEqual(scriptsOf(kept), []);
+  assert.deepEqual(scriptsOf(await kept('/')), [APP_COPY_SOURCE]);
+  // Another build's script changes none of them.
+  Object.assign(server, { version: 'v2', script: 'build("v2");' });
+  await worker.handle('versioned-asset', resource('/static/js/app-copy.js?v=v2'), event);
+  await settled();
+  assert.deepEqual(scriptsOf(await kept('/')), [APP_COPY_SOURCE]);
 });
 
 test('a page standing in for an address never kept, and one shown after no answer, carry the script too', async () => {
@@ -2950,4 +2956,61 @@ test("a page the server answers is passed on as the server wrote it", async () =
   assert.match(html, /content="network"/);
   assert.ok(html.includes(clientTag('v1')));
   assert.deepEqual(scriptsOf(html), []);
+});
+
+// An ordinary start must not cost more than answering the kept page as stored: its bytes are never read as text.
+const pageAddress = `${ORIGIN}/`;
+const keptPage = caches => caches.stores.get(`${CACHE_PREFIX}acct-a`).match(pageAddress);
+// Every later read of the kept page fails the test when it decodes the page.
+function refuseDecoding(caches) {
+  const store = caches.stores.get(`${CACHE_PREFIX}acct-a`);
+  const { match } = store;
+  store.match = async (request, options) => {
+    const kept = await match(request, options);
+    if (kept && String(request.url || request) === pageAddress) {
+      kept.text = () => { throw new Error('the kept page was decoded'); };
+    }
+    return kept;
+  };
+}
+
+test('an ordinary start is answered with the stored page, script inside, without decoding it', async () => {
+  // Characters of 2, 3 and 4 bytes around the script, and a path emptied before it.
+  const before = '<title>Bj\u00f6rk \u65e5\u672c \ud83c\udfb5</title><p data-cover-path="C:/Music/\u00e9/cover.jpg"></p>';
+  const { handle, server, save, caches } = scriptedServer({ before, body: '<p>caf\u00e9 \ud83c\udfb5</p>' });
+  await save();
+  const stored = await (await keptPage(caches)).text();
+  assert.ok(stored.includes('<title>Bj\u00f6rk \u65e5\u672c \ud83c\udfb5</title><p data-cover-path=""></p><script type="module">'));
+  assert.ok(stored.endsWith('<main>Library v1</main><p>caf\u00e9 \ud83c\udfb5</p></body></html>'));
+  assert.deepEqual(scriptsOf(stored), [APP_COPY_SOURCE]);
+  refuseDecoding(caches);
+  server.down = true;
+
+  const answer = await handle(navigation('/'));
+
+  assert.equal(answer.headers.get('Content-Type'), 'text/html; charset=utf-8');
+  // refuseDecoding replaced text(); the bytes are still there.
+  assert.equal(new TextDecoder().decode(await answer.arrayBuffer()), stored);
+});
+
+test('an ordinary start whose script is not kept is answered with the page as stored, without decoding it', async () => {
+  const { handle, server, save, caches } = scriptedServer({ keepScript: false });
+  await save();
+  const stored = await (await keptPage(caches)).text();
+  refuseDecoding(caches);
+  server.down = true;
+  const answer = await handle(navigation('/'));
+  assert.ok(stored.includes(clientTag('v1')));
+  assert.equal(new TextDecoder().decode(await answer.arrayBuffer()), stored);
+});
+
+test('a page kept by an earlier worker, with only the tag, still carries its script when shown', async () => {
+  const { handle, server, save, caches } = scriptedServer({ before: '<title>Bj\u00f6rk</title>' });
+  await save();
+  const stored = (await (await keptPage(caches)).text()).replace(/<script type="module">[\s\S]*?<\/script>/, clientTag('v1'));
+  await caches.stores.get(`${CACHE_PREFIX}acct-a`).put(pageAddress, new Response(stored, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  server.down = true;
+  const html = await (await handle(navigation('/'))).text();
+  assert.deepEqual(scriptsOf(html), [APP_COPY_SOURCE]);
+  assert.match(html, /<title>Bj\u00f6rk<\/title>/);
 });

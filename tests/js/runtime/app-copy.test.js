@@ -37,7 +37,7 @@ function createNotice() {
 
 function setup({
   marker = null, account = 'acct-a', answer = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ account }) }),
-  androidShell = true, secure = true, workers = true, controlled = false, onLine = true, viewMissing = false, unanswered = false,
+  androidShell = true, secure = true, workers = true, controlled = false, onLine = true, viewMissing = false, unanswered = false, writesWaitForAccount,
 } = {}) {
   const listeners = new Map();
   const notice = createNotice();
@@ -92,6 +92,7 @@ function setup({
     capabilities: () => ({ setReadOnly: on => env.readOnlyCalls.push(on), isAndroidShell: () => androidShell }),
     MessageChannel,
     now: () => env.clock,
+    writesWaitForAccount,
   });
   const shell = { report: async stored => { reported.push(stored); } };
   const settle = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -628,9 +629,9 @@ test('an account check sent while the device was offline never words the line af
 });
 
 // The page refuses writes from its start (app-copy-offline-line.js); only the confirmed account ends that.
-test('in the Android app a confirmed account releases the writes the page refused from its start, with no other change', async () => {
+test('Android, writes waiting for the account: only its confirmation releases what the page refused from its start', async () => {
   let answer;
-  const { client, env, notice, settle } = setup({ marker: 'cache', answer: () => new Promise((resolve) => { answer = resolve; }) });
+  const { client, env, notice, settle } = setup({ marker: 'cache', writesWaitForAccount: true, answer: () => new Promise((resolve) => { answer = resolve; }) });
   await settle();
   assert.deepEqual(env.readOnlyCalls, [], 'nothing is released before the answer');
   assert.equal(client.isReadOnly(), false);
@@ -641,8 +642,23 @@ test('in the Android app a confirmed account releases the writes the page refuse
   assert.equal(notice.hidden, true);
 });
 
+test('Android, writes not waiting for the account: the script releases them as it takes over, and a silent server hides them', async () => {
+  const waiting = setup({ marker: 'cache', writesWaitForAccount: false, unanswered: true, answer: () => new Promise(() => {}) });
+  assert.deepEqual(waiting.env.readOnlyCalls, [false]);
+  waiting.notice.hidden = false;
+  await waiting.settle();
+  assert.equal(waiting.notice.hidden, false, 'a line already shown stays until the server answers');
+
+  const refused = setup({ marker: 'cache', writesWaitForAccount: false, answer: async () => { throw new TypeError('Failed to fetch'); } });
+  await refused.settle();
+  assert.deepEqual(refused.env.readOnlyCalls, [false, true]);
+
+  const browser = setup({ marker: 'cache', writesWaitForAccount: false, androidShell: false, answer: () => new Promise(() => {}) });
+  assert.deepEqual(browser.env.readOnlyCalls, [true], 'a browser still waits, whichever way Android goes');
+});
+
 test('another account never releases the writes: its copy is forgotten and the page loads again', async () => {
-  const { env, posted, settle } = setup({ marker: 'cache', account: 'acct-b' });
+  const { env, posted, settle } = setup({ marker: 'cache', account: 'acct-b', writesWaitForAccount: true });
   env.hadRegistration = true;
   await settle();
   assert.deepEqual(env.readOnlyCalls, []);

@@ -312,6 +312,7 @@ def _group_release(release: JsonDict) -> JsonDict:
     """One release of a group browse: positions count audio tracks only, as a local rip numbers them."""
     media = _album_media(release)
     return {"id": _valid_mbid(release.get("id")), "date": _text(release.get("date")) or None,
+            "status": _text(release.get("status")) or None,
             "track_count": sum(_integer(medium.get("track-count")) for medium in media),
             "title": _text(release.get("title")),
             # The edition MusicBrainz names ("deluxe edition"): a local title naming it is that edition.

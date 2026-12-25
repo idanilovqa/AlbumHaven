@@ -5,7 +5,8 @@ rule are recomputed from stored rows. Then the track-order backfill (0396): deci
 before the matcher proposed track orders get their proposals. Then the release-group editions
 pass (0408): each group decided before it is browsed once (one MusicBrainz request), only with a
 client. Then the release-group tags pass (0411): each decided group stored without tags is
-looked up once, only with a client. Each runs one keyed batch per idle pass until its
+looked up once, only with a client. Then the edition placement pass (0765): each album matched before
+it learns where its edition's own songs stand, only with a client. Each runs one keyed batch per idle pass until its
 completion marker is set; then the step does nothing.
 """
 from __future__ import annotations
@@ -16,6 +17,7 @@ from datetime import datetime, timezone
 
 from music_app.services.musicbrainz_release_identity import (
     GROUP_EDITIONS_BATCH,
+    backfill_edition_placement,
     backfill_release_group_editions,
     backfill_release_group_tags,
 )
@@ -32,6 +34,8 @@ _PASSES = (
      "Release-group editions: {checked} of {total} groups checked, {requeued} artists requeued"),
     ("backfill_release_group_tags", "release_group_tags_backfill",
      "Release-group tags: {checked} of {total} groups checked"),
+    ("backfill_edition_placement", "edition_placement_backfill",
+     "Edition placement: {checked} of {total} groups checked"),
 )
 
 
@@ -68,3 +72,9 @@ class OneTimeDecisionPasses:
             return None
         return backfill_release_group_tags(self._repository, self._client, observed_at=observed_at,
                                            limit=min(limit, GROUP_EDITIONS_BATCH))
+
+    def _backfill_edition_placement(self, *, limit: int, observed_at: datetime) -> dict[str, object] | None:
+        if self._client is None:
+            return None
+        return backfill_edition_placement(self._repository, self._client, observed_at=observed_at,
+                                          limit=min(limit, GROUP_EDITIONS_BATCH))
